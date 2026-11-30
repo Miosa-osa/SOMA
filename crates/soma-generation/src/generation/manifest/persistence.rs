@@ -10,8 +10,11 @@ pub(crate) const MAX_PERSISTENCE_PATHS: usize = 4;
 ///
 /// The class is the volume device's capacity, so it is fixed by the Generation that declares the
 /// device rather than chosen by a launch: a start that asked for another class would be served by
-/// a machine whose captured device state disagrees with the file behind it.
-pub const VOLUME_CLASSES_GIB: [u32; 3] = [10, 20, 40];
+/// a machine whose captured device state disagrees with the file behind it. Volumes are sparse
+/// files on XFS, so larger classes cost no idle host storage until written while covering small
+/// sandboxes (10-20 GiB), Docker Deploy / medium workloads (40 GiB), pro/team plan caps (80 GiB),
+/// and heavy databases or multi-app hosts (160 GiB).
+pub const VOLUME_CLASSES_GIB: [u32; 5] = [10, 20, 40, 80, 160];
 
 /// The class a Step A Generation declares when its profile names none.
 pub const DEFAULT_VOLUME_CLASS_GIB: u32 = 10;
