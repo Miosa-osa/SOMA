@@ -79,6 +79,14 @@ fn the_persistence_group_carries_the_class_the_volume_is_created_at() {
 
     // Every class the contract fixes is a class the group may carry, and one it does not is
     // refused in both directions rather than written and read back as something else.
+    assert!(
+        is_volume_class(80),
+        "80 GiB tier covers 81,920 MiB plan cap"
+    );
+    assert!(
+        is_volume_class(160),
+        "160 GiB tier covers heavy database and deploy hosts"
+    );
     for class in VOLUME_CLASSES_GIB {
         let mut candidate = manifest.clone();
         candidate.persistence.size_class_gib = class;
@@ -91,7 +99,7 @@ fn the_persistence_group_carries_the_class_the_volume_is_created_at() {
             class
         );
     }
-    for refused in [0, 1, 11, 64] {
+    for refused in [0, 1, 11, 50, 64, 320] {
         let mut candidate = manifest.clone();
         candidate.persistence.size_class_gib = refused;
         assert!(
