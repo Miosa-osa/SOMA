@@ -188,7 +188,11 @@ fn the_pinned_kernel_configs_verify() {
     // The real configs this repository pins, v1 and large, are the ones a Generation is built
     // from, so they must pass the same check a compile applies.
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kernel");
-    for name in ["config-x86_64-soma-v1", "config-x86_64-soma-large"] {
+    for name in [
+        "config-x86_64-soma-v1",
+        "config-x86_64-soma-large",
+        "config-x86_64-soma-desktop",
+    ] {
         let text = std::fs::read(root.join(name)).unwrap();
         verify_kernel_config(&text).unwrap_or_else(|error| panic!("{name}: {error:?}"));
     }
@@ -249,4 +253,41 @@ fn a_sixteen_processor_machine_requires_a_wide_kernel() {
         CompileErrorKind::Unsupported,
     );
     assert!(verify_kernel_config_for(5, wide.as_bytes()).is_ok());
+}
+
+#[test]
+fn docker_and_os_capability_kernel_options_are_required() {
+    let good = kernel_config();
+    for symbol in [
+        "CONFIG_VETH",
+        "CONFIG_BRIDGE",
+        "CONFIG_BRIDGE_NETFILTER",
+        "CONFIG_NF_TABLES",
+        "CONFIG_NF_TABLES_INET",
+        "CONFIG_NFT_NAT",
+        "CONFIG_NFT_MASQ",
+        "CONFIG_NFT_CT",
+        "CONFIG_NFT_LIMIT",
+        "CONFIG_IP_NF_IPTABLES",
+        "CONFIG_IP_NF_FILTER",
+        "CONFIG_IP_NF_NAT",
+        "CONFIG_IP_NF_TARGET_MASQUERADE",
+        "CONFIG_NETFILTER_XT_MATCH_CONNTRACK",
+        "CONFIG_NETFILTER_XT_MATCH_ADDRTYPE",
+        "CONFIG_TUN",
+        "CONFIG_FUSE_FS",
+        "CONFIG_BLK_DEV_LOOP",
+        "CONFIG_USER_NS",
+        "CONFIG_CGROUPS",
+        "CONFIG_CGROUP_PIDS",
+        "CONFIG_MEMCG",
+        "CONFIG_OVERLAY_FS",
+    ] {
+        let missing = good.replace(&format!("{symbol}=y\n"), "");
+        assert_eq!(
+            verify_kernel_config(missing.as_bytes()).unwrap_err().kind(),
+            CompileErrorKind::Unsupported,
+            "missing {symbol} must be rejected"
+        );
+    }
 }

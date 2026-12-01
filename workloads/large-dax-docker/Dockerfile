@@ -33,6 +33,22 @@ RUN printf '#!/bin/sh\nexit 0\n' > /usr/bin/systemctl \
  && rm -f /usr/bin/systemctl /usr/sbin/policy-rc.d /tmp/install-docker-ce.sh \
  && test -x /usr/bin/dockerd \
  && /usr/bin/docker --version && /usr/bin/docker compose version && /usr/bin/docker buildx version
+# OS/CI capability runtime utilities (FUSE + fuse-overlayfs, nftables, iproute2).
+# `fuse-overlayfs` lives in Ubuntu `universe`, added temporarily and cleaned afterwards
+# so the base image's `apt-get update` stays at two `Hit` lines.
+RUN printf 'Types: deb\nURIs: http://archive.ubuntu.com/ubuntu/\nSuites: noble noble-updates\nComponents: universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+      > /etc/apt/sources.list.d/ubuntu-universe-tmp.sources \
+ && apt-get update -qq \
+ && apt-get install -y -qq --no-install-recommends \
+      fuse3 \
+      fuse-overlayfs \
+      iproute2 \
+      iptables \
+      nftables \
+ && apt-get clean \
+ && rm -f /etc/apt/sources.list.d/ubuntu-universe-tmp.sources \
+          /var/lib/apt/lists/*_universe_* \
+ && command -v dockerd containerd runc fuse-overlayfs fusermount3 iptables-nft nft ip git curl >/dev/null
 COPY --from=docker-engine --chmod=0644 daemon.json /etc/docker/daemon.json
 COPY --from=docker-engine --chmod=0755 soma-docker-ensure /usr/local/libexec/soma-docker-ensure
 COPY --from=docker-engine --chmod=0755 docker-wrapper /usr/local/bin/docker
