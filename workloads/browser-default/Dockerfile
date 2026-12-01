@@ -96,9 +96,49 @@ COPY --from=docker-engine --chmod=0755 soma-docker-ensure /usr/local/libexec/som
 COPY --from=docker-engine --chmod=0755 docker-wrapper /usr/local/bin/docker
 
 # The display stack the live browser needs for a headed Chromium: the daemon starts its own Xvfb on :99 and serves
-# the whole screen through ffmpeg x11grab, with xdotool for input. python3-pip is for users and the code interpreter.
+# the whole screen through ffmpeg x11grab, with xdotool for input. python3-pip is for users and the code interpreter;
+# libegl1/libgles2 provide EGL/GLES support for headless WebGL and Playwright.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends xvfb xauth xdotool ffmpeg python3-pip \
+ && apt-get install -y --no-install-recommends xvfb xauth xdotool ffmpeg python3-pip libegl1 libgles2 \
  && apt-get clean \
  && find /var/lib/apt/lists -type f -delete \
  && command -v Xvfb xauth xdotool ffmpeg pip3
+
+# Zero-config Playwright, Puppeteer Core, and browser-use backed by the pre-installed system Chromium
+# so `playwright.chromium.launch()` works with zero `executablePath` boilerplate and zero duplicate downloads.
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright-browsers \
+    PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 \
+    PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium \
+    PUPPETEER_SKIP_DOWNLOAD=true \
+    PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium
+
+RUN npm install -g playwright puppeteer-core \
+ && pip3 install --no-cache-dir --break-system-packages playwright browser-use \
+ && python3 -c '
+import glob, json, os
+base = os.environ["PLAYWRIGHT_BROWSERS_PATH"]
+chrome = os.environ["PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"]
+revs = {"chromium": set(), "chromium-headless-shell": set()}
+for p in glob.glob("/usr/local/lib/node_modules/**/browsers.json", recursive=True) + \
+         glob.glob("/usr/local/lib/python*/**/browsers.json", recursive=True) + \
+         glob.glob("/usr/lib/python*/**/browsers.json", recursive=True):
+    try:
+        for b in json.load(open(p)).get("browsers", []):
+            if b.get("name") in revs and b.get("revision"):
+                revs[b["name"]].add(str(b["revision"]))
+    except Exception:
+        pass
+for rev in revs["chromium"]:
+    for rel in ("chrome-linux/chrome", "chrome-linux64/chrome"):
+        dst = os.path.join(base, f"chromium-{rev}", rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        if not os.path.lexists(dst):
+            os.symlink(chrome, dst)
+for rev in revs["chromium-headless-shell"]:
+    for rel in ("chrome-linux/headless_shell", "chrome-headless-shell-linux64/chrome-headless-shell"):
+        dst = os.path.join(base, f"chromium_headless_shell-{rev}", rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        if not os.path.lexists(dst):
+            os.symlink(chrome, dst)
+' \
+ && rm -rf /root/.npm /root/.cache

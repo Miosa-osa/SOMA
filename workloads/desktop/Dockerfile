@@ -353,3 +353,73 @@ RUN chmod 0755 /usr/local/libexec/soma-desktop/viewer.sh /usr/local/libexec/soma
  && test -s /home/ubuntu/.config/moonlight-web/data.json \
  && grep -q '"named_devices"' /home/ubuntu/.config/sunshine/sunshine_state.json \
  && rm -rf /tmp/.X11-unix /tmp/.X0-lock /tmp/soma-viewer-pair
+
+# Full CJK/Emoji font coverage, media/GL libs, Node + Python Playwright & browser-use with
+# zero-config Chrome wiring, and Chrome binary/pack pre-warming in /etc/soma/warm.
+ARG NODE_VERSION=22.21.1
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright-browsers \
+    PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 \
+    PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/bin/google-chrome-stable
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      fonts-noto-core \
+      fonts-noto-cjk \
+      fonts-noto-color-emoji \
+      python3-pip \
+      ffmpeg \
+      libegl1 \
+      libgles2 \
+      xz-utils \
+ && fc-cache -f \
+ && if ! command -v node >/dev/null 2>&1; then \
+      curl -fsSL -o /tmp/node.tar.xz "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"; \
+      tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1; \
+      rm -f /tmp/node.tar.xz; \
+    fi \
+ && npm install -g playwright \
+ && pip3 install --no-cache-dir --break-system-packages playwright browser-use \
+ && python3 -c '
+import glob, json, os
+base = os.environ["PLAYWRIGHT_BROWSERS_PATH"]
+chrome = os.environ["PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"]
+revs = {"chromium": set(), "chromium-headless-shell": set()}
+for p in glob.glob("/usr/local/lib/node_modules/**/browsers.json", recursive=True) + \
+         glob.glob("/usr/local/lib/python*/**/browsers.json", recursive=True) + \
+         glob.glob("/usr/lib/python*/**/browsers.json", recursive=True):
+    try:
+        for b in json.load(open(p)).get("browsers", []):
+            if b.get("name") in revs and b.get("revision"):
+                revs[b["name"]].add(str(b["revision"]))
+    except Exception:
+        pass
+for rev in revs["chromium"]:
+    for rel in ("chrome-linux/chrome", "chrome-linux64/chrome"):
+        dst = os.path.join(base, f"chromium-{rev}", rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        if not os.path.lexists(dst):
+            os.symlink(chrome, dst)
+for rev in revs["chromium-headless-shell"]:
+    for rel in ("chrome-linux/headless_shell", "chrome-headless-shell-linux64/chrome-headless-shell"):
+        dst = os.path.join(base, f"chromium_headless_shell-{rev}", rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        if not os.path.lexists(dst):
+            os.symlink(chrome, dst)
+' \
+ && apt-get clean \
+ && rm -rf /root/.npm /root/.cache /var/lib/apt/lists/* \
+ && command -v node npm ffmpeg pip3 google-chrome-stable
+
+# Warm Google Chrome's binary and core data packs into the SOMA Generation page cache (<= 256 entries).
+RUN mkdir -p /etc/soma \
+ && { \
+      for f in /opt/google/chrome/chrome \
+               /opt/google/chrome/resources.pak \
+               /opt/google/chrome/icudtl.dat \
+               /opt/google/chrome/v8_context_snapshot.bin \
+               /opt/google/chrome/chrome_100_percent.pak; do \
+        [ -e "$f" ] && echo "$f"; \
+      done; \
+      [ -f /etc/soma/warm ] && cat /etc/soma/warm; \
+    } | awk '!seen[$0]++' | head -256 > /etc/soma/warm.tmp \
+ && mv /etc/soma/warm.tmp /etc/soma/warm
