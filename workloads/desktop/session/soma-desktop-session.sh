@@ -115,7 +115,9 @@ start() {
     install -d -m 0700 -o "$uid" -g "$gid" "/run/user/$uid" "$STATE/captures" "$STATE/logs"
     install -d -m 1777 /tmp/.X11-unix
     place_in_cgroup
-    start_udev
+    if [[ "${SOMA_DESKTOP_SCREEN:-xvfb}" != xvfb ]]; then
+        start_udev
+    fi
     # setsid -f: the session leaves this command's process group and keeps no descriptor of it,
     # so the command can end while the desktop runs on.
     as_desktop_user "$uid" "$gid" "$STATE/session.log" "$SESSION"
@@ -127,7 +129,8 @@ start() {
     done
     [[ -n "$pid" ]] || die "the session did not start; see $STATE/session.log"
     printf '%s\n' "$pid" >"$STATE/pid"
-    for ((i = 0; i < READY_TENTHS; i++)); do
+    local ready_ticks=$((READY_TENTHS * 5))
+    for ((i = 0; i < ready_ticks; i++)); do
         if grep -q '^session_ready ' "$STATE/milestones"; then
             report ready
             return 0
@@ -137,7 +140,7 @@ start() {
             tail -20 "$STATE/session.log" >&2
             return 1
         fi
-        sleep 0.1
+        sleep 0.02
     done
     report timeout
     return 1
@@ -162,7 +165,8 @@ viewer_start() {
     done
     [[ -n "$pid" ]] || die "the viewer did not start; see $STATE/viewer.log"
     printf '%s\n' "$pid" >"$STATE/viewer.pid"
-    for ((i = 0; i < READY_TENTHS; i++)); do
+    local ready_ticks=$((READY_TENTHS * 5))
+    for ((i = 0; i < ready_ticks; i++)); do
         if grep -q '^viewer_ready ' "$STATE/milestones"; then
             report viewer_ready
             return 0
@@ -172,7 +176,7 @@ viewer_start() {
             tail -20 "$STATE/viewer.log" "$STATE/logs/sunshine.log" "$STATE/logs/moonlight-web.log" >&2 2>/dev/null
             return 1
         fi
-        sleep 0.1
+        sleep 0.02
     done
     report viewer_timeout
     return 1

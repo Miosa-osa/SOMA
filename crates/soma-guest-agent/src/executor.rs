@@ -9,6 +9,7 @@ use std::io::Write as _;
 use std::iter;
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Once;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -48,6 +49,10 @@ pub const RESIDENT_OUTPUT_BYTES: usize = crate::output::MAX_CHUNK_BYTES;
 /// microseconds, so the first check must not cost more than that; the flat ceiling below would
 /// otherwise dominate every short command whenever the parent lost that race.
 const FIRST_WAIT_POLL: Duration = Duration::from_micros(50);
+/// Minimum open-file descriptor limit raised for executed commands so workloads such as
+/// `dockerd`, package bundlers, and headless browsers do not hit Linux's default 1024 ceiling.
+pub const MIN_NOFILE_LIMIT: libc::rlim_t = 65_536;
+
 /// Longest wait between reapability checks, for a child that outlives its own pipes.
 const WAIT_POLL: Duration = Duration::from_millis(5);
 
@@ -143,7 +148,13 @@ pub fn execute(
         descendants::kill_group(process_group);
         descendants::reap_group(process_group);
         pid1::reap_orphans();
-        survivors::sweep_strays_sparing(survivors::SURVIVORS_FILE);
+        // On a normal exit (non-timeout, non-output-limit, non-sink-failure), reap only the
+        // command's process group so intentionally detached daemons (`setsid`/`nohup`, e.g.
+        // `dockerd`, dev servers, headless Chrome) survive exec teardown. Shutdown and
+        // pre-capture sweeps still call `descendants::sweep_strays` directly.
+        if streamed.timed_out || streamed.limit_hit || streamed.sink_failed {
+            survivors::sweep_strays_sparing(survivors::SURVIVORS_FILE);
+        }
     });
     if streamed.sink_failed {
         return Err(ExecutorFault::Sink);
@@ -156,6 +167,44 @@ pub fn execute(
     })
 }
 
+/// Raises `RLIMIT_NOFILE` to at least [`MIN_NOFILE_LIMIT`] once per agent process so spawned
+/// commands inherit the higher open-file ceiling without needing a `pre_exec` hook (which would
+/// defeat `posix_spawn`).
+#[allow(unsafe_code)]
+fn raise_nofile_limit() {
+    static RAISED: Once = Once::new();
+    RAISED.call_once(|| {
+        let mut current = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `RLIMIT_NOFILE` is a valid resource and `current` is a valid writable `rlimit`.
+        if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut current) } != 0 {
+            return;
+        }
+        let target_max = current.rlim_max.max(MIN_NOFILE_LIMIT);
+        let target_cur = current.rlim_cur.max(MIN_NOFILE_LIMIT).min(target_max);
+        if target_cur == current.rlim_cur && target_max == current.rlim_max {
+            return;
+        }
+        let raised = libc::rlimit {
+            rlim_cur: target_cur,
+            rlim_max: target_max,
+        };
+        // SAFETY: `RLIMIT_NOFILE` is a valid resource and `raised` holds initialized limits.
+        if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const raised) } != 0 {
+            // Unprivileged test hosts may refuse raising `rlim_max`; fall back to raising
+            // `rlim_cur` up to the existing hard ceiling.
+            let soft_only = libc::rlimit {
+                rlim_cur: current.rlim_cur.max(MIN_NOFILE_LIMIT).min(current.rlim_max),
+                rlim_max: current.rlim_max,
+            };
+            // SAFETY: `RLIMIT_NOFILE` is a valid resource and `soft_only` is within `rlim_max`.
+            let _ = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const soft_only) };
+        }
+    });
+}
+
 /// Spawns the child and hands it its standard input before any output is read.
 ///
 /// The input is written in one go and the pipe is then closed, so a program that reads to the
@@ -164,6 +213,7 @@ pub fn execute(
 /// below the capacity of a Linux pipe, so the write completes into the kernel buffer whether or
 /// not anything has read from it yet.
 fn spawn(invocation: &Invocation, stdin: &[u8]) -> Result<Child, i32> {
+    raise_nofile_limit();
     let mut builder = Command::new(invocation.program());
     builder
         .args(invocation.arguments())

@@ -29,13 +29,13 @@ log() { printf '[session] %s %s\n' "$(date +%T.%3N)" "$*"; }
 wait_for() {
     local name="$1" tenths="$2"
     shift 2
-    local i
-    for ((i = 0; i < tenths; i++)); do
+    local i ticks=$((tenths * 5))
+    for ((i = 0; i < ticks; i++)); do
         if "$@" >/dev/null 2>&1; then
             mark "$name"
             return 0
         fi
-        sleep 0.1
+        sleep 0.02
     done
     log "timed out waiting for $name"
     mark "failed_$name"
@@ -105,6 +105,17 @@ fi
 wait_for x_socket 150 test -S /tmp/.X11-unix/X0 || exit 1
 export DISPLAY=:0
 
+# voxl on the viewer port the platform reaches through the tunnel (6080): the same screen as H.264
+# over one WebSocket, desktop following the viewer's window. Started as soon as the X socket is up
+# so the viewer stream is ready in parallel with the rest of the desktop session. Authentication
+# is the platform's, at the tunnel, as for KasmVNC; a viewer that only watches gets --read-only
+# from the platform.
+voxl --port=6080 --enable-basic-auth=false --title="MIOSA Desktop" \
+    --favicon=/usr/share/soma-desktop/miosa-icon.png --allowed-hosts='*' --allowed-origins='*' \
+    --enable-resize=true --audio-enabled=false --framerate=60 \
+    --crf=20 --min-kbps=6000 --paintover-crf=10 --paintover-burst=6 --paintover-delay-ms=100 \
+    >"$STATE/logs/voxl.log" 2>&1 &
+
 # Accessibility on for every toolkit the desktop may run: GTK 3 loads its AT-SPI bridge whenever
 # the a11y bus answers, Qt and older GNOME libraries need to be told.
 export QT_ACCESSIBILITY=1 QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1 GNOME_ACCESSIBILITY=1
@@ -143,20 +154,14 @@ wait_for desktop_mapped 300 sh -c 'xprop -root _NET_SUPPORTING_WM_CHECK | grep -
         sleep 1
     done
 ) &
-sleep 1
-pgrep -u "$(id -u)" -x pcmanfm >/dev/null \
-    || hsetroot -root -cover /usr/share/backgrounds/miosa/miosa-aurora.jpg >/dev/null 2>&1 \
-    || xsetroot -solid '#0a0b14' 2>/dev/null || true
+(
+    sleep 1
+    pgrep -u "$(id -u)" -x pcmanfm >/dev/null \
+        || hsetroot -root -cover /usr/share/backgrounds/miosa/miosa-aurora.jpg >/dev/null 2>&1 \
+        || xsetroot -solid '#0a0b14' 2>/dev/null || true
+) &
 picom --config /etc/soma-desktop/picom.conf >"$STATE/logs/compositor.log" 2>&1 &
 xset s off s noblank -dpms 2>/dev/null || true
-# voxl on the viewer port the platform reaches through the tunnel (6080): the same screen as H.264
-# over one WebSocket, desktop following the viewer's window. Authentication is the platform's, at
-# the tunnel, as for KasmVNC; a viewer that only watches gets --read-only from the platform.
-voxl --port=6080 --enable-basic-auth=false --title="MIOSA Desktop" \
-    --favicon=/usr/share/soma-desktop/miosa-icon.png --allowed-hosts='*' --allowed-origins='*' \
-    --enable-resize=true --audio-enabled=false --framerate=30 \
-    --crf=20 --min-kbps=6000 --paintover-crf=10 --paintover-burst=6 --paintover-delay-ms=100 \
-    >"$STATE/logs/voxl.log" 2>&1 &
 tint2 -c /etc/soma-desktop/tint2/bar.tint2rc >"$STATE/logs/bar.log" 2>&1 &
 # The dock is Plank: frosted glass, icons that grow under the pointer, open windows marked. Its
 # settings and the MIOSA theme come from the image (dconf "local" and /usr/share/plank/themes).
