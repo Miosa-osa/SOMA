@@ -155,3 +155,43 @@ pub(super) fn release(backend: &mut KvmBackend, instance: &InstanceId, force: Fo
         Err(kind) => Answer::Refused(kind.into()),
     }
 }
+
+/// Runs one streaming command, writing each chunk to the caller's connection as it arrives, and
+/// returns the one final answer.
+///
+/// A caller that stops reading cannot abort the guest exchange half way, so the failed write is
+/// remembered, further chunks are dropped, and the command still ends and is recorded.
+pub(super) fn stream_command(
+    backend: &mut KvmBackend,
+    stream: &mut UnixStream,
+    instance_id: &InstanceId,
+    (program, arguments, timeout_ms, max_output_bytes): (Vec<u8>, Vec<Vec<u8>>, u32, u64),
+    context: &crate::backend::kvm::evidence::WireContext,
+) -> Answer {
+    let Ok(command) = GuestCommand::new(program, arguments, timeout_ms, max_output_bytes)
+        .and_then(|command| context.clone().apply(command))
+    else {
+        return Answer::Refused(BackendFailureKind::WorkloadRejected.into());
+    };
+    let mut caller_gone = false;
+    let mut sink = |channel: soma::OutputChannel, bytes: &[u8]| {
+        if caller_gone {
+            return;
+        }
+        let chunk = Answer::Chunk {
+            channel: channel.into(),
+            bytes: bytes.to_vec(),
+        };
+        if channel::write_line(stream, &chunk).is_err() {
+            caller_gone = true;
+        }
+    };
+    match backend.execute_resident_streaming(instance_id, command, &mut sink) {
+        Ok((status, stdout, stderr)) => Answer::StreamEnded {
+            status,
+            stdout_bytes: stdout.len() as u64,
+            stderr_bytes: stderr.len() as u64,
+        },
+        Err(kind) => Answer::Refused(kind.into()),
+    }
+}
