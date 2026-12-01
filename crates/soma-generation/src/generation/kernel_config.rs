@@ -30,6 +30,30 @@ pub const REQUIRED_BUILTIN: &[&str] = &[
     "CONFIG_BLK_DEV_INITRD",
     "CONFIG_SERIAL_8250",
     "CONFIG_SERIAL_8250_CONSOLE",
+    // Docker-in-VM networking, netfilter (nftables + iptables), and virtual devices
+    "CONFIG_VETH",
+    "CONFIG_BRIDGE",
+    "CONFIG_BRIDGE_NETFILTER",
+    "CONFIG_NF_TABLES",
+    "CONFIG_NF_TABLES_INET",
+    "CONFIG_NFT_NAT",
+    "CONFIG_NFT_MASQ",
+    "CONFIG_NFT_CT",
+    "CONFIG_NFT_LIMIT",
+    "CONFIG_IP_NF_IPTABLES",
+    "CONFIG_IP_NF_FILTER",
+    "CONFIG_IP_NF_NAT",
+    "CONFIG_IP_NF_TARGET_MASQUERADE",
+    "CONFIG_NETFILTER_XT_MATCH_CONNTRACK",
+    "CONFIG_NETFILTER_XT_MATCH_ADDRTYPE",
+    "CONFIG_TUN",
+    "CONFIG_FUSE_FS",
+    "CONFIG_BLK_DEV_LOOP",
+    // Namespaces and cgroups for container isolation
+    "CONFIG_USER_NS",
+    "CONFIG_CGROUPS",
+    "CONFIG_CGROUP_PIDS",
+    "CONFIG_MEMCG",
 ];
 
 /// Facilities that must be absent or disabled for Generation profile v1.
