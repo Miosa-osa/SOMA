@@ -248,7 +248,10 @@ impl KvmBackend {
                     Ok(evidence) => Ok(evidence),
                     // No host serves this Instance, so there is no machine here to release and the
                     // one terminal act left is ending the Host Runtime's ownership of the identity.
-                    Err(HostFailure::Absent) => self.release_unowned(&instance),
+                    Err(HostFailure::Absent) => {
+                        host::remove_live_cgroup(&instance);
+                        self.release_unowned(&instance)
+                    }
                     Err(HostFailure::Refused(kind)) => Err(kind),
                 }
             }

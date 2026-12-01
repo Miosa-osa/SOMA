@@ -19,9 +19,10 @@
 
 use std::{
     fs::File,
+    io,
     path::{Path, PathBuf},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use soma::InstanceId;
@@ -36,6 +37,8 @@ use super::{
 const ATTEMPTS: usize = 5;
 /// The pause between attempts.
 const RETRY_PAUSE: Duration = Duration::from_millis(5);
+/// How long teardown retries `rmdir` on a live leaf while the exiting host drains from the kernel.
+const REMOVE_WINDOW: Duration = Duration::from_millis(250);
 
 /// What joining did.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -71,6 +74,52 @@ impl Joined {
                 joined: true,
                 accounted: accounting == Accounting::Accounted,
             }),
+        }
+    }
+}
+
+/// Removes the live leaf for `instance` (and sweeps any other empty `-live` leaves) once its
+/// machine host has exited.
+///
+/// A machine host cannot `rmdir` its own leaf while still running inside it (`EBUSY`), so the
+/// caller of `cleanup` removes the leaf from outside after the host closes its socket, retrying
+/// briefly while the kernel drains the exiting process from `cgroup.procs`. Every `rmdir` runs
+/// under [`under_root_lock`] so it can never race with a concurrent [`join`].
+pub(in crate::backend::kvm) fn remove_leaf(instance: &InstanceId) {
+    let Some(root) = std::env::var_os(CGROUP_ROOT).map(PathBuf::from) else {
+        return;
+    };
+    remove_leaf_under(&root, instance, Instant::now() + REMOVE_WINDOW);
+}
+
+/// Sweeps empty `soma-*-live` leaves under the configured `SOMA_LIVE_CGROUP_ROOT`, if set.
+///
+/// Called by the process-wide host reaper whenever an adopted machine host exits (idle timeout,
+/// guest shutdown, crash, or failed launch) so finished leaves never accumulate between launches.
+pub(in crate::backend::kvm) fn sweep_configured_root() {
+    let Some(root) = std::env::var_os(CGROUP_ROOT).map(PathBuf::from) else {
+        return;
+    };
+    let _ = under_root_lock(&root, || sweep_finished_leaves(&root));
+}
+
+pub(in crate::backend::kvm) fn remove_leaf_under(
+    root: &Path,
+    instance: &InstanceId,
+    deadline: Instant,
+) {
+    let leaf = root.join(leaf_name(instance));
+    loop {
+        let outcome = under_root_lock(root, || {
+            let result = std::fs::remove_dir(&leaf);
+            sweep_finished_leaves(root);
+            result
+        });
+        match outcome {
+            None | Some(Ok(())) => return,
+            Some(Err(err)) if err.kind() == io::ErrorKind::NotFound => return,
+            Some(Err(_)) if Instant::now() >= deadline => return,
+            Some(Err(_)) => thread::sleep(RETRY_PAUSE),
         }
     }
 }
@@ -170,6 +219,76 @@ mod tests {
             .report()
             .expect("reported");
         assert!(bare.joined && !bare.accounted);
+    }
+
+    #[test]
+    fn remove_leaf_under_removes_empty_target_and_other_finished_leaves() {
+        let root = tempfile::tempdir().expect("temp root");
+        let target = InstanceId::new("33333333333333333333333333333333").expect("target");
+        let other = InstanceId::new("44444444444444444444444444444444").expect("other");
+        let busy = InstanceId::new("55555555555555555555555555555555").expect("busy");
+
+        let target_dir = root.path().join(leaf_name(&target));
+        let other_dir = root.path().join(leaf_name(&other));
+        let busy_dir = root.path().join(leaf_name(&busy));
+        std::fs::create_dir_all(&target_dir).expect("target leaf");
+        std::fs::create_dir_all(&other_dir).expect("other leaf");
+        std::fs::create_dir_all(&busy_dir).expect("busy leaf");
+        std::fs::write(busy_dir.join("cgroup.procs"), "1\n").expect("busy proc");
+
+        remove_leaf_under(
+            root.path(),
+            &target,
+            Instant::now() + Duration::from_millis(50),
+        );
+
+        assert!(
+            !target_dir.exists(),
+            "destroyed sandbox leaf must be removed"
+        );
+        assert!(
+            !other_dir.exists(),
+            "other empty finished leaves must be swept"
+        );
+        assert!(
+            busy_dir.exists(),
+            "a busy leaf with a member must stay untouched"
+        );
+    }
+
+    #[test]
+    fn remove_leaf_under_retries_until_leaf_drains() {
+        let root = tempfile::tempdir().expect("temp root");
+        let target = InstanceId::new("66666666666666666666666666666666").expect("target");
+        let target_dir = root.path().join(leaf_name(&target));
+        let marker = target_dir.join("cgroup.procs");
+        std::fs::create_dir_all(&target_dir).expect("target leaf");
+        std::fs::write(&marker, "42\n").expect("temporarily busy");
+
+        let drainer = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(20));
+            let _ = std::fs::remove_file(marker);
+        });
+
+        remove_leaf_under(
+            root.path(),
+            &target,
+            Instant::now() + Duration::from_millis(250),
+        );
+        drainer.join().expect("drainer");
+
+        assert!(!target_dir.exists(), "leaf must be removed once it drains");
+    }
+
+    #[test]
+    fn remove_leaf_under_is_a_clean_noop_when_absent() {
+        let root = tempfile::tempdir().expect("temp root");
+        let target = InstanceId::new("77777777777777777777777777777777").expect("target");
+        remove_leaf_under(
+            root.path(),
+            &target,
+            Instant::now() + Duration::from_millis(20),
+        );
     }
 
     /// The race the lock exists for, on a real cgroup2 root: many hosts creating and joining while
