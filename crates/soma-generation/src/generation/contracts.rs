@@ -281,5 +281,9 @@ pub fn readiness_command_digest() -> Sha256Digest {
     Sha256Digest::of(READINESS_COMMAND)
 }
 
+mod legacy;
+
+pub(crate) use legacy::{legacy_kernel_command_line_for, legacy_machine_contract_for};
+
 #[cfg(test)]
 mod tests;

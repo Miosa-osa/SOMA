@@ -3,6 +3,7 @@
 
 mod fields;
 mod hostile;
+mod legacy_clocksource;
 mod v2;
 
 use crate::generation::{
