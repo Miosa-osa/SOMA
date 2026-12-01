@@ -246,8 +246,7 @@ impl KvmBackend {
             Some(directory) => {
                 match host::cleanup(&directory, &instance, matches!(force, Force::Immediately)) {
                     Ok(evidence) => Ok(evidence),
-                    // No host serves this Instance, so there is no machine here to release and the
-                    // one terminal act left is ending the Host Runtime's ownership of the identity.
+                    // No host serves this Instance; reap any leftover live cgroup and release ownership.
                     Err(HostFailure::Absent) => {
                         host::remove_live_cgroup(&instance);
                         self.release_unowned(&instance)
@@ -268,11 +267,8 @@ impl KvmBackend {
 
     /// Reports whether anything is still serving one exact Instance.
     ///
-    /// On the hosted path this is a connect to the Instance's own socket, which is the only
-    /// process that can be holding its machine. On the resident path the answer is knowable only
-    /// for a machine this process itself is driving; a record written by some other process names
-    /// a machine that died with it, but nothing here observed that, so it is reported as unknown
-    /// rather than asserted.
+    /// On the hosted path this connects to the Instance's socket; on the resident path only a
+    /// machine driven by this process is known live, so any other record reports unknown.
     pub(in crate::backend) fn liveness(&mut self, instance: &InstanceId) -> SandboxLiveness {
         match self.hosted_directory() {
             Some(directory) => host::liveness(&directory, instance),
