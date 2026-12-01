@@ -46,14 +46,23 @@ pub(crate) fn require_machine(
     // compared against, so an unknown version matches nothing and fails closed here rather than
     // being verified against some other contract's bytes.
     let version = manifest.machine_contract.version;
+    let matches_current_cmdline = contracts::kernel_command_line_for(devices, version).as_deref()
+        == Some(manifest.command_line.as_slice());
+    let matches_legacy_cmdline = contracts::legacy_kernel_command_line_for(devices, version)
+        .as_deref()
+        == Some(manifest.command_line.as_slice());
     require(
-        contracts::kernel_command_line_for(devices, version).as_deref()
-            == Some(manifest.command_line.as_slice()),
+        matches_current_cmdline || matches_legacy_cmdline,
         Incompatibility::CommandLine,
     )?;
+    let expected_contract = if matches_current_cmdline {
+        contracts::machine_contract_for(version)
+    } else {
+        contracts::legacy_machine_contract_for(version)
+    };
     require(
         version == profile.machine_contract.version()
-            && contracts::machine_contract_for(version) == Some(manifest.machine_contract)
+            && expected_contract == Some(manifest.machine_contract)
             && manifest.device_contract == contracts::device_contract_v1(devices)
             && manifest.cpu_template == contracts::cpu_template_v1(),
         Incompatibility::ContractStatement,
