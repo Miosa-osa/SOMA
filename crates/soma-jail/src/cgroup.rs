@@ -28,6 +28,7 @@ pub struct CgroupReadback {
     pub swap_max: u64,
     pub oom_group: bool,
     pub cpu_max: CpuMax,
+    pub cpu_max_burst_us: Option<u64>,
     pub pids_max: u32,
     pub io_max: Option<String>,
 }
@@ -107,6 +108,11 @@ impl CgroupLeaf {
             period_us,
         } = limits.cpu_max;
         self.write("cpu.max", &format!("{quota_us} {period_us}"))?;
+        if let Some(burst_us) = limits.cpu_max_burst_us {
+            // Linux cgroup v2 enforces `cpu.max.burst <= quota_us` (EINVAL otherwise).
+            let clamped = burst_us.min(quota_us);
+            self.write_optional("cpu.max.burst", &clamped.to_string())?;
+        }
         self.write("pids.max", &limits.pids_max.to_string())?;
         if let Some(io) = limits.io_max {
             self.write("io.max", &io_max_line(io))?;
@@ -119,6 +125,18 @@ impl CgroupLeaf {
             file,
             errno: errno_of(&error),
         })
+    }
+
+    /// Writes an optional cgroup v2 interface file, ignoring `ENOENT` on kernels without it.
+    fn write_optional(&self, file: &'static str, value: &str) -> Result<(), CgroupError> {
+        match fs::write(self.path.join(file), value) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(CgroupError::Write {
+                file,
+                errno: errno_of(&error),
+            }),
+        }
     }
 
     fn read(&self, file: &'static str) -> Result<String, CgroupError> {
@@ -136,6 +154,10 @@ impl CgroupLeaf {
             .split_once(' ')
             .ok_or_else(|| readback("cpu.max", "quota period", &cpu))?;
         let io_max = self.read("io.max").ok().filter(|value| !value.is_empty());
+        let cpu_max_burst_us = self
+            .read("cpu.max.burst")
+            .ok()
+            .and_then(|value| value.parse().ok());
         Ok(CgroupReadback {
             memory_max: parse_max("memory.max", &self.read("memory.max")?)?,
             swap_max: parse_max("memory.swap.max", &self.read("memory.swap.max")?)?,
@@ -144,6 +166,7 @@ impl CgroupLeaf {
                 quota_us: parse_max("cpu.max", quota)?,
                 period_us: parse_max("cpu.max", period)?,
             },
+            cpu_max_burst_us,
             pids_max: u32::try_from(parse_max("pids.max", &self.read("pids.max")?)?)
                 .map_err(|_| readback("pids.max", "u32", "overflow"))?,
             io_max,
@@ -189,6 +212,15 @@ impl CgroupLeaf {
             format!("{cpu:?}"),
             format!("{:?}", found.cpu_max),
         )?;
+        if let (Some(requested), Some(actual)) = (limits.cpu_max_burst_us, found.cpu_max_burst_us) {
+            let expected_burst = requested.min(cpu.quota_us);
+            expect(
+                "cpu.max.burst",
+                actual == expected_burst,
+                expected_burst.to_string(),
+                actual.to_string(),
+            )?;
+        }
         let pids = limits.pids_max;
         expect(
             "pids.max",

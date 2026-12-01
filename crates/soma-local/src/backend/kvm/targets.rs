@@ -25,6 +25,7 @@ use resolve::{budget_mib, committed_mib, resolve};
 
 struct Manager {
     state_root: Option<PathBuf>,
+    default_workers: usize,
     source: Source,
     persisted_error: Option<String>,
     committed_mib: u64,
@@ -35,11 +36,23 @@ fn manager() -> &'static Mutex<Manager> {
     MANAGER.get_or_init(|| {
         Mutex::new(Manager {
             state_root: None,
+            default_workers: 0,
             source: Source::EnvDefault,
             persisted_error: None,
             committed_mib: 0,
         })
     })
+}
+
+/// How many unprimed spare machine hosts to keep alongside the primed targets.
+///
+/// Clearing all primed targets restores the full configured worker pool, and partial or failing
+/// primed sets still keep remaining spare capacity rather than zeroing unprimed workers.
+fn unprimed_spares(default_workers: usize, plans: &[host::TargetPlan]) -> usize {
+    let primed = plans
+        .iter()
+        .fold(0_usize, |acc, target| acc.saturating_add(target.count));
+    default_workers.saturating_sub(primed)
 }
 
 /// Applies the desired set at start.
@@ -53,16 +66,27 @@ fn manager() -> &'static Mutex<Manager> {
 pub(crate) fn start(state_root: &Path, workers: usize) -> Result<(), BackendFailureKind> {
     let mut guard = lock();
     guard.state_root = Some(state_root.to_path_buf());
+    guard.default_workers = workers;
     match load(state_root) {
         Ok(Some(set)) => match resolve(&set).and_then(|plans| {
             let committed = committed_mib(&plans)?;
             Ok((plans, committed))
         }) {
             Ok((plans, committed)) => {
-                host::install_sets(plans, 0);
-                guard.source = Source::Persisted;
-                guard.committed_mib = committed;
-                return Ok(());
+                if super::jailed::Anchors::is_configured()
+                    && plans.iter().any(|plan| plan.count > 0)
+                {
+                    guard.persisted_error = Some(
+                        "primed prewarm targets are unsupported while jail isolation is enabled"
+                            .to_owned(),
+                    );
+                } else {
+                    let spares = unprimed_spares(workers, &plans);
+                    host::install_sets(plans, spares);
+                    guard.source = Source::Persisted;
+                    guard.committed_mib = committed;
+                    return Ok(());
+                }
             }
             Err(error) => guard.persisted_error = Some(describe(&error)),
         },
@@ -77,12 +101,19 @@ pub(crate) fn start(state_root: &Path, workers: usize) -> Result<(), BackendFail
 pub(crate) fn set(targets: &[PrewarmTarget]) -> Result<PrewarmStatus, PrewarmError> {
     let plans = resolve(targets)?;
     let committed = committed_mib(&plans)?;
+    // A jailed host cannot hold in-process primed sessions (`KvmBackend::primed_machine_host`
+    // refuses `backend.jail.is_some()`), so refuse primed targets before persisting or disturbing
+    // the active unprimed worker pool.
+    if super::jailed::Anchors::is_configured() && plans.iter().any(|plan| plan.count > 0) {
+        return Err(PrewarmError::Unsupported);
+    }
     let mut guard = lock();
     let Some(root) = guard.state_root.clone() else {
         return Err(PrewarmError::Unsupported);
     };
     persist(&root, targets).map_err(PrewarmError::Unpersisted)?;
-    host::install_sets(plans, 0);
+    let spares = unprimed_spares(guard.default_workers, &plans);
+    host::install_sets(plans, spares);
     guard.source = Source::Persisted;
     guard.persisted_error = None;
     guard.committed_mib = committed;

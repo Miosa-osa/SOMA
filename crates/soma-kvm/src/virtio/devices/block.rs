@@ -112,6 +112,9 @@ pub struct BlockDevice {
     serial: [u8; BLOCK_SERIAL_LEN],
     activated: bool,
     counters: BlockCounters,
+    /// Reusable I/O bounce buffer; grows monotonically up to `MAX_REQUEST_BYTES` so steady-state
+    /// reads and writes incur zero heap allocations and zero zero-fills.
+    scratch: Vec<u8>,
 }
 
 impl BlockDevice {
@@ -255,6 +258,7 @@ impl VirtioDevice for BlockDevice {
 
     fn reset(&mut self) {
         self.activated = false;
+        self.scratch.clear();
     }
 
     fn snapshot_state(&self) -> Vec<u8> {

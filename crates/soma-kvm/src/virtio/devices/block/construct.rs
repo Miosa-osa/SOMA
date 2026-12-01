@@ -45,6 +45,7 @@ impl BlockDevice {
             serial,
             activated: false,
             counters: BlockCounters::default(),
+            scratch: Vec::new(),
         })
     }
 }

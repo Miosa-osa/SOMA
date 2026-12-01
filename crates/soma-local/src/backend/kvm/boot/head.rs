@@ -211,10 +211,10 @@ fn directory_path(directory: &std::fs::File) -> Result<PathBuf, BackendFailureKi
     std::fs::read_link(format!("/proc/self/fd/{fd}")).map_err(|_| BackendFailureKind::Unavailable)
 }
 
-/// Removes one head by name, reporting failure rather than ignoring it.
+/// Removes one head by name relative to its shard directory without resolving `/proc/self/fd`.
 fn unlink(directory: &std::fs::File, name: &str) -> Result<(), BackendFailureKind> {
-    let path = directory_path(directory)?.join(name);
-    std::fs::remove_file(path).map_err(|_| BackendFailureKind::Unavailable)
+    rustix::fs::unlinkat(directory.as_fd(), name, rustix::fs::AtFlags::empty())
+        .map_err(|_| BackendFailureKind::Unavailable)
 }
 
 #[cfg(test)]

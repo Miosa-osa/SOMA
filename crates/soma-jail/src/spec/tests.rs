@@ -20,6 +20,7 @@ fn spec() -> JailSpec {
                 quota_us: 100_000,
                 period_us: 100_000,
             },
+            cpu_max_burst_us: Some(100_000),
             pids_max: 8,
             io_max: None,
         },
