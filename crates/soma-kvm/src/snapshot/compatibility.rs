@@ -41,6 +41,7 @@ pub struct HostProfile {
     pub capabilities: Vec<HostCapability>,
     pub memory_slots: u16,
     pub machine_contract: Digest,
+    pub legacy_machine_contract: Option<Digest>,
     pub device_contract: Digest,
     pub cpu_template: Digest,
     pub vcpu_count: u16,
@@ -204,11 +205,14 @@ fn check_state_header(host: &HostProfile, manifest: StateView<'_>) -> Result<(),
             available: host.memory_slots,
         });
     }
-    exact(
-        host.machine_contract,
-        header.machine_contract,
-        |expected, actual| Incompatibility::MachineContract { expected, actual },
-    )?;
+    if header.machine_contract != host.machine_contract
+        && host.legacy_machine_contract != Some(header.machine_contract)
+    {
+        return Err(Incompatibility::MachineContract {
+            expected: host.machine_contract,
+            actual: header.machine_contract,
+        });
+    }
     exact(
         host.device_contract,
         header.device_contract,

@@ -22,6 +22,7 @@ pub(crate) fn matching_host() -> HostProfile {
         capabilities: HostCapability::ALL.to_vec(),
         memory_slots: 32,
         machine_contract: header.machine_contract,
+        legacy_machine_contract: None,
         device_contract: header.device_contract,
         cpu_template: header.cpu_template,
         vcpu_count: 1,
@@ -326,3 +327,22 @@ fn a_malformed_hotplug_record_is_refused() {
     ));
 }
 mod volume;
+
+#[test]
+fn legacy_pre_kvm_clock_machine_contract_is_accepted_when_declared() {
+    let manifest = sample_manifest();
+    let mut host = matching_host();
+    let legacy_digest = manifest.header().machine_contract;
+    host.machine_contract = Digest::of(b"current-kvm-clock-contract");
+    host.legacy_machine_contract = Some(legacy_digest);
+    assert_eq!(check(&host, &manifest), Ok(()));
+
+    host.legacy_machine_contract = Some(Digest::of(b"other-contract"));
+    assert_eq!(
+        check(&host, &manifest),
+        Err(Incompatibility::MachineContract {
+            expected: host.machine_contract,
+            actual: legacy_digest,
+        })
+    );
+}

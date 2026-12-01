@@ -284,6 +284,7 @@ pub(in crate::x86_64) fn host_profile(
         capabilities,
         memory_slots: u16::try_from(kvm.get_nr_memslots()).unwrap_or(u16::MAX),
         machine_contract: machine_contract(contract, devices),
+        legacy_machine_contract: legacy::legacy_machine_contract(contract, devices),
         device_contract: device_contract(devices, contract),
         cpu_template,
         vcpu_count: vcpus,
@@ -293,5 +294,6 @@ pub(in crate::x86_64) fn host_profile(
     })
 }
 
+mod legacy;
 #[cfg(test)]
 mod tests;
