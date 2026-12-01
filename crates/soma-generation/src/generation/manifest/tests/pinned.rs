@@ -17,9 +17,9 @@ use super::{encode_manifest, fixture};
 
 /// The SHA-256 of the encoded version 3 fixture manifest, which declares no durable volume.
 const PRE_VOLUME_MANIFEST_SHA256: &str =
-    "137da82583c2dce91d32a2a3e5361f7dd7bf7bbcfd6966c3f39de00e5c00d6f5";
+    "167a091ee820f7b9cb89eff4408a98c3dd68551461fbec0ae1b278f606243b2b";
 /// Its length, which the digest alone would not localize to a field.
-const PRE_VOLUME_MANIFEST_LEN: usize = 1660;
+const PRE_VOLUME_MANIFEST_LEN: usize = 1682;
 /// The device set every fixture below policy 4 builds: an overlay, no network, no memory device.
 const PRE_VOLUME_DEVICES: DeviceSet = DeviceSet::new(true, false);
 /// The SHA-256 of the canonical device-contract statement of [`PRE_VOLUME_DEVICES`].
@@ -30,7 +30,7 @@ const PRE_VOLUME_CONTRACT_LEN: usize = 635;
 /// The kernel command line the version 3 fixture was certified with, which declares the memory
 /// device and no volume.
 const PRE_VOLUME_COMMAND_LINE: &str = "console=ttyS0 reboot=k panic=1 nomodule \
-random.trust_cpu=off pci=off acpi=off cryptomgr.notests virtio_mmio.device=4K@0xd0000000:5:0 \
+random.trust_cpu=off pci=off acpi=off cryptomgr.notests clocksource=kvm-clock virtio_mmio.device=4K@0xd0000000:5:0 \
 virtio_mmio.device=4K@0xd0001000:6:1 virtio_mmio.device=4K@0xd0003000:8:3 \
 virtio_mmio.device=4K@0xd0004000:9:4 virtio_mmio.device=4K@0xd0005000:10:5 rdinit=/init \
 soma.lower=/dev/vda soma.upper=/dev/vdb";

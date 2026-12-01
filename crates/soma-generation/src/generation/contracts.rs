@@ -55,7 +55,7 @@ start-info=0x6000 memmap=0x7000 modules=0x8000 cmdline=0x9000 cmdline-max=8191\n
 low-reserved=0x0-0x5fff workspace=0xb000-0x9ffff legacy-hole=0xa0000-0xfffff\n\
 loader-gap=0x100000-0xffffff kernel-min-paddr=0x1000000 physical-start=0x1000000\n\
 initramfs=top-down-page-aligned modules-max=1\n\
-base-cmdline=console=ttyS0 reboot=k panic=1 nomodule random.trust_cpu=off pci=off acpi=off noapic cryptomgr.notests\n";
+base-cmdline=console=ttyS0 reboot=k panic=1 nomodule random.trust_cpu=off pci=off acpi=off noapic cryptomgr.notests clocksource=kvm-clock\n";
 
 /// The canonical machine-readable statement of `x86_64` machine contract v2.
 ///
@@ -77,7 +77,7 @@ mptable=0xf0000 mptable-max=1024 lapic=0xfee00000 ioapic=0xfec00000\n\
 low-reserved=0x0-0x5fff workspace=0xb000-0x9ffff legacy-hole=0xa0000-0xfffff\n\
 loader-gap=0x100000-0xffffff kernel-min-paddr=0x1000000 physical-start=0x1000000\n\
 initramfs=top-down-page-aligned modules-max=1\n\
-base-cmdline=console=ttyS0 reboot=k panic=1 nomodule random.trust_cpu=off pci=off acpi=off cryptomgr.notests\n";
+base-cmdline=console=ttyS0 reboot=k panic=1 nomodule random.trust_cpu=off pci=off acpi=off cryptomgr.notests clocksource=kvm-clock\n";
 
 /// The canonical machine-readable statement of `x86_64` machine contract v3.
 ///
@@ -98,7 +98,7 @@ low-reserved=0x0-0x5fff workspace=0xb000-0x9ffff legacy-hole=0xa0000-0xfffff\n\
 loader-gap=0x100000-0xffffff kernel-min-paddr=0x1000000 physical-start=0x1000000\n\
 initramfs=top-down-page-aligned modules-max=1\n\
 mem-device=virtio-mem slot=5 hotplug=online-movable declared-by=device-set\n\
-base-cmdline=console=ttyS0 reboot=k panic=1 nomodule random.trust_cpu=off pci=off acpi=off cryptomgr.notests\n";
+base-cmdline=console=ttyS0 reboot=k panic=1 nomodule random.trust_cpu=off pci=off acpi=off cryptomgr.notests clocksource=kvm-clock\n";
 
 /// The fixed-memory `x86_64` machine contract with up to sixteen processors.
 pub const MACHINE_CONTRACT_V4: &[u8] = b"soma-x86_64-machine-contract-v4\n\
@@ -110,7 +110,7 @@ mptable=0xf0000 mptable-max=1024 lapic=0xfee00000 ioapic=0xfec00000\n\
 low-reserved=0x0-0x5fff workspace=0xb000-0x9ffff legacy-hole=0xa0000-0xfffff\n\
 loader-gap=0x100000-0xffffff kernel-min-paddr=0x1000000 physical-start=0x1000000\n\
 initramfs=top-down-page-aligned modules-max=1\n\
-base-cmdline=console=ttyS0 reboot=k panic=1 nomodule random.trust_cpu=off pci=off acpi=off cryptomgr.notests\n";
+base-cmdline=console=ttyS0 reboot=k panic=1 nomodule random.trust_cpu=off pci=off acpi=off cryptomgr.notests clocksource=kvm-clock\n";
 
 /// The fixed-memory `x86_64` machine with up to 32 GiB RAM and sixteen processors.
 pub const MACHINE_CONTRACT_V5: &[u8] = b"soma-x86_64-machine-contract-v5\n\
@@ -122,7 +122,7 @@ mptable=0xf0000 mptable-max=1024 lapic=0xfee00000 ioapic=0xfec00000\n\
 low-reserved=0x0-0x5fff workspace=0xb000-0x9ffff legacy-hole=0xa0000-0xfffff\n\
 loader-gap=0x100000-0xffffff kernel-min-paddr=0x1000000 physical-start=0x1000000\n\
 initramfs=top-down-page-aligned modules-max=1\n\
-base-cmdline=console=ttyS0 reboot=k panic=1 nomodule random.trust_cpu=off pci=off acpi=off cryptomgr.notests\n";
+base-cmdline=console=ttyS0 reboot=k panic=1 nomodule random.trust_cpu=off pci=off acpi=off cryptomgr.notests clocksource=kvm-clock\n";
 
 /// The machine contract with fixed guest cache geometry.
 pub const MACHINE_CONTRACT_V6: &[u8] = b"soma-x86_64-machine-contract-v6\n\
@@ -135,7 +135,7 @@ low-reserved=0x0-0x5fff workspace=0xb000-0x9ffff legacy-hole=0xa0000-0xfffff\n\
 loader-gap=0x100000-0xffffff kernel-min-paddr=0x1000000 physical-start=0x1000000\n\
 cache=cpuid-4 line-bytes=64 ways=8 l1-sets=64 l2-sets=512 last-level-sets=4096\n\
 initramfs=top-down-page-aligned modules-max=1\n\
-base-cmdline=console=ttyS0 reboot=k panic=1 nomodule random.trust_cpu=off pci=off acpi=off cryptomgr.notests\n";
+base-cmdline=console=ttyS0 reboot=k panic=1 nomodule random.trust_cpu=off pci=off acpi=off cryptomgr.notests clocksource=kvm-clock\n";
 
 /// The header every device-contract statement opens with, before its present slots.
 const DEVICE_CONTRACT_HEADER: &str = "soma-minimal-device-surface-v1\n\
