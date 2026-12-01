@@ -23,6 +23,7 @@ use crate::timings::{self, Step};
 
 mod exit;
 mod pipes;
+mod rlimit;
 
 /// Time the killed process group is given to die while its pipes are drained.
 pub const KILL_GRACE: Duration = Duration::from_millis(500);
@@ -48,6 +49,10 @@ pub const RESIDENT_OUTPUT_BYTES: usize = crate::output::MAX_CHUNK_BYTES;
 /// microseconds, so the first check must not cost more than that; the flat ceiling below would
 /// otherwise dominate every short command whenever the parent lost that race.
 const FIRST_WAIT_POLL: Duration = Duration::from_micros(50);
+/// Minimum open-file descriptor limit raised for executed commands so workloads such as
+/// `dockerd`, package bundlers, and headless browsers do not hit Linux's default 1024 ceiling.
+pub const MIN_NOFILE_LIMIT: libc::rlim_t = 65_536;
+
 /// Longest wait between reapability checks, for a child that outlives its own pipes.
 const WAIT_POLL: Duration = Duration::from_millis(5);
 
@@ -143,7 +148,13 @@ pub fn execute(
         descendants::kill_group(process_group);
         descendants::reap_group(process_group);
         pid1::reap_orphans();
-        survivors::sweep_strays_sparing(survivors::SURVIVORS_FILE);
+        // On a normal exit (non-timeout, non-output-limit, non-sink-failure), reap only the
+        // command's process group so intentionally detached daemons (`setsid`/`nohup`, e.g.
+        // `dockerd`, dev servers, headless Chrome) survive exec teardown. Shutdown and
+        // pre-capture sweeps still call `descendants::sweep_strays` directly.
+        if streamed.timed_out || streamed.limit_hit || streamed.sink_failed {
+            survivors::sweep_strays_sparing(survivors::SURVIVORS_FILE);
+        }
     });
     if streamed.sink_failed {
         return Err(ExecutorFault::Sink);
@@ -164,6 +175,7 @@ pub fn execute(
 /// below the capacity of a Linux pipe, so the write completes into the kernel buffer whether or
 /// not anything has read from it yet.
 fn spawn(invocation: &Invocation, stdin: &[u8]) -> Result<Child, i32> {
+    rlimit::raise_nofile_limit();
     let mut builder = Command::new(invocation.program());
     builder
         .args(invocation.arguments())

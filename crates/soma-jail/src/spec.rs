@@ -82,6 +82,8 @@ pub struct IoMax {
 pub struct CgroupLimits {
     pub memory_max_bytes: u64,
     pub cpu_max: CpuMax,
+    /// Optional `cpu.max.burst` in microseconds, clamped to `cpu_max.quota_us` per kernel rules.
+    pub cpu_max_burst_us: Option<u64>,
     pub pids_max: u32,
     pub io_max: Option<IoMax>,
 }

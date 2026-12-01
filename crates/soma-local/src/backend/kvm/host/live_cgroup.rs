@@ -19,9 +19,10 @@
 
 use std::{
     fs::File,
+    io,
     path::{Path, PathBuf},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use soma::InstanceId;
@@ -36,6 +37,8 @@ use super::{
 const ATTEMPTS: usize = 5;
 /// The pause between attempts.
 const RETRY_PAUSE: Duration = Duration::from_millis(5);
+/// How long teardown retries `rmdir` on a live leaf while the exiting host drains from the kernel.
+const REMOVE_WINDOW: Duration = Duration::from_millis(250);
 
 /// What joining did.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -71,6 +74,52 @@ impl Joined {
                 joined: true,
                 accounted: accounting == Accounting::Accounted,
             }),
+        }
+    }
+}
+
+/// Removes the live leaf for `instance` (and sweeps any other empty `-live` leaves) once its
+/// machine host has exited.
+///
+/// A machine host cannot `rmdir` its own leaf while still running inside it (`EBUSY`), so the
+/// caller of `cleanup` removes the leaf from outside after the host closes its socket, retrying
+/// briefly while the kernel drains the exiting process from `cgroup.procs`. Every `rmdir` runs
+/// under [`under_root_lock`] so it can never race with a concurrent [`join`].
+pub(in crate::backend::kvm) fn remove_leaf(instance: &InstanceId) {
+    let Some(root) = std::env::var_os(CGROUP_ROOT).map(PathBuf::from) else {
+        return;
+    };
+    remove_leaf_under(&root, instance, Instant::now() + REMOVE_WINDOW);
+}
+
+/// Sweeps empty `soma-*-live` leaves under the configured `SOMA_LIVE_CGROUP_ROOT`, if set.
+///
+/// Called by the process-wide host reaper whenever an adopted machine host exits (idle timeout,
+/// guest shutdown, crash, or failed launch) so finished leaves never accumulate between launches.
+pub(in crate::backend::kvm) fn sweep_configured_root() {
+    let Some(root) = std::env::var_os(CGROUP_ROOT).map(PathBuf::from) else {
+        return;
+    };
+    let _ = under_root_lock(&root, || sweep_finished_leaves(&root));
+}
+
+pub(in crate::backend::kvm) fn remove_leaf_under(
+    root: &Path,
+    instance: &InstanceId,
+    deadline: Instant,
+) {
+    let leaf = root.join(leaf_name(instance));
+    loop {
+        let outcome = under_root_lock(root, || {
+            let result = std::fs::remove_dir(&leaf);
+            sweep_finished_leaves(root);
+            result
+        });
+        match outcome {
+            None | Some(Ok(())) => return,
+            Some(Err(err)) if err.kind() == io::ErrorKind::NotFound => return,
+            Some(Err(_)) if Instant::now() >= deadline => return,
+            Some(Err(_)) => thread::sleep(RETRY_PAUSE),
         }
     }
 }
@@ -138,86 +187,4 @@ fn join_under(root: &Path, instance: &InstanceId, pid: u32) -> Joined {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_leaf_is_the_one_a_live_resize_creates() {
-        let instance = InstanceId::new("22222222222222222222222222222222").expect("instance");
-        assert_eq!(
-            leaf_name(&instance),
-            "soma-22222222222222222222222222222222-live"
-        );
-    }
-
-    #[test]
-    fn a_root_that_is_not_cgroup2_fails_without_moving_anything() {
-        let root = tempfile::tempdir().expect("plain directory");
-        let instance = InstanceId::new("22222222222222222222222222222222").expect("instance");
-        assert_eq!(join_under(root.path(), &instance, 1), Joined::Failed);
-    }
-
-    #[test]
-    fn a_failure_is_reported_to_the_parent_and_an_unconfigured_host_says_nothing() {
-        assert_eq!(Joined::NotConfigured.report(), None);
-        let failed = Joined::Failed.report().expect("reported");
-        assert!(!failed.joined);
-        let counted = Joined::Moved(Accounting::Accounted)
-            .report()
-            .expect("reported");
-        assert!(counted.joined && counted.accounted);
-        let bare = Joined::Moved(Accounting::Unaccounted)
-            .report()
-            .expect("reported");
-        assert!(bare.joined && !bare.accounted);
-    }
-
-    /// The race the lock exists for, on a real cgroup2 root: many hosts creating and joining while
-    /// others sweep. Every join must succeed. Run it in the privileged container with
-    /// `SOMA_TEST_CGROUP_ROOT` naming a delegated cgroup2 directory that has `cpu` enabled.
-    #[test]
-    #[ignore = "requires a delegated cgroup2 subtree: set SOMA_TEST_CGROUP_ROOT"]
-    fn concurrent_sweeps_and_joins_on_a_real_cgroup_never_lose_a_join() {
-        let root = PathBuf::from(
-            std::env::var_os("SOMA_TEST_CGROUP_ROOT").expect("SOMA_TEST_CGROUP_ROOT"),
-        );
-        let joiners: Vec<_> = (0..64_u32)
-            .map(|index| {
-                let root = root.clone();
-                thread::spawn(move || {
-                    // Each joiner is a real child process so that moving it is real; the sweep
-                    // that races it runs on the other threads.
-                    let mut child = std::process::Command::new("sleep")
-                        .arg("30")
-                        .spawn()
-                        .expect("a process to move");
-                    let id = format!("2222222222222222222222222{index:07x}");
-                    let instance = InstanceId::new(&id).expect("instance");
-                    let outcome = join_under(&root, &instance, child.id());
-                    let moved = matches!(outcome, Joined::Moved(_));
-                    child.kill().expect("stop the child");
-                    child.wait().expect("reap the child");
-                    (moved, outcome)
-                })
-            })
-            .collect();
-        let sweepers: Vec<_> = (0..8)
-            .map(|_| {
-                let root = root.clone();
-                thread::spawn(move || {
-                    for _ in 0..200 {
-                        under_root_lock(&root, || sweep_finished_leaves(&root));
-                    }
-                })
-            })
-            .collect();
-        for sweeper in sweepers {
-            sweeper.join().expect("sweeper");
-        }
-        for joiner in joiners {
-            let (moved, outcome) = joiner.join().expect("joiner");
-            assert!(moved, "a join was lost to a concurrent sweep: {outcome:?}");
-        }
-        sweep_finished_leaves(&root);
-    }
-}
+mod tests;

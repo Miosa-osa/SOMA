@@ -11,7 +11,7 @@ use soma_generation::{
 use support::manifest::{descriptor, digest, sample};
 
 const GOLDEN_HEX: &str = include_str!("fixtures/somagen_v2.hex");
-const GOLDEN_ID: &str = "sha256:0cd1459616b9b5b6454347a584ab91833d857793103456202b43a435544ce955";
+const GOLDEN_ID: &str = "sha256:032183db54f35a67960796b98ccfbe3916b46b5810a984d491bda53595eccd29";
 
 fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;

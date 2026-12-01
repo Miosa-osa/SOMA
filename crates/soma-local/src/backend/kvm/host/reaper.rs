@@ -62,14 +62,21 @@ fn run(receiver: &mpsc::Receiver<Child>) {
         }
         children.extend(receiver.try_iter());
         let mut running = Vec::with_capacity(children.len());
+        let mut reaped = false;
         for mut child in children.drain(..) {
             match child.try_wait() {
                 Ok(None) => running.push(child),
-                Ok(Some(_)) => {}
-                Err(_) => terminate_and_wait(child),
+                Ok(Some(_)) => reaped = true,
+                Err(_) => {
+                    terminate_and_wait(child);
+                    reaped = true;
+                }
             }
         }
         children = running;
+        if reaped {
+            super::live_cgroup::sweep_configured_root();
+        }
     }
     for mut child in children {
         let _ignored = child.wait();

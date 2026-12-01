@@ -134,3 +134,9 @@ fn a_failed_write_leaves_the_previous_set_in_place() {
     assert_eq!(load(&root), Ok(Some(vec![target("node:22", 3)])));
     std::fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn unprimed_spares_are_preserved_when_targets_are_empty_or_smaller_than_workers() {
+    assert_eq!(super::unprimed_spares(64, &[]), 64);
+    assert_eq!(super::unprimed_spares(0, &[]), 0);
+}

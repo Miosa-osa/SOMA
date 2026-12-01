@@ -131,6 +131,12 @@ impl PrivateMapping {
             operation: MappingOperation::Mmap,
             errno: 0,
         })?;
+        // Guest EPT faults against `memory.raw` are random across the guest address space; disable
+        // Linux's 128 KiB sequential readahead amplification on restore. Best-effort: an advisory
+        // failure never invalidates a valid mapping.
+        // SAFETY: `base` and `mapped_len` are the exact live range just returned by `mmap`.
+        let _ignored =
+            unsafe { libc::madvise(base.as_ptr().cast(), mapped_len, libc::MADV_RANDOM) };
         Ok(Self {
             base,
             len: mapped_len,

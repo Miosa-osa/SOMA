@@ -62,7 +62,22 @@ impl CgroupLeaf {
                 found: format!("{} {}", cpu.quota_us, cpu.period_us),
             });
         }
+        // Linux cgroup v2 enforces `cpu.max.burst <= quota_us`: shrink burst before lowering
+        // `cpu.max`, then align `cpu.max.burst` to the new quota when the interface is present.
+        let has_burst = self.path.join("cpu.max.burst").exists();
+        if has_burst
+            && self
+                .read("cpu.max.burst")
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+                .is_some_and(|current| current > cpu.quota_us)
+        {
+            let _ignored = self.write("cpu.max.burst", &cpu.quota_us.to_string());
+        }
         self.write("cpu.max", &format!("{} {}", cpu.quota_us, cpu.period_us))?;
+        if has_burst {
+            let _ignored = self.write("cpu.max.burst", &cpu.quota_us.to_string());
+        }
         self.cpu_max()
     }
 
@@ -178,6 +193,35 @@ mod tests {
             .expect("set");
         assert_eq!(applied.quota_us, 50_000);
         assert_eq!(leaf.cpu_max().expect("read"), applied);
+    }
+
+    #[test]
+    fn cpu_max_burst_tracks_quota_changes_when_present() {
+        let (root, leaf) = leaf();
+        let burst_path = root.path().join("soma-x/cpu.max.burst");
+        fs::write(&burst_path, "400000").expect("seed burst");
+        let lowered = leaf
+            .set_cpu_max(CpuMax {
+                quota_us: 100_000,
+                period_us: 100_000,
+            })
+            .expect("lower");
+        assert_eq!(lowered.quota_us, 100_000);
+        assert_eq!(
+            fs::read_to_string(&burst_path).expect("read burst"),
+            "100000"
+        );
+        let raised = leaf
+            .set_cpu_max(CpuMax {
+                quota_us: 200_000,
+                period_us: 100_000,
+            })
+            .expect("raise");
+        assert_eq!(raised.quota_us, 200_000);
+        assert_eq!(
+            fs::read_to_string(&burst_path).expect("read burst"),
+            "200000"
+        );
     }
 
     #[test]

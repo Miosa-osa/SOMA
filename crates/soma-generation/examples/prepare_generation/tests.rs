@@ -104,10 +104,10 @@ fn a_desktop_is_always_captured_with_its_durable_volume() {
 fn a_persistent_generation_names_its_volume_class() {
     assert_eq!(volume_class_from(None), Ok(None));
     assert_eq!(volume_class_from(Some("")), Ok(None));
-    for gib in [10, 20, 40] {
+    for gib in [10, 20, 40, 80, 160] {
         assert_eq!(volume_class_from(Some(&gib.to_string())), Ok(Some(gib)));
     }
-    for refused in ["0", "30", "80", "forty"] {
+    for refused in ["0", "30", "320", "forty"] {
         assert!(volume_class_from(Some(refused)).is_err(), "{refused}");
     }
 

@@ -220,6 +220,7 @@ pub(super) fn spec(
         DescriptorManifest::new(roles).map_err(|_| BackendFailureKind::WorkloadRejected)?;
     let slots =
         u32::try_from(manifest.roles().len()).map_err(|_| BackendFailureKind::WorkloadRejected)?;
+    let cpu_quota_us = u64::from(vcpus.max(1)) * CPU_PERIOD_US;
     Ok(JailSpec {
         identity: WORKER_IDENTITY,
         leaf: LeafName::new(&format!("soma-{}", instance.as_str()))
@@ -231,9 +232,12 @@ pub(super) fn spec(
             // The machine's share is one CPU per vCPU it was built with. A quota fixed at one CPU
             // would throttle an eight vCPU machine to an eighth of itself until its first resize.
             cpu_max: CpuMax {
-                quota_us: u64::from(vcpus.max(1)) * CPU_PERIOD_US,
+                quota_us: cpu_quota_us,
                 period_us: CPU_PERIOD_US,
             },
+            // Grant one full quota of CFS burst credit so bursty sandboxes absorb short spikes
+            // without hitting 50-90 ms CFS throttle walls; kernel enforces burst <= quota.
+            cpu_max_burst_us: Some(cpu_quota_us),
             pids_max: PIDS_MAX,
             io_max: None,
         },

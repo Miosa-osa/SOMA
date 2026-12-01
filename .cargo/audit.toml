@@ -11,4 +11,6 @@ ignore = [
     "RUSTSEC-2026-0462",
     # chrono, unmaintained, only through soma-mcp -> rmcp and soma-mcp -> schemars (chrono04).
     "RUSTSEC-2026-0543",
+    # curve25519-dalek 4.1.3 via pinned snow =0.10.0; nightly-only AVX-512 Edwards/Ristretto bug, SOMA builds on stable 1.98.0 and uses only X25519.
+    "RUSTSEC-2026-0620",
 ]

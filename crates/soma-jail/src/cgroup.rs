@@ -5,6 +5,7 @@
 mod error;
 mod files;
 mod live;
+mod verify;
 
 use std::{
     fs, io,
@@ -28,6 +29,7 @@ pub struct CgroupReadback {
     pub swap_max: u64,
     pub oom_group: bool,
     pub cpu_max: CpuMax,
+    pub cpu_max_burst_us: Option<u64>,
     pub pids_max: u32,
     pub io_max: Option<String>,
 }
@@ -107,6 +109,11 @@ impl CgroupLeaf {
             period_us,
         } = limits.cpu_max;
         self.write("cpu.max", &format!("{quota_us} {period_us}"))?;
+        if let Some(burst_us) = limits.cpu_max_burst_us {
+            // Linux cgroup v2 enforces `cpu.max.burst <= quota_us` (EINVAL otherwise).
+            let clamped = burst_us.min(quota_us);
+            self.write_optional("cpu.max.burst", &clamped.to_string())?;
+        }
         self.write("pids.max", &limits.pids_max.to_string())?;
         if let Some(io) = limits.io_max {
             self.write("io.max", &io_max_line(io))?;
@@ -119,6 +126,18 @@ impl CgroupLeaf {
             file,
             errno: errno_of(&error),
         })
+    }
+
+    /// Writes an optional cgroup v2 interface file, ignoring `ENOENT` on kernels without it.
+    fn write_optional(&self, file: &'static str, value: &str) -> Result<(), CgroupError> {
+        match fs::write(self.path.join(file), value) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(CgroupError::Write {
+                file,
+                errno: errno_of(&error),
+            }),
+        }
     }
 
     fn read(&self, file: &'static str) -> Result<String, CgroupError> {
@@ -136,6 +155,10 @@ impl CgroupLeaf {
             .split_once(' ')
             .ok_or_else(|| readback("cpu.max", "quota period", &cpu))?;
         let io_max = self.read("io.max").ok().filter(|value| !value.is_empty());
+        let cpu_max_burst_us = self
+            .read("cpu.max.burst")
+            .ok()
+            .and_then(|value| value.parse().ok());
         Ok(CgroupReadback {
             memory_max: parse_max("memory.max", &self.read("memory.max")?)?,
             swap_max: parse_max("memory.swap.max", &self.read("memory.swap.max")?)?,
@@ -144,72 +167,11 @@ impl CgroupLeaf {
                 quota_us: parse_max("cpu.max", quota)?,
                 period_us: parse_max("cpu.max", period)?,
             },
+            cpu_max_burst_us,
             pids_max: u32::try_from(parse_max("pids.max", &self.read("pids.max")?)?)
                 .map_err(|_| readback("pids.max", "u32", "overflow"))?,
             io_max,
         })
-    }
-
-    /// Reads the limits back and compares them with `limits`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CgroupError::Readback`] naming the first mismatched file.
-    pub fn verify(&self, limits: &CgroupLimits) -> Result<CgroupReadback, CgroupError> {
-        let found = self.readback()?;
-        let expect = |file: &'static str, ok: bool, expected: String, actual: String| {
-            if ok {
-                Ok(())
-            } else {
-                Err(CgroupError::Readback {
-                    file,
-                    expected,
-                    found: actual,
-                })
-            }
-        };
-        let memory = limits.memory_max_bytes;
-        expect(
-            "memory.max",
-            found.memory_max == memory,
-            memory.to_string(),
-            found.memory_max.to_string(),
-        )?;
-        expect(
-            "memory.swap.max",
-            found.swap_max == 0,
-            "0".into(),
-            found.swap_max.to_string(),
-        )?;
-        expect("memory.oom.group", found.oom_group, "1".into(), "0".into())?;
-        let cpu = limits.cpu_max;
-        expect(
-            "cpu.max",
-            found.cpu_max == cpu,
-            format!("{cpu:?}"),
-            format!("{:?}", found.cpu_max),
-        )?;
-        let pids = limits.pids_max;
-        expect(
-            "pids.max",
-            found.pids_max == pids,
-            pids.to_string(),
-            found.pids_max.to_string(),
-        )?;
-        if let Some(io) = limits.io_max {
-            let device = format!("{}:{}", io.major, io.minor);
-            let present = found
-                .io_max
-                .as_deref()
-                .is_some_and(|line| line.starts_with(&device));
-            expect(
-                "io.max",
-                present,
-                io_max_line(io),
-                found.io_max.clone().unwrap_or_default(),
-            )?;
-        }
-        Ok(found)
     }
 
     /// Whether `pid` (as seen by this process) is listed in `cgroup.procs`.
