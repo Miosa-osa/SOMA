@@ -117,13 +117,7 @@ impl KvmBackend {
         if resume.is_some() && (self.jail.is_some() || checkpoint.is_some()) {
             return Err(self.fail(operation, BackendFailureKind::Unsupported));
         }
-        if checkpoint.is_some_and(|(source, _)| {
-            self.jail.is_none()
-                || volume.is_some()
-                || windowed
-                || (source != instance
-                    && *shape.capabilities().network_policy() != soma::NetworkPolicy::isolated())
-        }) {
+        if checkpoint.is_some() && (self.jail.is_none() || volume.is_some() || windowed) {
             return Err(self.fail(operation, BackendFailureKind::Unsupported));
         }
         // This Backend owns at most one sandbox. Assigning over a live one would drop its
@@ -136,7 +130,7 @@ impl KvmBackend {
         // not the shape asked for; the bounds come from the Generation it is built with.
         let booted_vcpus = prepared.manifest.shape.vcpu_count;
         let boot_mib = prepared.manifest.shape.memory_bytes / (1024 * 1024);
-        if let Some(reason) = self.misfit(prepared, shape) {
+        if let Some(reason) = super::fit::misfit(prepared, shape) {
             return Err(self.fail(operation, fit::refuse_shape(instance, &reason)));
         }
         let Some(storage_mib) = prepared

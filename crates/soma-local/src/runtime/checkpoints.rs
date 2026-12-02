@@ -80,6 +80,33 @@ impl LocalRuntime {
         crate::backend::import_cold_workspace(stage, expected, target)
     }
 
+    /// Publishes a checkpoint received into `stage` from off-host storage.
+    ///
+    /// The receipt is recorded beside the artifacts and the stage is then imported exactly as a
+    /// local bundle is: for the Instance's existing owner, or with `absent`, as recovery
+    /// authority for an Instance this host does not hold (ADR 0066).
+    ///
+    /// # Errors
+    ///
+    /// Returns the import's refusal; the stage is kept so the caller can retry or abort it.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub fn commit_checkpoint_import(
+        &mut self,
+        owner: &soma::MachineName,
+        expected: &crate::CheckpointReceipt,
+        stage: &crate::ImportStage,
+        absent: bool,
+    ) -> Result<(), crate::CheckpointFailure> {
+        stage.record_receipt(expected)?;
+        if absent {
+            self.recover_absent_checkpoint(owner, expected, stage.path())?;
+        } else {
+            self.import_checkpoint(owner, expected, stage.path())?;
+        }
+        // A capture already published is verified in place and the stage is left unused.
+        stage.remove_if_unused()
+    }
+
     /// Installs a verified backup and reserves recovery authority for an absent Instance.
     ///
     /// The caller must authenticate the backup owner and fence the original Instance.
@@ -164,6 +191,36 @@ impl LocalRuntime {
         }
         crate::file_store::restore_lease(&self.state_root, &expected.instance_id)
             .map_err(|_| CheckpointFailure::Unconfirmed)
+    }
+
+    /// Discards every checkpoint a destroyed Instance published, naming each one that stays.
+    pub(super) fn discard_checkpoints_of(&self, instance: &soma::InstanceId) {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            match crate::backend::published_checkpoints(instance) {
+                Ok(published) => {
+                    for (checkpoint, digest) in published {
+                        if let Err(failure) =
+                            self.discard_checkpoint(instance, &checkpoint, &digest)
+                        {
+                            eprintln!(
+                                "soma: checkpoint {} of destroyed {} was not discarded: {failure:?}",
+                                checkpoint.as_str(),
+                                instance.as_str()
+                            );
+                        }
+                    }
+                }
+                Err(failure) => eprintln!(
+                    "soma: checkpoints of destroyed {} were not listed: {failure:?}",
+                    instance.as_str()
+                ),
+            }
+        }
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        {
+            let _ = (self, instance);
+        }
     }
 
     /// Releases a published checkpoint by its exact sandbox, operation and state digest.

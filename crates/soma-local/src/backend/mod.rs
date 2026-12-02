@@ -24,14 +24,15 @@ pub(crate) use kvm::host_machine;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use kvm::open_tunnel;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub use kvm::{CheckpointArtifact, CheckpointExport};
+pub use kvm::{CheckpointArtifact, CheckpointExport, ImportRefusal, ImportStage};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use kvm::{
     checkpoint_machine, pause_machine, resize_machine, resume_machine, set_egress_machine,
 };
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use kvm::{
-    discard_checkpoint, import_cold_workspace, install_import, open_export, verify_import,
+    discard_checkpoint, import_cold_workspace, install_import, open_export, published_checkpoints,
+    verify_import,
 };
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use kvm::{
