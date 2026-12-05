@@ -188,21 +188,26 @@ fn prepare_for(
         declared,
         hotplug,
     )?;
-    super::attested::verify_memory(
+    let sparse_blocks = manifest.uses_sparse_digests();
+    super::attested::verify_memory_with_mode(
         objects.memory_handle(),
         &manifest.header().memory,
         attestations.memory,
+        sparse_blocks,
     )?;
+    // The immutable Generation root is always verified with linear SHA-256.
     let root_record = (Slot::Root, Artifact::Root, attestations.root);
-    verify_disk(root_record, &mut root, &state)?;
+    verify_disk(root_record, &mut root, &state, false)?;
     verify_head(
         head.as_mut(),
         objects.overlay_template(),
         &state,
         attestations.head,
+        sparse_blocks,
     )?;
     if let Some(file) = &mut volume {
-        verify_disk((Slot::Volume, Artifact::Volume, None), file, &state)?;
+        let vol_record = (Slot::Volume, Artifact::Volume, None);
+        verify_disk(vol_record, file, &state, sparse_blocks)?;
     }
     let facts = facts(manifest.state(), state_digest, Vec::new(), &state)?;
     let (machine, sequence) = rebuild(
@@ -233,6 +238,7 @@ fn verify_head(
     saved: Option<&mut File>,
     state: &super::Sections,
     attestation: Option<ArtifactAttestation>,
+    sparse_blocks: bool,
 ) -> Result<(), SnapshotError> {
     match (head, saved, state.slot(Slot::Overlay)) {
         (None, None, None) => Ok(()),
@@ -244,7 +250,12 @@ fn verify_head(
                     "the writable head aliases the saved overlay",
                 ));
             }
-            verify_disk((Slot::Overlay, Artifact::Overlay, attestation), head, state)
+            verify_disk(
+                (Slot::Overlay, Artifact::Overlay, attestation),
+                head,
+                state,
+                sparse_blocks,
+            )
         }
         _ => Err(SnapshotError::DeviceStateNotCanonical(Slot::Overlay)),
     }
@@ -256,6 +267,7 @@ fn verify_disk(
     (slot, artifact, attestation): (Slot, Artifact, Option<ArtifactAttestation>),
     file: &mut File,
     state: &super::Sections,
+    sparse_blocks: bool,
 ) -> Result<(), SnapshotError> {
     let Some(DeviceSpecific::Block(block)) = state
         .slot(slot)
@@ -267,7 +279,14 @@ fn verify_disk(
     if block.capacity_sectors.checked_mul(512) != Some(info.len()) {
         return Err(SnapshotError::DeviceStateNotCanonical(slot));
     }
-    let digest = super::attested::digest(artifact, file, &info, attestation, block.image_digest)?;
+    let digest = super::attested::digest_with_mode(
+        artifact,
+        file,
+        &info,
+        attestation,
+        block.image_digest,
+        sparse_blocks,
+    )?;
     if digest != block.image_digest {
         return Err(SnapshotError::StagingDigestMismatch(artifact));
     }

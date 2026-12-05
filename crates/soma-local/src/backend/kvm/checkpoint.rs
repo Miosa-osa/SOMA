@@ -62,6 +62,7 @@ const RECEIPT: &str = "receipt.json";
 struct VerifiedCheckpoint {
     receipt: CheckpointReceipt,
     cpu_template: Digest,
+    sparse_digests: bool,
 }
 
 pub(super) fn perform(

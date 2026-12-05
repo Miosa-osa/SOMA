@@ -5,7 +5,7 @@ use std::{
 };
 
 use sha2::{Digest as _, Sha256};
-use soma_kvm::snapshot::Digest;
+use soma_kvm::snapshot::{Digest, SparseBlockHasher};
 
 use crate::{CheckpointFailure, CheckpointReceipt};
 
@@ -81,6 +81,7 @@ struct Artifact {
     file: File,
     length: u64,
     digest: String,
+    sparse: bool,
 }
 
 impl Artifact {
@@ -88,18 +89,28 @@ impl Artifact {
         let storage = |_| CheckpointFailure::Storage;
         self.file.rewind().map_err(storage)?;
         let mut remaining = self.length;
-        let mut hash = Sha256::new();
+        let mut linear = (!self.sparse).then(Sha256::new);
+        let mut sparse_hasher = self.sparse.then(|| SparseBlockHasher::new(self.length));
         let mut buffer = vec![0_u8; 128 * 1024];
         while remaining != 0 {
             let length = usize::try_from(remaining.min(buffer.len() as u64))
                 .map_err(|_| CheckpointFailure::Storage)?;
             let chunk = &mut buffer[..length];
             self.file.read_exact(chunk).map_err(storage)?;
-            hash.update(&*chunk);
+            if let Some(hash) = linear.as_mut() {
+                hash.update(&*chunk);
+            }
+            if let Some(hash) = sparse_hasher.as_mut() {
+                hash.update_stream(chunk);
+            }
             destination.write_all(chunk).map_err(storage)?;
             remaining -= length as u64;
         }
-        let digest = Digest::from_bytes(hash.finalize().into());
+        let digest = if let Some(hash) = sparse_hasher {
+            hash.finish()
+        } else {
+            Digest::from_bytes(linear.expect("linear hasher").finalize().into())
+        };
         if self.file.read(&mut buffer[..1]).map_err(storage)? != 0
             || format!("sha256:{digest}") != self.digest
         {
@@ -131,6 +142,7 @@ pub(super) fn open_at(
     if published.receipt != *expected {
         return Err(CheckpointFailure::CaptureRefused);
     }
+    let sparse_digests = published.sparse_digests;
 
     let open = |kind: CheckpointArtifact, digest: &str, expected_length: Option<u64>| {
         let file = open_private(&path.join(kind.filename()))?;
@@ -145,6 +157,7 @@ pub(super) fn open_at(
             file,
             length,
             digest: digest.to_owned(),
+            sparse: sparse_digests && kind != CheckpointArtifact::State,
         })
     };
     Ok(CheckpointExport {
@@ -200,6 +213,7 @@ mod tests {
             file: File::open(&path).unwrap(),
             length: bytes.len() as u64,
             digest: format!("sha256:{}", Digest::of(&bytes)),
+            sparse: false,
         };
         fs::remove_file(path).unwrap();
         for _ in 0..2 {
@@ -218,6 +232,7 @@ mod tests {
                 file: file.try_clone().unwrap(),
                 length,
                 digest: format!("sha256:{}", Digest::of(b"correct")),
+                sparse: false,
             };
             assert_eq!(
                 artifact.write_to(&mut std::io::sink()),
