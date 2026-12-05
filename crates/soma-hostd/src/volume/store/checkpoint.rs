@@ -1,32 +1,44 @@
 //! Install a checkpoint's disk in an independent durable workspace.
 
+#[cfg(target_os = "linux")]
 use std::{
     fs::{self, File, OpenOptions},
-    io::{Read as _, Seek as _, SeekFrom, Write as _},
     os::unix::fs::{MetadataExt as _, OpenOptionsExt as _},
     path::{Path, PathBuf},
 };
 
+#[cfg(target_os = "linux")]
 use sha2::{Digest as _, Sha256};
 
-use super::{DirectoryVolumes, SIDECAR_FILE, VOLUME_FILE};
+use super::VOLUME_FILE;
+#[cfg(target_os = "linux")]
+use super::{DirectoryVolumes, SIDECAR_FILE};
 
+#[cfg(target_os = "linux")]
 mod import;
+#[cfg(target_os = "linux")]
 mod replace;
+mod sparse_copy;
 mod stage;
 
+use crate::VolumeError;
+#[cfg(target_os = "linux")]
 use crate::{
-    Request, VolumeError, VolumeId, VolumeRecord, VolumeRecordKind, VolumeSidecar, VolumeState,
+    Request, VolumeId, VolumeRecord, VolumeRecordKind, VolumeSidecar, VolumeState,
     volume::{CheckpointVolumeBinding, CheckpointVolumeRequest, placement},
 };
+use sparse_copy::clone_sparse;
 use stage::Staging;
+#[cfg(target_os = "linux")]
 pub(super) use stage::remove_interrupted_stage;
 
+#[cfg(target_os = "linux")]
 const ORIGIN: &str = "checkpoint-origin";
 const IO_FAILURE: VolumeError = VolumeError::Ledger("checkpoint volume storage");
 const BAD_SNAPSHOT: VolumeError =
     VolumeError::Geometry("the saved volume differs from its checkpoint");
 
+#[cfg(target_os = "linux")]
 impl DirectoryVolumes {
     pub(super) fn copy_checkpoint(
         &self,
@@ -144,6 +156,7 @@ impl DirectoryVolumes {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn recovery_id(request: &CheckpointVolumeRequest) -> Result<VolumeId, VolumeError> {
     let mut hash = Sha256::new();
     hash.update(b"soma.workspace.checkpoint.clone.v1");
@@ -154,6 +167,7 @@ fn recovery_id(request: &CheckpointVolumeRequest) -> Result<VolumeId, VolumeErro
     VolumeId::new(id).map_err(|_| IO_FAILURE)
 }
 
+#[cfg(target_os = "linux")]
 fn open_archive(
     source: crate::InstanceId,
     checkpoint: crate::OperationId,
@@ -183,46 +197,6 @@ fn open_archive(
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(archive.join("volume.raw"))
         .map_err(|_| VolumeError::Missing("the checkpoint disk is unavailable"))
-}
-
-fn clone_sparse(
-    mut source: File,
-    target: &Path,
-    length: u64,
-    expected: &[u8; 32],
-) -> Result<(), VolumeError> {
-    let meta = source.metadata().map_err(|_| IO_FAILURE)?;
-    if !meta.is_file() || meta.len() != length || meta.mode() & 0o077 != 0 {
-        return Err(BAD_SNAPSHOT);
-    }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(target)
-        .map_err(|_| IO_FAILURE)?;
-    let mut hash = Sha256::new();
-    let mut buffer = vec![0_u8; 1 << 20];
-    let mut remaining = length;
-    while remaining != 0 {
-        let n = usize::try_from(remaining.min(buffer.len() as u64)).map_err(|_| IO_FAILURE)?;
-        let bytes = &mut buffer[..n];
-        source.read_exact(bytes).map_err(|_| IO_FAILURE)?;
-        hash.update(&*bytes);
-        if bytes.iter().all(|byte| *byte == 0) {
-            file.seek(SeekFrom::Current(i64::try_from(n).map_err(|_| IO_FAILURE)?))
-                .map_err(|_| IO_FAILURE)?;
-        } else {
-            file.write_all(bytes).map_err(|_| IO_FAILURE)?;
-        }
-        remaining -= n as u64;
-    }
-    if &<[u8; 32]>::from(hash.finalize()) != expected {
-        return Err(BAD_SNAPSHOT);
-    }
-    file.set_len(length)
-        .and_then(|()| file.sync_all())
-        .map_err(|_| IO_FAILURE)
 }
 
 #[cfg(test)]
