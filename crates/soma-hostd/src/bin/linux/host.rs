@@ -5,7 +5,7 @@
 
 use soma_hostd::{
     CertifiedProfile, CpuInventory, HostProfile, MachineShape, MeasuredOverhead, MemoryClass,
-    MemoryInventory, NetworkInventory, OperatorLimits, OvercommitPolicy, ProcessInventory,
+    MemoryInventory, NetworkInventory, OperatorLimits, OvercommitPolicy, ProcessInventory, Ratio,
     StorageInventory, ValidShape, WorkloadClass,
 };
 
@@ -34,6 +34,7 @@ pub(super) struct Host {
     pub(super) runnable_vcpus: u32,
     pub(super) dirty_memory: u64,
     pub(super) cleanup_slots: u32,
+    pub(super) cpu_overcommit_vcpus: u32,
 }
 
 pub(super) fn profile(host: &Host) -> Result<CertifiedProfile, String> {
@@ -69,7 +70,17 @@ pub(super) fn profile(host: &Host) -> Result<CertifiedProfile, String> {
             dirty_memory_bytes: host.dirty_memory,
             cleanup_slots: host.cleanup_slots,
         },
-        overcommit: OvercommitPolicy::STRICT,
+        overcommit: OvercommitPolicy {
+            api_waiting: Ratio {
+                vcpus: host.cpu_overcommit_vcpus,
+                threads: 1,
+            },
+            build: Ratio::STRICT,
+            idle_interactive: Ratio {
+                vcpus: host.cpu_overcommit_vcpus,
+                threads: 1,
+            },
+        },
     }
     .validate()
     .map_err(|error| error.to_string())
