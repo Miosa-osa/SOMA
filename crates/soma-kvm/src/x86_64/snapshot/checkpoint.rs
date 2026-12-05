@@ -121,6 +121,7 @@ pub fn capture_checkpoint(
         });
     }
     let manifest = capture?;
+    let sparse_blocks = manifest.uses_sparse_digests();
     let encoded = manifest.encode();
     let state = request.targets.state;
     write_at(Artifact::State, state, &encoded, 0)?;
@@ -128,16 +129,17 @@ pub fn capture_checkpoint(
         Artifact::Memory,
         request.targets.memory,
         manifest.header().memory.digest(),
+        sparse_blocks,
     )?;
     for (artifact, slot, target) in [
         (Artifact::Overlay, Slot::Overlay, request.targets.overlay),
         (Artifact::Volume, Slot::Volume, request.targets.volume),
     ] {
         if let Some(target) = target {
-            seal(artifact, target, block_digest(&manifest, slot)?)?;
+            seal(artifact, target, block_digest(&manifest, slot)?, sparse_blocks)?;
         }
     }
-    seal(Artifact::State, state, Digest::of(&encoded))?;
+    seal(Artifact::State, state, Digest::of(&encoded), false)?;
     Ok(manifest)
 }
 
@@ -258,7 +260,7 @@ fn capture_paused(
             memory: MemoryDescriptor::new(memory, paused.ram_bytes, PageSize::FOUR_KIB.get())?,
         },
     )?;
-    Ok(CheckpointManifest::new(
+    Ok(CheckpointManifest::new_sparse(
         request.instance_id,
         header,
         sections,

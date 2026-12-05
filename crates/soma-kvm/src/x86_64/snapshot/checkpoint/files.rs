@@ -7,7 +7,7 @@ use crate::{
     virtio::{BlockDevice, Slot},
 };
 
-use super::super::{Artifact, SnapshotError, device};
+use super::super::{Artifact, SnapshotError, device, sparse};
 
 pub(super) const CHUNK: usize = 1 << 20;
 
@@ -22,10 +22,14 @@ pub(super) fn capture_block(
             device
                 .flush_checkpoint()
                 .map_err(|_| SnapshotError::NotQuiescent("could not flush the checkpoint disk"))?;
+            let size = device.capacity_sectors() * 512;
+            if let Some(backing) = device.checkpoint_backing_file() {
+                return sparse::copy_sparse_blocks_file(artifact, backing, file, size);
+            }
             copy_image(
                 artifact,
                 file,
-                device.capacity_sectors() * 512,
+                size,
                 |offset, bytes| match device.read_checkpoint(offset, bytes) {
                     Ok(n) if n == bytes.len() => Ok(()),
                     _ => Err(SnapshotError::NotQuiescent(
@@ -62,27 +66,9 @@ pub(super) fn copy_image(
     artifact: Artifact,
     file: &File,
     size: u64,
-    mut read: impl FnMut(u64, &mut [u8]) -> Result<(), SnapshotError>,
+    read: impl FnMut(u64, &mut [u8]) -> Result<(), SnapshotError>,
 ) -> Result<Digest, SnapshotError> {
-    let mut buffer = vec![0_u8; CHUNK];
-    let mut digest = Hasher::new();
-    let mut offset = 0_u64;
-    while offset < size {
-        let span = usize::try_from(size - offset).unwrap_or(CHUNK).min(CHUNK);
-        let bytes = &mut buffer[..span];
-        read(offset, bytes)?;
-        let end = offset + u64::try_from(span).expect("the chunk length fits a byte offset");
-        if bytes.iter().any(|&byte| byte != 0) {
-            write_at(artifact, file, bytes, offset)?;
-        } else if end == size {
-            // The broker supplied an empty file. A write at its last byte preserves a
-            // trailing hole and the exact length without another jailed syscall.
-            write_at(artifact, file, &[0], end - 1)?;
-        }
-        digest.update(bytes);
-        offset = end;
-    }
-    Ok(digest.finish())
+    sparse::copy_sparse_blocks_image(artifact, file, size, read)
 }
 
 pub(super) fn write_at(
@@ -95,13 +81,31 @@ pub(super) fn write_at(
         .map_err(|error| SnapshotError::io(artifact, "write checkpoint staging file", &error))
 }
 
-pub(super) fn seal(artifact: Artifact, file: &File, expected: Digest) -> Result<(), SnapshotError> {
+pub(super) fn seal(
+    artifact: Artifact,
+    file: &File,
+    expected: Digest,
+    sparse_blocks: bool,
+) -> Result<(), SnapshotError> {
     file.sync_all()
         .map_err(|error| SnapshotError::io(artifact, "sync checkpoint staging file", &error))?;
     let length = file
         .metadata()
         .map_err(|error| SnapshotError::io(artifact, "size checkpoint staging file", &error))?
         .len();
+    if sparse_blocks {
+        let digest = sparse::hash_sparse_blocks_file(artifact, file, length)?;
+        if digest != expected {
+            return Err(SnapshotError::StagingDigestMismatch(artifact));
+        }
+        return Ok(());
+    }
+    if let Some(digest) = sparse::hash_sparse_file(artifact, file, length)? {
+        if digest != expected {
+            return Err(SnapshotError::StagingDigestMismatch(artifact));
+        }
+        return Ok(());
+    }
     let mut buffer = vec![0_u8; CHUNK];
     let mut digest = Hasher::new();
     let mut offset = 0_u64;

@@ -8,7 +8,10 @@ use super::{
 };
 
 const MAGIC: [u8; 8] = *b"SOMACKP\0";
-const VERSION: u16 = 1;
+/// Resident checkpoint format version using linear SHA-256 artifact digests.
+pub const VERSION_LINEAR: u16 = 1;
+/// Resident checkpoint format version using canonical 64 KiB sparse-block SHA-256 digests.
+pub const VERSION_SPARSE: u16 = 2;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CheckpointManifestError {
@@ -58,6 +61,7 @@ impl From<crate::snapshot::WireError> for CheckpointManifestError {
 /// the checkpoint and its artifacts before allowing a restore.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CheckpointManifest {
+    version: u16,
     instance_id: [u8; 16],
     header: ManifestHeader,
     sections: Vec<Section>,
@@ -72,11 +76,32 @@ impl CheckpointManifest {
         }
     }
 
-    /// Constructs a typed resident checkpoint manifest from canonical sections.
+    /// Constructs a typed resident checkpoint manifest (v1 linear SHA-256 digests).
     ///
     /// # Errors
     /// Returns an error for a zero Instance id, a Generation marker, or invalid section structure.
     pub fn new(
+        instance_id: [u8; 16],
+        header: ManifestHeader,
+        sections: Vec<Section>,
+    ) -> Result<Self, CheckpointManifestError> {
+        Self::with_version(VERSION_LINEAR, instance_id, header, sections)
+    }
+
+    /// Constructs a typed resident checkpoint manifest using v2 sparse-block SHA-256 digests.
+    ///
+    /// # Errors
+    /// Returns an error for a zero Instance id, a Generation marker, or invalid section structure.
+    pub fn new_sparse(
+        instance_id: [u8; 16],
+        header: ManifestHeader,
+        sections: Vec<Section>,
+    ) -> Result<Self, CheckpointManifestError> {
+        Self::with_version(VERSION_SPARSE, instance_id, header, sections)
+    }
+
+    fn with_version(
+        version: u16,
         instance_id: [u8; 16],
         header: ManifestHeader,
         sections: Vec<Section>,
@@ -92,10 +117,18 @@ impl CheckpointManifest {
         }
         validate_sections(&sections, false)?;
         Ok(Self {
+            version,
             instance_id,
             header,
             sections,
         })
+    }
+
+    /// Returns `true` when this checkpoint encodes memory, overlay, and volume digests with
+    /// canonical 64 KiB sparse-block SHA-256 (`SOMACKP` v2).
+    #[must_use]
+    pub const fn uses_sparse_digests(&self) -> bool {
+        self.version == VERSION_SPARSE
     }
 
     #[must_use]
@@ -117,7 +150,7 @@ impl CheckpointManifest {
     pub fn encode(&self) -> Vec<u8> {
         let mut writer = Writer::with_capacity(4096);
         writer.put_bytes(&MAGIC);
-        writer.put_u16(VERSION);
+        writer.put_u16(self.version);
         writer.put_bytes(&self.instance_id);
         self.header.encode(&mut writer);
         write_sections(&mut writer, &self.sections);
@@ -134,14 +167,14 @@ impl CheckpointManifest {
             return Err(CheckpointManifestError::BadMagic);
         }
         let version = reader.u16()?;
-        if version != VERSION {
+        if version != VERSION_LINEAR && version != VERSION_SPARSE {
             return Err(CheckpointManifestError::UnsupportedVersion(version));
         }
         let instance_id = reader.array::<16>()?;
         let header = ManifestHeader::decode(&mut reader)?;
         let sections = read_sections(&mut reader)?;
         reader.finish()?;
-        Self::new(instance_id, header, sections)
+        Self::with_version(version, instance_id, header, sections)
     }
 }
 
@@ -156,18 +189,25 @@ mod tests {
     #[test]
     fn a_checkpoint_is_bound_to_its_instance_and_cannot_open_as_a_generation() {
         let generation = sample_manifest();
-        let sections = generation
+        let sections: Vec<_> = generation
             .sections()
             .iter()
             .filter(|section| section.role() != SectionRole::RepairPointMarker)
             .cloned()
             .collect();
         let checkpoint =
-            CheckpointManifest::new([7; 16], generation.header().clone(), sections).unwrap();
+            CheckpointManifest::new([7; 16], generation.header().clone(), sections.clone())
+                .unwrap();
         let mut encoded = checkpoint.encode();
         let decoded = CheckpointManifest::decode(&encoded).unwrap();
         assert_eq!(decoded, checkpoint);
+        assert!(!decoded.uses_sparse_digests());
         assert_eq!(decoded.instance_id(), &[7; 16]);
+        let sparse =
+            CheckpointManifest::new_sparse([7; 16], generation.header().clone(), sections).unwrap();
+        let decoded_sparse = CheckpointManifest::decode(&sparse.encode()).unwrap();
+        assert_eq!(decoded_sparse, sparse);
+        assert!(decoded_sparse.uses_sparse_digests());
         assert_eq!(Manifest::decode(&encoded), Err(ManifestError::BadMagic));
         assert_eq!(
             CheckpointManifest::decode(&generation.encode()),

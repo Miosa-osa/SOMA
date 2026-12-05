@@ -17,9 +17,11 @@ pub mod memory;
 pub mod readiness;
 pub mod restore;
 pub mod section;
+pub mod sparse_digest;
 mod stamp;
 mod wire;
 
 pub use digest::{Digest, Hasher};
+pub use sparse_digest::{SPARSE_BLOCK_BYTES, SparseBlockHasher};
 pub use stamp::{ArtifactAttestation, AttestedArtifact, FileStamp, RestoreAttestations};
 pub use wire::WireError;

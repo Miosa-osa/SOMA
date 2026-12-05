@@ -58,6 +58,11 @@ pub trait BlockBackend {
     /// # Errors
     /// Returns the typed failure.
     fn flush(&mut self) -> Result<(), BackendError>;
+    /// Exposes the underlying host file when this backend is file-backed.
+    #[cfg(unix)]
+    fn backing_file(&self) -> Option<&File> {
+        None
+    }
 }
 
 fn in_range(capacity: u64, offset: u64, len: usize) -> Result<(), BackendError> {
@@ -156,6 +161,10 @@ impl BlockBackend for FileBackend {
         }
         self.file.sync_data()?;
         Ok(())
+    }
+
+    fn backing_file(&self) -> Option<&File> {
+        Some(&self.file)
     }
 }
 
