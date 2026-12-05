@@ -167,7 +167,10 @@ fn copied_head(
 
 /// Copy only data extents when the source filesystem exposes them. The new file's
 /// untouched gaps read as zeros, including the hole after its last data extent.
-fn copy_template(template: &mut std::fs::File, head: &mut std::fs::File) -> io::Result<()> {
+pub(in crate::backend::kvm) fn copy_template(
+    template: &mut std::fs::File,
+    head: &mut std::fs::File,
+) -> io::Result<()> {
     use rustix::{
         fs::{SeekFrom as Extent, seek},
         io::Errno,

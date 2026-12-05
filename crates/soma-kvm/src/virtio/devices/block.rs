@@ -192,6 +192,11 @@ impl BlockDevice {
         self.backend.read_at(offset, buffer)
     }
 
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub(crate) fn checkpoint_backing_file(&self) -> Option<&std::fs::File> {
+        self.backend.backing_file()
+    }
+
     fn config_bytes(&self) -> [u8; BLOCK_CONFIG_LEN] {
         let mut raw = [0u8; BLOCK_CONFIG_LEN];
         raw[0..8].copy_from_slice(&self.capacity_sectors.to_le_bytes());

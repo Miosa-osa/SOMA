@@ -88,10 +88,15 @@ pub(super) fn perform(
     if paused {
         return Err(CheckpointFailure::CaptureRefused);
     }
-    let volume_id = source
-        .has_volume
-        .then(|| attached_workspace(instance))
-        .transpose()?;
+    let volume_id = if source.has_volume {
+        if super::scratch_volume::exists(instance) {
+            None
+        } else {
+            Some(attached_workspace(instance)?)
+        }
+    } else {
+        None
+    };
     let stage = Stage::create(&root)?;
     let job = CheckpointJob {
         source,
@@ -172,6 +177,16 @@ fn configured_root() -> Result<PathBuf, CheckpointFailure> {
         return Err(CheckpointFailure::Storage);
     }
     Ok(path)
+}
+
+pub(super) fn open_volume(
+    source: &InstanceId,
+    checkpoint: &OperationId,
+) -> Result<File, CheckpointFailure> {
+    let path = configured_root()?
+        .join(format!("{}.{}", source.as_str(), checkpoint.as_str()))
+        .join(VOLUME);
+    open_private(&path)
 }
 
 fn open_private(path: &Path) -> Result<File, CheckpointFailure> {

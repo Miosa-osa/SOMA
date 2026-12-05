@@ -7,7 +7,7 @@ use crate::{
     virtio::{BlockDevice, Slot},
 };
 
-use super::super::{Artifact, SnapshotError, device};
+use super::super::{Artifact, SnapshotError, device, sparse};
 
 pub(super) const CHUNK: usize = 1 << 20;
 
@@ -22,10 +22,16 @@ pub(super) fn capture_block(
             device
                 .flush_checkpoint()
                 .map_err(|_| SnapshotError::NotQuiescent("could not flush the checkpoint disk"))?;
+            let size = device.capacity_sectors() * 512;
+            if let Some(backing) = device.checkpoint_backing_file()
+                && let Some(digest) = sparse::copy_sparse_file(artifact, backing, file, size)?
+            {
+                return Ok(digest);
+            }
             copy_image(
                 artifact,
                 file,
-                device.capacity_sectors() * 512,
+                size,
                 |offset, bytes| match device.read_checkpoint(offset, bytes) {
                     Ok(n) if n == bytes.len() => Ok(()),
                     _ => Err(SnapshotError::NotQuiescent(
@@ -102,6 +108,12 @@ pub(super) fn seal(artifact: Artifact, file: &File, expected: Digest) -> Result<
         .metadata()
         .map_err(|error| SnapshotError::io(artifact, "size checkpoint staging file", &error))?
         .len();
+    if let Some(digest) = sparse::hash_sparse_file(artifact, file, length)? {
+        if digest != expected {
+            return Err(SnapshotError::StagingDigestMismatch(artifact));
+        }
+        return Ok(());
+    }
     let mut buffer = vec![0_u8; CHUNK];
     let mut digest = Hasher::new();
     let mut offset = 0_u64;
