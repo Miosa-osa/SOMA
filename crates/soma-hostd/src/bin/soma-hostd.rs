@@ -79,6 +79,7 @@ mod linux {
                 runnable_vcpus: u32::MAX,
                 dirty_memory: u64::MAX / 2,
                 cleanup_slots: 64,
+                cpu_overcommit_vcpus: 1,
             },
         };
         let mut args = std::env::args().skip(1);
@@ -109,6 +110,9 @@ mod linux {
                 "--runnable-vcpus" => config.host.runnable_vcpus = number(&value()?, &flag)?,
                 "--dirty-memory-bytes" => config.host.dirty_memory = number(&value()?, &flag)?,
                 "--cleanup-slots" => config.host.cleanup_slots = number(&value()?, &flag)?,
+                "--cpu-overcommit-vcpus" => {
+                    config.host.cpu_overcommit_vcpus = number(&value()?, &flag)?;
+                }
                 "--network-profile" => config.network_profile = Some(hex32(&value()?, &flag)?),
                 "--overlay-template-digest" => {
                     config.template_digest = Some(hex32(&value()?, &flag)?);

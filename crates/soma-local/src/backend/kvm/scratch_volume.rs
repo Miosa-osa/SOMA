@@ -9,9 +9,11 @@
 //! The file belongs to the machine: it is made at launch, made again if a stopped host left it,
 //! and removed with the machine.
 
+use std::fs::OpenOptions;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::PathBuf;
 
-use soma::{BackendFailureKind, InstanceId, VolumeAttachment};
+use soma::{BackendFailureKind, InstanceId, OperationId, VolumeAttachment};
 
 use super::boot::head::head_root;
 use super::lifecycle::LaunchExtras;
@@ -59,7 +61,6 @@ pub(super) fn resolve<'a>(
         ));
     }
     let path = path(instance);
-    let unavailable = |_| BackendFailureKind::Unavailable;
     if let Some(directory) = path.parent() {
         std::fs::create_dir_all(directory).map_err(unavailable)?;
     }
@@ -75,9 +76,52 @@ pub(super) fn resolve<'a>(
     Ok((Some(VolumeAttachment::new(id, path)), guard))
 }
 
+/// Returns whether `instance` currently owns an ephemeral scratch disk on this host.
+pub(super) fn exists(instance: &InstanceId) -> bool {
+    path(instance).is_file()
+}
+
+/// Materializes an ephemeral scratch disk for `destination` from a published checkpoint's
+/// saved `volume.raw`, preserving sparse holes so unused gigabytes cost neither I/O nor blocks.
+pub(super) fn clone_from_checkpoint(
+    destination: &InstanceId,
+    source: &InstanceId,
+    checkpoint: &OperationId,
+    size_class_gib: u32,
+) -> Result<VolumeAttachment, BackendFailureKind> {
+    let expected = u64::from(size_class_gib) << 30;
+    let mut saved = super::checkpoint::open_volume(source, checkpoint).map_err(unavailable)?;
+    if saved.metadata().map_err(unavailable)?.len() != expected {
+        return Err(BackendFailureKind::WorkloadRejected);
+    }
+    let dest_path = path(destination);
+    if let Some(directory) = dest_path.parent() {
+        std::fs::create_dir_all(directory).map_err(unavailable)?;
+    }
+    let mut dest = OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&dest_path)
+        .map_err(unavailable)?;
+    if super::boot::head::copy_template(&mut saved, &mut dest).is_err() {
+        let _ = std::fs::remove_file(&dest_path);
+        return Err(BackendFailureKind::Unavailable);
+    }
+    let id = super::identity::instance_bytes(destination)?;
+    Ok(VolumeAttachment::new(id, dest_path))
+}
+
 /// Removes `instance`'s scratch disk, if it has one.
 pub(super) fn remove(instance: &InstanceId) {
     let _ = std::fs::remove_file(path(instance));
+}
+
+fn unavailable<E>(_: E) -> BackendFailureKind {
+    BackendFailureKind::Unavailable
 }
 
 fn path(instance: &InstanceId) -> PathBuf {
@@ -90,7 +134,7 @@ fn path(instance: &InstanceId) -> PathBuf {
 mod tests {
     use soma::InstanceId;
 
-    use super::{Guard, path};
+    use super::{Guard, exists, path, remove};
 
     #[test]
     fn guard_removes_scratch_disk_on_failed_launch_and_keeps_it_when_disarmed() {
@@ -99,7 +143,9 @@ mod tests {
         if let Some(parent) = file.parent() {
             std::fs::create_dir_all(parent).expect("dir");
         }
+        assert!(!exists(&id));
         std::fs::write(&file, b"scratch").expect("create");
+        assert!(exists(&id));
         {
             let _guard = Guard {
                 instance: &id,
@@ -107,7 +153,7 @@ mod tests {
             };
         }
         assert!(
-            !file.exists(),
+            !exists(&id),
             "dropping an armed guard must remove the scratch disk"
         );
 
@@ -120,9 +166,10 @@ mod tests {
             guard.disarm();
         }
         assert!(
-            file.exists(),
+            exists(&id),
             "a disarmed guard hands ownership to the live machine"
         );
-        let _ = std::fs::remove_file(&file);
+        remove(&id);
+        assert!(!exists(&id));
     }
 }

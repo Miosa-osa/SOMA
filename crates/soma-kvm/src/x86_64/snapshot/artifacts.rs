@@ -11,7 +11,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::error::{Artifact, SnapshotError};
+use super::{
+    error::{Artifact, SnapshotError},
+    sparse,
+};
 use crate::snapshot::{Digest, Hasher};
 
 /// Bytes moved per read or write; large enough to amortise syscalls, small enough to bound
@@ -234,6 +237,13 @@ impl Staging {
 ///
 /// Returns the seek or read failure.
 pub(super) fn hash(artifact: Artifact, file: &mut File) -> Result<Digest, SnapshotError> {
+    let length = file
+        .metadata()
+        .map_err(|error| SnapshotError::io(artifact, "stat", &error))?
+        .len();
+    if let Some(digest) = sparse::hash_sparse_file(artifact, file, length)? {
+        return Ok(digest);
+    }
     file.seek(SeekFrom::Start(0))
         .map_err(|error| SnapshotError::io(artifact, "rewind", &error))?;
     let mut hasher = Hasher::new();

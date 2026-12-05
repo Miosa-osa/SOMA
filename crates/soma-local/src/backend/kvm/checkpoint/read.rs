@@ -56,6 +56,7 @@ pub(super) fn read_staged(
             }),
         },
         cpu_template: decoded.header().cpu_template,
+        sparse_digests: decoded.uses_sparse_digests(),
     })
 }
 

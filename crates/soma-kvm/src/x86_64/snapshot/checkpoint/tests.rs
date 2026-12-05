@@ -1,5 +1,7 @@
 use std::os::unix::fs::FileExt as _;
 
+use crate::snapshot::SparseBlockHasher;
+
 use super::files::CHUNK;
 use super::*;
 
@@ -25,12 +27,12 @@ fn mounted_volume_capture_flushes_and_seals_its_own_bytes() {
 
     let digest = capture_block(Artifact::Volume, Some(&mut volume), Some(&target)).unwrap();
 
-    assert_eq!(digest, Digest::of(&logical));
+    assert_eq!(digest, SparseBlockHasher::of(&logical));
     let mut recovered = vec![0; logical.len()];
     target.read_exact_at(&mut recovered, 0).unwrap();
     assert_eq!(recovered, logical);
     assert!(target.metadata().unwrap().blocks() * 512 < logical.len() as u64);
-    seal(Artifact::Volume, &target, digest).unwrap();
+    seal(Artifact::Volume, &target, digest, true).unwrap();
 }
 
 #[test]
@@ -64,9 +66,9 @@ fn checkpoint_copy_preserves_zero_spans_and_the_exact_trailing_length() {
     let metadata = file.metadata().unwrap();
     assert_eq!(metadata.len(), length);
     assert!(metadata.blocks() * 512 < length / 2);
-    assert_eq!(digest, Digest::of(&logical));
+    assert_eq!(digest, SparseBlockHasher::of(&logical));
     let mut recovered = vec![0; logical.len()];
     file.read_exact_at(&mut recovered, 0).unwrap();
     assert_eq!(recovered, logical);
-    seal(Artifact::Overlay, &file, digest).unwrap();
+    seal(Artifact::Overlay, &file, digest, true).unwrap();
 }
