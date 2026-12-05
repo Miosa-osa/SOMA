@@ -276,7 +276,7 @@ impl VolumeRepair for CleanRepair {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", all(unix, test)))]
 mod checkpoint;
 mod reclaim;
 mod serve;
