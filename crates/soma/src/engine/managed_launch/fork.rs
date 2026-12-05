@@ -51,7 +51,13 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             }
             _ => return Err(missing),
         };
-        if active.machine_name() != request.machine_name.as_ref() {
+        // A named source belongs to that tenant label and refuses any other label.
+        // An unnamed source (created via the HTTP API without an explicit machine name,
+        // where tenant isolation is enforced by the API ownership store) may fork into a
+        // named child once the caller is admitted for the source.
+        if let Some(source_name) = active.machine_name()
+            && Some(source_name) != request.machine_name.as_ref()
+        {
             return Err(missing);
         }
         if active.workload() != Some(workload)
