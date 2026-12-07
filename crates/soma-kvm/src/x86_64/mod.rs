@@ -35,6 +35,7 @@ mod sandbox;
 mod serial;
 mod snapshot;
 mod timing;
+mod tsc;
 mod vcpu;
 mod watchdog;
 
@@ -257,9 +258,12 @@ impl Machine {
                 .create_vcpu(u64::from(index))
                 .map_err(|error| MachineError::os(Phase::CreateVcpu, error))?;
             clock.lap(Phase::CreateVcpu);
+            vcpus.push(vcpu);
+        }
+        for (index, vcpu) in vcpus.iter().enumerate() {
             cpuid::install(
                 &self.kvm,
-                &vcpu,
+                vcpu,
                 u8::try_from(index).map_err(|_| {
                     MachineError::invalid(
                         Phase::Cpuid,
@@ -269,13 +273,15 @@ impl Machine {
                 machine,
             )?;
             clock.lap(Phase::Cpuid);
+        }
+        tsc::sync_boot_vcpus(&vcpus)?;
+        for (index, vcpu) in vcpus.iter().enumerate() {
             if index == 0 {
-                vcpu::install_registers(&vcpu, entry)?;
+                vcpu::install_registers(vcpu, entry)?;
             } else {
-                vcpu::install_ap_state(&vcpu)?;
+                vcpu::install_ap_state(vcpu)?;
             }
             clock.lap(Phase::Regs);
-            vcpus.push(vcpu);
         }
         Ok(vcpus)
     }

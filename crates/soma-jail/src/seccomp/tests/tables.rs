@@ -53,13 +53,13 @@ fn numbers_match_libc_and_kvm_bindings() {
     use std::mem::size_of;
 
     use kvm_bindings::{
-        kvm_clock_data, kvm_cpuid2, kvm_fpu, kvm_irq_routing, kvm_irqchip, kvm_irqfd,
-        kvm_lapic_state, kvm_msr_list, kvm_msrs, kvm_nested_state, kvm_pit_config, kvm_pit_state2,
-        kvm_regs, kvm_signal_mask, kvm_sregs, kvm_userspace_memory_region, kvm_vcpu_events,
-        kvm_xcrs, kvm_xsave,
+        kvm_clock_data, kvm_cpuid2, kvm_device_attr, kvm_fpu, kvm_irq_routing, kvm_irqchip,
+        kvm_irqfd, kvm_lapic_state, kvm_msr_list, kvm_msrs, kvm_nested_state, kvm_pit_config,
+        kvm_pit_state2, kvm_regs, kvm_signal_mask, kvm_sregs, kvm_userspace_memory_region,
+        kvm_vcpu_events, kvm_xcrs, kvm_xsave,
     };
 
-    let sizes: [(&str, usize); 20] = [
+    let sizes: [(&str, usize); 22] = [
         ("KVM_GET_SUPPORTED_CPUID", size_of::<kvm_cpuid2>()),
         ("KVM_GET_CPUID2", size_of::<kvm_cpuid2>()),
         ("KVM_GET_MSR_INDEX_LIST", size_of::<kvm_msr_list>()),
@@ -83,6 +83,8 @@ fn numbers_match_libc_and_kvm_bindings() {
         ("KVM_GET_XSAVE", size_of::<kvm_xsave>()),
         ("KVM_GET_XCRS", size_of::<kvm_xcrs>()),
         ("KVM_GET_NESTED_STATE", size_of::<kvm_nested_state>()),
+        ("KVM_SET_DEVICE_ATTR", size_of::<kvm_device_attr>()),
+        ("KVM_GET_DEVICE_ATTR", size_of::<kvm_device_attr>()),
     ];
     for (name, size) in sizes {
         let rule = ioctls::IOCTL_RULES

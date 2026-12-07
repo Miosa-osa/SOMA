@@ -126,6 +126,8 @@ pub const IOCTL_RULES: &[IoctlRule] = &[
         StartupOnly,
         SNAPSHOT,
     ),
+    rule("KVM_SET_DEVICE_ATTR", iow(0xe1, 24), StartupOnly, KVM),
+    rule("KVM_GET_DEVICE_ATTR", iow(0xe2, 24), StartupOnly, KVM),
     rule("FIONBIO", 0x5421, Both, RUST),
 ];
 

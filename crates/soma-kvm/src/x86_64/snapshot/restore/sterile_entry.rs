@@ -173,20 +173,9 @@ pub(super) fn rebuild(
 
     // One descriptor per certified processor, and each carries the section captured for that
     // index: a machine restored with the wrong processor's registers would come back believing
-    // it is a different one.
-    let mut vcus = Vec::with_capacity(state.vcpus.len());
-    for (index, captured) in state.vcpus.iter().enumerate() {
-        let vcpu = machine
-            .vm_fd()
-            .create_vcpu(
-                u64::try_from(index)
-                    .map_err(|_| MachineError::invalid(Phase::Restore, "vCPU index overflow"))?,
-            )
-            .map_err(|error| MachineError::os(Phase::Restore, error))?;
-        vcpu::write_configuration(machine.kvm_fd(), &vcpu, captured)?;
-        vcpu::write_registers(machine.kvm_fd(), &vcpu, captured)?;
-        vcus.push(vcpu);
-    }
+    // it is a different one. All vCPUs are created before configuring vCPU 0 so no later
+    // `create_vcpu` resets KVM's matched-TSC tracker before secondary offsets are synchronized.
+    let vcus = restore_vcpus(&machine, &state.vcpus)?;
     sequence.complete(RestoreStep::CreateVcpu)?;
     timeline.mark(Milestone::Vcpu);
     sequence.complete(RestoreStep::RestoreCpuidAndMsrs)?;
@@ -223,4 +212,61 @@ pub(super) fn rebuild(
         cmdline: crate::cmdline::compose_generation_for(devices, contract),
     })?;
     Ok((machine, sequence))
+}
+
+fn restore_vcpus(
+    machine: &Machine,
+    captured_vcpus: &[crate::snapshot::kvm_state::VcpuState],
+) -> Result<Vec<kvm_ioctls::VcpuFd>, SnapshotError> {
+    use crate::x86_64::tsc;
+
+    let mut vcus = Vec::with_capacity(captured_vcpus.len());
+    for index in 0..captured_vcpus.len() {
+        let id = u64::try_from(index)
+            .map_err(|_| MachineError::invalid(Phase::Restore, "vCPU index overflow"))?;
+        let vcpu = machine
+            .vm_fd()
+            .create_vcpu(id)
+            .map_err(|error| MachineError::os(Phase::Restore, error))?;
+        vcus.push(vcpu);
+    }
+    let Some((first_vcpu, rest_vcpus)) = vcus.split_first() else {
+        return Ok(vcus);
+    };
+    let first_state = &captured_vcpus[0];
+    vcpu::write_configuration(machine.kvm_fd(), first_vcpu, first_state)?;
+
+    if !rest_vcpus.is_empty() {
+        let vcpu0_tsc = tsc::msr_value(first_state.msrs(), tsc::MSR_IA32_TSC);
+        let vcpu0_tsc_adjust = tsc::msr_value(first_state.msrs(), tsc::MSR_IA32_TSC_ADJUST);
+        let reference_offset =
+            tsc::read_tsc_offset(first_vcpu).map_err(|errno| SnapshotError::Ioctl {
+                operation: "KVM_GET_DEVICE_ATTR",
+                errno,
+            })?;
+        let mut fallback_tsc_sync = reference_offset.is_none();
+        for (vcpu, captured) in rest_vcpus.iter().zip(&captured_vcpus[1..]) {
+            tsc::write_secondary_configuration(vcpu, captured, vcpu0_tsc_adjust)?;
+            if let Some(offset) = reference_offset {
+                let applied =
+                    tsc::write_tsc_offset(vcpu, offset).map_err(|errno| SnapshotError::Ioctl {
+                        operation: "KVM_SET_DEVICE_ATTR",
+                        errno,
+                    })?;
+                if !applied {
+                    fallback_tsc_sync = true;
+                }
+            }
+        }
+        if fallback_tsc_sync && let Some(tsc0) = vcpu0_tsc {
+            for vcpu in &vcus {
+                tsc::write_tsc_msr(vcpu, tsc0)?;
+            }
+        }
+    }
+
+    for (vcpu, captured) in vcus.iter().zip(captured_vcpus) {
+        vcpu::write_registers(machine.kvm_fd(), vcpu, captured)?;
+    }
+    Ok(vcus)
 }

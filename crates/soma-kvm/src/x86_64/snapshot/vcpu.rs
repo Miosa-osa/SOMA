@@ -14,6 +14,7 @@ use crate::snapshot::kvm_state::{
     CpuidEntries, Fpu, LapicState, MpState, MsrEntries, Regs, Sregs, VcpuEvents, VcpuState,
     VcpuStateParts, Xcrs, XsaveArea,
 };
+use crate::x86_64::tsc;
 
 /// `IA32_TSC_DEADLINE`, the armed deadline of the local APIC timer in deadline mode.
 const MSR_TSC_DEADLINE: u32 = 0x0000_06e0;
@@ -207,36 +208,17 @@ pub(super) fn write_registers(
 /// again once the APIC is in place arms the timer exactly as the guest left it; a snapshot with
 /// no deadline entry, or one that was never armed, is unchanged.
 fn write_deadline_after_lapic(vcpu: &VcpuFd, state: &VcpuState) -> Result<(), SnapshotError> {
-    let Some(deadline) = state
-        .msrs()
-        .entries()
-        .iter()
-        .find(|entry| entry.index == MSR_TSC_DEADLINE)
-    else {
+    let Some(value) = tsc::msr_value(state.msrs(), MSR_TSC_DEADLINE) else {
         return Ok(());
     };
-    let msrs = Msrs::from_entries(&[kvm_msr_entry {
-        index: deadline.index,
-        reserved: 0,
-        data: deadline.value,
-    }])
-    .map_err(|_| SnapshotError::PartialTable {
-        operation: "KVM_SET_MSRS",
-        expected: 1,
-        actual: 0,
-    })?;
-    let written = vcpu
-        .set_msrs(&msrs)
-        .map_err(|error| SnapshotError::ioctl("KVM_SET_MSRS", error))?;
-    if written == 1 {
-        Ok(())
-    } else {
-        Err(SnapshotError::PartialTable {
-            operation: "KVM_SET_MSRS",
-            expected: 1,
-            actual: written,
-        })
-    }
+    tsc::write_msr_entries(
+        vcpu,
+        &[kvm_msr_entry {
+            index: MSR_TSC_DEADLINE,
+            reserved: 0,
+            data: value,
+        }],
+    )
 }
 
 /// Installs the 4,096-byte extended state, after proving the host cannot read past it.
