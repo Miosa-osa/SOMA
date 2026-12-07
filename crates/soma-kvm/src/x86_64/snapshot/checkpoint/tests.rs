@@ -1,4 +1,4 @@
-use std::os::unix::fs::FileExt as _;
+use std::os::unix::fs::{FileExt as _, MetadataExt as _};
 
 use crate::snapshot::SparseBlockHasher;
 

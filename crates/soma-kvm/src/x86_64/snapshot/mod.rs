@@ -28,7 +28,6 @@ mod platform;
 mod profile;
 mod quiesce;
 mod restore;
-#[allow(unsafe_code)]
 mod sparse;
 #[allow(unsafe_code)]
 mod vcpu;

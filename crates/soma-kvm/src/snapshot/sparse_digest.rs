@@ -80,9 +80,7 @@ impl SparseBlockHasher {
             bytes = &bytes[take..];
             if self.pending.len() == SPARSE_BLOCK_BYTES {
                 let block_offset = self.stream_offset;
-                self.stream_offset = self
-                    .stream_offset
-                    .saturating_add(SPARSE_BLOCK_BYTES as u64);
+                self.stream_offset = self.stream_offset.saturating_add(SPARSE_BLOCK_BYTES as u64);
                 let block = std::mem::take(&mut self.pending);
                 self.update_block(block_offset, &block);
             }
@@ -90,15 +88,14 @@ impl SparseBlockHasher {
         while bytes.len() >= SPARSE_BLOCK_BYTES {
             let (block, rest) = bytes.split_at(SPARSE_BLOCK_BYTES);
             let block_offset = self.stream_offset;
-            self.stream_offset = self
-                .stream_offset
-                .saturating_add(SPARSE_BLOCK_BYTES as u64);
+            self.stream_offset = self.stream_offset.saturating_add(SPARSE_BLOCK_BYTES as u64);
             self.update_block(block_offset, block);
             bytes = rest;
         }
         if !bytes.is_empty() {
             if self.pending.capacity() < SPARSE_BLOCK_BYTES {
-                self.pending.reserve(SPARSE_BLOCK_BYTES - self.pending.len());
+                self.pending
+                    .reserve(SPARSE_BLOCK_BYTES - self.pending.len());
             }
             self.pending.extend_from_slice(bytes);
         }

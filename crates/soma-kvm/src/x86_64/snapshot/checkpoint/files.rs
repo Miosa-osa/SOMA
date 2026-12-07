@@ -1,15 +1,49 @@
 //! Copy and verify checkpoint storage while retaining the broker's private handles.
 
-use std::{fs::File, os::unix::fs::FileExt as _};
+use std::{
+    collections::BTreeSet,
+    fs::File,
+    os::unix::fs::{FileExt as _, MetadataExt as _},
+};
 
 use crate::{
     snapshot::{Digest, Hasher, manifest::CheckpointManifest},
     virtio::{BlockDevice, Slot},
 };
 
-use super::super::{Artifact, SnapshotError, device, sparse};
+use super::{
+    super::{Artifact, SnapshotError, device, sparse},
+    CheckpointTargets,
+};
 
 pub(super) const CHUNK: usize = 1 << 20;
+
+pub(super) fn validate_targets(targets: &CheckpointTargets<'_>) -> Result<(), SnapshotError> {
+    let mut inodes = BTreeSet::new();
+    for (artifact, file) in [
+        (Artifact::State, Some(targets.state)),
+        (Artifact::Memory, Some(targets.memory)),
+        (Artifact::Overlay, targets.overlay),
+        (Artifact::Volume, targets.volume),
+    ] {
+        let Some(file) = file else {
+            continue;
+        };
+        let meta = file
+            .metadata()
+            .map_err(|error| SnapshotError::io(artifact, "inspect staging file", &error))?;
+        if !meta.is_file()
+            || meta.len() != 0
+            || meta.mode() & 0o077 != 0
+            || !inodes.insert((meta.dev(), meta.ino()))
+        {
+            return Err(SnapshotError::NotQuiescent(
+                "checkpoint targets must be empty, private, and distinct regular files",
+            ));
+        }
+    }
+    Ok(())
+}
 
 pub(super) fn capture_block(
     artifact: Artifact,
@@ -26,17 +60,14 @@ pub(super) fn capture_block(
             if let Some(backing) = device.checkpoint_backing_file() {
                 return sparse::copy_sparse_blocks_file(artifact, backing, file, size);
             }
-            copy_image(
-                artifact,
-                file,
-                size,
-                |offset, bytes| match device.read_checkpoint(offset, bytes) {
+            copy_image(artifact, file, size, |offset, bytes| {
+                match device.read_checkpoint(offset, bytes) {
                     Ok(n) if n == bytes.len() => Ok(()),
                     _ => Err(SnapshotError::NotQuiescent(
                         "could not read the checkpoint disk",
                     )),
-                },
-            )
+                }
+            })
         }
         _ => Err(SnapshotError::NotQuiescent(
             "checkpoint block device target mismatch",

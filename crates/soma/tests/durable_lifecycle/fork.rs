@@ -72,7 +72,9 @@ fn an_unnamed_http_source_can_fork_into_a_named_child() {
     let (backend, calls) = TestBackend::new(Mode::Happy);
     let mut engine = Engine::with_state_store(backend, MemoryStateStore::new());
     let source = networked(operation('1'), instance());
-    engine.launch_machine(source).expect("launch unnamed source");
+    engine
+        .launch_machine(source)
+        .expect("launch unnamed source");
 
     let owner = MachineName::parse("tenant-a").expect("owner");
     let fork = networked(operation('2'), child()).with_name(owner);
