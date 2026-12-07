@@ -1,10 +1,15 @@
 //! Private recovery staging and cleanup after an interrupted copy.
 
 use std::{
-    fs::{self, DirBuilder, DirEntry, File, OpenOptions, TryLockError},
-    io::{self, ErrorKind, Read as _, Write as _},
+    fs::{self, DirBuilder, File, OpenOptions},
+    io::Write as _,
     os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _},
     path::{Path, PathBuf},
+};
+#[cfg(target_os = "linux")]
+use std::{
+    fs::{DirEntry, TryLockError},
+    io::{self, ErrorKind, Read as _},
 };
 
 use crate::VolumeError;
@@ -38,6 +43,7 @@ impl Staging {
         })
     }
 
+    #[cfg(target_os = "linux")]
     pub(super) fn write(&self, name: &str, bytes: &[u8]) -> Result<(), VolumeError> {
         let mut file = OpenOptions::new()
             .write(true)
@@ -50,6 +56,7 @@ impl Staging {
             .map_err(|_| IO_FAILURE)
     }
 
+    #[cfg(target_os = "linux")]
     pub(super) fn publish(&self, destination: &Path) -> Result<(), VolumeError> {
         File::open(&self.path)
             .and_then(|dir| dir.sync_all())
@@ -82,6 +89,7 @@ impl Drop for Staging {
 }
 
 /// Removes exactly the stage created by an earlier daemon, if no process still owns it.
+#[cfg(target_os = "linux")]
 pub(in crate::volume::store) fn remove_interrupted_stage(entry: &DirEntry) -> io::Result<()> {
     let name = entry.file_name();
     let Some(suffix) = name.to_str().and_then(|name| name.strip_prefix(PREFIX)) else {
@@ -123,7 +131,7 @@ pub(in crate::volume::store) fn remove_interrupted_stage(entry: &DirEntry) -> io
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
