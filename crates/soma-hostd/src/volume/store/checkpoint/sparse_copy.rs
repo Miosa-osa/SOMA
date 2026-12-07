@@ -36,6 +36,7 @@ fn is_all_zero(bytes: &[u8]) -> bool {
         && remainder.iter().all(|&byte| byte == 0)
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 enum ExtentProbe {
     Data { start: u64, end: u64 },
     Eof,
@@ -82,6 +83,7 @@ fn next_data_extent(file: &File, from: u64, length: u64) -> Result<ExtentProbe, 
 }
 
 #[cfg(not(target_os = "linux"))]
+#[allow(clippy::unnecessary_wraps)]
 fn next_data_extent(_file: &File, from: u64, length: u64) -> Result<ExtentProbe, VolumeError> {
     if from >= length {
         Ok(ExtentProbe::Eof)
