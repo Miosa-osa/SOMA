@@ -7,6 +7,8 @@
 
 use std::ptr;
 
+mod access;
+
 use kvm_bindings::kvm_userspace_memory_region;
 use kvm_ioctls::VmFd;
 
@@ -89,64 +91,6 @@ impl RamMapping {
         let offset = usize::try_from(offset).ok()?;
         let end = offset.checked_add(len)?;
         (end <= self.len).then_some(offset)
-    }
-
-    /// Copies guest bytes at `offset` into `buf` after a bounds check.
-    #[allow(unsafe_code)]
-    pub(crate) fn read(&self, offset: u64, buf: &mut [u8]) -> bool {
-        let Some(start) = self.range(offset, buf.len()) else {
-            return false;
-        };
-        // SAFETY: `range` proved `[start, start + buf.len())` lies inside the live mapping, and
-        // `buf` is a distinct host slice, so the regions cannot overlap. The guest may write
-        // the same bytes concurrently; a torn copy is hostile input for the checked parsers,
-        // never a memory-safety violation, because no reference into the mapping exists.
-        unsafe {
-            ptr::copy_nonoverlapping(self.base.as_ptr().add(start), buf.as_mut_ptr(), buf.len());
-        }
-        true
-    }
-
-    /// Copies `bytes` to guest offset `offset` after a bounds check.
-    #[allow(unsafe_code)]
-    pub(crate) fn write(&self, offset: u64, bytes: &[u8]) -> bool {
-        let Some(start) = self.range(offset, bytes.len()) else {
-            return false;
-        };
-        // SAFETY: `range` proved the destination lies inside the live mapping and `bytes` is a
-        // distinct host slice; the guest observes the copy as ordinary shared memory.
-        unsafe {
-            ptr::copy_nonoverlapping(bytes.as_ptr(), self.base.as_ptr().add(start), bytes.len());
-        }
-        true
-    }
-
-    /// Reads `buf.len()` bytes at `offset` with volatile loads so a concurrently written page
-    /// is observed as it is now rather than as a cached earlier value.
-    #[allow(unsafe_code)]
-    pub(crate) fn read_volatile(&self, offset: u64, buf: &mut [u8]) -> bool {
-        let Some(start) = self.range(offset, buf.len()) else {
-            return false;
-        };
-        for (index, byte) in buf.iter_mut().enumerate() {
-            // SAFETY: `range` proved `start + buf.len()` stays inside the live mapping, so every
-            // `start + index` is a valid one-byte volatile read.
-            *byte = unsafe { ptr::read_volatile(self.base.as_ptr().add(start + index)) };
-        }
-        true
-    }
-
-    /// Zero-fills `count` bytes at `offset` after a bounds check.
-    #[allow(unsafe_code)]
-    pub(crate) fn zero(&self, offset: u64, count: usize) -> bool {
-        let Some(start) = self.range(offset, count) else {
-            return false;
-        };
-        // SAFETY: `range` proved `[start, start + count)` lies inside the live mapping.
-        unsafe {
-            ptr::write_bytes(self.base.as_ptr().add(start), 0, count);
-        }
-        true
     }
 
     /// Returns `count` bytes at `offset` to the host and makes them read as zero again.

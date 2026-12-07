@@ -71,6 +71,10 @@ pub struct ServiceReport {
     pub interrupt: bool,
     /// The budget ran out while work may remain; reschedule.
     pub exhausted: bool,
+    /// Inbound delivery stopped before draining the backend because the link is
+    /// down or the guest has no receive buffers posted; mute level-triggered
+    /// backend polling until the guest posts buffers or the host wakes the bus.
+    pub rx_starved: bool,
 }
 
 /// Why a service pass stopped early; the transport is already marked.

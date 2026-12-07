@@ -40,10 +40,14 @@ pub fn deliver_rx<M: GuestMemory + ?Sized>(
             ));
         };
         if !device.link_up() {
+            report.rx_starved = true;
             return Ok(report);
         }
         match ring.pending(mem) {
-            Ok(0) => return Ok(report),
+            Ok(0) => {
+                report.rx_starved = true;
+                return Ok(report);
+            }
             Ok(_) => {}
             Err(violation) => {
                 transport.set_needs_reset();
@@ -65,7 +69,10 @@ pub fn deliver_rx<M: GuestMemory + ?Sized>(
         let total = VIRTIO_NET_HDR_LEN + frame_len;
         let chain = match ring.pop_descriptor_chain(mem, NetDevice::rx_limits()) {
             Ok(Some(chain)) => chain,
-            Ok(None) => return Ok(report),
+            Ok(None) => {
+                report.rx_starved = true;
+                return Ok(report);
+            }
             Err(QueueViolation::Chain { .. }) => {
                 device.count_rx_dropped();
                 report.rejected = report.rejected.saturating_add(1);

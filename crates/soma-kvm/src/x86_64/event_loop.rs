@@ -8,11 +8,10 @@
 //! An attached network backend is watched here too. The guest notifies the receive queue only
 //! when it posts buffers, so without this registration a frame that arrived from the host would
 //! wait for a notification the guest has no reason to send, and every reply to guest traffic
-//! would stall. The registration is edge triggered: while the link is down, or while the guest
-//! has posted no receive buffer, delivery reads nothing from the backend, and a level-triggered
-//! descriptor would then wake this thread continuously for a frame it cannot place. Edge
-//! triggering costs a wakeup only when the host side transitions to readable, and the guest's
-//! own receive-queue notification drains whatever a skipped pass left behind.
+//! would stall. The registration is level triggered so bursts larger than `PASS_LIMIT * WORK_BUDGET`
+//! never lose an edge and stall; when delivery cannot drain the backend (driver inactive, link down,
+//! or receive ring empty), the worker temporarily removes `net_rx` from epoll to avoid busy-spinning
+//! and re-arms it on the next receive-queue notification or host wakeup.
 
 use std::{
     io,
@@ -120,7 +119,7 @@ impl EventLoop {
             epoll.ctl(
                 ControlOperation::Add,
                 net_rx,
-                EpollEvent::new(EventSet::IN | EventSet::EDGE_TRIGGERED, TOKEN_NET_RX),
+                EpollEvent::new(EventSet::IN, TOKEN_NET_RX),
             )?;
         }
         epoll.ctl(
@@ -135,6 +134,8 @@ impl EventLoop {
             irq,
             host_work,
             epoll,
+            net_rx,
+            net_rx_armed: net_rx.is_some(),
             report: EventLoopReport::default(),
         };
         Self::start_worker(worker, stop)
