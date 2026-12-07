@@ -85,7 +85,7 @@ fn programs_assemble_deterministically() {
     assert_ne!(startup.fingerprint(), steady.fingerprint());
     assert_eq!(
         (startup.len(), startup.fingerprint()),
-        (248, 0x0a7f_432a_726c_408b)
+        (250, 0x02e5_81e3_7b2c_2c71)
     );
     assert_eq!(
         (steady.len(), steady.fingerprint()),
@@ -237,4 +237,14 @@ fn set_clock_uses_the_linux_request_and_remains_startup_only() {
     assert_eq!(run(Phase::Startup, ioctl, args(0x4030_ae7b)), ALLOW);
     assert_eq!(run(Phase::Startup, ioctl, args(0x4030_ae7d)), KILL);
     assert_eq!(run(Phase::SteadyState, ioctl, args(0x4030_ae7b)), KILL);
+}
+
+#[test]
+fn device_attr_requests_are_startup_only() {
+    let ioctl = nr("ioctl");
+    let args = |request| [0, request, 0, 0, 0, 0];
+    for request in [0x4018_aee1, 0x4018_aee2] {
+        assert_eq!(run(Phase::Startup, ioctl, args(request)), ALLOW);
+        assert_eq!(run(Phase::SteadyState, ioctl, args(request)), KILL);
+    }
 }
