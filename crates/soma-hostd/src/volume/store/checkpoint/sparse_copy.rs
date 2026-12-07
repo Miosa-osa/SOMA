@@ -1,15 +1,16 @@
-//! Single-pass sparse checkpoint disk copy with dual v1/v2 SHA-256 verification.
+//! Single-pass `SEEK_DATA`/`SEEK_HOLE` sparse checkpoint disk copy with `SOMACKP` v2 fast path
+//! and legacy v1 linear SHA-256 fallback.
 //!
-//! Legacy `SOMACKP` v1 checkpoints record a plain linear SHA-256 over `volume.raw`, while
 //! `SOMACKP` v2 checkpoints record the canonical 64 KiB sparse-block SHA-256 produced by
-//! `soma_kvm::snapshot::SparseBlockHasher`. Computing both digests during the single
-//! streaming copy avoids an extra pass over disk and accepts either format while still
-//! failing closed on any tampered, resized, or non-private artifact.
+//! `soma_kvm::snapshot::SparseBlockHasher`. Skipping kernel-verified sparse holes via
+//! `SEEK_DATA`/`SEEK_HOLE` avoids reading and hashing tens of gigabytes of zero holes on
+//! restore/fork while still failing closed on any tampered, resized, or non-private artifact.
+//! Legacy `SOMACKP` v1 linear SHA-256 digests remain accepted via an on-demand fallback pass
+//! only when the fast v2 sparse-block digest does not match `expected`.
 
 use std::{
     fs::{self, File, OpenOptions},
-    io::{Read as _, Seek as _, SeekFrom, Write as _},
-    os::unix::fs::{MetadataExt as _, OpenOptionsExt as _},
+    os::unix::fs::{FileExt as _, MetadataExt as _, OpenOptionsExt as _},
     path::Path,
 };
 
@@ -20,6 +21,7 @@ use crate::VolumeError;
 
 /// Alignment and chunk size for `SOMACKP` v2 sparse-block SHA-256 digests (64 KiB).
 const SPARSE_BLOCK_BYTES: usize = 64 * 1024;
+const SPARSE_BLOCK_U64: u64 = SPARSE_BLOCK_BYTES as u64;
 /// Domain-separation prefix for `SOMACKP` v2 sparse-block SHA-256 digests.
 /// Must match `soma_kvm::snapshot::sparse_digest::DOMAIN_PREFIX` byte for byte.
 const SPARSE_DOMAIN_PREFIX: &[u8] = b"soma.sparse.sha256.v1\0";
@@ -32,6 +34,60 @@ fn is_all_zero(bytes: &[u8]) -> bool {
     let (chunks, remainder) = bytes.as_chunks::<8>();
     chunks.iter().all(|&word| u64::from_ne_bytes(word) == 0)
         && remainder.iter().all(|&byte| byte == 0)
+}
+
+enum ExtentProbe {
+    Data { start: u64, end: u64 },
+    Eof,
+    Unsupported,
+}
+
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn next_data_extent(file: &File, from: u64, length: u64) -> Result<ExtentProbe, VolumeError> {
+    use std::os::fd::AsRawFd as _;
+
+    if from >= length {
+        return Ok(ExtentProbe::Eof);
+    }
+    let off = i64::try_from(from).map_err(|_| IO_FAILURE)?;
+    // SAFETY: `file` is a valid open regular-file descriptor owned by this function.
+    let data = unsafe { libc::lseek(file.as_raw_fd(), off, libc::SEEK_DATA) };
+    if data < 0 {
+        let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        return match errno {
+            libc::ENXIO => Ok(ExtentProbe::Eof),
+            libc::EINVAL | libc::EOPNOTSUPP => Ok(ExtentProbe::Unsupported),
+            _ => Err(IO_FAILURE),
+        };
+    }
+    let start = u64::try_from(data).map_err(|_| IO_FAILURE)?;
+    if start >= length {
+        return Ok(ExtentProbe::Eof);
+    }
+    // SAFETY: `file` is valid and `data` is a non-negative offset within the file.
+    let hole = unsafe { libc::lseek(file.as_raw_fd(), data, libc::SEEK_HOLE) };
+    if hole < 0 {
+        let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        return match errno {
+            libc::EINVAL | libc::EOPNOTSUPP => Ok(ExtentProbe::Unsupported),
+            _ => Err(IO_FAILURE),
+        };
+    }
+    let end = u64::try_from(hole).map_err(|_| IO_FAILURE)?.min(length);
+    if end <= start {
+        return Ok(ExtentProbe::Unsupported);
+    }
+    Ok(ExtentProbe::Data { start, end })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn next_data_extent(_file: &File, from: u64, length: u64) -> Result<ExtentProbe, VolumeError> {
+    if from >= length {
+        Ok(ExtentProbe::Eof)
+    } else {
+        Ok(ExtentProbe::Unsupported)
+    }
 }
 
 pub(super) fn clone_sparse(
@@ -50,7 +106,9 @@ pub(super) fn clone_sparse(
         .mode(0o600)
         .open(target)
         .map_err(|_| IO_FAILURE)?;
-    match copy_and_verify(source, file, length, expected) {
+    let result = copy_and_verify(&source, &file, length, expected);
+    drop(source);
+    match result {
         Ok(()) => Ok(()),
         Err(error) => {
             let _ignored = fs::remove_file(target);
@@ -60,59 +118,131 @@ pub(super) fn clone_sparse(
 }
 
 fn copy_and_verify(
-    mut source: File,
-    mut file: File,
+    source: &File,
+    target: &File,
     length: u64,
     expected: &[u8; 32],
 ) -> Result<(), VolumeError> {
-    let mut linear = Sha256::new();
     let mut sparse = Sha256::new();
     sparse.update(SPARSE_DOMAIN_PREFIX);
     sparse.update(length.to_le_bytes());
 
     let mut buffer = vec![0_u8; COPY_BUFFER_BYTES];
     let mut offset = 0_u64;
-    let mut skipped = false;
     while offset < length {
-        let remaining = length - offset;
-        let n = usize::try_from(remaining.min(buffer.len() as u64)).map_err(|_| IO_FAILURE)?;
-        let bytes = &mut buffer[..n];
-        source.read_exact(bytes).map_err(|_| IO_FAILURE)?;
-
-        let mut block_offset = offset;
-        for chunk in bytes.chunks(SPARSE_BLOCK_BYTES) {
-            linear.update(chunk);
-            if is_all_zero(chunk) {
-                skipped = true;
-            } else {
-                let span = u32::try_from(chunk.len()).map_err(|_| IO_FAILURE)?;
-                sparse.update(block_offset.to_le_bytes());
-                sparse.update(span.to_le_bytes());
-                sparse.update(chunk);
-                if skipped {
-                    file.seek(SeekFrom::Start(block_offset))
-                        .map_err(|_| IO_FAILURE)?;
-                    skipped = false;
-                }
-                file.write_all(chunk).map_err(|_| IO_FAILURE)?;
+        let (range_start, range_end) = match next_data_extent(source, offset, length)? {
+            ExtentProbe::Eof => break,
+            ExtentProbe::Unsupported => (offset, length),
+            ExtentProbe::Data { start, end } => {
+                let aligned_start = (start / SPARSE_BLOCK_U64) * SPARSE_BLOCK_U64;
+                let aligned_end = end
+                    .div_ceil(SPARSE_BLOCK_U64)
+                    .saturating_mul(SPARSE_BLOCK_U64)
+                    .min(length);
+                (aligned_start, aligned_end)
             }
-            block_offset = block_offset
-                .checked_add(u64::try_from(chunk.len()).map_err(|_| IO_FAILURE)?)
+        };
+        let mut cursor = range_start;
+        while cursor < range_end {
+            let span = usize::try_from(range_end - cursor)
+                .unwrap_or(COPY_BUFFER_BYTES)
+                .min(COPY_BUFFER_BYTES);
+            let bytes = &mut buffer[..span];
+            source
+                .read_exact_at(bytes, cursor)
+                .map_err(|_| IO_FAILURE)?;
+            let mut block_offset = cursor;
+            for chunk in bytes.chunks(SPARSE_BLOCK_BYTES) {
+                if !is_all_zero(chunk) {
+                    let chunk_len = u32::try_from(chunk.len()).map_err(|_| IO_FAILURE)?;
+                    sparse.update(block_offset.to_le_bytes());
+                    sparse.update(chunk_len.to_le_bytes());
+                    sparse.update(chunk);
+                    target
+                        .write_all_at(chunk, block_offset)
+                        .map_err(|_| IO_FAILURE)?;
+                }
+                block_offset = block_offset
+                    .checked_add(u64::try_from(chunk.len()).map_err(|_| IO_FAILURE)?)
+                    .ok_or(IO_FAILURE)?;
+            }
+            cursor = block_offset;
+        }
+        offset = cursor;
+    }
+
+    let mut trailing = [0_u8; 1];
+    if source
+        .read_at(&mut trailing, length)
+        .map_err(|_| IO_FAILURE)?
+        != 0
+    {
+        return Err(BAD_SNAPSHOT);
+    }
+
+    let sparse_digest: [u8; 32] = sparse.finalize().into();
+    if &sparse_digest != expected {
+        let linear_digest = hash_linear(source, length, &mut buffer)?;
+        if &linear_digest != expected {
+            return Err(BAD_SNAPSHOT);
+        }
+    }
+    target
+        .set_len(length)
+        .and_then(|()| target.sync_all())
+        .map_err(|_| IO_FAILURE)
+}
+
+fn hash_linear(source: &File, length: u64, buffer: &mut [u8]) -> Result<[u8; 32], VolumeError> {
+    static ZEROS: [u8; SPARSE_BLOCK_BYTES] = [0_u8; SPARSE_BLOCK_BYTES];
+    let zeros = &ZEROS;
+    let mut linear = Sha256::new();
+    let mut offset = 0_u64;
+    while offset < length {
+        let (data_start, data_end) = match next_data_extent(source, offset, length)? {
+            ExtentProbe::Eof => {
+                feed_zeros(&mut linear, length - offset, zeros);
+                break;
+            }
+            ExtentProbe::Unsupported => (offset, length),
+            ExtentProbe::Data { start, end } => (start, end),
+        };
+        if data_start > offset {
+            feed_zeros(&mut linear, data_start - offset, zeros);
+        }
+        let mut cursor = data_start;
+        while cursor < data_end {
+            let span = usize::try_from(data_end - cursor)
+                .unwrap_or(buffer.len())
+                .min(buffer.len());
+            let bytes = &mut buffer[..span];
+            source
+                .read_exact_at(bytes, cursor)
+                .map_err(|_| IO_FAILURE)?;
+            linear.update(&*bytes);
+            cursor = cursor
+                .checked_add(u64::try_from(span).map_err(|_| IO_FAILURE)?)
                 .ok_or(IO_FAILURE)?;
         }
-        offset = block_offset;
+        offset = cursor;
     }
-
-    if source.read(&mut buffer[..1]).map_err(|_| IO_FAILURE)? != 0 {
+    let mut trailing = [0_u8; 1];
+    if source
+        .read_at(&mut trailing, length)
+        .map_err(|_| IO_FAILURE)?
+        != 0
+    {
         return Err(BAD_SNAPSHOT);
     }
+    Ok(linear.finalize().into())
+}
 
-    let linear_digest: [u8; 32] = linear.finalize().into();
-    let sparse_digest: [u8; 32] = sparse.finalize().into();
-    if &sparse_digest != expected && &linear_digest != expected {
-        return Err(BAD_SNAPSHOT);
+fn feed_zeros(hasher: &mut Sha256, mut count: u64, zeros: &[u8]) {
+    while count > 0 {
+        let step = usize::try_from(count)
+            .unwrap_or(zeros.len())
+            .min(zeros.len());
+        hasher.update(&zeros[..step]);
+        count -= u64::try_from(step).unwrap_or(count);
     }
-    file.set_len(length)
-        .and_then(|()| file.sync_all())
-        .map_err(|_| IO_FAILURE)
 }

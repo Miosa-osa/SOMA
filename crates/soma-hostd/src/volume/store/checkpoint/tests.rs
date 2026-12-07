@@ -250,3 +250,49 @@ fn a_checkpoint_copy_rejects_mismatched_length_and_permissive_mode() {
     );
     assert!(!bad_mode_target.exists());
 }
+
+#[test]
+fn a_large_sparse_checkpoint_skips_holes_via_seek_data_and_verifies_v2_digest() {
+    use std::os::unix::fs::FileExt as _;
+
+    let directory = tempfile::tempdir().unwrap();
+    let stage = Staging::new(directory.path()).unwrap();
+    let (length, first_off, second_base) = (512 * 1024 * 1024_u64, 4096_u64, 400 * 1024 * 1024_u64);
+    let second_off = second_base + 12_288;
+    let source = fs::OpenOptions::new()
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .open(directory.path().join("huge-sparse.raw"))
+        .unwrap();
+    source.set_len(length).unwrap();
+    source.write_all_at(b"first-extent", first_off).unwrap();
+    source.write_all_at(b"second-extent", second_off).unwrap();
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"soma.sparse.sha256.v1\0");
+    hasher.update(length.to_le_bytes());
+    let span = u32::try_from(TEST_SPARSE_BLOCK_BYTES)
+        .unwrap()
+        .to_le_bytes();
+    for (base, rel, data) in [
+        (0_u64, 4096_usize, b"first-extent".as_slice()),
+        (second_base, 12_288, b"second-extent".as_slice()),
+    ] {
+        let mut block = vec![0_u8; TEST_SPARSE_BLOCK_BYTES];
+        block[rel..rel + data.len()].copy_from_slice(data);
+        hasher.update(base.to_le_bytes());
+        hasher.update(span);
+        hasher.update(&block);
+    }
+    let target_path = stage.path.join("huge-sparse.img");
+    clone_sparse(source, &target_path, length, &hasher.finalize().into()).unwrap();
+    let target = fs::File::open(&target_path).unwrap();
+    assert_eq!(target.metadata().unwrap().len(), length);
+    let mut probe = [0_u8; 13];
+    target.read_exact_at(&mut probe[..12], first_off).unwrap();
+    assert_eq!(&probe[..12], b"first-extent");
+    target.read_exact_at(&mut probe, second_off).unwrap();
+    assert_eq!(&probe, b"second-extent");
+}
