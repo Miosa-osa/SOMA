@@ -238,6 +238,10 @@ impl Queue {
         mem: &M,
     ) -> Result<bool, QueueViolation> {
         let layout = self.ready_layout()?;
+        // VirtIO 1.2 section 2.7.13.2: used->idx published by add_used must be
+        // globally visible before reading avail->flags so x86-64 store-buffer
+        // reordering cannot miss a driver interrupt re-enable.
+        fence(Ordering::SeqCst);
         let flags = mem
             .read_obj_at::<u16>(layout.avail())
             .map_err(|error| self.record(QueueViolation::Memory(error)))?;

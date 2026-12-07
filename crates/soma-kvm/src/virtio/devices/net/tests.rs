@@ -128,9 +128,11 @@ fn receive_delivers_header_and_frame_into_a_posted_buffer() {
     let (mut rig, mut t, host) = boot(false, true);
     let empty = deliver_rx(&mut t, &rig.mem, 8).expect("deliver");
     assert_eq!(empty.completed, 0, "no buffer posted, nothing read");
+    assert!(empty.rx_starved, "no RX buffer posted reports starvation");
     let buffer = post_rx(&mut rig, 2048);
     let idle = deliver_rx(&mut t, &rig.mem, 8).expect("deliver");
     assert_eq!(idle.completed, 0, "backend idle, chain untouched");
+    assert!(!idle.rx_starved, "drained backend is not starved");
     assert_eq!(rig.used_idx(NET_RX_QUEUE), 0);
     let frame = frame(100, 0x44);
     host.push_inbound(&frame);
@@ -191,6 +193,7 @@ fn loopback_echoes_a_transmitted_frame_back_to_the_guest() {
     post_rx(&mut rig, 2048);
     let down = deliver_rx(&mut t, &rig.mem, 8).expect("deliver");
     assert_eq!(down.completed, 0, "link down stops delivery");
+    assert!(down.rx_starved, "link down reports starvation");
 }
 
 #[test]

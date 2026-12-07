@@ -1,9 +1,10 @@
 //! The device worker thread: drain host work, network frames and queue notifications in bounded passes.
 
 use super::{
-    Epoll, EpollEvent, EventFd, EventLoopReport, INTERRUPT_CONFIG_CHANGE, IrqLines, NET_RX_QUEUE,
-    NotifyFds, PASS_LIMIT, ServiceError, ServiceReport, SharedBus, SharedRam, Slot,
-    TOKEN_HOST_WORK, TOKEN_NET_RX, TOKEN_STOP, WORK_BUDGET, bump,
+    ControlOperation, Epoll, EpollEvent, EventFd, EventLoopReport, EventSet,
+    INTERRUPT_CONFIG_CHANGE, IrqLines, NET_RX_QUEUE, NotifyFds, PASS_LIMIT, RawFd, ServiceError,
+    ServiceReport, SharedBus, SharedRam, Slot, TOKEN_HOST_WORK, TOKEN_NET_RX, TOKEN_STOP,
+    WORK_BUDGET, bump,
 };
 use std::{io, sync::Arc};
 
@@ -14,6 +15,8 @@ pub(super) struct Worker {
     pub(super) irq: IrqLines,
     pub(super) host_work: EventFd,
     pub(super) epoll: Epoll,
+    pub(super) net_rx: Option<RawFd>,
+    pub(super) net_rx_armed: bool,
     pub(super) report: EventLoopReport,
 }
 
@@ -49,13 +52,42 @@ impl Worker {
     pub(super) fn host_work(&mut self) {
         let _ignored = self.host_work.read();
         bump(&mut self.report.host_wakeups);
-        let outcome = self
-            .shared
-            .lock()
-            .deliver_inbound(Slot::Vsock, &self.memory, WORK_BUDGET);
-        self.finish_pass(Slot::Vsock, 0, outcome);
+        {
+            let mut bus = self.shared.lock();
+            let outcome = bus.deliver_inbound(Slot::Vsock, &self.memory, WORK_BUDGET);
+            finish_pass_locked(&self.irq, &mut self.report, Slot::Vsock, 0, outcome);
+        }
+        self.shared.notify_all();
+        self.arm_net_rx();
         self.net_frames();
         self.memory_config_change();
+    }
+
+    fn arm_net_rx(&mut self) {
+        if let Some(fd) = self.net_rx
+            && !self.net_rx_armed
+            && self
+                .epoll
+                .ctl(
+                    ControlOperation::Add,
+                    fd,
+                    EpollEvent::new(EventSet::IN, TOKEN_NET_RX),
+                )
+                .is_ok()
+        {
+            self.net_rx_armed = true;
+        }
+    }
+
+    fn disarm_net_rx(&mut self) {
+        if let Some(fd) = self.net_rx
+            && self.net_rx_armed
+        {
+            let _ignored = self
+                .epoll
+                .ctl(ControlOperation::Delete, fd, EpollEvent::default());
+            self.net_rx_armed = false;
+        }
     }
 
     /// Raises the memory device's interrupt when the host has changed its requested size and the
@@ -64,7 +96,8 @@ impl Worker {
     /// The interrupt line belongs to this thread, so a host that flags a configuration change
     /// wakes it rather than signalling the line itself.
     pub(super) fn memory_config_change(&mut self) {
-        let pending = self.shared.lock().interrupt_status(Slot::Mem) & INTERRUPT_CONFIG_CHANGE != 0;
+        let bus = self.shared.lock();
+        let pending = bus.interrupt_status(Slot::Mem) & INTERRUPT_CONFIG_CHANGE != 0;
         if pending && self.irq.signal_slot(Slot::Mem) {
             bump(&mut self.report.slots[usize::from(Slot::Mem.index())].interrupts);
         }
@@ -76,14 +109,36 @@ impl Worker {
     /// that keeps the backend readable cannot starve the control channel.
     pub(super) fn net_frames(&mut self) {
         for _ in 0..PASS_LIMIT {
-            let outcome = self
-                .shared
-                .lock()
-                .deliver_inbound(Slot::Net, &self.memory, WORK_BUDGET);
-            if !self.finish_pass(Slot::Net, NET_RX_QUEUE, outcome) {
+            let (exhausted, starved) = {
+                let mut bus = self.shared.lock();
+                let outcome = bus.deliver_inbound(Slot::Net, &self.memory, WORK_BUDGET);
+                let starved = matches!(
+                    outcome,
+                    Ok(ServiceReport {
+                        rx_starved: true,
+                        ..
+                    }) | Err(ServiceError::Transport(_))
+                );
+                let exhausted = finish_pass_locked(
+                    &self.irq,
+                    &mut self.report,
+                    Slot::Net,
+                    NET_RX_QUEUE,
+                    outcome,
+                );
+                (exhausted, starved)
+            };
+            self.shared.notify_all();
+            if starved {
+                self.disarm_net_rx();
+                return;
+            }
+            if !exhausted {
                 return;
             }
         }
+        // Work remains after PASS_LIMIT passes: net_rx stays armed as level-triggered
+        // EventSet::IN so the next epoll_wait yields to other descriptors and resumes draining.
     }
 
     pub(super) fn queue_work(&mut self, token: u64) {
@@ -96,47 +151,72 @@ impl Worker {
         let (slot, queue) = (entry.slot, entry.queue);
         let _ignored = entry.fd.read();
         bump(&mut self.report.slots[usize::from(slot.index())].wakeups);
+        let mut net_rx_starved = false;
+        let mut hit_pass_limit = true;
         for _ in 0..PASS_LIMIT {
-            let outcome = self
-                .shared
-                .lock()
-                .service(slot, queue, &self.memory, WORK_BUDGET);
-            if !self.finish_pass(slot, queue, outcome) {
-                return;
+            let (exhausted, starved) = {
+                let mut bus = self.shared.lock();
+                let outcome = bus.service(slot, queue, &self.memory, WORK_BUDGET);
+                let starved = matches!(
+                    outcome,
+                    Ok(ServiceReport {
+                        rx_starved: true,
+                        ..
+                    }) | Err(ServiceError::Transport(_))
+                );
+                let exhausted =
+                    finish_pass_locked(&self.irq, &mut self.report, slot, queue, outcome);
+                (exhausted, starved)
+            };
+            self.shared.notify_all();
+            net_rx_starved = starved;
+            if !exhausted {
+                hit_pass_limit = false;
+                break;
             }
         }
-        // Work remains after the pass limit: re-arm and yield to the other descriptors.
-        if let Some(entry) = self.notify.entries().get(index) {
-            let _ignored = entry.fd.write(1);
+        if slot == Slot::Net && queue == NET_RX_QUEUE {
+            if net_rx_starved {
+                self.disarm_net_rx();
+            } else {
+                self.arm_net_rx();
+            }
+        }
+        if hit_pass_limit {
+            // Work remains after the pass limit: re-arm and yield to the other descriptors.
+            if let Some(entry) = self.notify.entries().get(index) {
+                let _ignored = entry.fd.write(1);
+            }
         }
     }
+}
 
-    /// Signals the slot's interrupt when the driver wants it and wakes control waiters;
-    /// returns whether the queue still has work to do.
-    pub(super) fn finish_pass(
-        &mut self,
-        slot: Slot,
-        queue: u16,
-        outcome: Result<ServiceReport, ServiceError>,
-    ) -> bool {
-        let activity = &mut self.report.slots[usize::from(slot.index())];
-        let exhausted = if let Ok(report) = outcome {
-            activity.completed = activity
-                .completed
-                .saturating_add(u64::from(report.completed));
-            activity.rejected = activity.rejected.saturating_add(u64::from(report.rejected));
-            if report.interrupt && self.irq.signal_slot(slot) {
-                bump(&mut activity.interrupts);
-            }
-            report.exhausted
-        } else {
-            bump(&mut activity.faults);
-            if self.report.first_fault.is_none() {
-                self.report.first_fault = Some((slot, queue));
-            }
-            false
-        };
-        self.shared.notify_all();
-        exhausted
+/// Signals the slot's interrupt while the bus lock is held so vCPU `InterruptAck` writes
+/// cannot race between setting `interrupt_status` and asserting the edge irqfd.
+fn finish_pass_locked(
+    irq: &IrqLines,
+    report: &mut EventLoopReport,
+    slot: Slot,
+    queue: u16,
+    outcome: Result<ServiceReport, ServiceError>,
+) -> bool {
+    let activity = &mut report.slots[usize::from(slot.index())];
+    if let Ok(service) = outcome {
+        activity.completed = activity
+            .completed
+            .saturating_add(u64::from(service.completed));
+        activity.rejected = activity
+            .rejected
+            .saturating_add(u64::from(service.rejected));
+        if service.interrupt && irq.signal_slot(slot) {
+            bump(&mut activity.interrupts);
+        }
+        service.exhausted
+    } else {
+        bump(&mut activity.faults);
+        if report.first_fault.is_none() {
+            report.first_fault = Some((slot, queue));
+        }
+        false
     }
 }
