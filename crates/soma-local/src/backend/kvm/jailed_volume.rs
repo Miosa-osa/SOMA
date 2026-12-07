@@ -63,11 +63,13 @@ pub(super) fn open_locked(
 pub(super) struct RecoveryWorkspace {
     pub(super) attachment: soma::VolumeAttachment,
     staged: Option<(PathBuf, WorkspaceRestoreRequest)>,
+    scratch_cleanup: Option<soma::InstanceId>,
 }
 
 impl RecoveryWorkspace {
     pub(super) fn publish(&mut self) -> Result<(), BackendFailureKind> {
         let Some((socket, restore)) = &self.staged else {
+            self.scratch_cleanup = None;
             return Ok(());
         };
         let request = Request::WorkspaceRestorePublish(*restore);
@@ -80,6 +82,7 @@ impl RecoveryWorkspace {
                 if volume == restore.volume && state == VolumeState::Attached.code() =>
             {
                 self.staged = None;
+                self.scratch_cleanup = None;
                 Ok(())
             }
             _ => Err(BackendFailureKind::Unavailable),
@@ -93,6 +96,9 @@ impl Drop for RecoveryWorkspace {
             let _ = HostClient::connect(socket)
                 .and_then(|client| client.call(&Request::WorkspaceRestoreAbort(*restore)));
         }
+        if let Some(instance) = &self.scratch_cleanup {
+            super::scratch_volume::remove(instance);
+        }
     }
 }
 
@@ -105,6 +111,19 @@ pub(super) fn recover(
     let persistence = &launch.prepared.manifest.persistence;
     if !persistence.enabled || receipt.bytes != u64::from(persistence.size_class_gib) << 30 {
         return Err(rejected);
+    }
+    if receipt.volume_id.is_none() {
+        let attachment = super::scratch_volume::clone_from_checkpoint(
+            launch.instance,
+            source,
+            checkpoint,
+            persistence.size_class_gib,
+        )?;
+        return Ok(RecoveryWorkspace {
+            attachment,
+            staged: None,
+            scratch_cleanup: Some(launch.instance.clone()),
+        });
     }
     let unavailable = BackendFailureKind::Unavailable;
     let checkpoint = volume_checkpoint(
@@ -140,6 +159,7 @@ pub(super) fn recover(
             Ok(RecoveryWorkspace {
                 attachment: soma::VolumeAttachment::new(*volume.as_bytes(), PathBuf::from(path)),
                 staged: restore.map(|restore| (socket, restore)),
+                scratch_cleanup: None,
             })
         }
         _ => Err(unavailable),

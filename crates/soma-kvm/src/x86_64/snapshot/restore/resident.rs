@@ -1,7 +1,10 @@
 //! Verify and rebuild a resident checkpoint for restore or fork.
 
-use std::{fs::File, os::unix::fs::MetadataExt as _};
+use std::fs::File;
 
+mod verify;
+
+use self::verify::{metadata, verify_disk, verify_head};
 use super::{
     Restored, SnapshotError, Sterile, Timeline,
     devices::Declared,
@@ -10,10 +13,7 @@ use super::{
 use crate::{
     contract::MachineContract,
     memory_layout::HotplugRegion,
-    snapshot::{
-        ArtifactAttestation, Digest, RestoreAttestations, device_state::DeviceSpecific,
-        manifest::CheckpointManifest,
-    },
+    snapshot::{Digest, RestoreAttestations, manifest::CheckpointManifest},
     virtio::{DeviceSet, Slot},
     x86_64::{Hypervisor, LAUNCH_PAGE_SIZE, SnapshotObjects, snapshot::Artifact},
 };
@@ -188,21 +188,26 @@ fn prepare_for(
         declared,
         hotplug,
     )?;
-    super::attested::verify_memory(
+    let sparse_blocks = manifest.uses_sparse_digests();
+    super::attested::verify_memory_with_mode(
         objects.memory_handle(),
         &manifest.header().memory,
         attestations.memory,
+        sparse_blocks,
     )?;
+    // The immutable Generation root is always verified with linear SHA-256.
     let root_record = (Slot::Root, Artifact::Root, attestations.root);
-    verify_disk(root_record, &mut root, &state)?;
+    verify_disk(root_record, &mut root, &state, false)?;
     verify_head(
         head.as_mut(),
         objects.overlay_template(),
         &state,
         attestations.head,
+        sparse_blocks,
     )?;
     if let Some(file) = &mut volume {
-        verify_disk((Slot::Volume, Artifact::Volume, None), file, &state)?;
+        let vol_record = (Slot::Volume, Artifact::Volume, None);
+        verify_disk(vol_record, file, &state, sparse_blocks)?;
     }
     let facts = facts(manifest.state(), state_digest, Vec::new(), &state)?;
     let (machine, sequence) = rebuild(
@@ -226,62 +231,4 @@ fn prepare_for(
         instance_id: destination,
         fork: destination != instance_id,
     })
-}
-
-fn verify_head(
-    head: Option<&mut File>,
-    saved: Option<&mut File>,
-    state: &super::Sections,
-    attestation: Option<ArtifactAttestation>,
-) -> Result<(), SnapshotError> {
-    match (head, saved, state.slot(Slot::Overlay)) {
-        (None, None, None) => Ok(()),
-        (Some(head), Some(saved), Some(_)) => {
-            let current = metadata(Artifact::Overlay, head)?;
-            let original = metadata(Artifact::Overlay, saved)?;
-            if (current.dev(), current.ino()) == (original.dev(), original.ino()) {
-                return Err(SnapshotError::NotQuiescent(
-                    "the writable head aliases the saved overlay",
-                ));
-            }
-            verify_disk((Slot::Overlay, Artifact::Overlay, attestation), head, state)
-        }
-        _ => Err(SnapshotError::DeviceStateNotCanonical(Slot::Overlay)),
-    }
-}
-
-/// Checks one disk against its captured block record. The durable volume passes `None` and is
-/// always hashed; the root and a freshly cloned head may carry the broker's attestation.
-fn verify_disk(
-    (slot, artifact, attestation): (Slot, Artifact, Option<ArtifactAttestation>),
-    file: &mut File,
-    state: &super::Sections,
-) -> Result<(), SnapshotError> {
-    let Some(DeviceSpecific::Block(block)) = state
-        .slot(slot)
-        .map(crate::snapshot::device_state::DeviceState::specific)
-    else {
-        return Err(SnapshotError::DeviceStateNotCanonical(slot));
-    };
-    let info = metadata(artifact, file)?;
-    if block.capacity_sectors.checked_mul(512) != Some(info.len()) {
-        return Err(SnapshotError::DeviceStateNotCanonical(slot));
-    }
-    let digest = super::attested::digest(artifact, file, &info, attestation, block.image_digest)?;
-    if digest != block.image_digest {
-        return Err(SnapshotError::StagingDigestMismatch(artifact));
-    }
-    Ok(())
-}
-
-fn metadata(artifact: Artifact, file: &File) -> Result<std::fs::Metadata, SnapshotError> {
-    let info = file
-        .metadata()
-        .map_err(|error| SnapshotError::io(artifact, "stat", &error))?;
-    if !info.is_file() {
-        return Err(SnapshotError::NotQuiescent(
-            "checkpoint restore requires regular files",
-        ));
-    }
-    Ok(info)
 }

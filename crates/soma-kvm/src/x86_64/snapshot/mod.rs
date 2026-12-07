@@ -28,6 +28,7 @@ mod platform;
 mod profile;
 mod quiesce;
 mod restore;
+mod sparse;
 #[allow(unsafe_code)]
 mod vcpu;
 pub(in crate::x86_64) mod vm_state;

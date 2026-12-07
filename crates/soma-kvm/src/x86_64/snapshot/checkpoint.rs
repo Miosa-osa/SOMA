@@ -1,8 +1,6 @@
 //! Captures the state of a resident machine into broker-owned, unpublished files.
 
-use std::{
-    collections::BTreeSet, error::Error, fmt, fs::File, os::unix::fs::MetadataExt, time::Duration,
-};
+use std::{error::Error, fmt, fs::File, time::Duration};
 
 use crate::{
     contract::MachineContract,
@@ -28,7 +26,7 @@ use super::{
 
 mod files;
 
-use files::{block_digest, capture_block, copy_image, seal, write_at};
+use files::{block_digest, capture_block, copy_image, seal, validate_targets, write_at};
 
 /// Unpublished, distinct private regular files created by the trusted broker.
 pub struct CheckpointTargets<'a> {
@@ -121,6 +119,7 @@ pub fn capture_checkpoint(
         });
     }
     let manifest = capture?;
+    let sparse_blocks = manifest.uses_sparse_digests();
     let encoded = manifest.encode();
     let state = request.targets.state;
     write_at(Artifact::State, state, &encoded, 0)?;
@@ -128,44 +127,23 @@ pub fn capture_checkpoint(
         Artifact::Memory,
         request.targets.memory,
         manifest.header().memory.digest(),
+        sparse_blocks,
     )?;
     for (artifact, slot, target) in [
         (Artifact::Overlay, Slot::Overlay, request.targets.overlay),
         (Artifact::Volume, Slot::Volume, request.targets.volume),
     ] {
         if let Some(target) = target {
-            seal(artifact, target, block_digest(&manifest, slot)?)?;
+            seal(
+                artifact,
+                target,
+                block_digest(&manifest, slot)?,
+                sparse_blocks,
+            )?;
         }
     }
-    seal(Artifact::State, state, Digest::of(&encoded))?;
+    seal(Artifact::State, state, Digest::of(&encoded), false)?;
     Ok(manifest)
-}
-
-fn validate_targets(targets: &CheckpointTargets<'_>) -> Result<(), SnapshotError> {
-    let mut inodes = BTreeSet::new();
-    for (artifact, file) in [
-        (Artifact::State, Some(targets.state)),
-        (Artifact::Memory, Some(targets.memory)),
-        (Artifact::Overlay, targets.overlay),
-        (Artifact::Volume, targets.volume),
-    ] {
-        let Some(file) = file else {
-            continue;
-        };
-        let meta = file
-            .metadata()
-            .map_err(|error| SnapshotError::io(artifact, "inspect staging file", &error))?;
-        if !meta.is_file()
-            || meta.len() != 0
-            || meta.mode() & 0o077 != 0
-            || !inodes.insert((meta.dev(), meta.ino()))
-        {
-            return Err(SnapshotError::NotQuiescent(
-                "checkpoint targets must be empty, private, and distinct regular files",
-            ));
-        }
-    }
-    Ok(())
 }
 
 fn capture_paused(
@@ -258,7 +236,7 @@ fn capture_paused(
             memory: MemoryDescriptor::new(memory, paused.ram_bytes, PageSize::FOUR_KIB.get())?,
         },
     )?;
-    Ok(CheckpointManifest::new(
+    Ok(CheckpointManifest::new_sparse(
         request.instance_id,
         header,
         sections,
