@@ -33,6 +33,9 @@ const RUN_OPTIONS: &str = "mode=0755,size=16m";
 const SCRATCH_DIRECTORY: &str = "/tmp";
 /// The permissions the scratch directory is given.
 const SCRATCH_MODE: u32 = 0o1777;
+const MOUNTINFO: &str = "/proc/self/mountinfo";
+/// Upper bound on stacked mounts unmounted from `/tmp` before failing closed.
+const MAX_STACKED_MOUNTS: usize = 16;
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
 
 /// Redacted identity-repair failure.
@@ -96,20 +99,18 @@ pub fn repair(
     // under this agent, whatever PID 1's name happens to be.
     fs::create_dir_all(AGENT_RUN_DIRECTORY)
         .map_err(|error| IdentityError::SessionState(errno(&error)))?;
-    // `/tmp` is where a workload writes its workspace, so where it lives is a sizing decision
-    // rather than a session one. See [`scratch_on_disk`].
-    if scratch_on_disk(declared.overlay, tuning::total_memory_bytes()) {
+    // `/tmp` is where a workload writes its workspace, so any machine with a writable root keeps
+    // it on disk; only a read-only machine needs a tmpfs. See [`scratch_on_disk`].
+    let total_memory = tuning::total_memory_bytes();
+    if scratch_on_disk(declared.overlay, total_memory) {
         reset_scratch_directory(SCRATCH_DIRECTORY)?;
     } else {
-        reset_session_directory(
-            SCRATCH_DIRECTORY,
-            &scratch_tmpfs_options(tuning::total_memory_bytes()),
-        )?;
+        reset_session_directory(SCRATCH_DIRECTORY, &scratch_tmpfs_options(total_memory))?;
     }
     // Shared memory is a tmpfs on every machine, whatever the root is made of, and it is
     // mounted per Instance for the same reason `/run` is: a captured one would hand every clone
     // the files of the machine that was captured.
-    reset_session_directory(SHM_DIRECTORY, &shm_options(tuning::total_memory_bytes()))?;
+    reset_session_directory(SHM_DIRECTORY, &shm_options(total_memory))?;
     // Memory plugged in later joins the movable zone, which is the only zone that can be given
     // back. A kernel without hotplug has no such file, and that is not a failure.
     let _policy = crate::hotplug::online_movable(std::path::Path::new(crate::hotplug::AUTO_ONLINE));
@@ -150,30 +151,68 @@ pub(crate) fn repair_hostname(
 
 /// Whether this machine keeps `/tmp` on its writable root rather than in RAM.
 ///
-/// A tmpfs is charged to guest RAM. On the large shape, which is where a build writes a
-/// workspace, that is RAM the build cannot have: measured 2026-10-08, a large DAX run with `/tmp`
-/// in RAM was killed by the OOM killer about one run in three, and Firecracker keeps `/tmp` on
-/// disk for the same reason. The private overlay is where those bytes were always going to live,
-/// so the large shape puts them there.
+/// A tmpfs is charged to guest RAM and capped well below the writable overlay's capacity. Base
+/// snapshots are also captured at boot memory (often 1 GiB) and grown later via virtio-mem after
+/// identity repair has already run, so gating `/tmp` on `MemTotal` left resized large shapes with
+/// a small tmpfs on `/tmp` (causing ENOSPC on builds and EXDEV across `/tmp` and `/`).
 ///
-/// Both halves are needed. The size decides the policy, because the version 1 machine keeps the
-/// tmpfs it has always had; the overlay decides whether the policy is possible at all, because a
-/// machine with no writable root has nowhere else to put `/tmp` and a read-only root would leave
-/// it unusable.
+/// Every machine with a writable root overlay keeps `/tmp` on that overlay so `/tmp` shares the
+/// root device and full overlay capacity without consuming guest RAM. A read-only machine
+/// (`overlay == false`) has no writable root, so it still gets a writable tmpfs on `/tmp`.
 #[must_use]
-pub const fn scratch_on_disk(overlay: bool, total_bytes: Option<u64>) -> bool {
-    match total_bytes {
-        Some(total) => overlay && tuning::sizing_applies(total),
-        None => false,
+pub const fn scratch_on_disk(overlay: bool, _total_bytes: Option<u64>) -> bool {
+    overlay
+}
+
+/// Whether `directory` appears as a mount point in a Linux `/proc/self/mountinfo` table.
+fn is_mountpoint_in(mountinfo: &str, directory: &str) -> bool {
+    let target = directory.trim_end_matches('/');
+    let target = if target.is_empty() { "/" } else { target };
+    mountinfo
+        .lines()
+        .any(|line| line.split(' ').nth(4) == Some(target))
+}
+
+/// Unmounts any filesystem already stacked on `directory` (such as a stale tmpfs) so the
+/// writable root beneath it is exposed before the directory is emptied and recreated.
+fn unmount_existing(directory: &str) -> Result<(), IdentityError> {
+    unmount_existing_with(
+        directory,
+        || fs::read_to_string(MOUNTINFO).map(|info| is_mountpoint_in(&info, directory)),
+        mounts::unmount,
+    )
+}
+
+fn unmount_existing_with(
+    directory: &str,
+    mut is_mounted: impl FnMut() -> io::Result<bool>,
+    mut unmount: impl FnMut(&str) -> Result<(), mounts::Errno>,
+) -> Result<(), IdentityError> {
+    for _ in 0..MAX_STACKED_MOUNTS {
+        if matches!(is_mounted(), Ok(false)) {
+            return Ok(());
+        }
+        match unmount(directory) {
+            Ok(()) => {}
+            Err(mounts::Errno(libc::EINVAL | libc::ENOENT | libc::ENOTDIR)) => return Ok(()),
+            Err(error) => return Err(IdentityError::SessionState(error.0)),
+        }
     }
+    if is_mounted().unwrap_or(false) {
+        return Err(IdentityError::SessionState(libc::EBUSY));
+    }
+    Ok(())
 }
 
 /// Empties the scratch directory and gives it back at the mode a tmpfs would have had.
 ///
+/// Any stale mount stacked over `directory` (such as a tmpfs left by an earlier step or a
+/// hot-resized guest) is unmounted first so the writable root directory underneath is exposed.
 /// A tmpfs mounted over `/tmp` hid whatever the image and the Generation's warm commands left
 /// there, so no Instance ever saw it. A directory on the writable root has to be emptied for the
 /// same reason, or a warmed file becomes captured state that every Instance inherits.
 fn reset_scratch_directory(directory: &str) -> Result<(), IdentityError> {
+    unmount_existing(directory)?;
     match fs::symlink_metadata(directory) {
         Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(directory)
             .map_err(|error| IdentityError::SessionState(errno(&error)))?,
@@ -222,72 +261,4 @@ fn errno(error: &io::Error) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const INSTANCE: [u8; 16] = [
-        0xde, 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b,
-        0x0c,
-    ];
-
-    #[test]
-    fn hostname_is_a_short_instance_derived_label() {
-        let name = hostname(&INSTANCE);
-        assert_eq!(name, "soma-deadbeef0102");
-        assert!(name.len() <= 63);
-        assert!(
-            name.bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        );
-    }
-
-    #[test]
-    fn machine_id_is_thirty_two_lowercase_hex_digits() {
-        let id = machine_id(&INSTANCE);
-        assert_eq!(id, "deadbeef0102030405060708090a0b0c\n");
-        assert_eq!(id.trim_end().len(), 32);
-        assert_ne!(machine_id(&[1; 16]), machine_id(&[2; 16]));
-    }
-
-    #[test]
-    fn time_samples_split_into_seconds_and_nanoseconds() {
-        assert_eq!(
-            timespec(1_700_000_000_123_456_789),
-            (1_700_000_000, 123_456_789)
-        );
-        assert_eq!(timespec(0), (0, 0));
-        assert!(timespec(u64::MAX).1 < 1_000_000_000);
-    }
-
-    #[test]
-    fn the_scratch_filesystem_moves_to_disk_only_for_a_large_machine_that_has_one() {
-        // The large shape is where a workspace is written, and a tmpfs would charge it to guest
-        // RAM. Above the version 1 ceiling, and only with a writable root to put it on.
-        assert!(scratch_on_disk(
-            true,
-            Some(16 * 1024 * 1024 * 1024 - 4096 * 1024)
-        ));
-        assert!(scratch_on_disk(true, Some(3 * 1024 * 1024 * 1024 + 1)));
-        // A version 1 machine keeps the 64 MiB tmpfs it has always had.
-        assert!(!scratch_on_disk(true, Some(256 * 1024 * 1024)));
-        assert!(!scratch_on_disk(true, Some(3 * 1024 * 1024 * 1024)));
-        // A read-only root has nowhere else to put `/tmp`, so the tmpfs stays whatever the size.
-        assert!(!scratch_on_disk(false, Some(16 * 1024 * 1024 * 1024)));
-        // A kernel that does not report its memory is not a machine whose shape we know.
-        assert!(!scratch_on_disk(true, None));
-    }
-
-    #[test]
-    fn setting_the_clock_without_privilege_fails_closed() {
-        // As root the call would succeed and step the host's real-time clock, so the test only
-        // runs where it is what it claims to be: unprivileged.
-        // SAFETY: `geteuid` has no preconditions.
-        if unsafe { libc::geteuid() } == 0 {
-            return;
-        }
-        assert!(matches!(
-            set_clock(1_700_000_000_000_000_000),
-            Err(IdentityError::Clock(libc::EPERM))
-        ));
-    }
-}
+mod tests;
