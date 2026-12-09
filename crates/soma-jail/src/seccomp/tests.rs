@@ -14,6 +14,7 @@ const KILL: u32 = bpf::RET_KILL_PROCESS;
 const ALLOW: u32 = bpf::RET_ALLOW;
 const X32_BIT: u32 = 0x4000_0000;
 const TUNSETIFF: u32 = ioctls::TUNSETIFF;
+const FICLONE: u32 = ioctls::FICLONE;
 const KVM_RUN: u32 = 0xAE80;
 const KVM_CREATE_VM: u32 = 0xAE01;
 
@@ -85,11 +86,11 @@ fn programs_assemble_deterministically() {
     assert_ne!(startup.fingerprint(), steady.fingerprint());
     assert_eq!(
         (startup.len(), startup.fingerprint()),
-        (250, 0x02e5_81e3_7b2c_2c71)
+        (251, 0xfc54_193d_9913_5cd5)
     );
     assert_eq!(
         (steady.len(), steady.fingerprint()),
-        (176, 0xd94b_986b_b822_76d1)
+        (177, 0xfbd7_6020_0caa_5bf0)
     );
 }
 
@@ -147,6 +148,7 @@ fn ioctl_requests_are_filtered_per_phase() {
     let request = |value: u64| [3, value, 0, 0, 0, 0];
     for phase in [Phase::Startup, Phase::SteadyState] {
         assert_eq!(run(phase, nr("ioctl"), request(u64::from(KVM_RUN))), ALLOW);
+        assert_eq!(run(phase, nr("ioctl"), request(u64::from(FICLONE))), ALLOW);
         assert_eq!(run(phase, nr("ioctl"), request(u64::from(TUNSETIFF))), KILL);
         assert_eq!(
             run(phase, nr("ioctl"), request(u64::from(KVM_RUN) | (1 << 32))),

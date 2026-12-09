@@ -1,4 +1,4 @@
-//! Copy and verify checkpoint storage while retaining the broker's private handles.
+//! Copy, reflink, and finalize checkpoint storage while retaining the broker's private handles.
 
 use std::{
     collections::BTreeSet,
@@ -7,16 +7,47 @@ use std::{
 };
 
 use crate::{
-    snapshot::{Digest, Hasher, manifest::CheckpointManifest},
-    virtio::{BlockDevice, Slot},
+    snapshot::{
+        Digest,
+        device_state::{DeviceSpecific, DeviceState},
+    },
+    virtio::BlockDevice,
 };
 
 use super::{
-    super::{Artifact, SnapshotError, device, sparse},
+    super::{Artifact, SnapshotError, sparse},
     CheckpointTargets,
+    reflink::{self, ReflinkOutcome},
 };
 
+#[cfg(test)]
 pub(super) const CHUNK: usize = 1 << 20;
+
+/// Non-zero sentinel digest used only while validating device geometry before `sandbox.resume()`
+/// finishes hashing a copy-on-write reflinked block artifact.
+const PENDING_REFLINK_DIGEST: Digest = Digest::from_bytes([0xff; 32]);
+
+/// Outcome of capturing one block artifact while the guest is paused.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum CapturedBlock {
+    /// No block device or target for this slot.
+    Absent,
+    /// Bytes were copied during pause and `digest` was computed in that single pass.
+    Hashed { digest: Digest, size: u64 },
+    /// Bytes were reflinked copy-on-write during pause and will be hashed after `sandbox.resume()`.
+    Reflinked { size: u64 },
+}
+
+impl CapturedBlock {
+    /// Digest to place in the canonical device record during pre-resume validation.
+    pub(super) const fn pre_resume_digest(self) -> Digest {
+        match self {
+            Self::Absent => Digest::from_bytes([0; 32]),
+            Self::Hashed { digest, .. } => digest,
+            Self::Reflinked { .. } => PENDING_REFLINK_DIGEST,
+        }
+    }
+}
 
 pub(super) fn validate_targets(targets: &CheckpointTargets<'_>) -> Result<(), SnapshotError> {
     let mut inodes = BTreeSet::new();
@@ -49,25 +80,30 @@ pub(super) fn capture_block(
     artifact: Artifact,
     device: Option<&mut BlockDevice>,
     target: Option<&File>,
-) -> Result<Digest, SnapshotError> {
+) -> Result<CapturedBlock, SnapshotError> {
     match (device, target) {
-        (None, None) => Ok(Digest::from_bytes([0; 32])),
+        (None, None) => Ok(CapturedBlock::Absent),
         (Some(device), Some(file)) => {
             device
                 .flush_checkpoint()
                 .map_err(|_| SnapshotError::NotQuiescent("could not flush the checkpoint disk"))?;
             let size = device.capacity_sectors() * 512;
             if let Some(backing) = device.checkpoint_backing_file() {
-                return sparse::copy_sparse_blocks_file(artifact, backing, file, size);
+                if reflink::try_reflink(artifact, backing, file, size)? == ReflinkOutcome::Cloned {
+                    return Ok(CapturedBlock::Reflinked { size });
+                }
+                let digest = sparse::copy_sparse_blocks_file(artifact, backing, file, size)?;
+                return Ok(CapturedBlock::Hashed { digest, size });
             }
-            copy_image(artifact, file, size, |offset, bytes| {
+            let digest = copy_image(artifact, file, size, |offset, bytes| {
                 match device.read_checkpoint(offset, bytes) {
                     Ok(n) if n == bytes.len() => Ok(()),
                     _ => Err(SnapshotError::NotQuiescent(
                         "could not read the checkpoint disk",
                     )),
                 }
-            })
+            })?;
+            Ok(CapturedBlock::Hashed { digest, size })
         }
         _ => Err(SnapshotError::NotQuiescent(
             "checkpoint block device target mismatch",
@@ -75,21 +111,26 @@ pub(super) fn capture_block(
     }
 }
 
-pub(super) fn block_digest(
-    manifest: &CheckpointManifest,
-    slot: Slot,
+/// Syncs a captured block artifact after `sandbox.resume()` and produces its canonical `SOMACKP` v2
+/// sparse-block digest without re-reading artifacts already hashed during copy.
+pub(super) fn finalize_block(
+    artifact: Artifact,
+    captured: CapturedBlock,
+    target: Option<&File>,
 ) -> Result<Digest, SnapshotError> {
-    use crate::snapshot::device_state::{DeviceSpecific, DeviceState};
-
-    let section = manifest
-        .sections()
-        .iter()
-        .find(|section| Some(section.role()) == device::role(slot))
-        .ok_or(SnapshotError::MissingSection("checkpoint block device"))?;
-    let state = DeviceState::decode_for_slot(slot.index(), section.payload())?;
-    match state.specific() {
-        DeviceSpecific::Block(block) => Ok(block.image_digest),
-        _ => Err(SnapshotError::DeviceStateNotCanonical(slot)),
+    match (captured, target) {
+        (CapturedBlock::Absent, None) => Ok(Digest::from_bytes([0; 32])),
+        (CapturedBlock::Hashed { digest, size }, Some(file)) => {
+            sync_staged(artifact, file, size)?;
+            Ok(digest)
+        }
+        (CapturedBlock::Reflinked { size }, Some(file)) => {
+            sync_staged(artifact, file, size)?;
+            sparse::hash_sparse_blocks_file(artifact, file, size)
+        }
+        _ => Err(SnapshotError::NotQuiescent(
+            "checkpoint block device target mismatch",
+        )),
     }
 }
 
@@ -102,21 +143,11 @@ pub(super) fn copy_image(
     sparse::copy_sparse_blocks_image(artifact, file, size, read)
 }
 
-pub(super) fn write_at(
+/// Syncs a private staging file after `sandbox.resume()` and verifies its exact apparent length.
+pub(super) fn sync_staged(
     artifact: Artifact,
     file: &File,
-    bytes: &[u8],
-    offset: u64,
-) -> Result<(), SnapshotError> {
-    file.write_all_at(bytes, offset)
-        .map_err(|error| SnapshotError::io(artifact, "write checkpoint staging file", &error))
-}
-
-pub(super) fn seal(
-    artifact: Artifact,
-    file: &File,
-    expected: Digest,
-    sparse_blocks: bool,
+    expected_len: u64,
 ) -> Result<(), SnapshotError> {
     file.sync_all()
         .map_err(|error| SnapshotError::io(artifact, "sync checkpoint staging file", &error))?;
@@ -124,33 +155,46 @@ pub(super) fn seal(
         .metadata()
         .map_err(|error| SnapshotError::io(artifact, "size checkpoint staging file", &error))?
         .len();
-    if sparse_blocks {
-        let digest = sparse::hash_sparse_blocks_file(artifact, file, length)?;
-        if digest != expected {
-            return Err(SnapshotError::StagingDigestMismatch(artifact));
-        }
-        return Ok(());
-    }
-    if let Some(digest) = sparse::hash_sparse_file(artifact, file, length)? {
-        if digest != expected {
-            return Err(SnapshotError::StagingDigestMismatch(artifact));
-        }
-        return Ok(());
-    }
-    let mut buffer = vec![0_u8; CHUNK];
-    let mut digest = Hasher::new();
-    let mut offset = 0_u64;
-    while offset < length {
-        let span = usize::try_from(length - offset).unwrap_or(CHUNK).min(CHUNK);
-        let bytes = &mut buffer[..span];
-        file.read_exact_at(bytes, offset).map_err(|error| {
-            SnapshotError::io(artifact, "rehash checkpoint staging file", &error)
-        })?;
-        digest.update(bytes);
-        offset += u64::try_from(span).expect("the chunk length fits a byte offset");
-    }
-    if digest.finish() != expected {
+    if length != expected_len {
         return Err(SnapshotError::StagingDigestMismatch(artifact));
     }
     Ok(())
+}
+
+/// Writes, syncs, and verifies the bounded `state.somackp` manifest artifact.
+pub(super) fn seal_state(file: &File, encoded: &[u8]) -> Result<(), SnapshotError> {
+    file.write_all_at(encoded, 0).map_err(|error| {
+        SnapshotError::io(Artifact::State, "write checkpoint staging file", &error)
+    })?;
+    let expected_len = u64::try_from(encoded.len()).unwrap_or(u64::MAX);
+    sync_staged(Artifact::State, file, expected_len)?;
+    let mut read_back = vec![0_u8; encoded.len()];
+    file.read_exact_at(&mut read_back, 0).map_err(|error| {
+        SnapshotError::io(Artifact::State, "rehash checkpoint staging file", &error)
+    })?;
+    if Digest::of(&read_back) != Digest::of(encoded) {
+        return Err(SnapshotError::StagingDigestMismatch(Artifact::State));
+    }
+    Ok(())
+}
+
+/// Replaces the block image digest inside a validated canonical [`DeviceState`].
+pub(super) fn with_block_digest(
+    state: &DeviceState,
+    digest: Digest,
+) -> Result<DeviceState, SnapshotError> {
+    let specific = match state.specific() {
+        DeviceSpecific::Block(mut block) => {
+            block.image_digest = digest;
+            DeviceSpecific::Block(block)
+        }
+        other => other,
+    };
+    Ok(DeviceState::new(
+        state.kind(),
+        state.transport(),
+        state.negotiated_features(),
+        state.queues().to_vec(),
+        specific,
+    )?)
 }

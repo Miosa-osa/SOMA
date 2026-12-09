@@ -8,14 +8,17 @@
 //! holds one reference while a machine is running or resident. [`VcpuRun`] is one worker,
 //! and a machine with several vCPUs holds one per processor.
 
+mod pause;
+mod pause_signal;
 mod vcpu;
 mod worker;
+pub(crate) use pause::{PauseOutcome, pause_all};
+pub(crate) use pause_signal::PauseSignal;
 pub(crate) use vcpu::VcpuRun;
 
 use std::{
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError},
     },
     thread::{self, JoinHandle},
