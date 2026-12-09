@@ -14,6 +14,8 @@ use super::{Activation, PendingActivation, SessionError};
 const NETWORK_BYTES: usize = LaunchNetwork::WIRE_SIZE;
 const CHALLENGE_END: usize = NETWORK_BYTES + 32;
 const OFFER_BYTES: usize = CHALLENGE_END + 32;
+const OFFER_FLAGS_BYTES: usize = OFFER_BYTES + 1;
+const OFFER_FLAG_VNET_HDR: u8 = 1 << 0;
 const BROKER_WAIT: Duration = Duration::from_secs(10);
 
 /// A one-launch connected socket. No broker socket or network namespace handle enters the worker.
@@ -26,7 +28,7 @@ impl ActivationChannel {
         Self(socket)
     }
 
-    /// Sends the lease's identity and activation challenge to the worker.
+    /// Sends the lease's identity and activation challenge to the worker without `IFF_VNET_HDR`.
     ///
     /// # Errors
     /// Returns [`SessionError::Network`] if the arguments disagree or the worker is gone.
@@ -35,26 +37,63 @@ impl ActivationChannel {
         network: LaunchNetwork,
         pending: &PendingActivation,
     ) -> Result<(), SessionError> {
+        self.offer_with_vnet_hdr(network, pending, false)
+    }
+
+    /// Sends the lease's identity, activation challenge, and whether the TAP carries a 12-byte
+    /// `virtio_net_hdr_v1` prefix (`IFF_VNET_HDR`).
+    ///
+    /// When `vnet_hdr` is `false`, the packet stays exactly `OFFER_BYTES` so older workers decode
+    /// it unchanged; when `true`, one trailing flags byte is appended.
+    ///
+    /// # Errors
+    /// Returns [`SessionError::Network`] if the arguments disagree or the worker is gone.
+    pub fn offer_with_vnet_hdr(
+        &self,
+        network: LaunchNetwork,
+        pending: &PendingActivation,
+        vnet_hdr: bool,
+    ) -> Result<(), SessionError> {
         if network.generation() != pending.generation {
             return Err(SessionError::Network);
         }
-        let mut packet = [0_u8; OFFER_BYTES];
+        let mut packet = [0_u8; OFFER_FLAGS_BYTES];
         packet[..NETWORK_BYTES].copy_from_slice(&network.to_bytes());
         packet[NETWORK_BYTES..CHALLENGE_END].copy_from_slice(&pending.challenge.to_bytes());
-        packet[CHALLENGE_END..].copy_from_slice(&pending.intent);
+        packet[CHALLENGE_END..OFFER_BYTES].copy_from_slice(&pending.intent);
+        let len = if vnet_hdr {
+            packet[OFFER_BYTES] = OFFER_FLAG_VNET_HDR;
+            OFFER_FLAGS_BYTES
+        } else {
+            OFFER_BYTES
+        };
         let result = self
             .0
-            .send_bytes(&packet)
+            .send_bytes(&packet[..len])
             .map_err(|_| SessionError::Network);
         packet.fill(0);
         result
     }
 
-    pub(crate) fn read_offer(&self) -> Result<(LaunchNetwork, PendingActivation), SessionError> {
-        let mut packet = [0_u8; OFFER_BYTES];
-        if self.0.receive_into(&mut packet, BROKER_WAIT) != Ok(OFFER_BYTES) {
-            return Err(SessionError::Network);
-        }
+    pub(crate) fn read_offer(
+        &self,
+    ) -> Result<(LaunchNetwork, PendingActivation, bool), SessionError> {
+        let mut packet = [0_u8; OFFER_FLAGS_BYTES];
+        let vnet_hdr = match self.0.receive_into(&mut packet, BROKER_WAIT) {
+            Ok(OFFER_BYTES) => false,
+            Ok(OFFER_FLAGS_BYTES) => {
+                let flags = packet[OFFER_BYTES];
+                if flags & !OFFER_FLAG_VNET_HDR != 0 {
+                    packet.fill(0);
+                    return Err(SessionError::Network);
+                }
+                flags & OFFER_FLAG_VNET_HDR != 0
+            }
+            _ => {
+                packet.fill(0);
+                return Err(SessionError::Network);
+            }
+        };
         let network = LaunchNetwork::from_bytes(
             packet[..NETWORK_BYTES]
                 .try_into()
@@ -67,7 +106,7 @@ impl ActivationChannel {
                 .map_err(|_| SessionError::Network)?,
         )
         .map_err(|_| SessionError::Network)?;
-        let intent = packet[CHALLENGE_END..]
+        let intent = packet[CHALLENGE_END..OFFER_BYTES]
             .try_into()
             .map_err(|_| SessionError::Network)?;
         packet.fill(0);
@@ -78,6 +117,7 @@ impl ActivationChannel {
                 generation: network.generation(),
                 intent,
             },
+            vnet_hdr,
         ))
     }
 
@@ -151,5 +191,48 @@ mod tests {
                 ))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn offer_carries_vnet_hdr_flag_and_rejects_unknown_flag_bits() {
+        let (broker, worker) = ControlSocket::pair().expect("socket pair");
+        let broker = ActivationChannel::new(broker);
+        let worker = ActivationChannel::new(ControlSocket::adopt(worker));
+        let network = LaunchNetwork::new(
+            4,
+            4,
+            [2, 0, 0, 0, 0, 1],
+            [10, 0, 0, 2],
+            24,
+            [10, 0, 0, 1],
+            [10, 0, 0, 1],
+            1,
+        )
+        .expect("network");
+        let pending = PendingActivation {
+            challenge: ActivationChallenge::from_bytes([9; 32]).expect("challenge"),
+            generation: 1,
+            intent: [7; 32],
+        };
+
+        broker.offer(network, &pending).expect("legacy offer");
+        let (got_net, _, vnet_hdr) = worker.read_offer().expect("read legacy offer");
+        assert_eq!(got_net, network);
+        assert!(!vnet_hdr);
+
+        broker
+            .offer_with_vnet_hdr(network, &pending, true)
+            .expect("vnet_hdr offer");
+        let (got_net, _, vnet_hdr) = worker.read_offer().expect("read vnet_hdr offer");
+        assert_eq!(got_net, network);
+        assert!(vnet_hdr);
+
+        let mut bad = [0_u8; OFFER_FLAGS_BYTES];
+        bad[..NETWORK_BYTES].copy_from_slice(&network.to_bytes());
+        bad[NETWORK_BYTES..CHALLENGE_END].copy_from_slice(&pending.challenge.to_bytes());
+        bad[CHALLENGE_END..OFFER_BYTES].copy_from_slice(&pending.intent);
+        bad[OFFER_BYTES] = 0x80;
+        broker.0.send_bytes(&bad).expect("send bad flags");
+        assert!(worker.read_offer().is_err());
     }
 }

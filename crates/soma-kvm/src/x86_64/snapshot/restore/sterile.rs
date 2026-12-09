@@ -43,6 +43,8 @@ pub struct SterileRequest {
     pub verify_artifacts: bool,
     /// The hotplug region the Generation declared, or `None` for a machine without one.
     pub hotplug: Option<crate::memory_layout::HotplugRegion>,
+    /// Opt-in transparent hugepages (`MADV_HUGEPAGE`) for guest RAM and hotplug memory.
+    pub huge_pages: bool,
 }
 
 /// A restored machine that holds no per-Instance authority yet.
@@ -92,12 +94,44 @@ impl Sterile {
         network: Option<NetworkAttachment>,
         reads: Option<crate::head_reads::HeadReadsHandle>,
     ) -> Result<Restored, SnapshotError> {
+        self.assign_with_writeback(overlay, volume, guest_cid, network, reads, false)
+    }
+
+    /// Consumes the sterile worker with explicit opt-in writeback tuning for the private overlay.
+    ///
+    /// `ephemeral_writeback` applies only to the private overlay head and never to durable
+    /// volumes or the immutable root.
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed failure for an invalid private head, an absent or misshapen durable
+    /// volume, an invalid CID, or a readiness secret that cannot be sampled.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "per-Instance resource handoff matching Sterile::assign"
+    )]
+    pub fn assign_with_writeback(
+        self,
+        overlay: Option<File>,
+        volume: Option<File>,
+        guest_cid: u32,
+        network: Option<NetworkAttachment>,
+        reads: Option<crate::head_reads::HeadReadsHandle>,
+        ephemeral_writeback: bool,
+    ) -> Result<Restored, SnapshotError> {
         let Self {
             machine,
             facts,
             sequence,
         } = self;
-        machine.assign_instance_resources(overlay, volume, guest_cid, network, reads)?;
+        machine.assign_instance_resources(
+            overlay,
+            volume,
+            guest_cid,
+            network,
+            reads,
+            ephemeral_writeback,
+        )?;
         let readiness = readiness::sample_challenge()?;
         Ok(Restored {
             machine,

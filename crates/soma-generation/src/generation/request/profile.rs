@@ -54,6 +54,8 @@ pub const WIDE_MEMORY_POLICY_VERSION: u16 = 6;
 pub const LARGE_DISK_POLICY_VERSION: u16 = 7;
 /// The compiler policy for the machine with fixed guest cache geometry.
 pub const GUEST_CACHE_POLICY_VERSION: u16 = 8;
+/// The compiler policy for the machine with high-throughput virtio-net offloads.
+pub const NET_OFFLOAD_POLICY_VERSION: u16 = 9;
 
 /// The hotplug region a version 3 profile has when the builder names none: one gigabyte.
 pub const DEFAULT_HOTPLUG_BYTES: u64 = GIB;
@@ -191,6 +193,16 @@ impl CompilerProfile {
         profile
     }
 
+    /// Returns the fixed-memory profile with virtio-net checksum, TSO, mergeable RX buffers,
+    /// and 1024-entry rings.
+    #[must_use]
+    pub fn v9() -> Self {
+        let mut profile = Self::v8();
+        profile.policy_version = NET_OFFLOAD_POLICY_VERSION;
+        profile.machine_contract = MachineContract::V7;
+        profile
+    }
+
     /// This profile with the durable data volume declared, at the default class.
     ///
     /// Version 4 is version 3's machine with it; the fixed-memory machines (versions 5 to 8)
@@ -240,6 +252,7 @@ impl CompilerProfile {
             WIDE_MEMORY_POLICY_VERSION => Some(Self::v6()),
             LARGE_DISK_POLICY_VERSION => Some(Self::v7()),
             GUEST_CACHE_POLICY_VERSION => Some(Self::v8()),
+            NET_OFFLOAD_POLICY_VERSION => Some(Self::v9()),
             _ => None,
         }
     }

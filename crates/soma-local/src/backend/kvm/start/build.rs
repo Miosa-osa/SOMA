@@ -25,6 +25,7 @@ impl KvmBackend {
             checkpoint,
             // Never set here: a resume claims nothing and is refused in a jail.
             resume: _,
+            tuning,
         } = launching;
         if !secrets.is_empty() {
             return Err(self.fail(operation, BackendFailureKind::Unsupported));
@@ -37,6 +38,7 @@ impl KvmBackend {
                     launch: network.launch,
                     pending,
                     operation: identity.operation,
+                    vnet_hdr: attachment.vnet_hdr,
                     egress,
                 },
             )),
@@ -66,6 +68,7 @@ impl KvmBackend {
                 disk_mib: storage_mib,
                 checkpoint,
                 volume: volume.as_ref(),
+                tuning,
             },
             network,
         ) {

@@ -42,6 +42,10 @@ pub struct ColdBootInputs {
     pub devices: DeviceSet,
     /// The resizable region the Generation declared, placed above the machine's RAM.
     pub hotplug: Option<soma_kvm::memory_layout::HotplugRegion>,
+    /// Opt-in writeback mode for the ephemeral private overlay disk only.
+    pub ephemeral_writeback: bool,
+    /// Opt-in transparent hugepages (`MADV_HUGEPAGE`) for guest RAM and hotplug memory.
+    pub huge_pages: bool,
 }
 
 /// The device identity and shape one sandbox is given.
@@ -59,6 +63,8 @@ pub fn config(inputs: ColdBootInputs) -> SandboxConfig {
         contract,
         devices,
         hotplug,
+        ephemeral_writeback,
+        huge_pages,
     } = inputs;
     SandboxConfig {
         kernel,
@@ -79,5 +85,7 @@ pub fn config(inputs: ColdBootInputs) -> SandboxConfig {
         contract,
         devices,
         hotplug,
+        ephemeral_writeback,
+        huge_pages,
     }
 }

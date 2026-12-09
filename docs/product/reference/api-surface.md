@@ -74,6 +74,7 @@ Response fields and error codes are held to the rule above by each route's integ
 | 1.9 | sha256:08a30a24261d22a1753fc6aa8447ef4254443061284fb6830007f09f5f1f82d4 | Adds volume-bound checkpoint receipts and same-sandbox mounted restore with reconciliation after broker interruption. |
 | 1.10 | sha256:73f27c226ab5927241f829bd3c99f262029bff8c9e5b0b41099946b5c31a9732 | Adds `GET /v1/prepared`: the platform reads each prepared Generation's vCPUs, boot memory, memory ceiling, disk and volume class, resolved as a launch would. |
 | 1.11 | sha256:a7354b9626ea903ff9c243247ce4c55b14f830b471e97a58897d57ca623fb426 | Adds checkpoint transfer for off-host backup on the loopback host listener, platform tenant only: export one artifact raw, receive one artifact raw into an import stage, commit and abort the import. |
+| 1.12 | sha256:e5089911157f648a95f9f35d47a523c6890bc6347a916b4efb7802b634486737 | Adds opt-in `ephemeral_writeback` and `huge_pages` fields to `POST /v1/sandboxes` for dedicated ephemeral compute workloads. |
 
 The upstream development branch numbered these additions 1.1 through 1.3 before integration.
 The integrated API continues the resident lifecycle sequence and serves both sets of routes starting at 1.8.
@@ -84,7 +85,7 @@ The surface of the current version, one fact per line: the API version, the enve
 The digest in the table above is the SHA-256 of this block's text.
 
 ```text
-api 1.11
+api 1.12
 envelope soma.api.v1 error operation receipt result schema status
 route DELETE /v1/checkpoints/imports/{import} checkpoint.import.abort
 route DELETE /v1/sandboxes/{instance} sandbox.destroy
@@ -144,7 +145,7 @@ body AutosizeBody enabled min_cpu max_cpu min_memory_mb max_memory_mb
 body CheckpointCommitBody owner receipt absent tenant
 body CheckpointExportBody owner receipt artifact
 body ControlBody operation_id
-body CreateSandboxBody image volume_id shape name instance_id operation_id
+body CreateSandboxBody image volume_id shape name instance_id operation_id ephemeral_writeback huge_pages
 body DiscardBody checkpoint_id(required) state_digest(required)
 body FilesystemBody path content recursive to offset length mode create shorten operation_id
 body ForkBody operation_id checkpoint_id instance_id image shape name

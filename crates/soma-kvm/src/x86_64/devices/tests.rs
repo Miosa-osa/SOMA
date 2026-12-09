@@ -1,7 +1,10 @@
 //! The device builders' own tests: geometry, identity, role checks and the volume slot.
 
 use super::*;
-use crate::virtio::{Slot, VIRTIO_BLK_F_RO};
+use crate::virtio::{
+    NET_FEATURES, NET_OFFLOAD_FEATURES, NET_OFFLOAD_QUEUE_MAX, NET_QUEUE_MAX, Slot,
+    VIRTIO_BLK_F_RO, VirtioDevice as _,
+};
 
 fn image(bytes: u64) -> File {
     let file = tempfile::tempfile().unwrap();
@@ -33,6 +36,7 @@ fn builds_the_five_slots_with_fixed_geometry_and_identity() {
         DeviceSet::FULL,
         MachineContract::V1,
         None,
+        false,
     )
     .unwrap();
     assert_eq!(bus.root().device().role(), BlockRole::ImmutableRoot);
@@ -65,6 +69,7 @@ fn a_capture_attaches_a_placeholder_the_device_stands_on() {
         DeviceSet::FULL.with_volume(true),
         MachineContract::V1,
         None,
+        false,
     )
     .unwrap();
     assert!(
@@ -87,6 +92,7 @@ fn a_launch_attaches_the_instances_volume_and_the_device_serves_it() {
         DeviceSet::FULL.with_volume(true),
         MachineContract::V1,
         None,
+        false,
     )
     .unwrap();
     assert!(
@@ -111,6 +117,7 @@ fn a_volume_device_over_a_zero_length_file_is_refused() {
         DeviceSet::FULL.with_volume(true),
         MachineContract::V1,
         None,
+        false,
     );
     assert!(refused.is_err());
 }
@@ -129,6 +136,7 @@ fn a_declared_memory_device_is_built_over_the_region_the_machine_placed() {
         DeviceSet::FULL_WITH_MEM,
         MachineContract::V2,
         Some(region()),
+        false,
     )
     .unwrap();
     assert_eq!(bus.device_set(), DeviceSet::FULL_WITH_MEM);
@@ -146,6 +154,7 @@ fn a_device_set_and_a_region_that_disagree_are_refused_both_ways() {
         DeviceSet::FULL_WITH_MEM,
         MachineContract::V2,
         None,
+        false,
     );
     assert!(declared_without_region.is_err());
     let region_without_declaration = build_bus(
@@ -154,6 +163,7 @@ fn a_device_set_and_a_region_that_disagree_are_refused_both_ways() {
         DeviceSet::FULL,
         MachineContract::V2,
         Some(region()),
+        false,
     );
     assert!(region_without_declaration.is_err());
 }
@@ -172,6 +182,7 @@ fn builds_only_the_declared_devices() {
         DeviceSet::new(false, false),
         MachineContract::V1,
         None,
+        false,
     )
     .unwrap();
     assert!(bus.overlay().is_none());
@@ -188,6 +199,7 @@ fn refuses_a_head_the_declared_set_has_no_slot_for() {
         DeviceSet::new(false, true),
         MachineContract::V1,
         None,
+        false,
     ) else {
         panic!("an overlay handed to a machine with no overlay slot must be refused");
     };
@@ -204,6 +216,7 @@ fn refuses_a_head_the_declared_set_has_no_slot_for() {
         DeviceSet::FULL,
         MachineContract::V2,
         None,
+        false,
     ) else {
         panic!("a declared overlay with no head must be refused");
     };
@@ -221,6 +234,7 @@ fn rejects_a_reserved_cid_and_an_unaligned_root() {
         DeviceSet::FULL,
         MachineContract::V1,
         None,
+        false,
     ) else {
         panic!("a reserved CID must be rejected");
     };
@@ -238,6 +252,7 @@ fn rejects_a_reserved_cid_and_an_unaligned_root() {
         DeviceSet::FULL,
         MachineContract::V2,
         None,
+        false,
     ) else {
         panic!("an unaligned root must be rejected");
     };
@@ -248,4 +263,33 @@ impl BlockDevice {
     fn feature_allowlist_ro(&self) -> u64 {
         self.features() & VIRTIO_BLK_F_RO
     }
+}
+
+#[test]
+fn contract_v7_enables_net_offloads_and_v6_keeps_legacy_surface() {
+    let legacy = build_bus(
+        full_disks(),
+        identity(),
+        DeviceSet::FULL,
+        MachineContract::V6,
+        None,
+        false,
+    )
+    .unwrap();
+    let legacy_net = legacy.net().expect("net device").device();
+    assert_eq!(legacy_net.feature_allowlist(), NET_FEATURES);
+    assert_eq!(legacy_net.queue_max_sizes(), &NET_QUEUE_MAX);
+
+    let fast = build_bus(
+        full_disks(),
+        identity(),
+        DeviceSet::FULL,
+        MachineContract::V7,
+        None,
+        true,
+    )
+    .unwrap();
+    let fast_net = fast.net().expect("net device").device();
+    assert_eq!(fast_net.feature_allowlist(), NET_OFFLOAD_FEATURES);
+    assert_eq!(fast_net.queue_max_sizes(), &NET_OFFLOAD_QUEUE_MAX);
 }

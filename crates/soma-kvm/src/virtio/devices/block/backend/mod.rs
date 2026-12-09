@@ -53,11 +53,20 @@ pub trait BlockBackend {
     /// # Errors
     /// Returns the typed failure.
     fn write_at(&mut self, offset: u64, data: &[u8]) -> Result<usize, BackendError>;
-    /// Makes completed writes durable.
+    /// Makes completed writes durable, or succeeds without host `sync_data` when an ephemeral
+    /// writeback backend opted out of guest flush durability.
     ///
     /// # Errors
     /// Returns the typed failure.
     fn flush(&mut self) -> Result<(), BackendError>;
+    /// Unconditionally persists completed writes to host storage (used for checkpoints and volume
+    /// detach even if guest-initiated flushes are relaxed on an ephemeral overlay).
+    ///
+    /// # Errors
+    /// Returns the typed failure.
+    fn sync_durable(&mut self) -> Result<(), BackendError> {
+        self.flush()
+    }
     /// Exposes the underlying host file when this backend is file-backed.
     #[cfg(unix)]
     fn backing_file(&self) -> Option<&File> {
@@ -82,6 +91,9 @@ pub struct FileBackend {
     file: File,
     capacity: u64,
     read_only: bool,
+    /// Opt-in ephemeral writeback mode: guest `VIRTIO_BLK_T_FLUSH` completes in host page cache
+    /// without calling `sync_data()`. Default `false` preserves strict durability.
+    no_flush: bool,
     /// Where the ranges a guest reads from this file are recorded, when a session asked for
     /// them. A backend nothing watches reads exactly as it did before.
     reads: Option<HeadReadsHandle>,
@@ -96,6 +108,22 @@ impl FileBackend {
     /// Fails when the length cannot be read.
     pub fn new(file: File, read_only: bool) -> io::Result<Self> {
         Self::open(file, read_only, None)
+    }
+
+    /// Opts this backend into ephemeral writeback mode where guest `VIRTIO_BLK_T_FLUSH` requests
+    /// return `Ok(())` without calling host `sync_data()`.
+    ///
+    /// Callers must enable this only on ephemeral CI scratch overlays, never on durable volumes.
+    #[must_use]
+    pub const fn with_no_flush(mut self, no_flush: bool) -> Self {
+        self.no_flush = no_flush;
+        self
+    }
+
+    /// Whether guest-initiated flushes skip host `sync_data()`.
+    #[must_use]
+    pub const fn no_flush(&self) -> bool {
+        self.no_flush
     }
 
     /// Wraps an already-open head and records the ranges a guest reads from it.
@@ -118,6 +146,7 @@ impl FileBackend {
             file,
             capacity,
             read_only,
+            no_flush: false,
             reads,
         })
     }
@@ -156,6 +185,17 @@ impl BlockBackend for FileBackend {
     }
 
     fn flush(&mut self) -> Result<(), BackendError> {
+        if self.read_only {
+            return Err(BackendError::ReadOnly);
+        }
+        if self.no_flush {
+            return Ok(());
+        }
+        self.file.sync_data()?;
+        Ok(())
+    }
+
+    fn sync_durable(&mut self) -> Result<(), BackendError> {
         if self.read_only {
             return Err(BackendError::ReadOnly);
         }

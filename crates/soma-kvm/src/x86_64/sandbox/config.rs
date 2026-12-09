@@ -27,4 +27,11 @@ pub struct SandboxConfig {
     pub devices: DeviceSet,
     /// The resizable region the machine places, when `devices` declares a memory device.
     pub hotplug: Option<HotplugRegion>,
+    /// Opt-in writeback mode for ephemeral private overlays: omits host `fdatasync` on guest
+    /// `VIRTIO_BLK_T_FLUSH` for `BlockRole::PrivateOverlay` only. Never applies to the immutable
+    /// root or durable volumes. Default is `false`.
+    pub ephemeral_writeback: bool,
+    /// Opt-in transparent hugepages (`MADV_HUGEPAGE`) for guest RAM and hotplug regions on
+    /// dedicated compute workloads. Default is `false` (`MADV_NOHUGEPAGE`).
+    pub huge_pages: bool,
 }

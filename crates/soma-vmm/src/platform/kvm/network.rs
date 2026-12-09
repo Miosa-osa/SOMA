@@ -17,13 +17,14 @@ pub(super) fn network_for_cid(
             None,
         ));
     };
-    let (launch, pending) = channel.read_offer()?;
+    let (launch, pending, vnet_hdr) = channel.read_offer()?;
     if launch.vsock_cid() != guest_cid {
         return Err(SessionError::Network);
     }
     let attachment = NetworkAttachment {
         tap,
         mac: launch.mac(),
+        vnet_hdr,
     };
     Ok((
         Network {

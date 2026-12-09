@@ -243,7 +243,8 @@ fn amd_cache_sharing(eax: u32, machine: GuestMachine) -> u32 {
 
 /// Give userspace a usable alignment while keeping the template independent of host cache sizes.
 fn cache_geometry(eax: u32, contract: MachineContract) -> (u32, u32) {
-    if contract != MachineContract::V6 || eax & CACHE_TYPE_MASK == 0 {
+    if !matches!(contract, MachineContract::V6 | MachineContract::V7) || eax & CACHE_TYPE_MASK == 0
+    {
         return (0, 0);
     }
     let sets = match (eax >> CACHE_LEVEL_SHIFT) & CACHE_LEVEL_MASK {

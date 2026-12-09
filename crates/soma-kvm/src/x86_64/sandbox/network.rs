@@ -21,9 +21,10 @@ impl SandboxMachine {
     /// this does nothing rather than pretending it did; the caller never had a bundle to give
     /// one, because the same declaration is what decided it would get none.
     pub fn attach_network(&self, network: NetworkAttachment) {
-        let NetworkAttachment { tap, mac } = network;
+        let NetworkAttachment { tap, mac, vnet_hdr } = network;
         if let Some(net) = self.shared.lock().net_mut() {
-            net.device_mut().attach(Box::new(TapBackend::new(tap)), mac);
+            net.device_mut()
+                .attach(Box::new(TapBackend::with_vnet_hdr(tap, vnet_hdr)), mac);
         }
     }
 

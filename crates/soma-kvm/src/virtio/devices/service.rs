@@ -120,7 +120,7 @@ where
     loop {
         if remaining == 0 {
             report.exhausted = has_pending(transport, mem, queue)?;
-            return Ok(report);
+            break;
         }
         remaining -= 1;
         let Some((ring, device)) = transport.queue_and_device_mut(queue) else {
@@ -132,7 +132,7 @@ where
         };
         let chain = match ring.pop_descriptor_chain(mem, device.chain_limits(queue)) {
             Ok(Some(chain)) => chain,
-            Ok(None) => return Ok(report),
+            Ok(None) => break,
             Err(QueueViolation::Chain { .. }) => {
                 report.rejected = report.rejected.saturating_add(1);
                 continue;
@@ -149,15 +149,22 @@ where
                 return Err(ServiceError::Fault(fault));
             }
         };
-        match transport.complete_used(queue, mem, &chain, len) {
-            Ok(notify) => report.interrupt |= notify,
+        if let Err(violation) = transport.complete_used_deferred(queue, mem, &chain, len) {
+            transport.set_needs_reset();
+            return Err(ServiceError::Transport(violation));
+        }
+        report.completed = report.completed.saturating_add(1);
+    }
+    if report.completed > 0 {
+        match transport.finish_used_batch(queue, mem) {
+            Ok(notify) => report.interrupt = notify,
             Err(violation) => {
                 transport.set_needs_reset();
                 return Err(ServiceError::Transport(violation));
             }
         }
-        report.completed = report.completed.saturating_add(1);
     }
+    Ok(report)
 }
 
 fn has_pending<D, M>(

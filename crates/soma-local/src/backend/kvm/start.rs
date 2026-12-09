@@ -18,6 +18,7 @@ use super::{
     boot::boot_for,
     claim,
     identity::{LaunchIdentity, generation_bytes},
+    lifecycle::LaunchTuning,
     network::Egress,
     prepared::PreparedGeneration,
 };
@@ -52,6 +53,8 @@ pub(super) struct Launching<'a> {
     pub(super) checkpoint: Option<(&'a InstanceId, &'a OperationId)>,
     /// The decrypted Suspension this Instance resumes from, instead of the Generation's snapshot.
     pub(super) resume: Option<std::path::PathBuf>,
+    /// Opt-in ephemeral writeback and transparent hugepage tuning.
+    pub(super) tuning: LaunchTuning,
 }
 
 pub(in crate::backend::kvm) const fn failure_kind(error: SessionError) -> BackendFailureKind {
@@ -105,6 +108,7 @@ impl KvmBackend {
             checkpoint: _,
             // Never set here: a resume claims nothing and is refused in a jail.
             resume: _,
+            tuning,
         } = launching;
         self.register(operation, instance, identity.guest_cid)?;
         // The machine already exists, so this stamp separates the fresh authority this Launch
@@ -114,7 +118,7 @@ impl KvmBackend {
             prepared,
             identity,
             network,
-            secrets,
+            (secrets, tuning.ephemeral_writeback),
             volume,
             &mut |receipt| {
                 egress
@@ -174,6 +178,7 @@ impl KvmBackend {
             volume,
             checkpoint: _,
             resume,
+            tuning,
         } = launching;
         let boot = boot_for(
             prepared,
@@ -181,7 +186,7 @@ impl KvmBackend {
             identity,
             (network, secrets),
             volume,
-            resume.as_deref(),
+            (resume.as_deref(), tuning),
         )
         .map_err(|kind| self.fail(operation, kind))?;
         self.register(operation, instance, boot.guest_cid)?;

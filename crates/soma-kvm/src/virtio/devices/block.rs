@@ -180,7 +180,7 @@ impl BlockDevice {
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     pub(crate) fn flush_checkpoint(&mut self) -> Result<(), backend::BackendError> {
-        self.backend.flush()
+        self.backend.sync_durable()
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

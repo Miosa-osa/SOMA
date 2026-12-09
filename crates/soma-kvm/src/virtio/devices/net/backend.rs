@@ -42,6 +42,12 @@ pub trait NetBackend {
     /// Returns the typed failure; the device stops on a persistent failure.
     fn receive(&mut self, buf: &mut [u8]) -> Result<Option<usize>, NetBackendError>;
 
+    /// Whether frames exchanged with this backend carry the 12-byte `virtio_net_hdr_v1` prefix
+    /// (`IFF_VNET_HDR` with `TUNSETVNETHDRSZ = 12`).
+    fn has_vnet_hdr(&self) -> bool {
+        false
+    }
+
     /// The host descriptor that becomes readable when a frame arrives, when there is one.
     ///
     /// Nothing else tells the device thread that the host side has a frame: the guest only
@@ -63,17 +69,32 @@ pub trait NetBackend {
 /// stall the device thread on `receive`.
 pub struct TapBackend {
     tap: File,
+    vnet_hdr: bool,
 }
 
 impl TapBackend {
-    /// Takes ownership of the descriptor.
+    /// Takes ownership of a raw Ethernet TAP descriptor (`IFF_TAP | IFF_NO_PI` without
+    /// `IFF_VNET_HDR`).
     #[must_use]
     pub const fn new(tap: File) -> Self {
-        Self { tap }
+        Self {
+            tap,
+            vnet_hdr: false,
+        }
+    }
+
+    /// Takes ownership of a TAP descriptor, stating whether the kernel prefixes every read and
+    /// write with the 12-byte `virtio_net_hdr_v1` (`IFF_VNET_HDR`).
+    #[must_use]
+    pub const fn with_vnet_hdr(tap: File, vnet_hdr: bool) -> Self {
+        Self { tap, vnet_hdr }
     }
 }
 
 impl NetBackend for TapBackend {
+    fn has_vnet_hdr(&self) -> bool {
+        self.vnet_hdr
+    }
     fn transmit(&mut self, frame: &[u8]) -> Result<(), NetBackendError> {
         let written = self
             .tap
@@ -132,6 +153,8 @@ pub struct LoopbackBackend {
     pub echo: bool,
     /// When set, every operation fails with this kind.
     pub fail: Option<io::ErrorKind>,
+    /// When set, packets exchanged with this backend carry the 12-byte `virtio_net_hdr_v1` prefix.
+    pub vnet_hdr: bool,
 }
 
 /// The test's end of a [`LoopbackBackend`].
@@ -146,6 +169,13 @@ impl LoopbackBackend {
     #[must_use]
     pub const fn with_echo(mut self, echo: bool) -> Self {
         self.echo = echo;
+        self
+    }
+
+    /// Enables or disables the 12-byte `virtio_net_hdr_v1` prefix on loopback packets.
+    #[must_use]
+    pub const fn with_vnet_hdr(mut self, vnet_hdr: bool) -> Self {
+        self.vnet_hdr = vnet_hdr;
         self
     }
 
@@ -183,6 +213,10 @@ impl LoopbackHandle {
 }
 
 impl NetBackend for LoopbackBackend {
+    fn has_vnet_hdr(&self) -> bool {
+        self.vnet_hdr
+    }
+
     fn transmit(&mut self, frame: &[u8]) -> Result<(), NetBackendError> {
         if let Some(kind) = self.fail {
             return Err(NetBackendError::Io(kind));

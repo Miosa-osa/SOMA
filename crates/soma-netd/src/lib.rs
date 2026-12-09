@@ -103,6 +103,8 @@ pub use recover::{RestoreReport, restore_base_rulesets};
 #[cfg(target_os = "linux")]
 pub use release::{ReleaseEvidence, StepResult, release, release_record, release_sterile};
 #[cfg(target_os = "linux")]
+pub use tap::configure_tap_offloads;
+#[cfg(target_os = "linux")]
 pub use transfer::{receive_tap, send_tap, seqpacket_pair};
 #[cfg(target_os = "linux")]
 pub use usage::Usage;

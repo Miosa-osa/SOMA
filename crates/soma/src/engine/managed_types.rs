@@ -1,7 +1,10 @@
-use crate::{
-    CapturedOutput, DirectCommand, ExecutionLimits, ExecutionReceipt, InstanceId, MachineName,
-    MachineState, OciImage, OperationId,
+mod outcomes;
+
+pub use outcomes::{
+    MachineDestroy, MachineExecution, MachineInspection, MachineLaunch, MachineStop,
 };
+
+use crate::{DirectCommand, ExecutionLimits, InstanceId, MachineName, OciImage, OperationId};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaunchMachineRequest {
@@ -13,6 +16,8 @@ pub struct LaunchMachineRequest {
     pub(super) volume: Option<VolumeAttachment>,
     pub(super) windowed: bool,
     pub(super) resume: Option<std::path::PathBuf>,
+    pub(super) ephemeral_writeback: bool,
+    pub(super) huge_pages: bool,
 }
 
 /// The durable volume one Instance's machine binds, as the host resolved it.
@@ -58,6 +63,8 @@ impl LaunchMachineRequest {
             volume: None,
             windowed: false,
             resume: None,
+            ephemeral_writeback: false,
+            huge_pages: false,
         }
     }
 
@@ -118,6 +125,33 @@ impl LaunchMachineRequest {
     #[must_use]
     pub const fn machine_name(&self) -> Option<&MachineName> {
         self.machine_name.as_ref()
+    }
+
+    /// Opts into ephemeral writeback mode for the private overlay disk (no host `fdatasync` on
+    /// guest flush). Never applies to durable volumes or the immutable root.
+    #[must_use]
+    pub const fn with_ephemeral_writeback(mut self, enabled: bool) -> Self {
+        self.ephemeral_writeback = enabled;
+        self
+    }
+
+    /// Whether the launch opted into ephemeral writeback mode for the private overlay.
+    #[must_use]
+    pub const fn ephemeral_writeback(&self) -> bool {
+        self.ephemeral_writeback
+    }
+
+    /// Opts into transparent hugepages (`MADV_HUGEPAGE`) for guest RAM on dedicated compute VMs.
+    #[must_use]
+    pub const fn with_huge_pages(mut self, enabled: bool) -> Self {
+        self.huge_pages = enabled;
+        self
+    }
+
+    /// Whether the launch opted into transparent hugepages for guest RAM.
+    #[must_use]
+    pub const fn huge_pages(&self) -> bool {
+        self.huge_pages
     }
 }
 
@@ -210,84 +244,5 @@ impl StopMachineRequest {
             operation_id,
             instance_id,
         }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MachineLaunch {
-    pub(super) receipt: ExecutionReceipt,
-}
-
-impl MachineLaunch {
-    #[must_use]
-    pub const fn receipt(&self) -> &ExecutionReceipt {
-        &self.receipt
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MachineExecution {
-    pub(super) receipt: ExecutionReceipt,
-    pub(super) output: CapturedOutput,
-}
-
-impl MachineExecution {
-    #[must_use]
-    pub const fn receipt(&self) -> &ExecutionReceipt {
-        &self.receipt
-    }
-
-    #[must_use]
-    pub const fn output(&self) -> &CapturedOutput {
-        &self.output
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MachineStop {
-    pub(super) receipt: ExecutionReceipt,
-}
-
-impl MachineStop {
-    #[must_use]
-    pub const fn receipt(&self) -> &ExecutionReceipt {
-        &self.receipt
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MachineInspection {
-    pub(super) state: MachineState,
-    pub(super) receipt: ExecutionReceipt,
-    pub(super) machine_lost: bool,
-}
-
-impl MachineInspection {
-    /// Whether the machine is gone without a stop: its worker died, or a command took it down.
-    #[must_use]
-    pub const fn machine_lost(&self) -> bool {
-        self.machine_lost
-    }
-
-    #[must_use]
-    pub const fn state(&self) -> MachineState {
-        self.state
-    }
-
-    #[must_use]
-    pub const fn receipt(&self) -> &ExecutionReceipt {
-        &self.receipt
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MachineDestroy {
-    pub(super) receipt: ExecutionReceipt,
-}
-
-impl MachineDestroy {
-    #[must_use]
-    pub const fn receipt(&self) -> &ExecutionReceipt {
-        &self.receipt
     }
 }

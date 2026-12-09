@@ -49,6 +49,15 @@ fn the_region_opts_out_of_transparent_huge_pages() {
 }
 
 #[test]
+fn the_region_opts_into_transparent_huge_pages_when_requested() {
+    // `hg` is the kernel's VM_HUGEPAGE flag. Dedicated CI VMs opt into THP rather than `nh`.
+    let ram = Arc::new(HotplugRam::map_with_huge_pages(region(), true).unwrap());
+    let flags = vma_flags(ram.host_address());
+    assert!(flags.split_whitespace().any(|flag| flag == "hg"));
+    assert!(!flags.split_whitespace().any(|flag| flag == "nh"));
+}
+
+#[test]
 fn starts_resident_nowhere() {
     assert_eq!(ram().resident_bytes().unwrap(), 0);
 }

@@ -26,11 +26,25 @@ pub struct HotplugRam {
 
 impl HotplugRam {
     /// Maps the region empty: no host page is resident until the guest touches one.
+    #[cfg(test)]
     pub(crate) fn map(region: HotplugRegion) -> Result<Self, MachineError> {
+        Self::map_with_huge_pages(region, false)
+    }
+
+    /// Maps the region empty, opting into transparent huge pages when `huge_pages` is set and
+    /// opting out (`MADV_NOHUGEPAGE`) otherwise so density-reclaimed sandboxes return 4 KiB pages.
+    pub(crate) fn map_with_huge_pages(
+        region: HotplugRegion,
+        huge_pages: bool,
+    ) -> Result<Self, MachineError> {
         let length = usize::try_from(region.size)
             .map_err(|_| MachineError::invalid(Phase::MapMemory, "hotplug size exceeds usize"))?;
         let mapping = RamMapping::anonymous(length, Phase::MapMemory)?;
-        mapping.no_huge_pages();
+        if huge_pages {
+            mapping.huge_pages();
+        } else {
+            mapping.no_huge_pages();
+        }
         Ok(Self { mapping, region })
     }
 

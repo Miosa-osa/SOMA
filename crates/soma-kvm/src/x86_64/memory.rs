@@ -31,11 +31,23 @@ pub(crate) struct GuestRam {
 }
 
 impl GuestRam {
+    #[cfg(test)]
     pub(crate) fn map(layout: GuestLayout) -> Result<Self, MachineError> {
+        Self::map_with_huge_pages(layout, false)
+    }
+
+    pub(crate) fn map_with_huge_pages(
+        layout: GuestLayout,
+        huge_pages: bool,
+    ) -> Result<Self, MachineError> {
         let length = usize::try_from(layout.ram_bytes())
             .map_err(|_| MachineError::invalid(Phase::MapMemory, "guest RAM exceeds usize"))?;
+        let mapping = RamMapping::anonymous(length, Phase::MapMemory)?;
+        if huge_pages {
+            mapping.huge_pages();
+        }
         Ok(Self {
-            mapping: Arc::new(RamMapping::anonymous(length, Phase::MapMemory)?),
+            mapping: Arc::new(mapping),
             layout,
             hotplug: None,
         })
@@ -69,7 +81,19 @@ impl GuestRam {
         &mut self,
         region: crate::memory_layout::HotplugRegion,
     ) -> Result<(), MachineError> {
-        self.hotplug = Some(Arc::new(HotplugRam::map(region)?));
+        self.attach_hotplug_with_huge_pages(region, false)
+    }
+
+    /// Adds an empty hotplug region behind its own memory slot, applying `MADV_HUGEPAGE` when
+    /// `huge_pages` is set or `MADV_NOHUGEPAGE` otherwise.
+    pub(crate) fn attach_hotplug_with_huge_pages(
+        &mut self,
+        region: crate::memory_layout::HotplugRegion,
+        huge_pages: bool,
+    ) -> Result<(), MachineError> {
+        self.hotplug = Some(Arc::new(HotplugRam::map_with_huge_pages(
+            region, huge_pages,
+        )?));
         Ok(())
     }
 

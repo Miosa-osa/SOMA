@@ -19,8 +19,8 @@ use crate::snapshot::{
     manifest::{Architecture, HostCapability, HostRequirements, PageSize, SCHEMA_VERSION},
 };
 use crate::virtio::{
-    BLOCK_QUEUE_MAX, BlockRole, DeviceSet, MEM_FEATURES, MEM_QUEUE_MAX, NET_FEATURES,
-    NET_QUEUE_MAX, RNG_FEATURES, RNG_QUEUE_MAX, Slot, VSOCK_FEATURES, VSOCK_QUEUE_MAX,
+    BLOCK_QUEUE_MAX, BlockRole, DeviceSet, MEM_FEATURES, MEM_QUEUE_MAX, RNG_FEATURES,
+    RNG_QUEUE_MAX, Slot, VSOCK_FEATURES, VSOCK_QUEUE_MAX,
 };
 use crate::x86_64::{cmdline, cpuid, launch_page, layout};
 
@@ -86,6 +86,7 @@ const fn contract_domain(contract: MachineContract) -> &'static [u8] {
         MachineContract::V4 => b"SOMA-x86_64-machine-contract-v4\0",
         MachineContract::V5 => b"SOMA-x86_64-machine-contract-v5\0",
         MachineContract::V6 => b"SOMA-x86_64-machine-contract-v6\0",
+        MachineContract::V7 => b"SOMA-x86_64-machine-contract-v7\0",
     }
 }
 
@@ -121,14 +122,11 @@ pub(in crate::x86_64) fn device_contract(devices: DeviceSet, contract: MachineCo
 }
 
 /// The feature allowlist and queue limits this implementation offers on one slot.
-///
-/// The machine contract is an argument because a version 2 block device declares the largest
-/// request it answers and a version 1 one, whose surface is certified, does not: two different
-/// devices, and a snapshot may only be restored onto the one it was taken from.
 #[must_use]
 pub(in crate::x86_64) fn expectation(slot: Slot, contract: MachineContract) -> DeviceExpectation {
     let mut queue_limits = [0_u16; MAX_QUEUES];
     let transfer = crate::x86_64::devices::block_transfer(contract);
+    let net = crate::x86_64::devices::net_offloads(contract);
     let (kind, negotiated_features, limits): (DeviceKind, u64, &[u16]) = match slot {
         Slot::Root => (
             DeviceKind::RootBlock,
@@ -140,7 +138,7 @@ pub(in crate::x86_64) fn expectation(slot: Slot, contract: MachineContract) -> D
             BlockRole::PrivateOverlay.features(transfer),
             &BLOCK_QUEUE_MAX,
         ),
-        Slot::Net => (DeviceKind::Net, NET_FEATURES, &NET_QUEUE_MAX),
+        Slot::Net => (DeviceKind::Net, net.features(), net.queue_max_sizes()),
         Slot::Vsock => (DeviceKind::Vsock, VSOCK_FEATURES, &VSOCK_QUEUE_MAX),
         Slot::Rng => (DeviceKind::Rng, RNG_FEATURES, &RNG_QUEUE_MAX),
         Slot::Mem => (DeviceKind::Mem, MEM_FEATURES, &MEM_QUEUE_MAX),
@@ -180,8 +178,7 @@ pub(in crate::x86_64) fn cpu_template(
     cpuid::apply_template(&mut template, 0, machine)?;
     let entries = CpuidEntries::try_from(&template)?;
     let mut hasher = Hasher::new();
-    // Version 2 states leaves version 1 does not, so the two templates are different machines and
-    // get different domains; version 1 keeps the domain its digests have always used.
+    // Each contract version gets its own domain; version 1 keeps its certified domain string.
     hasher.update(match machine.contract() {
         MachineContract::V1 => b"SOMA-cpu-template-v1\0".as_slice(),
         MachineContract::V2 => b"SOMA-cpu-template-v2\0".as_slice(),
@@ -189,6 +186,7 @@ pub(in crate::x86_64) fn cpu_template(
         MachineContract::V4 => b"SOMA-cpu-template-v4\0".as_slice(),
         MachineContract::V5 => b"SOMA-cpu-template-v5\0".as_slice(),
         MachineContract::V6 => b"SOMA-cpu-template-v6\0".as_slice(),
+        MachineContract::V7 => b"SOMA-cpu-template-v7\0".as_slice(),
     });
     for entry in entries.entries() {
         for word in [

@@ -81,7 +81,7 @@ pub(super) fn assignment_for(
     prepared: &PreparedGeneration,
     identity: LaunchIdentity,
     network: Network,
-    secrets: Vec<SecretFile>,
+    (secrets, ephemeral_writeback): (Vec<SecretFile>, bool),
     prepared_overlay: Option<std::fs::File>,
     volume: Option<soma::VolumeAttachment>,
 ) -> Result<Assignment, BackendFailureKind> {
@@ -115,6 +115,7 @@ pub(super) fn assignment_for(
         guest_cid: identity.guest_cid,
         network,
         secrets,
+        ephemeral_writeback,
     })
 }
 
@@ -166,7 +167,7 @@ impl ClaimedMachine {
         prepared: &PreparedGeneration,
         identity: LaunchIdentity,
         network: Network,
-        secrets: Vec<SecretFile>,
+        (secrets, ephemeral_writeback): (Vec<SecretFile>, bool),
         volume: Option<soma::VolumeAttachment>,
         activate: &mut dyn FnMut(
             &soma_guest::ActivationReceipt,
@@ -177,17 +178,30 @@ impl ClaimedMachine {
     ) -> Result<soma_vmm::sandbox::Session, soma_vmm::sandbox::SessionError> {
         match self {
             Self::Pooled(machine) => {
-                let assignment = assignment_for(prepared, identity, network, secrets, None, volume)
-                    .map_err(|_| soma_vmm::sandbox::SessionError::Create)?;
+                let assignment = assignment_for(
+                    prepared,
+                    identity,
+                    network,
+                    (secrets, ephemeral_writeback),
+                    None,
+                    volume,
+                )
+                .map_err(|_| soma_vmm::sandbox::SessionError::Create)?;
                 machine.assign(assignment, activate)
             }
             Self::Primed {
                 mut session,
                 overlay,
             } => {
-                let assignment =
-                    assignment_for(prepared, identity, network, secrets, overlay, volume)
-                        .map_err(|_| soma_vmm::sandbox::SessionError::Create)?;
+                let assignment = assignment_for(
+                    prepared,
+                    identity,
+                    network,
+                    (secrets, ephemeral_writeback),
+                    overlay,
+                    volume,
+                )
+                .map_err(|_| soma_vmm::sandbox::SessionError::Create)?;
                 session.assign(assignment, activate)?;
                 Ok(session)
             }

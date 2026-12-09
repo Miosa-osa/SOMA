@@ -98,16 +98,17 @@ fn shape(args: &Args) -> Result<(MachineShape, CompilerProfile), Box<dyn Error>>
     let persistence = persistence_requested()?;
     let large_memory = args.memory_mib > soma_kvm::V2_MAX_MEMORY_BYTES / (1024 * 1024);
     let large_storage = args.storage_mib == LARGE_STORAGE_MIB;
-    let guest_cache = match std::env::var("SOMA_PREPARE_COMPILER_POLICY").as_deref() {
-        Ok("8") => true,
-        Err(std::env::VarError::NotPresent) => false,
-        _ => return Err("SOMA_PREPARE_COMPILER_POLICY must be 8 when set".into()),
+    let explicit_profile = match std::env::var("SOMA_PREPARE_COMPILER_POLICY").as_deref() {
+        Ok("8") => Some(CompilerProfile::v8()),
+        Ok("9") => Some(CompilerProfile::v9()),
+        Err(std::env::VarError::NotPresent) => None,
+        _ => return Err("SOMA_PREPARE_COMPILER_POLICY must be 8 or 9 when set".into()),
     };
-    let profile = if guest_cache {
+    let profile = if let Some(profile) = explicit_profile {
         if args.inputs.ceiling_mib.is_some() {
-            return Err("compiler policy 8 requires fixed memory".into());
+            return Err("explicit compiler policy requires fixed memory".into());
         }
-        CompilerProfile::v8()
+        profile
     } else if large_storage || large_memory || args.vcpus > soma_kvm::V2_MAX_VCPUS {
         if args.inputs.ceiling_mib.is_some() {
             return Err("the requested machine uses fixed memory".into());

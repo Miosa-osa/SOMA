@@ -97,6 +97,21 @@ pub fn le_u64(bytes: &[u8]) -> u64 {
 }
 
 impl Queue {
+    /// Current host-side cursor into the available ring.
+    ///
+    /// Used together with [`Self::rewind_avail`] when a multi-buffer receive packet
+    /// (`VIRTIO_NET_F_MRG_RXBUF`) discovers mid-collection that the guest posted too few
+    /// descriptors to hold the frame, so uncompleted buffers stay available untouched.
+    #[must_use]
+    pub const fn avail_cursor(&self) -> u16 {
+        self.next_avail
+    }
+
+    /// Rewinds the host-side available-ring cursor to an earlier [`Self::avail_cursor`].
+    pub const fn rewind_avail(&mut self, cursor: u16) {
+        self.next_avail = cursor;
+    }
+
     /// Rebuilds a queue from captured state, revalidating every invariant.
     ///
     /// # Errors

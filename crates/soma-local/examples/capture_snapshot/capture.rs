@@ -99,6 +99,10 @@ fn declared_hotplug(
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[allow(
+    clippy::too_many_lines,
+    reason = "sequential capture setup and verification steps"
+)]
 pub(super) fn run(entry: &Path, memory_mib: u64) -> Result<(), Box<dyn Error>> {
     let store = entry.join("store");
     let bytes = fs::read(entry.join("candidate.somacan"))?;
@@ -176,6 +180,8 @@ pub(super) fn run(entry: &Path, memory_mib: u64) -> Result<(), Box<dyn Error>> {
         contract,
         devices,
         hotplug,
+        ephemeral_writeback: false,
+        huge_pages: false,
     };
 
     let mut sandbox = SandboxMachine::create(config).map_err(|error| format!("create: {error}"))?;

@@ -21,6 +21,9 @@ pub(super) fn legacy_machine_contract(
     contract: MachineContract,
     devices: DeviceSet,
 ) -> Option<Digest> {
+    if matches!(contract, MachineContract::V7) {
+        return None;
+    }
     let current = cmdline::compose_generation_for(devices, contract);
     let (head, tail) = current.split_once(KVM_CLOCK_ARGUMENT)?;
     let mut legacy_cmdline = String::with_capacity(head.len() + tail.len());

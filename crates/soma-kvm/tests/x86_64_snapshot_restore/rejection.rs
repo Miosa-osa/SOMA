@@ -242,6 +242,8 @@ fn attempt(
         verify_artifacts,
         network: None,
         hotplug: None,
+        ephemeral_writeback: false,
+        huge_pages: false,
     });
     let result = outcome.map(|restored| drop(restored.machine.finish(EXIT_GRACE)));
     let _ignored = fs::remove_file(&head_path);

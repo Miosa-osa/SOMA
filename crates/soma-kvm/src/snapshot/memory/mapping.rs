@@ -18,6 +18,7 @@ mod tests;
 pub enum MappingOperation {
     Metadata,
     Mmap,
+    Read,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

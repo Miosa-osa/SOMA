@@ -140,10 +140,14 @@ impl Lease {
         self.connection.call(request).map_err(|_| ())
     }
 
-    pub(super) fn attachment(&mut self) -> Option<NetworkAttachment> {
-        self.tap.take().map(|tap| NetworkAttachment {
-            tap,
-            mac: self.launch.mac(),
+    pub(super) fn attachment(&mut self, enable_offloads: bool) -> Option<NetworkAttachment> {
+        self.tap.take().map(|tap| {
+            let vnet_hdr = soma_netd::configure_tap_offloads(&tap, enable_offloads);
+            NetworkAttachment {
+                tap,
+                mac: self.launch.mac(),
+                vnet_hdr,
+            }
         })
     }
 

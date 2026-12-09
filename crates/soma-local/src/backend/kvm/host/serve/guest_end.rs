@@ -20,7 +20,11 @@ use soma_vmm::sandbox::guest_end;
 
 use soma::BackendFailureKind;
 
-use crate::backend::kvm::{KvmBackend, lifecycle::LaunchExtras, prepared::PreparedGeneration};
+use crate::backend::kvm::{
+    KvmBackend,
+    lifecycle::{LaunchExtras, LaunchTuning},
+    prepared::PreparedGeneration,
+};
 
 use super::super::{
     Launched, channel,
@@ -82,6 +86,10 @@ pub(super) fn relaunch(
                 windowed: request.windowed,
                 checkpoint: None,
                 resume: None,
+                tuning: LaunchTuning {
+                    ephemeral_writeback: request.ephemeral_writeback,
+                    huge_pages: request.huge_pages,
+                },
             },
         )
         .map_err(|failure| failure.kind())

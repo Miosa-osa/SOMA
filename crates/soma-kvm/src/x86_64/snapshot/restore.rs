@@ -98,6 +98,13 @@ pub struct RestoreRequest {
     /// The hotplug region the Generation declared, or `None` for a machine without one; a
     /// snapshot that disagrees is refused. The region always restores empty, and its slot is registered with the rest.
     pub hotplug: Option<crate::memory_layout::HotplugRegion>,
+    /// Opt-in writeback mode for ephemeral private overlays: omits host `fdatasync` on guest
+    /// `VIRTIO_BLK_T_FLUSH` for `BlockRole::PrivateOverlay` only. Never applies to durable
+    /// volumes or the immutable root.
+    pub ephemeral_writeback: bool,
+    /// Opt-in transparent hugepages (`MADV_HUGEPAGE`) over an anonymous sparse copy of the
+    /// snapshot memory image and hotplug region.
+    pub huge_pages: bool,
 }
 
 /// What the restored machine is, taken from the manifest rather than from the caller.
@@ -140,6 +147,8 @@ pub fn restore(request: RestoreRequest) -> Result<Restored, SnapshotError> {
         verify_artifacts,
         network,
         hotplug,
+        ephemeral_writeback,
+        huge_pages,
     } = request;
     let SandboxDisks {
         root,
@@ -183,10 +192,18 @@ pub fn restore(request: RestoreRequest) -> Result<Restored, SnapshotError> {
         contract,
         verify_artifacts,
         hotplug,
+        huge_pages,
     })?
     // The Instance's own volume file arrives with the head: the placeholder declared the device
     // and this is what the guest writes, bound over the placeholder before it runs.
-    .assign(overlay, volume, guest_cid, network, reads)
+    .assign_with_writeback(
+        overlay,
+        volume,
+        guest_cid,
+        network,
+        reads,
+        ephemeral_writeback,
+    )
 }
 
 mod sterile_entry;

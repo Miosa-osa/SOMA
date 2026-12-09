@@ -49,6 +49,9 @@ pub struct NetworkAttachment {
     pub tap: std::fs::File,
     /// The MAC the bundle leased for this Instance.
     pub mac: [u8; 6],
+    /// Whether the TAP descriptor was opened with `IFF_VNET_HDR` and carries a 12-byte
+    /// `virtio_net_hdr_v1` prefix on every read and write.
+    pub vnet_hdr: bool,
 }
 
 impl SandboxMachine {
@@ -71,6 +74,10 @@ impl SandboxMachine {
     ///
     /// Fails when a disk does not have the shape the device was built for, when the volume slot
     /// and the assigned file disagree, or when the identifier is not one a guest may hold.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "per-Instance resource handoff at worker assignment"
+    )]
     pub(in crate::x86_64) fn assign_instance_resources(
         &self,
         overlay: Option<std::fs::File>,
@@ -78,6 +85,7 @@ impl SandboxMachine {
         guest_cid: u32,
         network: Option<NetworkAttachment>,
         reads: Option<HeadReadsHandle>,
+        ephemeral_writeback: bool,
     ) -> Result<(), MachineError> {
         // Validate every fallible identity input before replacing either detached resource.
         // Once this succeeds, `set_guest_cid` cannot reject the same value while the bus lock is
@@ -89,9 +97,14 @@ impl SandboxMachine {
         // faults every page in. Recording which ranges those were lets the next head for this
         // Generation be warmed while it is prepared rather than while the guest waits.
         let head = overlay
-            .map(|overlay| match &reads {
-                Some(reads) => FileBackend::recording(overlay, false, std::sync::Arc::clone(reads)),
-                None => FileBackend::new(overlay, false),
+            .map(|overlay| {
+                let backend = match &reads {
+                    Some(reads) => {
+                        FileBackend::recording(overlay, false, std::sync::Arc::clone(reads))
+                    }
+                    None => FileBackend::new(overlay, false),
+                }?;
+                Ok::<FileBackend, std::io::Error>(backend.with_no_flush(ephemeral_writeback))
             })
             .transpose()
             .map_err(|error| MachineError::io(Phase::Devices, &error))?;

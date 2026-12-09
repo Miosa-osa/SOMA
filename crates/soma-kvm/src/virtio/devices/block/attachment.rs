@@ -15,7 +15,7 @@ impl BlockDevice {
             return Err(super::backend::BackendError::OutOfRange);
         }
         if !self.placeholder {
-            self.backend.flush()?;
+            self.backend.sync_durable()?;
             self.backend = Box::new(super::backend::Detached::new(
                 self.capacity_sectors * SECTOR_SIZE,
                 false,

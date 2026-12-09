@@ -16,6 +16,7 @@ use super::{
     channel, reaper, sterile, warm_gate,
     wire::{InitialWire, LaunchWire, Launched, Ready},
 };
+use crate::backend::kvm::lifecycle::LaunchTuning;
 use crate::backend::kvm::prepared::PreparedGeneration;
 
 #[derive(Clone, Copy)]
@@ -34,6 +35,7 @@ struct LaunchContext<'a> {
     windowed: bool,
     restore: Option<LaunchHandoff<'a>>,
     resume: Option<&'a Path>,
+    tuning: LaunchTuning,
     /// Carried from [`HostedLaunch`] to the handoff, which is the only place that reads it.
     admitted_at: Instant,
 }
@@ -55,6 +57,8 @@ pub(in crate::backend::kvm) struct HostedLaunch<'a> {
     pub(in crate::backend::kvm) restore: Option<LaunchHandoff<'a>>,
     /// The decrypted Suspension this launch resumes, when it resumes one.
     pub(in crate::backend::kvm) resume: Option<&'a Path>,
+    /// Opt-in ephemeral writeback and transparent hugepage tuning.
+    pub(in crate::backend::kvm) tuning: LaunchTuning,
     /// When this operation was admitted, on the admitting process's clock.
     ///
     /// The machine is built in another process, whose `Instant`s mean nothing here, so this is
@@ -77,6 +81,7 @@ pub(in crate::backend::kvm) fn launch(
         windowed,
         restore,
         resume,
+        tuning,
         admitted_at,
     } = request;
     if !channel::addressable(directory) {
@@ -105,7 +110,7 @@ pub(in crate::backend::kvm) fn launch(
         handoff,
         output,
         ..
-    } = if restore.is_some() || resume.is_some() {
+    } = if restore.is_some() || resume.is_some() || tuning.huge_pages {
         sterile::spawn_unprimed()?
     } else {
         sterile::claim(
@@ -122,6 +127,7 @@ pub(in crate::backend::kvm) fn launch(
         windowed,
         restore,
         resume,
+        tuning,
         admitted_at,
     };
     match handshake(&mut child, handoff, output, context, prepared, shape) {
@@ -201,6 +207,8 @@ fn handshake(
         skip_warm: context.skip_warm,
         windowed: context.windowed,
         resume: context.resume.map(Path::to_path_buf),
+        ephemeral_writeback: context.tuning.ephemeral_writeback,
+        huge_pages: context.tuning.huge_pages,
     };
     // Taken as late as it can be, because time before this point is time this launch spent
     // reaching the process that will build it, and a child can only time what happens after the

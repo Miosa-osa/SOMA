@@ -91,6 +91,8 @@ pub enum Step {
     EnterNamespace,
     OpenTun,
     TunSetIff,
+    TunSetVnetHdrSz,
+    TunSetOffload,
     Socket,
     SetHwaddr,
     SetMtu,

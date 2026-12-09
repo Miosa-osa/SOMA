@@ -67,6 +67,8 @@ fn preparing_a_machine_ahead_of_demand_removes_it_from_the_request_path() {
             verify_artifacts: false,
             hotplug: None,
             network: None,
+            ephemeral_writeback: false,
+            huge_pages: false,
         })
         .expect("an on-demand restore produces a machine");
         on_demand.push(elapsed_ns(started));
@@ -88,6 +90,7 @@ fn preparing_a_machine_ahead_of_demand_removes_it_from_the_request_path() {
             verify_artifacts: false,
             hotplug: None,
             volume_capacity_bytes: None,
+            huge_pages: false,
         })
         .expect("a sterile machine restores without an Instance");
         let (path, head) = fixture.private_head(&format!("prepared-{iteration}"));
@@ -140,6 +143,7 @@ fn sterile() -> Sterile {
         verify_artifacts: false,
         hotplug: None,
         volume_capacity_bytes: None,
+        huge_pages: false,
     })
     .expect("a sterile machine restores without an Instance")
 }

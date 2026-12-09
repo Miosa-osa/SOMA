@@ -69,6 +69,20 @@ impl RamMapping {
             unsafe { libc::madvise(self.base.as_ptr().cast(), self.len, libc::MADV_NOHUGEPAGE) };
     }
 
+    /// Opts the mapping into 2 MiB transparent huge pages (`MADV_HUGEPAGE`).
+    ///
+    /// Dedicated, non-reclaimed CI runner VMs opt in here so compiler and linker workloads get
+    /// 2 MiB EPT/TLB entries (512x fewer page walks) while regular sandboxes keep the default
+    /// density-preserving policy. Best effort: an unsupported kernel ignores or refuses the
+    /// advice and keeps backing the mapping with 4 KiB pages.
+    #[allow(unsafe_code)]
+    pub(crate) fn huge_pages(&self) {
+        // SAFETY: `base` and `len` are exactly the live mapping; the advice changes only how the
+        // kernel backs it and never unmaps or moves it.
+        let _ignored =
+            unsafe { libc::madvise(self.base.as_ptr().cast(), self.len, libc::MADV_HUGEPAGE) };
+    }
+
     /// Takes ownership of a range another mapper produced, unmapping it exactly once on drop.
     ///
     /// Snapshot restore maps `memory.raw` with `MAP_PRIVATE | MAP_NORESERVE` through the

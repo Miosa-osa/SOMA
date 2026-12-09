@@ -35,6 +35,13 @@ pub struct CreateSandboxBody {
     pub instance_id: Option<InstanceId>,
     #[serde(default)]
     pub operation_id: Option<OperationId>,
+    /// Opt-in writeback mode for the ephemeral private overlay disk (no host `fdatasync` on guest
+    /// flush). Never applies to durable volumes or the immutable root.
+    #[serde(default)]
+    pub ephemeral_writeback: bool,
+    /// Opt-in transparent hugepages (`MADV_HUGEPAGE`) for guest RAM on dedicated compute VMs.
+    #[serde(default)]
+    pub huge_pages: bool,
 }
 
 /// The body of a run-command request.
@@ -87,7 +94,9 @@ impl CreateSandboxBody {
         let operation_id = operation_id(self.operation_id)?;
         let shape = self.shape.unwrap_or_else(default_shape);
         let mut request =
-            LaunchMachineRequest::new(operation_id, instance_id.clone(), image, shape);
+            LaunchMachineRequest::new(operation_id, instance_id.clone(), image, shape)
+                .with_ephemeral_writeback(self.ephemeral_writeback)
+                .with_huge_pages(self.huge_pages);
         if let Some(name) = self.name {
             request = request.with_name(name);
         }
@@ -255,4 +264,26 @@ fn default_limits() -> ExecutionLimits {
         ExecutionLimits::DEFAULT_MAX_OUTPUT_BYTES,
     )
     .expect("the facade's own default limits are valid")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_sandbox_body_defaults_tuning_off_and_forwards_opt_in() {
+        let default_body: CreateSandboxBody =
+            serde_json::from_str(r#"{"image":"docker.io/library/node:22"}"#).expect("valid body");
+        let (_, default_req) = default_body.into_facade().expect("facade");
+        assert!(!default_req.ephemeral_writeback());
+        assert!(!default_req.huge_pages());
+
+        let tuned_body: CreateSandboxBody = serde_json::from_str(
+            r#"{"image":"docker.io/library/node:22","ephemeral_writeback":true,"huge_pages":true}"#,
+        )
+        .expect("tuned body");
+        let (_, tuned_req) = tuned_body.into_facade().expect("facade");
+        assert!(tuned_req.ephemeral_writeback());
+        assert!(tuned_req.huge_pages());
+    }
 }

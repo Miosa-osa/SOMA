@@ -72,6 +72,16 @@ pub(super) fn number<T: FromStr>(
         .map_err(|_| ControlError::InvalidValue(field))
 }
 
+/// Decodes one non-zero `tuning=<bits>` bitmask (`1 = ephemeral_writeback`, `2 = huge_pages`).
+pub(super) fn tuning(bits: &str) -> Result<(bool, bool), ControlError> {
+    match bits {
+        "1" => Ok((true, false)),
+        "2" => Ok((false, true)),
+        "3" => Ok((true, true)),
+        _ => Err(ControlError::InvalidValue("tuning")),
+    }
+}
+
 /// Rejects a packet that carries more fields than its form takes.
 pub(super) fn end<'a>(mut tokens: impl Iterator<Item = &'a str>) -> Result<(), ControlError> {
     if tokens.next().is_some() {

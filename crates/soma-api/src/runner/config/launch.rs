@@ -25,6 +25,10 @@ const DEFAULT_LARGE_STORAGE_MIB: u64 = 20 * 1024;
 /// What a create launches, and what the compact create answer reports about it.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "operator config carries independent optional launch booleans"
+)]
 pub struct LaunchConfig {
     pub image: String,
     /// The shape a create gets when it names no size, or names `xs`.
@@ -60,6 +64,13 @@ pub struct LaunchConfig {
     /// never reaches it.
     #[serde(default)]
     pub allow_unrestricted_egress: bool,
+    /// Opt-in writeback mode for ephemeral private overlays (skips host `fdatasync` on guest
+    /// flush). Applies only to ephemeral private overlays and never to durable volumes.
+    #[serde(default)]
+    pub ephemeral_writeback: bool,
+    /// Opt-in transparent hugepages (`MADV_HUGEPAGE`) for dedicated compute runner VMs.
+    #[serde(default)]
+    pub huge_pages: bool,
 }
 
 impl LaunchConfig {
@@ -179,97 +190,4 @@ const fn default_public_egress() -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn config(public_egress: bool, shape: MachineShape) -> LaunchConfig {
-        LaunchConfig {
-            image: "docker.io/library/node:22".into(),
-            shape,
-            large: None,
-            template_id: "miosa-sandbox-soma".into(),
-            default_timeout_seconds: 300,
-            public_egress,
-            allow_unrestricted_egress: false,
-        }
-    }
-
-    fn isolated_shape() -> MachineShape {
-        MachineShape::new(1, 512, 2_048).expect("shape")
-    }
-
-    fn connected(shape: &MachineShape) -> bool {
-        shape.capabilities().network_policy()
-            == Capabilities::isolated()
-                .with_network_access()
-                .network_policy()
-    }
-
-    #[test]
-    fn the_default_shape_gets_the_public_internet_unless_an_operator_turns_it_off() {
-        let mut on = config(true, isolated_shape());
-        on.apply_egress_default();
-        assert!(connected(&on.shape));
-        let mut off = config(false, isolated_shape());
-        off.apply_egress_default();
-        assert!(!connected(&off.shape), "off keeps the isolated machine");
-    }
-
-    /// A host like the V1 runner hosts of SOMA#56: it serves an isolated machine and nothing else.
-    fn isolated_only(policy: &NetworkPolicy) -> bool {
-        policy == Capabilities::isolated().network_policy()
-    }
-
-    #[test]
-    fn a_default_that_needs_a_network_this_host_cannot_give_is_named_at_load() {
-        let mut defaulted = config(true, isolated_shape());
-        defaulted.apply_egress_default();
-        assert_eq!(
-            defaulted.unservable_network(isolated_only),
-            Some("launch.public_egress")
-        );
-        assert_eq!(defaulted.unservable_network(|_| true), None);
-
-        let mut off = config(false, isolated_shape());
-        off.apply_egress_default();
-        assert_eq!(off.unservable_network(isolated_only), None);
-
-        let composed = isolated_shape()
-            .with_capabilities(Capabilities::isolated().with_unrestricted_network());
-        assert_eq!(
-            config(true, composed).unservable_network(isolated_only),
-            Some("launch.shape")
-        );
-    }
-
-    #[test]
-    fn a_large_shape_and_allowed_unrestricted_egress_are_checked_too() {
-        let mut large = config(false, isolated_shape());
-        large.large = Some(LargeShape {
-            vcpu_count: DEFAULT_LARGE_VCPU_COUNT,
-            memory_mib: DEFAULT_LARGE_MEMORY_MIB,
-            storage_mib: DEFAULT_LARGE_STORAGE_MIB,
-            public_egress: true,
-        });
-        assert_eq!(
-            large.unservable_network(isolated_only),
-            Some("launch.large.public_egress")
-        );
-
-        let mut unrestricted = config(false, isolated_shape());
-        unrestricted.allow_unrestricted_egress = true;
-        assert_eq!(
-            unrestricted.unservable_network(isolated_only),
-            Some("launch.allow_unrestricted_egress")
-        );
-    }
-
-    #[test]
-    fn a_shape_with_a_network_an_operator_composed_is_not_overridden() {
-        let composed = isolated_shape()
-            .with_capabilities(Capabilities::isolated().with_unrestricted_network());
-        let mut config = config(true, composed.clone());
-        config.apply_egress_default();
-        assert_eq!(config.shape, composed);
-    }
-}
+mod tests;

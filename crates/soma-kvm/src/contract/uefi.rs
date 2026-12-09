@@ -166,7 +166,7 @@ mod tests {
                 Some(Firmware::Uefi)
             );
         }
-        for unknown in [0, 7, 1000, 1002, u16::MAX] {
+        for unknown in [0, 8, 1000, 1002, u16::MAX] {
             assert_eq!(
                 Firmware::of_contract_version(unknown),
                 None,

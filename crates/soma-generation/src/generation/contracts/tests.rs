@@ -61,7 +61,11 @@ fn command_line_selects_the_contract_base_argument_set() {
         kernel_command_line_for(DeviceSet::FULL, 6),
         kernel_command_line_for(DeviceSet::FULL, 5)
     );
-    assert_eq!(kernel_command_line_for(DeviceSet::FULL, 7), None);
+    assert_eq!(
+        kernel_command_line_for(DeviceSet::FULL, 7),
+        kernel_command_line_for(DeviceSet::FULL, 6)
+    );
+    assert_eq!(kernel_command_line_for(DeviceSet::FULL, 8), None);
 }
 
 #[test]
@@ -104,7 +108,15 @@ fn contract_binding_selection_refuses_unknown_versions() {
         machine_contract_for(6),
         Some(ContractBinding::of(6, MACHINE_CONTRACT_V6))
     );
-    assert_eq!(machine_contract_for(7), None);
+    assert_eq!(
+        machine_contract_for(7),
+        Some(ContractBinding::of(7, MACHINE_CONTRACT_V7))
+    );
+    assert_eq!(machine_contract_for(8), None);
+    assert_ne!(
+        ContractBinding::of(6, MACHINE_CONTRACT_V6),
+        ContractBinding::of(7, MACHINE_CONTRACT_V7)
+    );
     assert_ne!(
         machine_contract_v3(),
         ContractBinding::of(4, MACHINE_CONTRACT_V4)

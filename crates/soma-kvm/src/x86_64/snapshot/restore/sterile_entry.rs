@@ -24,6 +24,7 @@ pub fn restore_sterile(request: SterileRequest) -> Result<Sterile, SnapshotError
         contract,
         verify_artifacts,
         hotplug,
+        huge_pages,
     } = request;
     let timeline = Timeline::new();
     let kvm = open_kvm(hypervisor)?;
@@ -62,6 +63,7 @@ pub fn restore_sterile(request: SterileRequest) -> Result<Sterile, SnapshotError
         &facts,
         declared,
         hotplug,
+        huge_pages,
         timeline,
     )?;
     Ok(Sterile {
@@ -120,6 +122,7 @@ pub(super) fn rebuild(
     facts: &SterileFacts,
     declared: devices::Declared,
     hotplug: Option<crate::memory_layout::HotplugRegion>,
+    huge_pages: bool,
     mut timeline: Timeline,
 ) -> Result<(SandboxMachine, RestoreSequence), SnapshotError> {
     let mut sequence = RestoreSequence::start();
@@ -134,10 +137,10 @@ pub(super) fn rebuild(
     sequence.complete(RestoreStep::CreateVm)?;
     timeline.mark(Milestone::CreateVm);
 
-    let mut ram = guest_memory::map(memory, facts.memory_bytes, &mut timeline)?;
+    let mut ram = guest_memory::map(memory, facts.memory_bytes, huge_pages, &mut timeline)?;
     // The region is never in the memory object, so it restores empty from its geometry alone.
     if let Some(region) = hotplug {
-        ram.attach_hotplug(region)?;
+        ram.attach_hotplug_with_huge_pages(region, huge_pages)?;
     }
     sequence.complete(RestoreStep::MapMemoryPrivately)?;
     timeline.mark(Milestone::MapMemory);

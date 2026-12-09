@@ -29,7 +29,7 @@ use soma::BackendFailureKind;
 
 use crate::backend::kvm::{
     KvmBackend, held,
-    lifecycle::{Force, LaunchExtras},
+    lifecycle::{Force, LaunchExtras, LaunchTuning},
     prepared,
 };
 
@@ -121,6 +121,10 @@ fn launch(
                     )
                 }),
                 resume: request.resume.clone(),
+                tuning: LaunchTuning {
+                    ephemeral_writeback: request.ephemeral_writeback,
+                    huge_pages: request.huge_pages,
+                },
             },
         )
         .map_err(|failure| failure.kind())
