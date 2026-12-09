@@ -83,7 +83,13 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 intent,
                 prior_stop: Some(_),
             } => intent.machine_name.clone(),
-            DurablePhase::Active { active } => active.machine_name().cloned(),
+            DurablePhase::Active { active }
+            | DurablePhase::Executing { active, .. }
+            | DurablePhase::Terminating {
+                active,
+                operation: OperationKind::Stop,
+                ..
+            } => active.machine_name().cloned(),
             DurablePhase::Recovery {
                 source,
                 installed: true,

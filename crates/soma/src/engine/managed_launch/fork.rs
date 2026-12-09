@@ -36,8 +36,18 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         let stored = self
             .load_machine(source)?
             .ok_or(ManagedFailure::State(ManagedStateError::MachineNotFound))?;
+        // A published checkpoint is immutable on disk and a fork only reads the source record
+        // while locking and writing the destination Instance. Graceful stop keeps published
+        // checkpoints intact (unlike destroy, which discards them), so a source mid-stop remains
+        // a valid fork basis just as it is before and after the stop finishes.
         let active = match &stored.machine.phase {
-            DurablePhase::Active { active } | DurablePhase::Executing { active, .. } => active,
+            DurablePhase::Active { active }
+            | DurablePhase::Executing { active, .. }
+            | DurablePhase::Terminating {
+                active,
+                operation: OperationKind::Stop,
+                ..
+            } => active,
             DurablePhase::Terminal {
                 operation: OperationKind::Stop,
                 basis,
