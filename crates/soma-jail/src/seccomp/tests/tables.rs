@@ -94,6 +94,15 @@ fn numbers_match_libc_and_kvm_bindings() {
         let encoded = usize::try_from((rule.request >> 16) & 0x3fff).expect("size");
         assert_eq!(encoded, size, "{name}");
     }
+    let ficlone = ioctls::IOCTL_RULES
+        .iter()
+        .find(|rule| rule.name == "FICLONE")
+        .expect("FICLONE");
+    assert_eq!(
+        ficlone.request,
+        u32::try_from(libc::FICLONE).expect("FICLONE fits u32"),
+        "FICLONE"
+    );
     let expected: [(&str, libc::c_long); 13] = [
         ("read", libc::SYS_read),
         ("ioctl", libc::SYS_ioctl),

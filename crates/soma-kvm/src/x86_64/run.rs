@@ -3,11 +3,7 @@
 //! How long a vCPU KVM reports as not runnable waits before calling `KVM_RUN` again.
 const PARK_RETRY: Duration = Duration::from_millis(1);
 
-use std::{
-    sync::atomic::{AtomicBool, Ordering},
-    thread,
-    time::Duration,
-};
+use std::{thread, time::Duration};
 
 use kvm_ioctls::{VcpuExit, VcpuFd};
 
@@ -16,6 +12,7 @@ use super::{
     exits::ExitLedger,
     mmio::MmioDispatch,
     ports::{PortBusHandle, PortEvent},
+    watchdog::PauseSignal,
 };
 
 /// How the guest stopped.
@@ -82,11 +79,14 @@ pub(crate) fn run(
     bus: &PortBusHandle,
     mut mmio: Option<&mut MmioDispatch>,
     sentinel: Option<&[u8]>,
-    pause: &AtomicBool,
+    pause: &PauseSignal,
     ledger: &ExitLedger,
 ) -> Result<GuestExit, MachineError> {
     let mut sampler = ledger.sampler();
     loop {
+        if pause.try_claim() {
+            return Ok(GuestExit::Paused);
+        }
         sampler.entering();
         let exit = vcpu.run();
         sampler.returned(&exit);
@@ -124,11 +124,18 @@ pub(crate) fn run(
             },
             Ok(VcpuExit::Hlt) => return Ok(GuestExit::Halt),
             Ok(VcpuExit::Shutdown) => return Ok(GuestExit::Shutdown),
-            Ok(VcpuExit::Intr) => {}
+            Ok(VcpuExit::Intr) => {
+                if pause.try_claim() {
+                    return Ok(GuestExit::Paused);
+                }
+            }
             Ok(exit) => return Err(unexpected(&exit)),
             Err(error) if error.errno() == libc::EINTR => {
-                if pause.load(Ordering::Acquire) {
+                if pause.try_claim() {
                     return Ok(GuestExit::Paused);
+                }
+                if pause.is_aborted() {
+                    continue;
                 }
                 return Err(MachineError::new(Phase::Run, MachineErrorKind::Timeout));
             }
@@ -139,7 +146,7 @@ pub(crate) fn run(
             // Sleep rather than spin, and let the machine's own deadline end the run if the
             // signal never arrives.
             Err(error) if error.errno() == libc::EAGAIN => {
-                if pause.load(Ordering::Acquire) {
+                if pause.try_claim() {
                     return Ok(GuestExit::Paused);
                 }
                 thread::sleep(PARK_RETRY);

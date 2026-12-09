@@ -1,17 +1,23 @@
 //! One vCPU's run thread: start, resume, wait for and pause it under its deadline.
 
+use std::time::Instant;
+
 use super::{
-    Arc, AtomicBool, Control, Duration, ExitLedger, JoinHandle, MachineError, MmioDispatch,
-    Ordering, Phase, PortBusHandle, Receiver, RecvTimeoutError, RunContext, RunReport,
-    STARTUP_GRACE, VcpuFd, WorkerEvent, cancel, finish, join_then, kick, mpsc, thread, worker_main,
+    Arc, Control, Duration, ExitLedger, JoinHandle, MachineError, MmioDispatch, PauseSignal, Phase,
+    PortBusHandle, Receiver, RecvTimeoutError, RunContext, RunReport, STARTUP_GRACE, VcpuFd,
+    WorkerEvent, cancel, finish, join_then, kick, mpsc,
+    pause::{
+        REKICK_INTERVAL, collect_after_kick_error, finish_collected, recv_finished, worker_wait,
+    },
+    thread, worker_main,
 };
 
 /// One vCPU thread that has entered `KVM_RUN` with its interrupt mask installed.
 pub(crate) struct VcpuRun {
-    worker: JoinHandle<()>,
-    receiver: Receiver<WorkerEvent>,
-    signal: libc::c_int,
-    pause: Arc<AtomicBool>,
+    pub(super) worker: JoinHandle<()>,
+    pub(super) receiver: Receiver<WorkerEvent>,
+    pub(super) signal: libc::c_int,
+    pub(super) pause: Arc<PauseSignal>,
 }
 
 impl VcpuRun {
@@ -66,7 +72,7 @@ impl VcpuRun {
     ) -> Result<Self, RunReport> {
         let signal = context.signal;
         let (sender, receiver) = mpsc::sync_channel(2);
-        let pause = Arc::new(AtomicBool::new(false));
+        let pause = Arc::new(PauseSignal::new());
         let worker_pause = Arc::clone(&pause);
         let worker_ledger = Arc::clone(ledger);
         let worker_bus = bus.clone();
@@ -120,20 +126,17 @@ impl VcpuRun {
             worker,
             receiver,
             signal,
-            pause: _pause,
+            pause,
         } = self;
         match receiver.recv_timeout(timeout) {
             Ok(WorkerEvent::Finished(mmio, result, vcpu)) => finish(worker, mmio, result, vcpu),
             Ok(WorkerEvent::Ready) => std::process::abort(),
             Err(RecvTimeoutError::Disconnected) => join_then(worker, RunReport::lost(Phase::Run)),
-            Err(RecvTimeoutError::Timeout) => cancel(worker, &receiver, signal),
+            Err(RecvTimeoutError::Timeout) => cancel(worker, &receiver, signal, &pause),
         }
     }
 
     /// Kicks this vCPU out of `KVM_RUN` at a safe point and reclaims its descriptor.
-    ///
-    /// The guest is not stopped: KVM has already saved every architectural register, so the
-    /// returned [`RunReport::vcpu`] can be read with `KVM_GET_*` while nothing runs it.
     ///
     /// A worker that neither reports nor disconnects within `grace` may still own a live
     /// vCPU, so the process aborts rather than releasing guest memory underneath it.
@@ -144,21 +147,22 @@ impl VcpuRun {
             signal,
             pause,
         } = self;
-        pause.store(true, Ordering::Release);
+        pause.request();
         if let Err(error) = kick::kick(&worker, signal) {
-            return join_then(
-                worker,
-                RunReport {
-                    mmio: None,
-                    result: Err(error),
-                    vcpu: None,
-                },
-            );
+            return collect_after_kick_error(worker, &receiver, error);
         }
-        match receiver.recv_timeout(grace) {
-            Ok(WorkerEvent::Finished(mmio, result, vcpu)) => finish(worker, mmio, result, vcpu),
-            Err(RecvTimeoutError::Disconnected) => join_then(worker, RunReport::lost(Phase::Join)),
-            Ok(WorkerEvent::Ready) | Err(RecvTimeoutError::Timeout) => std::process::abort(),
+        let deadline = Instant::now() + grace;
+        loop {
+            let wait = deadline
+                .saturating_duration_since(Instant::now())
+                .min(REKICK_INTERVAL);
+            if let Some(report) = recv_finished(worker_wait(&receiver, wait)) {
+                return finish_collected(worker, report);
+            }
+            if Instant::now() >= deadline {
+                std::process::abort();
+            }
+            let _ignored = kick::kick(&worker, signal);
         }
     }
 }

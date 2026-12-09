@@ -15,7 +15,9 @@ use super::{
     session::{Request, Response},
 };
 
-const KICK_GRACE: Duration = Duration::from_secs(2);
+/// Generous pause grace so vCPUs finishing heavy in-flight virtio block I/O leave `KVM_RUN`
+/// cleanly instead of aborting the live checkpoint.
+const KICK_GRACE: Duration = Duration::from_secs(15);
 
 /// The launch identity and disk geometry selected by the owning broker.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -123,5 +125,120 @@ impl Session {
                 Err(CheckpointJobError::SourceUnconfirmed)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    use soma_kvm::{MachineContract, snapshot::Digest};
+
+    use super::{CheckpointJob, CheckpointJobError, CheckpointSource, KICK_GRACE};
+    use crate::sandbox::{
+        Session,
+        session::{Request, Response},
+    };
+
+    fn dummy_job() -> CheckpointJob {
+        CheckpointJob {
+            source: CheckpointSource {
+                instance_id: [1; 16],
+                candidate_id: [2; 32],
+                root_digest: Digest::from_bytes([3; 32]),
+                contract: MachineContract::V1,
+                has_overlay: false,
+                has_volume: false,
+            },
+            state: tempfile::tempfile().expect("state"),
+            memory: tempfile::tempfile().expect("memory"),
+            overlay: None,
+            volume: None,
+        }
+    }
+
+    #[test]
+    fn kick_grace_covers_heavy_in_flight_block_io() {
+        assert!(KICK_GRACE >= Duration::from_secs(15));
+    }
+
+    #[test]
+    fn capture_refused_keeps_the_live_session_usable_and_unpoisoned() {
+        let (request_tx, request_rx) = channel::<Request>();
+        let (response_tx, response_rx) = channel();
+        let worker = std::thread::spawn(move || {
+            while let Ok(request) = request_rx.recv() {
+                match request {
+                    Request::Checkpoint(_) => {
+                        response_tx
+                            .send(Response::Checkpointed(Err(
+                                CheckpointJobError::CaptureRefused,
+                            )))
+                            .expect("send");
+                    }
+                    Request::Pause => {
+                        response_tx.send(Response::Paused).expect("send");
+                    }
+                    _ => {}
+                }
+            }
+        });
+        let mut session = Session {
+            requests: request_tx,
+            responses: response_rx,
+            thread: None,
+            poisoned: false,
+            pending: None,
+            head_reads: Vec::new(),
+        };
+
+        let err = session
+            .checkpoint(dummy_job(), Duration::from_secs(5))
+            .unwrap_err();
+        assert_eq!(err, CheckpointJobError::CaptureRefused);
+        assert!(
+            session.is_usable(),
+            "a refused checkpoint (including recoverable pause timeout) must not poison the live session"
+        );
+        session
+            .pause()
+            .expect("the live session continues serving requests after a refused checkpoint");
+        drop(session);
+        worker.join().expect("worker");
+    }
+
+    #[test]
+    fn source_unconfirmed_poisons_the_session() {
+        let (request_tx, request_rx) = channel::<Request>();
+        let (response_tx, response_rx) = channel();
+        let worker = std::thread::spawn(move || {
+            if let Ok(Request::Checkpoint(_)) = request_rx.recv() {
+                response_tx
+                    .send(Response::Checkpointed(Err(
+                        CheckpointJobError::SourceUnconfirmed,
+                    )))
+                    .expect("send");
+            }
+        });
+        let mut session = Session {
+            requests: request_tx,
+            responses: response_rx,
+            thread: None,
+            poisoned: false,
+            pending: None,
+            head_reads: Vec::new(),
+        };
+
+        let err = session
+            .checkpoint(dummy_job(), Duration::from_secs(5))
+            .unwrap_err();
+        assert_eq!(err, CheckpointJobError::SourceUnconfirmed);
+        assert!(
+            !session.is_usable(),
+            "an unconfirmed source state must still fail closed and poison the session"
+        );
+        drop(session);
+        worker.join().expect("worker");
     }
 }

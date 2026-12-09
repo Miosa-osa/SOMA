@@ -29,6 +29,12 @@ impl Worker {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => break 'serve,
             };
+            if events[..ready]
+                .iter()
+                .any(|event| event.data() == TOKEN_STOP)
+            {
+                break 'serve;
+            }
             for event in &events[..ready] {
                 match event.data() {
                     TOKEN_STOP => break 'serve,

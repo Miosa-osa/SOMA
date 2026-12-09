@@ -6,27 +6,29 @@ use crate::{
     contract::MachineContract,
     snapshot::{
         Digest,
-        manifest::{CandidateId, CheckpointManifest, CheckpointManifestError, PageSize},
-        memory::MemoryDescriptor,
+        device_state::DeviceState,
+        manifest::{CandidateId, CheckpointManifest, CheckpointManifestError},
     },
     virtio::{MmioTransport, Slot},
     x86_64::{
         cpuid::GuestMachine,
         error::MachineError,
-        sandbox::{SandboxMachine, pause::PausedMachine},
+        sandbox::{
+            SandboxMachine,
+            pause::{PauseAttempt, PausedMachine},
+        },
     },
 };
 
-use super::{
-    Artifact, SnapshotError,
-    capture::manifest::{Parts, build_parts},
-    device, profile, quiesce,
-    vm_state::PausedVmState,
-};
+use super::{Artifact, SnapshotError, device, profile, quiesce, vm_state::PausedVmState};
 
 mod files;
+mod finalize;
+#[allow(unsafe_code)]
+mod reflink;
 
-use files::{block_digest, capture_block, copy_image, seal, validate_targets, write_at};
+use files::{capture_block, copy_image, validate_targets};
+use finalize::{PausedCapture, finish_capture};
 
 /// Unpublished, distinct private regular files created by the trusted broker.
 pub struct CheckpointTargets<'a> {
@@ -83,12 +85,15 @@ impl From<SnapshotError> for CheckpointError {
 /// A mounted durable volume needs its own private target to preserve the same point in time.
 /// The guest link is held down while state is captured and restored to its source setting before
 /// the source resumes, including after a rejected capture.
+/// If pausing times out before any state mutation, the source resumes cleanly and capture is
+/// refused without poisoning the live machine.
 /// The host must discard the staging files on error and authenticate the result before publication.
 ///
 /// # Errors
 ///
-/// For invalid targets or unsupported live state, returns a capture failure.
-/// For a failure to resume after capture, returns a distinct failure with the resume error.
+/// For invalid targets, pause timeout with clean resume, or unsupported live state, returns a
+/// capture failure.
+/// For a failure to confirm pause or resume after capture, returns a distinct failure.
 pub fn capture_checkpoint(
     sandbox: &SandboxMachine,
     request: &CheckpointRequest<'_>,
@@ -101,13 +106,21 @@ pub fn capture_checkpoint(
     if !sandbox.is_running() {
         return Err(SnapshotError::NotQuiescent("checkpoint requires a running sandbox").into());
     }
-    sandbox
-        .pause(request.grace)
-        .map_err(CheckpointError::Pause)?;
+    match sandbox
+        .try_pause_for_checkpoint(request.grace)
+        .map_err(CheckpointError::Pause)?
+    {
+        PauseAttempt::Paused => {}
+        PauseAttempt::TimedOutResumed => {
+            return Err(
+                SnapshotError::NotQuiescent("checkpoint pause timed out; source resumed").into(),
+            );
+        }
+    }
     let link_was_up = sandbox.network_link_up();
     sandbox.set_network_link(false);
     let capture = sandbox
-        .with_paused(|paused| capture_paused(paused, request, sandbox.hotplug_region()))
+        .with_paused(|paused| capture_paused(paused, request))
         .unwrap_or(Err(SnapshotError::NotQuiescent(
             "checkpoint did not reach a complete pause",
         )));
@@ -118,39 +131,14 @@ pub fn capture_checkpoint(
             resume,
         });
     }
-    let manifest = capture?;
-    let sparse_blocks = manifest.uses_sparse_digests();
-    let encoded = manifest.encode();
-    let state = request.targets.state;
-    write_at(Artifact::State, state, &encoded, 0)?;
-    seal(
-        Artifact::Memory,
-        request.targets.memory,
-        manifest.header().memory.digest(),
-        sparse_blocks,
-    )?;
-    for (artifact, slot, target) in [
-        (Artifact::Overlay, Slot::Overlay, request.targets.overlay),
-        (Artifact::Volume, Slot::Volume, request.targets.volume),
-    ] {
-        if let Some(target) = target {
-            seal(
-                artifact,
-                target,
-                block_digest(&manifest, slot)?,
-                sparse_blocks,
-            )?;
-        }
-    }
-    seal(Artifact::State, state, Digest::of(&encoded), false)?;
-    Ok(manifest)
+    let captured = capture?;
+    Ok(finish_capture(captured, request, sandbox.hotplug_region())?)
 }
 
 fn capture_paused(
     mut paused: PausedMachine<'_>,
     request: &CheckpointRequest<'_>,
-    hotplug: Option<crate::memory_layout::HotplugRegion>,
-) -> Result<CheckpointManifest, SnapshotError> {
+) -> Result<PausedCapture, SnapshotError> {
     let bus = &mut *paused.bus;
     let has_mounted_volume = bus
         .volume()
@@ -204,7 +192,12 @@ fn capture_paused(
         bus.volume_mut().map(MmioTransport::device_mut),
         request.targets.volume,
     )?;
-    let devices = capture_devices(bus, request, overlay, volume)?;
+    let devices = capture_devices(
+        bus,
+        request,
+        overlay.pre_resume_digest(),
+        volume.pre_resume_digest(),
+    )?;
     let memory = copy_image(
         Artifact::Memory,
         request.targets.memory,
@@ -219,28 +212,16 @@ fn capture_paused(
             }
         },
     )?;
-    let (header, sections) = build_parts(
-        request.candidate_id,
-        &machine.vm,
-        &machine.vcpus,
-        &Parts {
-            contract: request.contract,
-            cpu_template,
-            irqchip: &machine.irqchip,
-            routing: &machine.routing,
-            clock: &machine.clock,
-            pit: &machine.pit,
-            devices: &devices,
-            device_set: bus.device_set(),
-            hotplug,
-            memory: MemoryDescriptor::new(memory, paused.ram_bytes, PageSize::FOUR_KIB.get())?,
-        },
-    )?;
-    Ok(CheckpointManifest::new_sparse(
-        request.instance_id,
-        header,
-        sections,
-    )?)
+    Ok(PausedCapture {
+        machine,
+        cpu_template,
+        device_set: bus.device_set(),
+        ram_bytes: paused.ram_bytes,
+        memory,
+        overlay,
+        volume,
+        devices,
+    })
 }
 
 fn capture_devices(
@@ -248,7 +229,7 @@ fn capture_devices(
     request: &CheckpointRequest<'_>,
     overlay: Digest,
     volume: Digest,
-) -> Result<Vec<(Slot, crate::snapshot::device_state::DeviceState)>, SnapshotError> {
+) -> Result<Vec<(Slot, DeviceState)>, SnapshotError> {
     bus.snapshot_all()
         .into_iter()
         .map(|record| {

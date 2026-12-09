@@ -1,0 +1,139 @@
+//! Recoverable pause for live checkpoint capture so a busy vCPU never poisons the source VM.
+
+use std::{sync::atomic::Ordering, time::Duration};
+
+use super::{
+    super::{PortBusHandle, Running, SandboxMachine},
+    is_clean_pause,
+};
+use crate::x86_64::{
+    error::{MachineError, Phase},
+    event_loop::ParkedDevices,
+    watchdog::{self, CANCELLATION_GRACE, PauseOutcome, RunContext, RunReport, VcpuRun},
+};
+
+/// Outcome of a recoverable pause attempt made before a live checkpoint.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::x86_64) enum PauseAttempt {
+    /// Every vCPU and the device loop are parked cleanly for state capture.
+    Paused,
+    /// At least one vCPU did not leave `KVM_RUN` within `grace`; the pause was aborted before
+    /// any state mutation and the source machine resumed cleanly in place.
+    TimedOutResumed,
+}
+
+impl SandboxMachine {
+    /// Attempts a recoverable pause for live checkpoint capture.
+    ///
+    /// If any vCPU fails to leave `KVM_RUN` within `grace` while every other vCPU paused cleanly,
+    /// the pause is aborted before any state mutation, the device loop and paused vCPUs resume in
+    /// place, and [`PauseAttempt::TimedOutResumed`] is returned so the live session stays usable.
+    pub(in crate::x86_64) fn try_pause_for_checkpoint(
+        &self,
+        grace: Duration,
+    ) -> Result<PauseAttempt, MachineError> {
+        let Some(running) = self.stage.borrow_mut().begin_pause()? else {
+            return Ok(PauseAttempt::Paused);
+        };
+        let Running {
+            context,
+            vcpus,
+            event_loop,
+        } = running;
+        let devices = event_loop.park();
+        let outcomes = watchdog::pause_all(vcpus, grace);
+        let any_timed_out = outcomes
+            .iter()
+            .any(|outcome| matches!(outcome, PauseOutcome::TimedOut(_)));
+        let all_stopped_clean = outcomes.iter().all(|outcome| match outcome {
+            PauseOutcome::Stopped(report) => is_clean_pause(report),
+            PauseOutcome::TimedOut(_) => true,
+        });
+        if any_timed_out
+            && all_stopped_clean
+            && !outcomes.is_empty()
+            && devices.is_some()
+            && let Some(ports) = self.ports.clone()
+        {
+            let parked = devices.expect("checked present");
+            self.resume_aborted_pause(context, parked, &ports, outcomes)?;
+            return Ok(PauseAttempt::TimedOutResumed);
+        }
+        let mut reports = Vec::with_capacity(outcomes.len());
+        let mut every = devices.is_some() && !outcomes.is_empty();
+        for outcome in outcomes {
+            let report = match outcome {
+                PauseOutcome::Stopped(report) => report,
+                PauseOutcome::TimedOut(run) => run.pause(CANCELLATION_GRACE),
+            };
+            every &= is_clean_pause(&report);
+            reports.push(report);
+        }
+        self.store_paused(context, devices, reports, every)?;
+        Ok(PauseAttempt::Paused)
+    }
+
+    fn resume_aborted_pause(
+        &self,
+        context: RunContext,
+        parked: ParkedDevices,
+        ports: &PortBusHandle,
+        outcomes: Vec<PauseOutcome>,
+    ) -> Result<(), MachineError> {
+        let stop_timed_out = |items: std::vec::IntoIter<PauseOutcome>| {
+            for item in items {
+                if let PauseOutcome::TimedOut(run) = item {
+                    let _ignored = run.pause(CANCELLATION_GRACE);
+                }
+            }
+        };
+        let event_loop = match parked.resume() {
+            Ok(event_loop) => event_loop,
+            Err(error) => {
+                stop_timed_out(outcomes.into_iter());
+                return Err(MachineError::io(Phase::EventLoop, &error));
+            }
+        };
+        self.finished.store(false, Ordering::Release);
+        let mut resumed = Vec::with_capacity(outcomes.len());
+        let mut iter = outcomes.into_iter();
+        while let Some(outcome) = iter.next() {
+            let next = match outcome {
+                PauseOutcome::TimedOut(run) => Ok(run),
+                PauseOutcome::Stopped(RunReport {
+                    vcpu: Some(vcpu),
+                    mmio: Some(dispatch),
+                    ..
+                }) => VcpuRun::resume(&context, vcpu, ports, dispatch, &self.exits).map_err(
+                    |report| {
+                        report.result.err().unwrap_or_else(|| {
+                            MachineError::invalid(Phase::Run, "vCPU failed to resume after pause")
+                        })
+                    },
+                ),
+                PauseOutcome::Stopped(_) => Err(MachineError::invalid(
+                    Phase::Run,
+                    "aborted checkpoint pause lost a vCPU",
+                )),
+            };
+            match next {
+                Ok(run) => resumed.push(run),
+                Err(error) => {
+                    for run in resumed {
+                        let _ignored = run.pause(CANCELLATION_GRACE);
+                    }
+                    stop_timed_out(iter);
+                    let _ignored = event_loop.stop();
+                    return Err(error);
+                }
+            }
+        }
+        *self.stage.borrow_mut() = super::Stage::Running(Running {
+            context,
+            vcpus: resumed,
+            event_loop,
+        });
+        self.wake_devices();
+        Ok(())
+    }
+}

@@ -7,7 +7,6 @@
 use std::{
     sync::{
         Arc,
-        atomic::AtomicBool,
         mpsc::{Receiver, RecvTimeoutError, SyncSender},
     },
     thread::{self, JoinHandle},
@@ -16,7 +15,7 @@ use std::{
 
 use kvm_ioctls::VcpuFd;
 
-use super::{CANCELLATION_GRACE, RunReport, WorkerEvent};
+use super::{CANCELLATION_GRACE, PauseSignal, RunReport, WorkerEvent};
 use crate::x86_64::{
     error::{MachineError, MachineErrorKind, Phase},
     exits::ExitLedger,
@@ -32,7 +31,7 @@ const JOIN_POLL: Duration = Duration::from_millis(1);
 pub(super) struct Control<'a> {
     pub(super) signal: libc::c_int,
     pub(super) configure_kvm_mask: bool,
-    pub(super) pause: &'a AtomicBool,
+    pub(super) pause: &'a PauseSignal,
     pub(super) sender: &'a SyncSender<WorkerEvent>,
     pub(super) ledger: &'a Arc<ExitLedger>,
 }
@@ -87,7 +86,9 @@ pub(super) fn cancel(
     worker: JoinHandle<()>,
     receiver: &Receiver<WorkerEvent>,
     signal: libc::c_int,
+    pause: &PauseSignal,
 ) -> RunReport {
+    pause.clear_for_cancel();
     let kick_error = kick::kick(&worker, signal).err();
     match receiver.recv_timeout(CANCELLATION_GRACE) {
         Ok(WorkerEvent::Finished(mmio, result, vcpu)) => {

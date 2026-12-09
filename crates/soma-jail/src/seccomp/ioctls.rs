@@ -64,12 +64,17 @@ const VIRTIO: Provenance = Provenance::Reserved(Need::VirtioDevices);
 
 use IoctlPhases::{Both, StartupOnly};
 
+/// `FICLONE`, `_IOW(0x94, 9, int)`, admitted in both phases for copy-on-write checkpoint block capture.
+pub const FICLONE: u32 = 0x4004_9409;
+
 /// The complete request table.
 ///
 /// Measured entries come from `soma-kvm/src/x86_64` and `machine.rs`.
 /// `KVM_IRQFD` is measured at startup and stays in steady state because device teardown
 /// deassigns it, and `KVM_IOEVENTFD` is reserved for the virtio queue notification path.
-/// `FIONBIO` is the only non-KVM request: the Rust runtime uses it for `set_nonblocking`.
+/// `FIONBIO` is used by the Rust runtime for `set_nonblocking`.
+/// `FICLONE` is used by resident checkpoint capture to reflink block storage copy-on-write without
+/// copying gigabytes while the guest is paused.
 /// `KVM_SET_USER_MEMORY_REGION` registers guest memory at startup and stays in steady state
 /// because launch-page retirement removes that slot with a zero-sized region while the guest
 /// runs: `soma-kvm/src/x86_64/launch_page.rs` `unregister`, reached from `retire_launch_page`
@@ -129,6 +134,7 @@ pub const IOCTL_RULES: &[IoctlRule] = &[
     rule("KVM_SET_DEVICE_ATTR", iow(0xe1, 24), StartupOnly, KVM),
     rule("KVM_GET_DEVICE_ATTR", iow(0xe2, 24), StartupOnly, KVM),
     rule("FIONBIO", 0x5421, Both, RUST),
+    rule("FICLONE", FICLONE, Both, SNAPSHOT),
 ];
 
 /// `TUNSETIFF`, listed only so tests can prove it is rejected.
@@ -158,6 +164,7 @@ pub const STEADY_REQUESTS: &[&str] = &[
     "KVM_IOEVENTFD",
     "KVM_RUN",
     "FIONBIO",
+    "FICLONE",
 ];
 
 /// Request values admitted in `phase`, in table order.

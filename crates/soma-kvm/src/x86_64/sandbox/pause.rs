@@ -5,6 +5,9 @@
 //! mapping, backend, and descriptor stays owned. Nothing here reads state; it only produces the
 //! view that the snapshot builder reads through.
 
+mod checkpoint;
+pub(in crate::x86_64) use checkpoint::PauseAttempt;
+
 use std::{
     sync::{Arc, MutexGuard},
     time::{Duration, Instant},
@@ -17,8 +20,10 @@ use crate::virtio::MmioBus;
 use crate::x86_64::{
     console_tap::ConsoleTap,
     error::{MachineError, Phase},
+    event_loop::ParkedDevices,
     memory::SharedRam,
     run::GuestExit,
+    watchdog::{self, PauseOutcome, RunContext, RunReport},
 };
 
 /// Everything a paused machine lends to a reader, in one borrow.
@@ -35,6 +40,10 @@ pub(in crate::x86_64) struct PausedMachine<'a> {
     pub(in crate::x86_64) memory: SharedRam,
     /// The five device models, with no other thread servicing them.
     pub(in crate::x86_64) bus: MutexGuard<'a, MmioBus>,
+}
+
+fn is_clean_pause(report: &RunReport) -> bool {
+    report.result == Ok(GuestExit::Paused) && report.vcpu.is_some() && report.mmio.is_some()
 }
 
 impl Stage {
@@ -92,8 +101,7 @@ impl SandboxMachine {
     /// Fails if the machine is neither running nor successfully paused, the device worker
     /// fails to report, or a vCPU stopped for a different reason. The machine remains reclaimable.
     pub fn pause(&self, grace: Duration) -> Result<(), MachineError> {
-        let running = self.stage.borrow_mut().begin_pause()?;
-        let Some(running) = running else {
+        let Some(running) = self.stage.borrow_mut().begin_pause()? else {
             return Ok(());
         };
         let Running {
@@ -104,22 +112,35 @@ impl SandboxMachine {
         // Keep the routes registered after the device thread joins. The ioeventfds retain
         // notifications that arrived before the last vCPU left KVM_RUN so resume can service them.
         let devices = event_loop.park();
-        let mut reports = Vec::with_capacity(vcpus.len());
-        let mut every = devices.is_some() && !vcpus.is_empty();
-        for run in vcpus {
-            let report = run.pause(grace);
-            every &= report.result == Ok(GuestExit::Paused)
-                && report.vcpu.is_some()
-                && report.mmio.is_some();
+        let outcomes = watchdog::pause_all(vcpus, grace);
+        let mut reports = Vec::with_capacity(outcomes.len());
+        let mut every = devices.is_some() && !outcomes.is_empty();
+        for outcome in outcomes {
+            let report = match outcome {
+                PauseOutcome::Stopped(report) => report,
+                // A hard pause cannot return while a vCPU may still touch guest RAM.
+                PauseOutcome::TimedOut(_) => std::process::abort(),
+            };
+            every &= is_clean_pause(&report);
             reports.push(report);
         }
+        self.store_paused(context, devices, reports, every)
+    }
+
+    fn store_paused(
+        &self,
+        context: RunContext,
+        devices: Option<ParkedDevices>,
+        reports: Vec<RunReport>,
+        complete: bool,
+    ) -> Result<(), MachineError> {
         *self.stage.borrow_mut() = Stage::Paused(Box::new(Paused {
             reports,
             devices,
-            complete: every,
+            complete,
             context: Some(context),
         }));
-        if every {
+        if complete {
             Ok(())
         } else {
             Err(MachineError::invalid(
@@ -130,9 +151,6 @@ impl SandboxMachine {
     }
 
     /// Wakes the device thread so host-side work reaches the guest.
-    ///
-    /// A restored machine uses it to deliver the transport-reset event the vsock restore
-    /// queued, which is what makes the guest driver re-read its fresh context identifier.
     pub(in crate::x86_64) fn wake_devices(&self) {
         let _ignored = self.host_work.write(1);
     }
@@ -177,10 +195,11 @@ impl SandboxMachine {
         if !paused.complete {
             return None;
         }
-        let mut vcpus = Vec::with_capacity(paused.reports.len());
-        for report in &paused.reports {
-            vcpus.push(report.vcpu.as_ref()?);
-        }
+        let vcpus = paused
+            .reports
+            .iter()
+            .map(|report| report.vcpu.as_ref())
+            .collect::<Option<_>>()?;
         Some(PausedMachine {
             kvm: &self.machine.kvm,
             vm: &self.machine.vm,
