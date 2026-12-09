@@ -112,11 +112,12 @@ impl Egress {
         }
     }
 
-    /// The frame path the machine attaches, when there is one.
-    pub(super) fn attachment(&mut self) -> Option<NetworkAttachment> {
+    /// The frame path the machine attaches, when there is one, configured for the contract's
+    /// offload capability.
+    pub(super) fn attachment(&mut self, enable_offloads: bool) -> Option<NetworkAttachment> {
         match self {
             Self::Declined => None,
-            Self::Leased(lease) => lease.attachment(),
+            Self::Leased(lease) => lease.attachment(enable_offloads),
         }
     }
 
@@ -251,7 +252,7 @@ mod tests {
             let mut egress =
                 Egress::claim(None, &policy, identity, (true, false)).expect("no egress requested");
             assert!(matches!(egress, Egress::Declined));
-            assert!(egress.attachment().is_none());
+            assert!(egress.attachment(false).is_none());
             assert!(egress.pending_activation().is_none());
             assert_eq!(egress.release(), Released::NothingHeld);
             // The guest still repairs an interface, so it is still given launch values, and they

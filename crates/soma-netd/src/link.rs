@@ -23,7 +23,7 @@ const IFF_UP: i16 = 0x1;
 #[repr(C)]
 pub(crate) struct IfReq {
     name: [u8; IFNAMSIZ],
-    data: [u8; IFREQ_DATA],
+    pub(crate) data: [u8; IFREQ_DATA],
 }
 
 #[repr(C)]

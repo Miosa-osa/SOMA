@@ -29,9 +29,12 @@ mod shape;
 /// a machine with no memory device.
 pub(crate) type Hotplug = Option<(u64, u64, Box<dyn RegionBacking + Send>)>;
 
-pub(crate) use shape::block_transfer;
 pub use shape::{BLOCK_SIZE, DeviceIdentity, SandboxDisks};
-use shape::{OVERLAY_SERIAL, ROOT_SERIAL, VOLUME_SERIAL, block, serial};
+pub(crate) use shape::{DetachedCapacities, block_transfer, net_offloads};
+use shape::{
+    OVERLAY_SERIAL, ROOT_SERIAL, VOLUME_SERIAL, block, overlay_disagreement, serial,
+    volume_disagreement,
+};
 
 /// The bus shared between the vCPU thread, the device thread, and the control channel.
 ///
@@ -41,15 +44,6 @@ use shape::{OVERLAY_SERIAL, ROOT_SERIAL, VOLUME_SERIAL, block, serial};
 struct OptionalBlocks {
     overlay: Option<BlockDevice>,
     volume: Option<BlockDevice>,
-}
-
-/// The capacity each optional block device is declared with, when it is declared at all.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct DetachedCapacities {
-    /// The private head's capacity, or `None` for a Generation with no writable storage.
-    pub(crate) overlay: Option<u64>,
-    /// The durable volume's capacity, or `None` for a Generation with no persistence.
-    pub(crate) volume: Option<u64>,
 }
 
 pub(crate) struct SharedBus {
@@ -87,9 +81,17 @@ pub(crate) fn build_bus(
     devices: DeviceSet,
     contract: MachineContract,
     hotplug: Hotplug,
+    ephemeral_writeback: bool,
 ) -> Result<MmioBus, MachineError> {
-    MmioBus::new(build_devices(disks, identity, devices, contract, hotplug)?)
-        .map_err(|error| MachineError::new(Phase::Devices, MachineErrorKind::Bus(error)))
+    MmioBus::new(build_devices(
+        disks,
+        identity,
+        devices,
+        contract,
+        hotplug,
+        ephemeral_writeback,
+    )?)
+    .map_err(|error| MachineError::new(Phase::Devices, MachineErrorKind::Bus(error)))
 }
 
 /// Constructs the declared device models with fresh backends and no transport binding.
@@ -102,12 +104,14 @@ pub(crate) fn build_devices(
     devices: DeviceSet,
     contract: MachineContract,
     hotplug: Hotplug,
+    ephemeral_writeback: bool,
 ) -> Result<BusDevices, MachineError> {
     let overlay = match (devices.overlay(), disks.overlay) {
         (true, Some(file)) => Some(block(
             BlockRole::PrivateOverlay,
             file,
             false,
+            ephemeral_writeback,
             OVERLAY_SERIAL,
             block_transfer(contract),
         )?),
@@ -119,6 +123,7 @@ pub(crate) fn build_devices(
             let device = block(
                 BlockRole::DurableVolume,
                 file,
+                false,
                 false,
                 VOLUME_SERIAL,
                 block_transfer(contract),
@@ -215,19 +220,6 @@ pub(crate) fn build_devices_detached_overlay(
     )
 }
 
-/// A caller that names a device set and hands over resources for a different one has two
-/// different ideas about what the machine is, and picking either would silently launch the
-/// Generation as something it is not.
-fn overlay_disagreement() -> MachineError {
-    MachineError::invalid(Phase::Devices, "the device set and the overlay disagree")
-}
-
-/// The same disagreement for the durable volume: a caller that names a device set with a
-/// volume and hands over no resource for one has two different ideas about the machine.
-fn volume_disagreement() -> MachineError {
-    MachineError::invalid(Phase::Devices, "the device set and the volume disagree")
-}
-
 /// The devices that are the same however the overlay was obtained.
 ///
 /// The memory device is built from the hotplug region the machine placed, its guest address and
@@ -262,12 +254,17 @@ fn build_around_overlay(
         BlockRole::ImmutableRoot,
         root,
         true,
+        false,
         ROOT_SERIAL,
         block_transfer(contract),
     )?;
-    let net = devices
-        .net()
-        .then(|| NetDevice::new(Box::new(LoopbackBackend::default()), identity.guest_mac));
+    let net = devices.net().then(|| {
+        NetDevice::with_offloads(
+            Box::new(LoopbackBackend::default()),
+            identity.guest_mac,
+            net_offloads(contract),
+        )
+    });
     let vsock = VsockDevice::new(u64::from(identity.guest_cid))
         .map_err(|error| MachineError::new(Phase::Devices, MachineErrorKind::Vsock(error)))?;
     let entropy = OsEntropy::open()

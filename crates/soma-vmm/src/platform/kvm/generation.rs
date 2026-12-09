@@ -85,6 +85,7 @@ impl KvmPlatform {
                 .with_volume(volume_capacity_bytes.is_some()),
             hotplug,
             volume_capacity_bytes,
+            huge_pages: launch.huge_pages(),
         };
         match Session::prepare(spec) {
             Ok(session) => {

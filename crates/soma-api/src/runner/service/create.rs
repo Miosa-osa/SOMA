@@ -166,7 +166,9 @@ impl Runner {
         let instance_id = id.instance_id()?;
         let operation = operation_id(None).ok()?;
         let mut request =
-            LaunchMachineRequest::new(operation, instance_id, self.image.clone(), shape.clone());
+            LaunchMachineRequest::new(operation, instance_id, self.image.clone(), shape.clone())
+                .with_ephemeral_writeback(self.config.launch.ephemeral_writeback)
+                .with_huge_pages(self.config.launch.huge_pages);
         if windowed {
             request = request.with_windowed_egress();
         }

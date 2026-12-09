@@ -129,6 +129,7 @@ impl Platform for KvmPlatform {
             guest_cid,
             network,
             secrets: Vec::new(),
+            ephemeral_writeback: launch.ephemeral_writeback(),
         };
         match session.assign(assignment, &mut |receipt| {
             activation

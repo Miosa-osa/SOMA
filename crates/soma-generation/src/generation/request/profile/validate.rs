@@ -3,7 +3,8 @@
 use super::{
     CompileError, CompileErrorKind, CompilePhase, CompilerProfile, GUEST_CACHE_POLICY_VERSION,
     HOTPLUG_BLOCK_BYTES, LARGE_DISK_POLICY_VERSION, MIB, MachineContract,
-    PERSISTENCE_POLICY_VERSION, ProfileLimits, WIDE_CPU_POLICY_VERSION, WIDE_MEMORY_POLICY_VERSION,
+    NET_OFFLOAD_POLICY_VERSION, PERSISTENCE_POLICY_VERSION, ProfileLimits, WIDE_CPU_POLICY_VERSION,
+    WIDE_MEMORY_POLICY_VERSION,
 };
 
 impl CompilerProfile {
@@ -22,6 +23,7 @@ impl CompilerProfile {
                 self.machine_contract == MachineContract::V5
             }
             GUEST_CACHE_POLICY_VERSION => self.machine_contract == MachineContract::V6,
+            NET_OFFLOAD_POLICY_VERSION => self.machine_contract == MachineContract::V7,
             version => self.machine_contract.version() == version,
         }
     }

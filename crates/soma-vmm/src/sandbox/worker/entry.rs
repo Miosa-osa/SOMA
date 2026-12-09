@@ -70,67 +70,112 @@ pub fn serve(boot: Boot, requests: &Receiver<Request>, responses: &Sender<Respon
             vcpus,
             contract,
             hotplug,
+            ephemeral_writeback,
+            huge_pages,
         } => {
-            // The volume is opened from the path the store certified, and a file that cannot be
-            // opened refuses the launch rather than serving an empty disk.
-            let Ok(data) = open_volume(volume.as_ref()) else {
-                let _ignored = responses.send(Response::Failed(SessionError::Create));
-                return;
-            };
-            // A head is a fresh inode: its pages are shared with the Generation's template but
-            // not resident in it, so the guest's first read faults every page it touches in.
-            // Recording which ranges those were is what lets the next head for this Generation be
-            // warmed while it is prepared, instead of while a guest waits.
-            let reads = soma_kvm::head_reads::recording();
-            // A suspension reads the root and the already unlinked head, which the restore takes.
-            let Ok(suspend_disks) = duplicate(&disks) else {
-                let _ignored = responses.send(Response::Failed(SessionError::Create));
-                return;
-            };
-            let restored = restore(RestoreRequest {
-                objects,
-                hypervisor,
-                disks,
-                volume: data,
-                devices,
-                guest_cid,
-                memory_bytes,
-                vcpus,
-                contract,
-                // Re-hashing every byte of the memory object is the installation and audit
-                // boundary, not the request path.
-                verify_artifacts: false,
-                hotplug,
-                // An Instance the broker leased a bundle to arrives here with its frame path;
-                // one that asked for no egress keeps the device it was built with, whose link
-                // stays down and which drops every frame.
-                network: attachment,
-                reads: Some(std::sync::Arc::clone(&reads)),
-            });
-            let Ok(mut restored) = restored else {
-                let _ignored = responses.send(Response::Failed(SessionError::Create));
-                return;
-            };
-            let inputs = LaunchInputs {
-                material,
-                secrets: &secrets,
-                suspendable: true,
-            };
-            let outcome = drive_restored(
-                &mut restored,
-                inputs,
-                (instance, operation, activation),
+            serve_restore(
+                RestoreArgs {
+                    objects,
+                    hypervisor,
+                    disks,
+                    volume,
+                    devices,
+                    guest_cid,
+                    memory_bytes,
+                    vcpus,
+                    contract,
+                    hotplug,
+                    ephemeral_writeback,
+                    huge_pages,
+                    generation,
+                    instance,
+                    operation,
+                },
+                LaunchInputs {
+                    material,
+                    secrets: &secrets,
+                    suspendable: true,
+                },
+                (attachment, activation),
                 requests,
                 responses,
-                &reads,
             );
-            if let Ok(Ending::Suspended(target)) = &outcome {
-                let read = (suspend_disks, generation, contract);
-                answer_suspension(&mut restored.machine, target, read, responses);
-            }
-            report(restored.machine, &outcome, responses, instance);
         }
     }
+}
+
+struct RestoreArgs {
+    objects: soma_kvm::x86_64::SnapshotObjects,
+    hypervisor: soma_kvm::x86_64::Hypervisor,
+    disks: soma_kvm::x86_64::SandboxDisks,
+    volume: Option<soma::VolumeAttachment>,
+    devices: soma_kvm::DeviceSet,
+    guest_cid: u32,
+    memory_bytes: u64,
+    vcpus: u16,
+    contract: soma_kvm::contract::MachineContract,
+    hotplug: Option<soma_kvm::memory_layout::HotplugRegion>,
+    ephemeral_writeback: bool,
+    huge_pages: bool,
+    generation: [u8; 32],
+    instance: [u8; 16],
+    operation: [u8; 16],
+}
+
+fn serve_restore(
+    args: RestoreArgs,
+    inputs: LaunchInputs<'_>,
+    network: (Option<NetworkAttachment>, Option<PendingActivation>),
+    requests: &Receiver<Request>,
+    responses: &Sender<Response>,
+) {
+    let (attachment, activation) = network;
+    // The volume is opened from the path the store certified, and a file that cannot be
+    // opened refuses the launch rather than serving an empty disk.
+    let Ok(data) = open_volume(args.volume.as_ref()) else {
+        let _ignored = responses.send(Response::Failed(SessionError::Create));
+        return;
+    };
+    let reads = soma_kvm::head_reads::recording();
+    // A suspension reads the root and the already unlinked head, which the restore takes.
+    let Ok(suspend_disks) = duplicate(&args.disks) else {
+        let _ignored = responses.send(Response::Failed(SessionError::Create));
+        return;
+    };
+    let restored = restore(RestoreRequest {
+        objects: args.objects,
+        hypervisor: args.hypervisor,
+        disks: args.disks,
+        volume: data,
+        devices: args.devices,
+        guest_cid: args.guest_cid,
+        memory_bytes: args.memory_bytes,
+        vcpus: args.vcpus,
+        contract: args.contract,
+        verify_artifacts: false,
+        hotplug: args.hotplug,
+        network: attachment,
+        reads: Some(std::sync::Arc::clone(&reads)),
+        ephemeral_writeback: args.ephemeral_writeback,
+        huge_pages: args.huge_pages,
+    });
+    let Ok(mut restored) = restored else {
+        let _ignored = responses.send(Response::Failed(SessionError::Create));
+        return;
+    };
+    let outcome = drive_restored(
+        &mut restored,
+        inputs,
+        (args.instance, args.operation, activation),
+        requests,
+        responses,
+        &reads,
+    );
+    if let Ok(Ending::Suspended(target)) = &outcome {
+        let read = (suspend_disks, args.generation, args.contract);
+        answer_suspension(&mut restored.machine, target, read, responses);
+    }
+    report(restored.machine, &outcome, responses, args.instance);
 }
 
 fn admitted_material(boot: &Boot) -> Option<HostLaunchMaterial> {

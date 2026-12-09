@@ -37,6 +37,8 @@ pub const V4_VERSION: u16 = 4;
 pub const V5_VERSION: u16 = 5;
 /// Version number of the machine with a guest cache geometry.
 pub const V6_VERSION: u16 = 6;
+/// Version number of the machine with high-throughput virtio-net offloads and 1024-entry rings.
+pub const V7_VERSION: u16 = 7;
 /// The one vCPU version 1 admits.
 pub const V1_MAX_VCPUS: u16 = 1;
 /// The eight vCPUs version 2 admits.
@@ -97,6 +99,8 @@ pub enum MachineContract {
     V5,
     /// Version 5 with fixed, usable cache geometry in guest CPUID.
     V6,
+    /// Version 6 with virtio-net checksum, TSO4/TSO6, mergeable RX buffers, and 1024-entry rings.
+    V7,
 }
 
 /// A contract version this implementation does not implement.
@@ -120,7 +124,15 @@ impl std::error::Error for UnknownContractVersion {}
 
 impl MachineContract {
     /// Every contract this implementation understands, oldest first.
-    pub const ALL: [Self; 6] = [Self::V1, Self::V2, Self::V3, Self::V4, Self::V5, Self::V6];
+    pub const ALL: [Self; 7] = [
+        Self::V1,
+        Self::V2,
+        Self::V3,
+        Self::V4,
+        Self::V5,
+        Self::V6,
+        Self::V7,
+    ];
 
     /// The contract's version number.
     #[must_use]
@@ -132,6 +144,7 @@ impl MachineContract {
             Self::V4 => V4_VERSION,
             Self::V5 => V5_VERSION,
             Self::V6 => V6_VERSION,
+            Self::V7 => V7_VERSION,
         }
     }
 
@@ -145,6 +158,7 @@ impl MachineContract {
             V4_VERSION => Some(Self::V4),
             V5_VERSION => Some(Self::V5),
             V6_VERSION => Some(Self::V6),
+            V7_VERSION => Some(Self::V7),
             _ => None,
         }
     }
@@ -167,7 +181,7 @@ impl MachineContract {
         match self {
             Self::V1 => V1_MAX_VCPUS,
             Self::V2 | Self::V3 => V2_MAX_VCPUS,
-            Self::V4 | Self::V5 | Self::V6 => V4_MAX_VCPUS,
+            Self::V4 | Self::V5 | Self::V6 | Self::V7 => V4_MAX_VCPUS,
         }
     }
 
@@ -183,7 +197,7 @@ impl MachineContract {
         match self {
             Self::V1 => V1_MAX_MEMORY_BYTES,
             Self::V2 | Self::V3 | Self::V4 => V2_MAX_MEMORY_BYTES,
-            Self::V5 | Self::V6 => V5_MAX_MEMORY_BYTES,
+            Self::V5 | Self::V6 | Self::V7 => V5_MAX_MEMORY_BYTES,
         }
     }
 
@@ -198,7 +212,7 @@ impl MachineContract {
     pub const fn base_arguments(self) -> &'static [&'static str] {
         match self {
             Self::V1 => &V1_BASE_ARGUMENTS,
-            Self::V2 | Self::V3 | Self::V4 | Self::V5 | Self::V6 => &V2_BASE_ARGUMENTS,
+            Self::V2 | Self::V3 | Self::V4 | Self::V5 | Self::V6 | Self::V7 => &V2_BASE_ARGUMENTS,
         }
     }
 
@@ -212,6 +226,12 @@ impl MachineContract {
     #[must_use]
     pub const fn has_memory_device(self) -> bool {
         matches!(self, Self::V3)
+    }
+
+    /// Whether the machine enables high-throughput virtio-net offloads and 1024-entry rings.
+    #[must_use]
+    pub const fn has_net_offloads(self) -> bool {
+        matches!(self, Self::V7)
     }
 
     /// Whether a vCPU count is one this contract admits.
@@ -230,70 +250,4 @@ impl MachineContract {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn versions_round_trip_and_refuse_unknown_ones() {
-        for contract in MachineContract::ALL {
-            assert_eq!(
-                MachineContract::from_version(contract.version()),
-                Some(contract)
-            );
-        }
-        assert_eq!(MachineContract::from_version(0), None);
-        assert_eq!(MachineContract::from_version(7), None);
-        assert_eq!(
-            MachineContract::require(9),
-            Err(UnknownContractVersion { version: 9 })
-        );
-    }
-
-    #[test]
-    fn version_two_admits_more_than_version_one_and_drops_noapic() {
-        assert_eq!(MachineContract::V1.max_vcpus(), 1);
-        assert_eq!(MachineContract::V2.max_vcpus(), 8);
-        assert_eq!(
-            MachineContract::V1.max_memory_bytes(),
-            3 * 1024 * 1024 * 1024
-        );
-        assert_eq!(
-            MachineContract::V2.max_memory_bytes(),
-            16 * 1024 * 1024 * 1024
-        );
-        assert!(MachineContract::V1.base_arguments().contains(&"noapic"));
-        assert!(!MachineContract::V2.base_arguments().contains(&"noapic"));
-        assert!(!MachineContract::V1.writes_mp_table());
-        assert!(MachineContract::V2.writes_mp_table());
-    }
-
-    #[test]
-    fn version_three_is_version_two_plus_the_memory_device() {
-        let v3 = MachineContract::V3;
-        assert_eq!(v3.version(), 3);
-        assert_eq!(v3.max_vcpus(), MachineContract::V2.max_vcpus());
-        assert_eq!(
-            v3.max_memory_bytes(),
-            MachineContract::V2.max_memory_bytes()
-        );
-        assert!(v3.writes_mp_table() && v3.has_memory_device());
-        assert!(!MachineContract::V2.has_memory_device());
-        // The memory device is declared by the device set, not by a contract argument, so the
-        // fixed arguments are version 2's exactly.
-        assert_eq!(v3.base_arguments(), MachineContract::V2.base_arguments());
-    }
-
-    #[test]
-    fn acceptance_bounds_are_inclusive_and_aligned() {
-        let v2 = MachineContract::V2;
-        assert!(v2.accepts_vcpus(1));
-        assert!(v2.accepts_vcpus(8));
-        assert!(!v2.accepts_vcpus(0));
-        assert!(!v2.accepts_vcpus(9));
-        assert!(v2.accepts_memory(MIN_MEMORY_BYTES));
-        assert!(v2.accepts_memory(V2_MAX_MEMORY_BYTES));
-        assert!(!v2.accepts_memory(MIN_MEMORY_BYTES + 1));
-        assert!(!v2.accepts_memory(V2_MAX_MEMORY_BYTES + MEMORY_STEP_BYTES));
-        assert!(!MachineContract::V1.accepts_memory(V1_MAX_MEMORY_BYTES + MEMORY_STEP_BYTES));
-    }
-}
+mod tests;

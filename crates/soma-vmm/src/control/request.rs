@@ -251,6 +251,11 @@ fn encode_launch(verb: &str, launch: &Launch) -> String {
         text.push(' ');
         text.push_str(&hotplug.get().to_string());
     }
+    let tuning = u8::from(launch.ephemeral_writeback()) | (u8::from(launch.huge_pages()) << 1);
+    if tuning != 0 {
+        text.push_str(" tuning=");
+        text.push_str(&tuning.to_string());
+    }
     text
 }
 

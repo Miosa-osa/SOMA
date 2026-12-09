@@ -78,6 +78,7 @@ pub(super) struct Launching<'a> {
     pub(super) disk_mib: u64,
     pub(super) checkpoint: Option<(&'a InstanceId, &'a soma::OperationId)>,
     pub(super) volume: Option<&'a soma::VolumeAttachment>,
+    pub(super) tuning: super::lifecycle::LaunchTuning,
 }
 
 /// The network identity bound by the supervisor to an already claimed TAP.
@@ -85,6 +86,7 @@ pub(super) struct NetworkLaunch<'a> {
     pub(super) launch: LaunchNetwork,
     pub(super) pending: PendingActivation,
     pub(super) operation: [u8; 16],
+    pub(super) vnet_hdr: bool,
     pub(super) egress: &'a mut Egress,
 }
 

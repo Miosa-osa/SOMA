@@ -69,18 +69,8 @@ pub(super) struct Live {
     pub(super) windowed: bool,
 }
 
-/// What a launch carries besides the Generation and the shape.
-///
-/// Gathered so that adding one more fact does not add one more argument to every launch.
-pub(in crate::backend::kvm) struct LaunchExtras<'a> {
-    /// The durable volume the host resolved, when the Generation declares one.
-    pub(in crate::backend::kvm) volume: Option<soma::VolumeAttachment>,
-    /// Whether the machine must hold a network whose egress can be opened after launch.
-    pub(in crate::backend::kvm) windowed: bool,
-    pub(in crate::backend::kvm) checkpoint: Option<(&'a InstanceId, &'a OperationId)>,
-    /// The decrypted Suspension this launch resumes instead of the Generation's snapshot.
-    pub(in crate::backend::kvm) resume: Option<std::path::PathBuf>,
-}
+mod extras;
+pub(in crate::backend::kvm) use extras::{LaunchExtras, LaunchTuning};
 
 impl KvmBackend {
     /// Starts an operation's clock, if nothing has started it.
@@ -111,6 +101,7 @@ impl KvmBackend {
             windowed,
             checkpoint,
             resume,
+            tuning,
             ..
         } = extras;
         // A jailed worker is given descriptors by a protocol with no Suspension: no resume there.
@@ -176,21 +167,28 @@ impl KvmBackend {
             (has_device, windowed),
         )
         .map_err(|kind| self.fail(operation, kind))?;
+        let enable_offloads = checkpoint_source.contract.has_net_offloads();
+        let attachment = egress.attachment(enable_offloads);
+        // A contract that advertises guest virtio-net offloads requires a TAP opened with
+        // `IFF_VNET_HDR`; fail closed rather than silently dropping offloaded guest packets.
+        if enable_offloads && attachment.as_ref().is_some_and(|net| !net.vnet_hdr) {
+            return Err(self.fail(operation, BackendFailureKind::Unavailable));
+        }
         let network = Network {
             launch: egress
                 .launch(identity)
                 .map_err(|kind| self.fail(operation, kind))?,
-            attachment: egress.attachment(),
+            attachment,
             activation: egress.pending_activation(),
         };
         let observed = effective_network(&egress, policy);
-        // Preparation is registered before the claim, so this Launch may find nothing prepared
-        // and the next one for the same Generation finds a machine already restored. An empty
-        // pool is not a failure and is never reported as a prepared launch. A machine prepared
-        // inside this process is the unjailed thing the split removes, so a host that jails its
-        // machines never claims one.
-        // A resume restores its own machine, so it never takes one prepared for the Generation.
-        let claimed = if self.jail.is_some() || resume.is_some() || checkpoint.is_some() {
+        // Prewarmed sterile workers map guest RAM with `PrivateMapping` (`MADV_NOHUGEPAGE`), so a
+        // launch that opted into transparent hugepages restores on demand with `ResidentMapping`.
+        let claimed = if self.jail.is_some()
+            || resume.is_some()
+            || checkpoint.is_some()
+            || tuning.huge_pages
+        {
             None
         } else {
             let key = claim::recipe_for(prepared, boot_mib).map(|recipe| recipe.key().clone());
@@ -221,6 +219,7 @@ impl KvmBackend {
             volume,
             checkpoint,
             resume,
+            tuning,
         };
         let Started {
             preparation,

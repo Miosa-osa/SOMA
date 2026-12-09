@@ -50,6 +50,8 @@ pub struct SterileSpec {
     pub volume_capacity_bytes: Option<u64>,
     /// The resizable region the Generation declared, which restore attaches empty.
     pub hotplug: Option<soma_kvm::memory_layout::HotplugRegion>,
+    /// Opt-in transparent hugepages (`MADV_HUGEPAGE`) for guest RAM and hotplug memory.
+    pub huge_pages: bool,
 }
 
 /// How the assignment obtained its durable volume.
@@ -79,6 +81,8 @@ pub struct Assignment {
     pub network: Network,
     /// The secrets this one Instance is launched with.
     pub secrets: Vec<SecretFile>,
+    /// Opt-in writeback mode for the ephemeral private overlay disk only.
+    pub ephemeral_writeback: bool,
 }
 
 /// Restores one sterile machine, parks until it is assigned, then serves it to its end.
@@ -98,6 +102,7 @@ pub fn serve(spec: SterileSpec, requests: &Receiver<Request>, responses: &Sender
         devices,
         volume_capacity_bytes,
         hotplug,
+        huge_pages,
     } = spec;
     let sterile = restore_sterile(SterileRequest {
         objects,
@@ -113,6 +118,7 @@ pub fn serve(spec: SterileSpec, requests: &Receiver<Request>, responses: &Sender
         verify_artifacts: false,
         hotplug,
         volume_capacity_bytes,
+        huge_pages,
     });
     let sterile = match sterile {
         Ok(sterile) => sterile,
@@ -153,6 +159,7 @@ fn assign(
         guest_cid,
         network,
         secrets,
+        ephemeral_writeback,
     } = assignment;
     let Network {
         launch,
@@ -184,12 +191,13 @@ fn assign(
     // ranges those were is what lets the next head for this Generation be warmed while it is
     // prepared, instead of while a guest waits.
     let reads = soma_kvm::head_reads::recording();
-    let Ok(mut restored) = sterile.assign(
+    let Ok(mut restored) = sterile.assign_with_writeback(
         overlay,
         data,
         guest_cid,
         attachment,
         Some(std::sync::Arc::clone(&reads)),
+        ephemeral_writeback,
     ) else {
         let _ignored = responses.send(Response::Failed(SessionError::Create));
         return;

@@ -51,6 +51,8 @@ pub(super) fn spinning_machine(volume: Option<File>) -> (SandboxMachine, u32) {
         contract,
         devices,
         hotplug: None,
+        ephemeral_writeback: false,
+        huge_pages: false,
     })
     .expect("create KVM guest");
     (machine, counter_address)

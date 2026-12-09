@@ -51,6 +51,7 @@ fn sealed_worker_reopens_its_workspace_after_graceful_stop() {
                 disk_mib: prepared.manifest.template.writable_storage_bytes / (1024 * 1024),
                 checkpoint: None,
                 volume: Some(&volume),
+                tuning: super::super::super::lifecycle::LaunchTuning::default(),
             },
             None,
         )

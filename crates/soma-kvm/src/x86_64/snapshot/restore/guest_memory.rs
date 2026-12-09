@@ -14,14 +14,19 @@
 use std::fs::File;
 
 use super::{GuestLayout, GuestRam, RamMapping, SnapshotError};
-use crate::snapshot::memory::{MappingError, PrivateMapping};
+use crate::snapshot::memory::{MappingError, PrivateMapping, ResidentMapping};
 use crate::x86_64::error::MachineError;
 use crate::x86_64::sandbox::{Milestone, Timeline};
 
 /// Names the diagnostic. Never set on a host serving requests.
 const PREFAULT_MEMORY: &str = "SOMA_KVM_PREFAULT_MEMORY";
 
-/// Maps the certified memory object privately and hands the range to a fresh [`GuestRam`].
+/// Maps the certified memory object into guest RAM.
+///
+/// When `huge_pages` is false (the default), the file is mapped `MAP_PRIVATE` so instances share
+/// page-cache pages with copy-on-write isolation. When `huge_pages` is true, guest RAM is allocated
+/// anonymously with `MADV_HUGEPAGE` and populated sparsely via `SEEK_DATA`/`SEEK_HOLE` so Linux
+/// backs compute workloads with 2 MiB transparent hugepages.
 ///
 /// # Errors
 ///
@@ -29,15 +34,20 @@ const PREFAULT_MEMORY: &str = "SOMA_KVM_PREFAULT_MEMORY";
 pub(super) fn map(
     memory: &File,
     size: u64,
+    huge_pages: bool,
     timeline: &mut Timeline,
 ) -> Result<GuestRam, SnapshotError> {
     let layout = GuestLayout::new(size).map_err(MachineError::from)?;
-    let mapping = PrivateMapping::map(memory, size)?;
-    if std::env::var_os(PREFAULT_MEMORY).is_some() {
-        let _ignored = mapping.prefault();
-        timeline.mark(Milestone::PrefaultMemory);
-    }
-    let (base, len) = mapping.into_raw();
+    let (base, len) = if huge_pages {
+        ResidentMapping::map(memory, size)?.into_raw()
+    } else {
+        let mapping = PrivateMapping::map(memory, size)?;
+        if std::env::var_os(PREFAULT_MEMORY).is_some() {
+            let _ignored = mapping.prefault();
+            timeline.mark(Milestone::PrefaultMemory);
+        }
+        mapping.into_raw()
+    };
     let base =
         std::ptr::NonNull::new(base).ok_or(SnapshotError::Mapping(MappingError::ZeroLength))?;
     // The machine now owns the range and unmaps it exactly once, after the VM is released.

@@ -202,6 +202,7 @@ impl Recipe {
                 self.key.devices.mem().then_some(self.key.hotplug_bytes),
             )
             .ok()?,
+            huge_pages: false,
         })
     }
 }

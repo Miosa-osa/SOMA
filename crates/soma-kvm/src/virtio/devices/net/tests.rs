@@ -6,7 +6,7 @@ use super::rx::deliver_rx;
 use super::state::{NET_STATE_LEN, NetState};
 use super::*;
 use crate::virtio::devices::harness::{GuestRig, Seg};
-use crate::virtio::devices::service::{ServiceError, service_queue};
+use crate::virtio::devices::service::{DeviceFault, ServiceError, service_queue};
 use crate::virtio::transport::MmioTransport;
 use crate::virtio::transport::registers::{AccessWidth, REG_INTERRUPT_STATUS};
 

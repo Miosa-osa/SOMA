@@ -152,32 +152,22 @@ impl SandboxMachine {
         let image = loader::read_bounded(config.kernel, KERNEL_IMAGE_LIMIT)?;
         let initramfs = loader::read_bounded(config.initramfs, INITRAMFS_LIMIT)?;
         clock.lap(Phase::ReadKernel);
-        let mut machine = Machine::create(config.ram_bytes, &mut clock)?;
+        let mut machine =
+            Machine::create_with_huge_pages(config.ram_bytes, config.huge_pages, &mut clock)?;
         timeline.mark(Milestone::CreateVm);
         timeline.mark(Milestone::MapRegister);
         machine.configure_platform(InterruptController::InKernel, true, &mut clock)?;
         timeline.mark(Milestone::Platform);
         // The region is placed and registered before the device that describes it exists, because
         // the device needs the backing over it and the machine, not the device table, owns that.
-        let hotplug = match config.hotplug {
-            Some(region) => {
-                machine.ram.attach_hotplug(region)?;
-                let ram = machine.ram.hotplug().ok_or_else(|| {
-                    MachineError::invalid(Phase::MapMemory, "the hotplug region was not attached")
-                })?;
-                ram.register(&machine.vm)?;
-                let backing: Box<dyn crate::virtio::RegionBacking + Send> =
-                    Box::new(crate::x86_64::HotplugBacking::new(ram));
-                Some((region.guest_start, region.size, backing))
-            }
-            None => None,
-        };
+        let hotplug = attach_initial_hotplug(&mut machine, config.hotplug, config.huge_pages)?;
         let bus = devices::build_bus(
             config.disks,
             config.identity,
             config.devices,
             config.contract,
             hotplug,
+            config.ephemeral_writeback,
         )?;
         clock.lap(Phase::Devices);
         timeline.mark(Milestone::Devices);
@@ -237,4 +227,24 @@ impl SandboxMachine {
             capture,
         })
     }
+}
+
+fn attach_initial_hotplug(
+    machine: &mut Machine,
+    hotplug: Option<crate::memory_layout::HotplugRegion>,
+    huge_pages: bool,
+) -> Result<devices::Hotplug, MachineError> {
+    let Some(region) = hotplug else {
+        return Ok(None);
+    };
+    machine
+        .ram
+        .attach_hotplug_with_huge_pages(region, huge_pages)?;
+    let ram = machine.ram.hotplug().ok_or_else(|| {
+        MachineError::invalid(Phase::MapMemory, "the hotplug region was not attached")
+    })?;
+    ram.register(&machine.vm)?;
+    let backing: Box<dyn crate::virtio::RegionBacking + Send> =
+        Box::new(crate::x86_64::HotplugBacking::new(ram));
+    Ok(Some((region.guest_start, region.size, backing)))
 }

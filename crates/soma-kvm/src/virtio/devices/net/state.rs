@@ -28,7 +28,7 @@ impl NetState {
     pub fn capture(device: &NetDevice) -> Self {
         Self {
             device_id: VIRTIO_NET_DEVICE_ID,
-            features: NetDevice::feature_allowlist_value(),
+            features: device.feature_allowlist_value(),
             mac: device.mac(),
             link_up: device.link_up(),
         }
@@ -77,7 +77,7 @@ impl NetState {
     /// Rejects any identity mismatch or a captured link-up state.
     pub fn apply(self, device: &mut NetDevice) -> Result<(), DeviceStateError> {
         if self.device_id != VIRTIO_NET_DEVICE_ID
-            || self.features != NetDevice::feature_allowlist_value()
+            || self.features != device.feature_allowlist_value()
             || self.link_up
         {
             return Err(DeviceStateError::Incompatible);

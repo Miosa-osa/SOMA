@@ -92,6 +92,7 @@ fn a_sealed_worker_recovers_a_published_checkpoint_after_reaping_the_source() {
         disk_mib: prepared.manifest.template.writable_storage_bytes / (1024 * 1024),
         checkpoint: None,
         volume: None,
+        tuning: super::super::lifecycle::LaunchTuning::default(),
     };
     let mut original =
         Jailed::launch(&anchors, &launching, None).expect("launch original in its jail");

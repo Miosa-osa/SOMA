@@ -48,6 +48,10 @@ pub enum Source {
         contract: MachineContract,
         /// The resizable region the Generation declared, which the restore attaches empty.
         hotplug: Option<soma_kvm::memory_layout::HotplugRegion>,
+        /// Opt-in writeback mode for the ephemeral private overlay disk only.
+        ephemeral_writeback: bool,
+        /// Opt-in transparent hugepages (`MADV_HUGEPAGE`) for guest RAM and hotplug memory.
+        huge_pages: bool,
     },
 }
 

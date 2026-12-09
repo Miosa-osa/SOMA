@@ -94,6 +94,15 @@ struct Machine {
 impl Machine {
     /// Opens KVM, probes the capability contract, creates the VM, and registers guest RAM.
     fn create(ram_bytes: u64, clock: &mut Stopwatch) -> Result<Self, MachineError> {
+        Self::create_with_huge_pages(ram_bytes, false, clock)
+    }
+
+    /// Opens KVM, creates the VM, and registers guest RAM with opt-in transparent hugepages.
+    fn create_with_huge_pages(
+        ram_bytes: u64,
+        huge_pages: bool,
+        clock: &mut Stopwatch,
+    ) -> Result<Self, MachineError> {
         let kvm = Kvm::new().map_err(|error| MachineError::os(Phase::Open, error))?;
         clock.lap(Phase::Open);
         super::probe()
@@ -104,7 +113,7 @@ impl Machine {
             .create_vm()
             .map_err(|error| MachineError::os(Phase::CreateVm, error))?;
         clock.lap(Phase::CreateVm);
-        let ram = GuestRam::map(layout)?;
+        let ram = GuestRam::map_with_huge_pages(layout, huge_pages)?;
         clock.lap(Phase::MapMemory);
         ram.register(&vm)?;
         clock.lap(Phase::RegisterMemory);

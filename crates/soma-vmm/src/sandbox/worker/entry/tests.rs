@@ -89,6 +89,7 @@ fn networked_fork() -> Boot {
     boot.network.attachment = Some(NetworkAttachment {
         tap: tempfile::tempfile().expect("tap stand-in"),
         mac: boot.network.launch.mac(),
+        vnet_hdr: false,
     });
     boot.network.activation = Some(PendingActivation {
         challenge: ActivationChallenge::from_bytes([9; 32]).expect("challenge"),

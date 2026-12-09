@@ -46,6 +46,8 @@ pub fn config(
         contract,
         devices,
         hotplug: None,
+        ephemeral_writeback: false,
+        huge_pages: false,
     }
 }
 

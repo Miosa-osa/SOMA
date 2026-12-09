@@ -8,7 +8,9 @@ use std::fs::File;
 
 use super::super::error::{MachineError, MachineErrorKind, Phase};
 use crate::contract::MachineContract;
-use crate::virtio::{BLOCK_SERIAL_LEN, BlockDevice, BlockRole, FileBackend, TransferShape};
+use crate::virtio::{
+    BLOCK_SERIAL_LEN, BlockDevice, BlockRole, FileBackend, NetOffloads, TransferShape,
+};
 
 /// Logical block size reported by both block devices; equal to the EROFS and ext4 block size.
 pub const BLOCK_SIZE: u32 = 4096;
@@ -30,7 +32,26 @@ pub(crate) const fn block_transfer(contract: MachineContract) -> TransferShape {
         | MachineContract::V3
         | MachineContract::V4
         | MachineContract::V5
-        | MachineContract::V6 => TransferShape::Declared,
+        | MachineContract::V6
+        | MachineContract::V7 => TransferShape::Declared,
+    }
+}
+
+/// The network offload profile a machine contract advertises.
+///
+/// Contracts V1 through V6 keep the legacy MAC-only surface and 256-entry rings so captured
+/// snapshots restore onto the exact device surface they were taken from. Contract V7 enables
+/// checksum, TSO4/TSO6, mergeable receive buffers, and 1024-entry rings.
+#[must_use]
+pub(crate) const fn net_offloads(contract: MachineContract) -> NetOffloads {
+    match contract {
+        MachineContract::V1
+        | MachineContract::V2
+        | MachineContract::V3
+        | MachineContract::V4
+        | MachineContract::V5
+        | MachineContract::V6 => NetOffloads::Disabled,
+        MachineContract::V7 => NetOffloads::Enabled,
     }
 }
 
@@ -76,16 +97,37 @@ pub(super) fn serial(name: &[u8]) -> [u8; BLOCK_SERIAL_LEN] {
     serial
 }
 
+/// The capacity each optional block device is declared with, when it is declared at all.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct DetachedCapacities {
+    /// The private head's capacity, or `None` for a Generation with no writable storage.
+    pub(crate) overlay: Option<u64>,
+    /// The durable volume's capacity, or `None` for a Generation with no persistence.
+    pub(crate) volume: Option<u64>,
+}
+
+/// Refuses a mismatch between the declared device set and the supplied overlay file or capacity.
+pub(super) fn overlay_disagreement() -> MachineError {
+    MachineError::invalid(Phase::Devices, "the device set and the overlay disagree")
+}
+
+/// Refuses a mismatch between the declared device set and the supplied volume file or capacity.
+pub(super) fn volume_disagreement() -> MachineError {
+    MachineError::invalid(Phase::Devices, "the device set and the volume disagree")
+}
+
 /// Builds one block device over an already-open store.
 pub(super) fn block(
     role: BlockRole,
     file: File,
     read_only: bool,
+    no_flush: bool,
     name: &[u8],
     transfer: TransferShape,
 ) -> Result<BlockDevice, MachineError> {
     let backend = FileBackend::new(file, read_only)
-        .map_err(|error| MachineError::io(Phase::Devices, &error))?;
+        .map_err(|error| MachineError::io(Phase::Devices, &error))?
+        .with_no_flush(no_flush);
     BlockDevice::new(role, Box::new(backend), BLOCK_SIZE, serial(name), transfer)
         .map_err(|error| MachineError::new(Phase::Devices, MachineErrorKind::Block(error)))
 }

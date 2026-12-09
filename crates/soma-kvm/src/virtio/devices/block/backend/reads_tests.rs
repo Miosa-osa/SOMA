@@ -87,3 +87,56 @@ fn a_sealed_session_stops_the_set_growing() {
         "a read after Ready is a request, not a cost of the launch"
     );
 }
+
+#[test]
+fn file_backend_defaults_to_durable_flush_and_supports_opt_in_no_flush_writeback() {
+    let durable = FileBackend::new(head(), false).expect("durable");
+    assert!(!durable.no_flush());
+
+    let mut writeback = FileBackend::new(head(), false)
+        .expect("writeback")
+        .with_no_flush(true);
+    assert!(writeback.no_flush());
+    assert_eq!(writeback.write_at(0, &[0x7f; 512]), Ok(512));
+    assert_eq!(writeback.flush(), Ok(()));
+    assert_eq!(writeback.sync_durable(), Ok(()));
+
+    let mut read_only = FileBackend::new(head(), true)
+        .expect("read-only")
+        .with_no_flush(true);
+    assert_eq!(read_only.flush(), Err(BackendError::ReadOnly));
+    assert_eq!(read_only.sync_durable(), Err(BackendError::ReadOnly));
+}
+
+#[test]
+fn writeback_overlay_preserves_exact_block_snapshot_state() {
+    use crate::virtio::VirtioDevice as _;
+    use crate::virtio::devices::block::{BlockDevice, BlockRole, TransferShape};
+
+    let serial = *b"soma-overlay\0\0\0\0\0\0\0\0";
+    let durable = BlockDevice::new(
+        BlockRole::PrivateOverlay,
+        Box::new(FileBackend::new(head(), false).expect("durable")),
+        4096,
+        serial,
+        TransferShape::Declared,
+    )
+    .expect("durable device");
+    let writeback = BlockDevice::new(
+        BlockRole::PrivateOverlay,
+        Box::new(
+            FileBackend::new(head(), false)
+                .expect("writeback")
+                .with_no_flush(true),
+        ),
+        4096,
+        serial,
+        TransferShape::Declared,
+    )
+    .expect("writeback device");
+    assert_eq!(
+        durable.snapshot_state(),
+        writeback.snapshot_state(),
+        "opt-in no_flush must not alter device features or snapshot compatibility"
+    );
+}

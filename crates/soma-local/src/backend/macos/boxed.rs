@@ -41,7 +41,9 @@ impl MacBackend {
             request.workload(),
             prepared,
             request.shape(),
-        );
+        )
+        .with_ephemeral_writeback(request.ephemeral_writeback())
+        .with_huge_pages(request.huge_pages());
         self.launch(&concrete)
     }
 }

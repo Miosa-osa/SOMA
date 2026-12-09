@@ -20,6 +20,7 @@ fn sterile(fixture: &fixture::Fixture) -> soma_kvm::x86_64::Sterile {
         verify_artifacts: false,
         hotplug: None,
         volume_capacity_bytes: None,
+        huge_pages: false,
     })
     .expect("a sterile machine restores without an Instance")
 }

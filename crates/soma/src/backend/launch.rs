@@ -13,6 +13,8 @@ pub struct LaunchRequest<'a, P> {
     volume: Option<&'a VolumeAttachment>,
     windowed: bool,
     resume: Option<&'a std::path::Path>,
+    ephemeral_writeback: bool,
+    huge_pages: bool,
 }
 
 impl<'a, P> LaunchRequest<'a, P> {
@@ -32,6 +34,8 @@ impl<'a, P> LaunchRequest<'a, P> {
             volume: None,
             windowed: false,
             resume: None,
+            ephemeral_writeback: false,
+            huge_pages: false,
         }
     }
 
@@ -73,6 +77,32 @@ impl<'a, P> LaunchRequest<'a, P> {
     #[must_use]
     pub const fn volume(&self) -> Option<&'a VolumeAttachment> {
         self.volume
+    }
+
+    /// Opts into ephemeral writeback mode for the private overlay disk.
+    #[must_use]
+    pub const fn with_ephemeral_writeback(mut self, enabled: bool) -> Self {
+        self.ephemeral_writeback = enabled;
+        self
+    }
+
+    /// Whether the launch opted into ephemeral writeback mode for the private overlay.
+    #[must_use]
+    pub const fn ephemeral_writeback(&self) -> bool {
+        self.ephemeral_writeback
+    }
+
+    /// Opts into transparent hugepages (`MADV_HUGEPAGE`) for guest RAM.
+    #[must_use]
+    pub const fn with_huge_pages(mut self, enabled: bool) -> Self {
+        self.huge_pages = enabled;
+        self
+    }
+
+    /// Whether the launch opted into transparent hugepages for guest RAM.
+    #[must_use]
+    pub const fn huge_pages(&self) -> bool {
+        self.huge_pages
     }
 
     #[must_use]

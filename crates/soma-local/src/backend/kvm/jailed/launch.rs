@@ -84,7 +84,9 @@ impl Jailed {
                 machine,
                 devices,
             ),
-        );
+        )
+        .with_ephemeral_writeback(launching.tuning.ephemeral_writeback)
+        .with_huge_pages(launching.tuning.huge_pages);
         let instance = launching.instance.as_str();
         let reply = match recovery {
             None => match activation {
@@ -186,7 +188,7 @@ impl Jailed {
     ) -> Result<Outcome, BackendFailureKind> {
         let began = Instant::now();
         channel
-            .offer(network.launch, &network.pending)
+            .offer_with_vnet_hdr(network.launch, &network.pending, network.vnet_hdr)
             .map_err(|_| BackendFailureKind::GuestFailure)?;
         if let Some(overlay) = overlay {
             self.control.tell_with_files(request, &[overlay.as_fd()])?;

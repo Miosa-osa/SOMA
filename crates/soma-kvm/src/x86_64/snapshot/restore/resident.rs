@@ -218,6 +218,7 @@ fn prepare_for(
         &facts,
         declared,
         hotplug,
+        false,
         timeline,
     )?;
     let restored = Sterile {

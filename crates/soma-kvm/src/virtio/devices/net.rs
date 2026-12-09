@@ -1,10 +1,13 @@
 //! virtio-net (device id 1): one receive queue, one transmit queue, and a
 //! preopened frame backend behind a host-controlled link gate.
 //!
-//! Only `VIRTIO_NET_F_MAC` is offered, so every header is the plain 12-byte
-//! `virtio_net_hdr_v1` with all fields zero. The link starts down and is
-//! raised only by the host after network repair; while down, transmit
-//! frames are dropped and nothing is read from the backend.
+//! Legacy contracts (V1 to V6) offer `VIRTIO_NET_F_MAC` only, so every header
+//! is the plain 12-byte `virtio_net_hdr_v1` with all fields zero. Contract V7
+//! enables checksum, TCP segmentation offload (`HOST_TSO4`/`HOST_TSO6`,
+//! `GUEST_TSO4`/`GUEST_TSO6`), mergeable receive buffers (`MRG_RXBUF`), and
+//! 1024-entry rings while preserving the 12-byte header layout. The link
+//! starts down and is raised only by the host after network repair; while
+//! down, transmit frames are dropped and nothing is read from the backend.
 
 mod attachment;
 #[cfg(test)]
@@ -12,43 +15,40 @@ mod attachment;
 mod attachment_tests;
 pub mod backend;
 pub mod frame;
+pub mod offload;
 pub mod rx;
 pub mod state;
+mod tx;
 
 use crate::virtio::device::{
     ActivateError, ConfigAccessError, DeviceStateError, VIRTIO_F_VERSION_1, VirtioDevice,
 };
-use crate::virtio::devices::segments::read_readable;
-use crate::virtio::devices::service::{ChainHandler, DeviceFault};
-use crate::virtio::guest_memory::GuestMemory;
-use crate::virtio::queue::chain::{ChainLimits, DescriptorChain};
+use crate::virtio::queue::chain::ChainLimits;
 use backend::NetBackend;
-use frame::{MAX_FRAME_LEN, VIRTIO_NET_HDR_LEN, validate_tx};
+pub use offload::{
+    MAX_GSO_FRAME_LEN, NET_OFFLOAD_FEATURES, NET_OFFLOAD_QUEUE_MAX, NetOffloads, VIRTIO_NET_F_CSUM,
+    VIRTIO_NET_F_GUEST_CSUM, VIRTIO_NET_F_GUEST_TSO4, VIRTIO_NET_F_GUEST_TSO6,
+    VIRTIO_NET_F_HOST_TSO4, VIRTIO_NET_F_HOST_TSO6, VIRTIO_NET_F_MRG_RXBUF,
+    VIRTIO_NET_HDR_F_DATA_VALID, VIRTIO_NET_HDR_F_NEEDS_CSUM, VIRTIO_NET_HDR_GSO_NONE,
+    VIRTIO_NET_HDR_GSO_TCPV4, VIRTIO_NET_HDR_GSO_TCPV6, VirtioNetHdr,
+};
 
 /// Virtio device identifier for a network device.
 pub const VIRTIO_NET_DEVICE_ID: u32 = 1;
 /// Feature: the configuration space carries a MAC address.
 pub const VIRTIO_NET_F_MAC: u64 = 1 << 5;
-/// Exact feature allowlist.
+/// Exact feature allowlist for legacy (no-offload) contracts V1 to V6.
 pub const NET_FEATURES: u64 = VIRTIO_F_VERSION_1 | VIRTIO_NET_F_MAC;
 /// Receive queue index.
 pub const NET_RX_QUEUE: u16 = 0;
 /// Transmit queue index.
 pub const NET_TX_QUEUE: u16 = 1;
-/// Queue count and maximum sizes from the device-surface table.
+/// Queue count and maximum sizes for legacy contracts V1 to V6.
 pub const NET_QUEUE_MAX: [u16; 2] = [256, 256];
 /// Configuration space: `mac[6]` then `status` (unused without `F_STATUS`).
 pub const NET_CONFIG_LEN: usize = 8;
-/// Largest receive chain accepted; Linux posts page-sized buffers.
+/// Largest receive chain accepted in legacy mode; Linux posts page-sized buffers.
 pub const MAX_RX_CHAIN_BYTES: u64 = 1 << 16;
-const TX_LIMITS: ChainLimits = ChainLimits {
-    max_descriptors: 256,
-    max_bytes: (VIRTIO_NET_HDR_LEN + MAX_FRAME_LEN) as u64,
-};
-const RX_LIMITS: ChainLimits = ChainLimits {
-    max_descriptors: 256,
-    max_bytes: MAX_RX_CHAIN_BYTES,
-};
 
 /// Saturating counters; never frame bytes.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -62,22 +62,44 @@ pub struct NetCounters {
 /// The network device model.
 pub struct NetDevice {
     backend: Box<dyn NetBackend + Send>,
+    offloads: NetOffloads,
+    negotiated_features: u64,
     mac: [u8; 6],
     link_up: bool,
     activated: bool,
     counters: NetCounters,
+    /// Reusable transmit bounce buffer; grows up to the negotiated frame ceiling so steady-state
+    /// TX incurs zero heap allocations.
+    tx_scratch: Vec<u8>,
+    /// Reusable receive bounce buffer; sized once to hold the largest receivable packet plus one
+    /// overflow-detection byte so steady-state RX incurs zero heap allocations or stack bloat.
+    rx_scratch: Vec<u8>,
 }
 
 impl NetDevice {
-    /// Binds a backend with the Generation's placeholder MAC; link down.
+    /// Binds a backend with the Generation's placeholder MAC and legacy features; link down.
     #[must_use]
     pub fn new(backend: Box<dyn NetBackend + Send>, mac: [u8; 6]) -> Self {
+        Self::with_offloads(backend, mac, NetOffloads::Disabled)
+    }
+
+    /// Binds a backend with the chosen offload profile and placeholder MAC; link down.
+    #[must_use]
+    pub fn with_offloads(
+        backend: Box<dyn NetBackend + Send>,
+        mac: [u8; 6],
+        offloads: NetOffloads,
+    ) -> Self {
         Self {
             backend,
+            offloads,
+            negotiated_features: 0,
             mac,
             link_up: false,
             activated: false,
             counters: NetCounters::default(),
+            tx_scratch: Vec::new(),
+            rx_scratch: Vec::new(),
         }
     }
 
@@ -89,6 +111,18 @@ impl NetDevice {
     #[must_use]
     pub const fn mac(&self) -> [u8; 6] {
         self.mac
+    }
+
+    /// The offload profile this device advertises.
+    #[must_use]
+    pub const fn offloads(&self) -> NetOffloads {
+        self.offloads
+    }
+
+    /// Features accepted by the guest driver at activation.
+    #[must_use]
+    pub const fn negotiated_features(&self) -> u64 {
+        self.negotiated_features
     }
 
     /// Raises or lowers the host-side link gate.
@@ -118,17 +152,36 @@ impl NetDevice {
         self.activated
     }
 
-    pub(super) const fn feature_allowlist_value() -> u64 {
-        NET_FEATURES
+    pub(super) const fn feature_allowlist_value(&self) -> u64 {
+        self.offloads.features()
     }
 
-    pub(super) const fn rx_limits() -> ChainLimits {
-        RX_LIMITS
+    pub(super) const fn rx_limits(&self) -> ChainLimits {
+        self.offloads.rx_limits()
     }
 
-    /// Reads one frame from the backend; `Err` means the backend is unusable.
-    pub(super) fn receive_frame(&mut self, buf: &mut [u8]) -> Result<Option<usize>, ()> {
-        self.backend.receive(buf).map_err(|_| ())
+    pub(super) fn backend_has_vnet_hdr(&self) -> bool {
+        self.backend.has_vnet_hdr()
+    }
+
+    /// Ensures the reusable RX scratch buffer has length `capacity`, returning it alongside a
+    /// read from the backend. `Err` means the backend is unusable.
+    pub(super) fn receive_into_scratch(
+        &mut self,
+        capacity: usize,
+        offset: usize,
+    ) -> Result<Option<usize>, ()> {
+        if self.rx_scratch.len() < capacity {
+            self.rx_scratch.resize(capacity, 0);
+        }
+        self.rx_scratch[..offset].fill(0);
+        self.backend
+            .receive(&mut self.rx_scratch[offset..capacity])
+            .map_err(|_| ())
+    }
+
+    pub(super) fn rx_scratch_mut(&mut self) -> &mut [u8] {
+        &mut self.rx_scratch
     }
 
     pub(super) const fn count_rx_ok(&mut self) {
@@ -139,49 +192,9 @@ impl NetDevice {
         self.counters.rx_dropped = self.counters.rx_dropped.saturating_add(1);
     }
 
-    fn drop_tx(&mut self) -> u32 {
+    pub(super) fn drop_tx(&mut self) -> u32 {
         self.counters.tx_dropped = self.counters.tx_dropped.saturating_add(1);
         0
-    }
-}
-
-impl ChainHandler for NetDevice {
-    fn chain_limits(&self, queue: u16) -> ChainLimits {
-        if queue == NET_TX_QUEUE {
-            TX_LIMITS
-        } else {
-            RX_LIMITS
-        }
-    }
-
-    /// Transmit only; receive buffers are consumed by [`rx::deliver_rx`].
-    fn handle_chain<M: GuestMemory + ?Sized>(
-        &mut self,
-        queue: u16,
-        chain: &DescriptorChain,
-        mem: &M,
-    ) -> Result<u32, DeviceFault> {
-        if queue != NET_TX_QUEUE {
-            return Err(DeviceFault::Protocol);
-        }
-        let Ok(frame_len) = validate_tx(mem, chain) else {
-            return Ok(self.drop_tx());
-        };
-        if !self.link_up {
-            return Ok(self.drop_tx());
-        }
-        let mut frame = [0u8; MAX_FRAME_LEN];
-        let hdr = u64::try_from(VIRTIO_NET_HDR_LEN).map_err(|_| DeviceFault::Protocol)?;
-        if read_readable(mem, chain, hdr, &mut frame[..frame_len])? != frame_len {
-            return Err(DeviceFault::Protocol);
-        }
-        match self.backend.transmit(&frame[..frame_len]) {
-            Ok(()) => {
-                self.counters.tx_ok = self.counters.tx_ok.saturating_add(1);
-                Ok(0)
-            }
-            Err(_) => Ok(self.drop_tx()),
-        }
     }
 }
 
@@ -191,11 +204,11 @@ impl VirtioDevice for NetDevice {
     }
 
     fn feature_allowlist(&self) -> u64 {
-        NET_FEATURES
+        self.offloads.features()
     }
 
     fn queue_max_sizes(&self) -> &[u16] {
-        &NET_QUEUE_MAX
+        self.offloads.queue_max_sizes()
     }
 
     fn config_len(&self) -> usize {
@@ -218,17 +231,23 @@ impl VirtioDevice for NetDevice {
     }
 
     fn activate(&mut self, negotiated_features: u64) -> Result<(), ActivateError> {
-        if negotiated_features & !NET_FEATURES != 0 {
+        if negotiated_features & !self.offloads.features() != 0
+            || !offload::feature_dependencies_ok(negotiated_features)
+        {
             return Err(ActivateError::UnsupportedFeatures {
                 negotiated: negotiated_features,
             });
         }
+        self.negotiated_features = negotiated_features;
         self.activated = true;
         Ok(())
     }
 
     fn reset(&mut self) {
         self.activated = false;
+        self.negotiated_features = 0;
+        self.tx_scratch.clear();
+        self.rx_scratch.clear();
     }
 
     fn snapshot_state(&self) -> Vec<u8> {
@@ -242,5 +261,7 @@ impl VirtioDevice for NetDevice {
 
 #[cfg(test)]
 mod hostile_tests;
+#[cfg(test)]
+mod offload_tests;
 #[cfg(test)]
 mod tests;

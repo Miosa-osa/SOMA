@@ -19,7 +19,7 @@ use super::{
     KvmBackend,
     evidence::{command_parts, effective_shape, observation},
     host::{self, HostFailure, Role},
-    lifecycle::{Force, LaunchExtras},
+    lifecycle::{Force, LaunchExtras, LaunchTuning},
     prepared::PreparedGeneration,
 };
 
@@ -72,6 +72,7 @@ impl KvmBackend {
             let kind = super::fit::refuse(request.instance_id(), &reason);
             return Err(self.fail(operation, kind));
         }
+        let tuning = LaunchTuning::from_request(request);
         let launched = match self.hosted_directory() {
             None if restore.is_some() => {
                 return Err(self.fail(operation, BackendFailureKind::Unsupported));
@@ -86,6 +87,7 @@ impl KvmBackend {
                     windowed: request.windowed(),
                     checkpoint: None,
                     resume: request.resume().map(std::path::Path::to_path_buf),
+                    tuning,
                 },
             )?,
             Some(directory) => host::launch(host::HostedLaunch {
@@ -98,6 +100,7 @@ impl KvmBackend {
                 windowed: request.windowed(),
                 restore,
                 resume: request.resume(),
+                tuning,
                 admitted_at,
             })
             .map_err(|kind| self.fail(operation, kind))?,
@@ -109,15 +112,10 @@ impl KvmBackend {
             request.workload().clone(),
             Self::kind(),
             IsolationClass::HardwareVirtualMachine,
-            // Only a machine this Launch actually claimed from the pool is reported as
-            // prepared. A depleted pool restored its own machine and says so.
             launched.preparation,
             DigestBinding::LaunchEnforced,
             effective_shape(launched.memory_mib, launched.vcpus, launched.storage_mib),
             launched.network,
-            // The launch stamp is taken on the clock of whichever process built the machine, so
-            // a hosted launch reports it after this operation was admitted here and never after
-            // the moment this process saw the machine become ready.
             LaunchTimes::new(
                 admitted,
                 admitted.saturating_add(launched.at_ns).min(ready),

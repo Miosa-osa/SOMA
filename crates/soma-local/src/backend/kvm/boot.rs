@@ -7,6 +7,7 @@ use soma_kvm::MachineContract;
 use soma_kvm::x86_64::{Hypervisor, SandboxDisks, SnapshotObjects};
 
 use super::identity::{LaunchIdentity, generation_bytes, now_unix_nanos};
+use super::lifecycle::LaunchTuning;
 use super::prepared::PreparedGeneration;
 use soma_vmm::sandbox::{Boot, ColdBootInputs, Network, Source, cold_boot_config};
 
@@ -26,7 +27,7 @@ pub(super) fn boot_for(
     identity: LaunchIdentity,
     (network, secrets): (Network, Vec<SecretFile>),
     volume: Option<soma::VolumeAttachment>,
-    resume: Option<&std::path::Path>,
+    (resume, tuning): (Option<&std::path::Path>, LaunchTuning),
 ) -> Result<Boot, BackendFailureKind> {
     let instance = &InstanceId::new(hex(identity.instance))
         .map_err(|_| BackendFailureKind::WorkloadRejected)?;
@@ -88,6 +89,8 @@ pub(super) fn boot_for(
             vcpus,
             contract,
             hotplug,
+            ephemeral_writeback: tuning.ephemeral_writeback,
+            huge_pages: tuning.huge_pages,
         }
     } else {
         {
@@ -108,6 +111,8 @@ pub(super) fn boot_for(
                 vcpus,
                 contract,
                 hotplug,
+                ephemeral_writeback: tuning.ephemeral_writeback,
+                huge_pages: tuning.huge_pages,
             }))
         }
     };

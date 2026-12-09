@@ -138,7 +138,9 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         // declares one refuses to run without it.
         .with_volume(request.volume.as_ref())
         .with_windowed(request.windowed)
-        .with_resume(request.resume.as_deref());
+        .with_resume(request.resume.as_deref())
+        .with_ephemeral_writeback(request.ephemeral_writeback)
+        .with_huge_pages(request.huge_pages);
         let recovery_checkpoint = match &locked {
             Some(LockedLaunch::Checkpoint {
                 checkpoint,

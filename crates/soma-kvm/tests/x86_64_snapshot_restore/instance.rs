@@ -95,6 +95,8 @@ pub fn run_workload<W: Workload>(
         hotplug: None,
         devices: fixture.devices(),
         network: None,
+        ephemeral_writeback: false,
+        huge_pages: false,
     })
     .expect("restore the snapshot");
     let restore_ns = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);

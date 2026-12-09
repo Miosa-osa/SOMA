@@ -54,16 +54,14 @@ pub(super) enum PrewarmReady {
 /// Everything the host needs to build the one machine it will ever hold.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire schema carries independent optional launch booleans"
+)]
 pub(super) struct LaunchWire {
     /// Address the child binds only after it receives the complete launch capability.
     pub(super) socket: PathBuf,
     /// The durable volume this Instance binds, when its Generation declares one.
-    ///
-    /// The path is the host's own, named by the volume store after it certified the file's
-    /// mount, the volume's state, and this start's repair. It is written only when set, so a
-    /// host that predates the volume still reads every launch, and a host that predates it
-    /// reads a frame carrying one as unknown rather than ignoring it, which is the refusal this
-    /// machine wants: a launch it cannot bind must not run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) volume: Option<soma::VolumeAttachment>,
     /// Published checkpoint operation for this Instance, carried only for restore.
@@ -103,11 +101,14 @@ pub(super) struct LaunchWire {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) windowed: bool,
     /// The decrypted Suspension this launch resumes (ADR 0034).
-    ///
-    /// Written only when set; a host that predates it reads a frame carrying it as an unknown
-    /// field and refuses, which is right: it would otherwise start a fresh machine in its place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) resume: Option<PathBuf>,
+    /// Opt-in writeback mode for the ephemeral private overlay disk only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) ephemeral_writeback: bool,
+    /// Opt-in transparent hugepages (`MADV_HUGEPAGE`) for guest RAM on dedicated compute VMs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) huge_pages: bool,
 }
 
 /// What a launch established, whichever side performed it.

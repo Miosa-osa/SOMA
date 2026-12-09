@@ -3,7 +3,8 @@
 use super::*;
 use crate::snapshot::device_state::DeviceKind;
 use crate::virtio::{
-    BLOCK_QUEUE_MAX, Slot, TransferShape, VIRTIO_BLK_F_SEG_MAX, VIRTIO_BLK_F_SIZE_MAX,
+    BLOCK_QUEUE_MAX, NET_FEATURES, NET_OFFLOAD_FEATURES, NET_OFFLOAD_QUEUE_MAX, NET_QUEUE_MAX,
+    Slot, TransferShape, VIRTIO_BLK_F_SEG_MAX, VIRTIO_BLK_F_SIZE_MAX,
 };
 
 /// The device surface of machine contract version 1, as a digest that must never move.
@@ -43,5 +44,34 @@ fn a_version_two_block_slot_declares_its_transfer_limits_and_version_one_does_no
         BlockRole::PrivateOverlay.features(TransferShape::Declared)
             ^ BlockRole::PrivateOverlay.features(TransferShape::Undeclared),
         declared
+    );
+}
+
+#[test]
+fn version_seven_enables_net_offloads_without_changing_legacy_contracts() {
+    for legacy in [
+        MachineContract::V1,
+        MachineContract::V2,
+        MachineContract::V3,
+        MachineContract::V4,
+        MachineContract::V5,
+        MachineContract::V6,
+    ] {
+        let net = expectation(Slot::Net, legacy);
+        assert_eq!(net.kind, DeviceKind::Net);
+        assert_eq!(net.negotiated_features, NET_FEATURES);
+        assert_eq!(net.queue_limits[..2], NET_QUEUE_MAX);
+    }
+    let v7 = expectation(Slot::Net, MachineContract::V7);
+    assert_eq!(v7.kind, DeviceKind::Net);
+    assert_eq!(v7.negotiated_features, NET_OFFLOAD_FEATURES);
+    assert_eq!(v7.queue_limits[..2], NET_OFFLOAD_QUEUE_MAX);
+    assert_ne!(
+        device_contract(DeviceSet::FULL, MachineContract::V6),
+        device_contract(DeviceSet::FULL, MachineContract::V7)
+    );
+    assert_ne!(
+        machine_contract(MachineContract::V6, DeviceSet::FULL),
+        machine_contract(MachineContract::V7, DeviceSet::FULL)
     );
 }
