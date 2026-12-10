@@ -25,7 +25,10 @@ use tokio::sync::{mpsc, oneshot};
 use crate::runner::limits::BODY_READ_TIMEOUT;
 
 /// Chunks buffered between the transport and the reader.
-const CHUNKS_IN_FLIGHT: usize = 8;
+///
+/// With HTTP/2 16 KiB to 256 KiB frames, 64 slots keep the transport draining smoothly while
+/// the upload task gathers and flushes 4 MiB guest transfers.
+const CHUNKS_IN_FLIGHT: usize = 64;
 
 /// Why a streamed body ended before its last byte.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

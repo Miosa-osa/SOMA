@@ -2,15 +2,18 @@
 //!
 //! The body is read chunk by chunk from the transport. Its file part's bytes are gathered into
 //! transfers and each transfer is written into a temporary sibling of the destination on a
-//! facade lease of its own, so the runner holds one transfer of the file at a time whatever its
-//! size. Once the body has ended at its closing delimiter the sibling is given its mode and
-//! renamed over the destination; anything that stops the upload first discards the sibling and
-//! leaves the destination as it was.
+//! facade lease of its own, overlapping one in-flight guest write with reading the next transfer
+//! from the network. Once the body has ended at its closing delimiter the sibling is given its
+//! mode and renamed over the destination; anything that stops the upload first waits for any
+//! in-flight transfer, discards the sibling, and leaves the destination as it was.
+
+mod writing;
 
 use soma::InstanceId;
 use tokio::sync::mpsc::Receiver;
 
 use crate::runner::{
+    backend::Backend,
     body::{BodyChunk, BodyFault, StreamedBody},
     files::{
         FileCall, OnFacade, Params, Stop,
@@ -18,7 +21,7 @@ use crate::runner::{
         error::FileError,
         guest::Staged,
         multipart::{Event, Multipart},
-        upload::{Destination, Step, UploadForm, too_large},
+        upload::{Step, UploadForm, too_large},
     },
     public_wire::encode,
 };
@@ -27,24 +30,18 @@ use super::{
     Runner, RunnerRequest, RunnerResponse, Timing,
     files::{Hold, refused, stopped},
 };
+use writing::Writing;
 
 /// The bytes gathered before one facade call writes them.
-const TRANSFER: usize = soma::MAX_FILE_BYTES;
+pub(super) const TRANSFER: usize = soma::MAX_FILE_BYTES;
 /// The mode an uploaded file ends with, as on the platform.
 const UPLOADED_MODE: u32 = 0o644;
 
 /// Why an upload stopped before its file was published.
-enum Failed {
+pub(super) enum Failed {
     Refused(FileError),
     Stopped(Stop),
     Busy,
-}
-
-/// The file part being written.
-struct Writing {
-    destination: Destination,
-    staged: Staged,
-    pending: Vec<u8>,
 }
 
 impl Runner {
@@ -85,7 +82,7 @@ impl Runner {
             (Ok(()), Some(file)) => self.publish(&held.instance_id, file).await,
             (Ok(()), None) => Err(Failed::Refused(FileError::missing_file())),
             (Err(failed), Some(file)) => {
-                self.discard(&held.instance_id, file.staged).await;
+                self.abort(&held.instance_id, file).await;
                 Err(failed)
             }
             (Err(failed), None) => Err(failed),
@@ -140,11 +137,7 @@ impl Runner {
                 let staged = self
                     .on_guest(instance_id, move |guest| Staged::begin(guest, target))
                     .await?;
-                *writing = Some(Writing {
-                    destination,
-                    staged,
-                    pending: Vec::with_capacity(TRANSFER),
-                });
+                *writing = Some(Writing::new(destination, staged));
                 Ok(())
             }
             Step::Bytes(bytes) => {
@@ -152,24 +145,17 @@ impl Runner {
                     return Ok(());
                 };
                 file.pending.extend_from_slice(&bytes);
-                if file.pending.len() >= TRANSFER {
-                    self.flush(instance_id, file).await?;
+                while file.pending.len() >= TRANSFER {
+                    file.start_flush(&self.backend, instance_id).await?;
                 }
                 Ok(())
             }
         }
     }
 
-    /// Writes the gathered bytes into the sibling.
-    async fn flush(&self, instance_id: &InstanceId, file: &mut Writing) -> Result<(), Failed> {
-        let pending = std::mem::replace(&mut file.pending, Vec::with_capacity(TRANSFER));
-        let mut staged = file.staged.clone();
-        file.staged = self
-            .on_guest(instance_id, move |guest| {
-                staged.append(guest, &pending).map(|()| staged)
-            })
-            .await?;
-        Ok(())
+    async fn abort(&self, instance_id: &InstanceId, file: Writing) {
+        let staged = file.settle_for_discard().await;
+        self.discard(instance_id, staged).await;
     }
 
     /// Writes what is left, publishes the sibling, and builds the `201` body.
@@ -178,7 +164,7 @@ impl Runner {
         instance_id: &InstanceId,
         mut file: Writing,
     ) -> Result<Vec<u8>, Failed> {
-        let written = match self.flush(instance_id, &mut file).await {
+        let written = match file.flush_tail(&self.backend, instance_id).await {
             Ok(()) => {
                 let mut staged = file.staged.clone();
                 self.on_guest(instance_id, move |guest| {
@@ -191,7 +177,7 @@ impl Runner {
         let size_bytes = match written {
             Ok(size) => size,
             Err(failed) => {
-                self.discard(instance_id, file.staged).await;
+                self.abort(instance_id, file).await;
                 return Err(failed);
             }
         };
@@ -221,21 +207,28 @@ impl Runner {
         instance_id: &InstanceId,
         work: impl FnOnce(&mut OnFacade<'_>) -> Result<R, Stop> + Send + 'static,
     ) -> Result<R, Failed> {
-        let instance_id = instance_id.clone();
-        match self
-            .backend
-            .call(move |facade| {
-                work(&mut OnFacade {
-                    facade,
-                    instance_id: &instance_id,
-                })
+        on_guest_with(&self.backend, instance_id, work).await
+    }
+}
+
+pub(super) async fn on_guest_with<R: Send + 'static>(
+    backend: &Backend,
+    instance_id: &InstanceId,
+    work: impl FnOnce(&mut OnFacade<'_>) -> Result<R, Stop> + Send + 'static,
+) -> Result<R, Failed> {
+    let instance_id = instance_id.clone();
+    match backend
+        .call(move |facade| {
+            work(&mut OnFacade {
+                facade,
+                instance_id: &instance_id,
             })
-            .await
-        {
-            Ok((Ok(value), _)) => Ok(value),
-            Ok((Err(stop), _)) => Err(Failed::Stopped(stop)),
-            Err(_busy) => Err(Failed::Busy),
-        }
+        })
+        .await
+    {
+        Ok((Ok(value), _)) => Ok(value),
+        Ok((Err(stop), _)) => Err(Failed::Stopped(stop)),
+        Err(_busy) => Err(Failed::Busy),
     }
 }
 

@@ -6,6 +6,7 @@ use crate::runner::{
     body::{self, StreamedBody},
     limits::{
         BODY_READ_TIMEOUT, IDLE_TIMEOUT, MAX_HEADER_BYTES, MAX_STREAMS_PER_CONNECTION, PerIp,
+        QUIC_CONNECTION_WINDOW_BYTES, QUIC_STREAM_WINDOW_BYTES,
     },
     service::{Runner, RunnerRequest, RunnerResponse},
     tls::CertificateStore,
@@ -29,6 +30,9 @@ pub fn bind_quic(
     let mut server = quinn::ServerConfig::with_crypto(Arc::new(crypto));
     let mut transport = quinn::TransportConfig::default();
     transport.max_concurrent_bidi_streams(MAX_STREAMS_PER_CONNECTION.into());
+    transport.stream_receive_window(QUIC_STREAM_WINDOW_BYTES.into());
+    transport.receive_window(QUIC_CONNECTION_WINDOW_BYTES.into());
+    transport.send_window(u64::from(QUIC_CONNECTION_WINDOW_BYTES));
     transport.max_idle_timeout(Some(IDLE_TIMEOUT.try_into().map_err(io::Error::other)?));
     server.transport_config(Arc::new(transport));
     quinn::Endpoint::server(server, address)

@@ -36,8 +36,8 @@ use super::{
 
 /// The most one facade call reads for a download.
 const TRANSFER: usize = soma::MAX_FILE_BYTES;
-/// Transfers read ahead of a slow client.
-const READ_AHEAD: usize = 2;
+/// Transfers read ahead of a slow client (16 MiB bounded read-ahead).
+const READ_AHEAD: usize = 4;
 
 impl Runner {
     pub(super) async fn download(

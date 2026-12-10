@@ -5,12 +5,22 @@
 //! an unknown request tag as a protocol fault and ends the session. Level 3 is a command with an
 //! argument longer than [`crate::LEVEL_TWO_ARGUMENT_BYTES`], under the same rule.
 
-use crate::{FileFailure, FileOutcome, FileRequest, MAX_CHUNK_BYTES};
+use std::collections::VecDeque;
 
+use crate::{FileFailure, FileOutcome, FileRequest, MAX_CHUNK_BYTES, OperationId};
+
+use super::super::deadline;
 use super::super::error::{ControlError, ControlFailureClass, ControlStage};
 use super::whole_file::WholeFileWrite;
 use super::{HostControlIo, RepairedHostControl};
 mod read;
+
+/// Maximum concurrent in-flight chunk writes pipelined over the authenticated stream.
+///
+/// Each encrypted write record is at most ~61.5 KiB, so 3 in-flight writes (~185 KiB) stay
+/// strictly below Linux's default 256 KiB `AF_VSOCK` receive window in the guest while keeping
+/// the guest writer continuously fed.
+const WRITE_PIPELINE_DEPTH: usize = 3;
 
 /// The virtual directory a probe reads `<prefix><nonce>` under.
 ///
@@ -209,21 +219,50 @@ impl<I: HostControlIo> RepairedHostControl<I> {
         let mut position = offset;
         let mut remaining = bytes;
         let mut first = true;
+        let mut in_flight: VecDeque<(OperationId, u64)> =
+            VecDeque::with_capacity(WRITE_PIPELINE_DEPTH);
+        let mut done_sending = false;
         loop {
-            let (chunk, rest) = remaining.split_at(remaining.len().min(MAX_CHUNK_BYTES));
-            let last = rest.is_empty();
-            let expected = u64::try_from(chunk.len()).unwrap_or(u64::MAX);
-            let (session, outcome) = self.file(FileRequest::Write {
-                path: path.into(),
-                offset: position,
-                create: create && first,
-                shorten: shorten && last,
-                bytes: chunk.into(),
-            })?;
-            self = session;
-            match outcome {
+            let deadline = deadline::file();
+            // When creating a new file, wait for the first chunk before pipelining follow-ups so
+            // a refused create never queues additional write records against a missing target.
+            let depth = if first && create {
+                1
+            } else {
+                WRITE_PIPELINE_DEPTH
+            };
+            while !done_sending && in_flight.len() < depth {
+                let (chunk, rest) = remaining.split_at(remaining.len().min(MAX_CHUNK_BYTES));
+                let last = rest.is_empty();
+                let expected = u64::try_from(chunk.len()).unwrap_or(u64::MAX);
+                let operation = self.send_file_request(
+                    FileRequest::Write {
+                        path: path.into(),
+                        offset: position,
+                        create: create && first,
+                        shorten: shorten && last,
+                        bytes: chunk.into(),
+                    },
+                    deadline,
+                )?;
+                in_flight.push_back((operation, expected));
+                first = false;
+                position = position.saturating_add(expected);
+                remaining = rest;
+                done_sending = last;
+                if create && in_flight.len() == 1 && depth == 1 {
+                    break;
+                }
+            }
+            let Some((operation, expected)) = in_flight.pop_front() else {
+                return Ok((self, WholeFileWrite::Written));
+            };
+            match self.receive_file_outcome(operation, deadline)? {
                 FileOutcome::Written { bytes: written } if written == expected => {}
                 FileOutcome::Failed(failure) => {
+                    while let Some((pending, _)) = in_flight.pop_front() {
+                        let _outcome = self.receive_file_outcome(pending, deadline)?;
+                    }
                     return Ok((self, WholeFileWrite::Failed(failure)));
                 }
                 _ => {
@@ -232,12 +271,6 @@ impl<I: HostControlIo> RepairedHostControl<I> {
                         .fail(ControlStage::File, ControlFailureClass::Protocol));
                 }
             }
-            if last {
-                return Ok((self, WholeFileWrite::Written));
-            }
-            first = false;
-            position = position.saturating_add(expected);
-            remaining = rest;
         }
     }
 }
