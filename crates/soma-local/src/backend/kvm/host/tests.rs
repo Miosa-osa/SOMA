@@ -171,6 +171,7 @@ fn launch_wire_with(skip_warm: bool, windowed: bool) -> LaunchWire {
         resume: None,
         ephemeral_writeback: false,
         huge_pages: false,
+        dedicated_cpu: false,
     }
 }
 
@@ -267,10 +268,11 @@ fn a_host_that_predates_windowed_egress_refuses_a_windowed_launch() {
     let mut tuned = launch_wire_with(false, false);
     tuned.ephemeral_writeback = true;
     tuned.huge_pages = true;
+    tuned.dedicated_cpu = true;
     let encoded = serde_json::to_string(&tuned).expect("encodes tuned");
     assert!(serde_json::from_str::<LaunchWireWithoutWindowed>(&encoded).is_err());
     let decoded: LaunchWire = serde_json::from_str(&encoded).expect("decodes tuned");
-    assert!(decoded.ephemeral_writeback && decoded.huge_pages);
+    assert!(decoded.ephemeral_writeback && decoded.huge_pages && decoded.dedicated_cpu);
 }
 
 #[test]

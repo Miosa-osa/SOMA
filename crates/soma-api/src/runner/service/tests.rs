@@ -22,6 +22,7 @@ pub(super) fn launch() -> LaunchConfig {
         allow_unrestricted_egress: false,
         ephemeral_writeback: false,
         huge_pages: false,
+        cpu_tier: None,
     }
 }
 

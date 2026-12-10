@@ -109,6 +109,9 @@ pub(super) struct LaunchWire {
     /// Opt-in transparent hugepages (`MADV_HUGEPAGE`) for guest RAM on dedicated compute VMs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) huge_pages: bool,
+    /// Disable opportunistic CPU bursting (`cpu_tier == "dedicated"`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) dedicated_cpu: bool,
 }
 
 /// What a launch established, whichever side performed it.

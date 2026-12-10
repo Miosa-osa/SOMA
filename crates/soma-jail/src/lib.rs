@@ -8,6 +8,7 @@
 #![deny(warnings)]
 #![deny(unsafe_code)]
 
+mod burst;
 mod evidence;
 mod manifest;
 mod probe;
@@ -30,6 +31,10 @@ mod process;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod reconcile;
 
+pub use burst::{
+    CPU_PERIOD_US, CPU_WEIGHT_MAX, CPU_WEIGHT_MIN, CPU_WEIGHT_PER_VCPU, CpuBurstMode, CpuSharePlan,
+    cpu_weight_for_vcpus,
+};
 pub use evidence::{ExitReason, JailEvidence, NamespaceIds, ProcessStatus, SIGSYS};
 pub use manifest::{
     ArtifactKind, DescriptorKind, DescriptorManifest, DescriptorRole, FIRST_MANIFEST_SLOT,

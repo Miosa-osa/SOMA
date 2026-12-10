@@ -140,7 +140,8 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         .with_windowed(request.windowed)
         .with_resume(request.resume.as_deref())
         .with_ephemeral_writeback(request.ephemeral_writeback)
-        .with_huge_pages(request.huge_pages);
+        .with_huge_pages(request.huge_pages)
+        .with_dedicated_cpu(request.dedicated_cpu);
         let recovery_checkpoint = match &locked {
             Some(LockedLaunch::Checkpoint {
                 checkpoint,

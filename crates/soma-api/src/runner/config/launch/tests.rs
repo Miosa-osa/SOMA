@@ -11,6 +11,7 @@ fn config(public_egress: bool, shape: MachineShape) -> LaunchConfig {
         allow_unrestricted_egress: false,
         ephemeral_writeback: false,
         huge_pages: false,
+        cpu_tier: None,
     }
 }
 
@@ -98,14 +99,15 @@ fn tuning_flags_default_to_false_and_parse_when_opted_in() {
     let shape = serde_json::to_value(isolated_shape()).expect("shape json");
     let base = serde_json::json!({"image": "node:22", "shape": shape, "template_id": "t"});
     let parsed: LaunchConfig = serde_json::from_value(base).expect("default launch config");
-    assert!(!parsed.ephemeral_writeback && !parsed.huge_pages);
+    assert!(!parsed.ephemeral_writeback && !parsed.huge_pages && !parsed.dedicated_cpu());
     let tuned = serde_json::json!({
         "image": "node:22",
         "shape": serde_json::to_value(isolated_shape()).expect("shape json"),
         "template_id": "t",
         "ephemeral_writeback": true,
         "huge_pages": true,
+        "cpu_tier": "dedicated",
     });
     let parsed: LaunchConfig = serde_json::from_value(tuned).expect("tuned launch config");
-    assert!(parsed.ephemeral_writeback && parsed.huge_pages);
+    assert!(parsed.ephemeral_writeback && parsed.huge_pages && parsed.dedicated_cpu());
 }

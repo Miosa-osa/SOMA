@@ -11,8 +11,10 @@ use encode::{encode_execute, encode_execute_in};
 /// The largest control packet a worker accepts.
 ///
 /// One `SOCK_SEQPACKET` datagram carries one request, so the bound is also the worker's
-/// receive buffer: a longer packet is refused rather than silently truncated.
-pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
+/// receive buffer: a longer packet is refused rather than silently truncated. Sized to hold
+/// the hex encoding of any guest command up to `soma_guest::MAX_BODY_SIZE` (~64 KiB raw ->
+/// ~131 KiB hex plus framing).
+pub const MAX_REQUEST_BYTES: usize = 144 * 1024;
 
 /// One request packet a supervisor sends to a jailed worker.
 #[derive(Clone, Debug, Eq, PartialEq)]

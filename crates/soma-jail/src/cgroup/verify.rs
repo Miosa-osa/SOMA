@@ -52,6 +52,14 @@ impl CgroupLeaf {
                 actual.to_string(),
             )?;
         }
+        if let (Some(requested), Some(actual)) = (limits.cpu_weight, found.cpu_weight) {
+            expect(
+                "cpu.weight",
+                actual == requested,
+                requested.to_string(),
+                actual.to_string(),
+            )?;
+        }
         let pids = limits.pids_max;
         expect(
             "pids.max",

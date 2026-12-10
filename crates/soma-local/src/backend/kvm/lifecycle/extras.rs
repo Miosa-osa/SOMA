@@ -9,6 +9,8 @@ pub(in crate::backend::kvm) struct LaunchTuning {
     pub(in crate::backend::kvm) ephemeral_writeback: bool,
     /// Back guest RAM and hotplug regions with `MADV_HUGEPAGE` on dedicated compute VMs.
     pub(in crate::backend::kvm) huge_pages: bool,
+    /// Disable opportunistic CPU bursting (`cpu_tier == "dedicated"`).
+    pub(in crate::backend::kvm) dedicated_cpu: bool,
 }
 
 impl LaunchTuning {
@@ -18,6 +20,7 @@ impl LaunchTuning {
         Self {
             ephemeral_writeback: request.ephemeral_writeback(),
             huge_pages: request.huge_pages(),
+            dedicated_cpu: request.dedicated_cpu(),
         }
     }
 }

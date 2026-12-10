@@ -21,6 +21,7 @@ fn spec() -> JailSpec {
                 period_us: 100_000,
             },
             cpu_max_burst_us: Some(100_000),
+            cpu_weight: Some(100),
             pids_max: 8,
             io_max: None,
         },
@@ -68,6 +69,11 @@ fn rejects_invalid_limits() {
     let mut bad = spec();
     bad.limits.cpu_max.period_us = 1_000_001;
     assert_eq!(bad.validate(), Err(SpecError::CpuMaxInvalid));
+    for invalid_weight in [0, 10_001] {
+        let mut bad = spec();
+        bad.limits.cpu_weight = Some(invalid_weight);
+        assert_eq!(bad.validate(), Err(SpecError::CpuWeightInvalid));
+    }
     let mut bad = spec();
     bad.limits.pids_max = 0;
     assert_eq!(bad.validate(), Err(SpecError::PidsMaxZero));
@@ -87,6 +93,13 @@ fn rejects_invalid_limits() {
 fn accepts_a_quota_for_multiple_cpus() {
     let mut machine = spec();
     machine.limits.cpu_max.quota_us = 16 * machine.limits.cpu_max.period_us;
+    machine.limits.cpu_weight = Some(800);
+    assert_eq!(machine.validate(), Ok(()));
+    machine.limits.cpu_weight = Some(1);
+    assert_eq!(machine.validate(), Ok(()));
+    machine.limits.cpu_weight = Some(10_000);
+    assert_eq!(machine.validate(), Ok(()));
+    machine.limits.cpu_weight = None;
     assert_eq!(machine.validate(), Ok(()));
 }
 

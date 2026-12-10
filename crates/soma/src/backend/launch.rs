@@ -4,6 +4,10 @@ use crate::{
 };
 
 #[derive(Clone, Copy)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "launch request carries independent optional launch booleans"
+)]
 pub struct LaunchRequest<'a, P> {
     operation_id: &'a OperationId,
     instance_id: &'a InstanceId,
@@ -15,6 +19,7 @@ pub struct LaunchRequest<'a, P> {
     resume: Option<&'a std::path::Path>,
     ephemeral_writeback: bool,
     huge_pages: bool,
+    dedicated_cpu: bool,
 }
 
 impl<'a, P> LaunchRequest<'a, P> {
@@ -36,6 +41,7 @@ impl<'a, P> LaunchRequest<'a, P> {
             resume: None,
             ephemeral_writeback: false,
             huge_pages: false,
+            dedicated_cpu: false,
         }
     }
 
@@ -103,6 +109,19 @@ impl<'a, P> LaunchRequest<'a, P> {
     #[must_use]
     pub const fn huge_pages(&self) -> bool {
         self.huge_pages
+    }
+
+    /// Disables opportunistic CPU bursting for dedicated CPU tier sandboxes.
+    #[must_use]
+    pub const fn with_dedicated_cpu(mut self, dedicated: bool) -> Self {
+        self.dedicated_cpu = dedicated;
+        self
+    }
+
+    /// Whether the launch requested dedicated (non-bursting) CPU enforcement.
+    #[must_use]
+    pub const fn dedicated_cpu(&self) -> bool {
+        self.dedicated_cpu
     }
 
     #[must_use]

@@ -8,17 +8,16 @@
 use std::path::PathBuf;
 
 use soma::InstanceId;
-use soma_jail::{CgroupLeaf, CpuMax};
+use soma_jail::{CgroupError, CgroupLeaf, CpuSharePlan};
 
 use super::{KvmBackend, held::Held};
 
+pub(in crate::backend::kvm) mod burst;
 mod capture;
 mod link;
 mod memory;
 use crate::{CpuResize, DimensionState, ResizeFailure, ResizeOutcome, ResizeRequest};
 
-/// The accounting period every live share is expressed against.
-const PERIOD_US: u64 = 100_000;
 /// Names the delegated cgroup2 subtree live limits are created under for an unjailed host.
 pub(super) const CGROUP_ROOT: &str = "SOMA_JAIL_CGROUP_ROOT";
 
@@ -78,11 +77,16 @@ impl KvmBackend {
             return Err(Unavailable);
         };
         let jailed = matches!(live.held, Held::Jailed(_));
-        if shape.vcpu_count() != live.vcpus {
+        if shape.vcpu_count() != live.cpu_limit {
             let applied = resize_cpu(instance, live, shape.vcpu_count(), jailed);
             if applied.state != DimensionState::AppliedLive {
                 return Err(Unavailable);
             }
+        } else if !jailed {
+            // Unjailed hosts join a fresh leaf with default cpu.weight (100) and unbounded
+            // cpu.max; apply the burst plan when a cgroup root is configured so full-size
+            // sandboxes carry their proportional cpu.weight under contention.
+            apply_initial_unjailed_cpu(instance, live);
         }
         if shape.memory_mib() > live.memory_mib {
             let plugged = memory::resize(
@@ -150,23 +154,46 @@ fn resize_cpu(
         Ok(leaf) => leaf,
         Err(reason) => return say(DimensionState::Failed, reason),
     };
-    let cap = CpuMax {
-        quota_us: u64::from(wanted) * PERIOD_US,
-        period_us: PERIOD_US,
+    let share = burst::plan(wanted, booted, live.dedicated_cpu);
+    if let Err(reason) = apply_cpu_share(&leaf, share) {
+        return say(DimensionState::Failed, reason);
+    }
+    live.cpu_limit = wanted;
+    report(
+        booted,
+        wanted,
+        Some(wanted),
+        DimensionState::AppliedLive,
+        None,
+    )
+}
+
+fn apply_initial_unjailed_cpu(instance: &InstanceId, live: &super::lifecycle::Live) {
+    let Some(root) = std::env::var_os(CGROUP_ROOT).map(PathBuf::from) else {
+        return;
     };
-    match leaf.set_cpu_max(cap) {
-        Ok(applied) if applied == cap => {
-            live.cpu_limit = wanted;
-            report(
-                booted,
-                wanted,
-                Some(wanted),
-                DimensionState::AppliedLive,
-                None,
-            )
-        }
-        Ok(_) => say(DimensionState::Failed, "kernel_reported_a_different_share"),
-        Err(_) => say(DimensionState::Failed, "cgroup_write_failed"),
+    let Ok(leaf) = leaf_for(&root, instance, false) else {
+        return;
+    };
+    let share = burst::plan(live.cpu_limit, live.vcpus, live.dedicated_cpu);
+    let _ignored = apply_cpu_share(&leaf, share);
+}
+
+fn apply_cpu_share(leaf: &CgroupLeaf, share: CpuSharePlan) -> Result<(), &'static str> {
+    match leaf.set_cpu_weight(share.cpu_weight) {
+        Ok(applied) if applied == share.cpu_weight => {}
+        // Kernels without CONFIG_FAIR_GROUP_SCHED omit cpu.weight.
+        Err(CgroupError::Write {
+            errno: libc::ENOENT,
+            ..
+        }) => {}
+        Ok(_) => return Err("kernel_reported_a_different_weight"),
+        Err(_) => return Err("cgroup_write_failed"),
+    }
+    match leaf.set_cpu_max(share.cpu_max) {
+        Ok(applied) if applied == share.cpu_max => Ok(()),
+        Ok(_) => Err("kernel_reported_a_different_share"),
+        Err(_) => Err("cgroup_write_failed"),
     }
 }
 
@@ -180,11 +207,17 @@ fn leaf_for(
     if jailed {
         return CgroupLeaf::open_existing(root, &name).map_err(|_| "jail_leaf_missing");
     }
+    let live_name = format!("{name}-live");
+    if let Ok(leaf) = CgroupLeaf::open_existing(root, &live_name)
+        && i32::try_from(std::process::id()).is_ok_and(|pid| leaf.contains(pid).unwrap_or(false))
+    {
+        return Ok(leaf);
+    }
     // Sweeping removes empty leaves and a new leaf is empty until the move, so the three happen
     // under the one lock every claimed host uses.
     super::host::under_root_lock(root, || {
         sweep_finished_leaves(root);
-        let leaf = CgroupLeaf::create_cpu_only(root, &format!("{name}-live"))
+        let leaf = CgroupLeaf::create_cpu_only(root, &live_name)
             .map_err(|_| "cpu_controller_not_delegated")?;
         leaf.attach(std::process::id())
             .map_err(|_| "cannot_join_cpu_leaf")?;
@@ -229,39 +262,4 @@ fn report(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn finished_leaves_are_swept_and_live_ones_and_other_names_are_kept() {
-        let root = std::env::temp_dir().join(format!("soma-sweep-{}", std::process::id()));
-        std::fs::create_dir_all(root.join("soma-aaa-live")).expect("finished leaf");
-        std::fs::create_dir_all(root.join("soma-bbb-live")).expect("busy leaf");
-        std::fs::write(root.join("soma-bbb-live").join("cgroup.procs"), "1\n").expect("member");
-        std::fs::create_dir_all(root.join("other")).expect("other");
-        sweep_finished_leaves(&root);
-        assert!(
-            !root.join("soma-aaa-live").exists(),
-            "an empty leaf is removed"
-        );
-        assert!(
-            root.join("soma-bbb-live").exists(),
-            "a leaf with a member stays"
-        );
-        assert!(
-            root.join("other").exists(),
-            "a directory that is not a live leaf stays"
-        );
-        std::fs::remove_dir_all(&root).expect("clean up");
-    }
-
-    #[test]
-    fn a_machine_can_be_given_between_one_vcpu_and_the_count_it_booted_with() {
-        assert_eq!(plan_cpu(4, 4, 2), CpuPlan::Apply);
-        assert_eq!(plan_cpu(4, 2, 4), CpuPlan::Apply);
-        assert_eq!(plan_cpu(4, 2, 2), CpuPlan::Same);
-        assert_eq!(plan_cpu(4, 4, 5), CpuPlan::Reject("outside_booted_vcpus"));
-        assert_eq!(plan_cpu(4, 4, 0), CpuPlan::Reject("outside_booted_vcpus"));
-        assert_eq!(plan_cpu(1, 1, 1), CpuPlan::Same);
-    }
-}
+mod tests;

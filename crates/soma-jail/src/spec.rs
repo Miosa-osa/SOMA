@@ -6,7 +6,11 @@
 
 use std::{error::Error, fmt};
 
-use crate::{manifest::DescriptorManifest, seccomp::Phase};
+use crate::{
+    burst::{CPU_WEIGHT_MAX, CPU_WEIGHT_MIN},
+    manifest::DescriptorManifest,
+    seccomp::Phase,
+};
 
 /// The overflow identities that a user namespace reports for unmapped principals.
 const OVERFLOW_IDS: [u32; 2] = [65_534, 65_535];
@@ -84,6 +88,8 @@ pub struct CgroupLimits {
     pub cpu_max: CpuMax,
     /// Optional `cpu.max.burst` in microseconds, clamped to `cpu_max.quota_us` per kernel rules.
     pub cpu_max_burst_us: Option<u64>,
+    /// Optional `cpu.weight` in `1..=10000` for proportional fair-share scheduling under contention.
+    pub cpu_weight: Option<u32>,
     pub pids_max: u32,
     pub io_max: Option<IoMax>,
 }
@@ -119,6 +125,7 @@ pub enum SpecError {
     LeafName,
     MemoryMaxZero,
     CpuMaxInvalid,
+    CpuWeightInvalid,
     PidsMaxZero,
     IoMaxInvalid,
     /// `nofile` must cover the standard streams, every manifest slot, and the executable slot.
@@ -140,6 +147,10 @@ impl fmt::Display for SpecError {
             Self::CpuMaxInvalid => write!(
                 formatter,
                 "cpu.max requires a quota of at least 1000 and a period of 1000..=1000000"
+            ),
+            Self::CpuWeightInvalid => write!(
+                formatter,
+                "cpu.weight must be within {CPU_WEIGHT_MIN}..={CPU_WEIGHT_MAX}"
             ),
             Self::PidsMaxZero => write!(formatter, "pids.max must be nonzero"),
             Self::IoMaxInvalid => write!(formatter, "io.max must bound at least one dimension"),
@@ -173,6 +184,13 @@ impl JailSpec {
         }
         if !self.limits.cpu_max.is_valid() {
             return Err(SpecError::CpuMaxInvalid);
+        }
+        if self
+            .limits
+            .cpu_weight
+            .is_some_and(|weight| !(CPU_WEIGHT_MIN..=CPU_WEIGHT_MAX).contains(&weight))
+        {
+            return Err(SpecError::CpuWeightInvalid);
         }
         if self.limits.pids_max == 0 {
             return Err(SpecError::PidsMaxZero);

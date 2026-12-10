@@ -43,7 +43,7 @@ pub fn serve(control: &Channel, manifest: &DescriptorManifest) -> i32 {
     } else {
         Machine::new()
     };
-    let mut buffer = [0u8; MAX_REQUEST_BYTES];
+    let mut buffer = vec![0u8; MAX_REQUEST_BYTES];
     // The broker's attestations, held only for the recovery that follows them.
     let mut attested = soma_kvm::snapshot::RestoreAttestations::default();
     for _ in 0..MAX_REQUESTS {

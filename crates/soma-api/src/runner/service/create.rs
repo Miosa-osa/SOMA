@@ -131,6 +131,7 @@ impl Runner {
             &principal.key.tenant_id,
             &params.shape,
             params.windowed,
+            params.dedicated_cpu,
         ) else {
             self.sandboxes.abandon(&id);
             return with_journal(
@@ -162,13 +163,15 @@ impl Runner {
         tenant_id: &str,
         shape: &MachineShape,
         windowed: bool,
+        dedicated_cpu: bool,
     ) -> Option<LaunchMachineRequest> {
         let instance_id = id.instance_id()?;
         let operation = operation_id(None).ok()?;
         let mut request =
             LaunchMachineRequest::new(operation, instance_id, self.image.clone(), shape.clone())
                 .with_ephemeral_writeback(self.config.launch.ephemeral_writeback)
-                .with_huge_pages(self.config.launch.huge_pages);
+                .with_huge_pages(self.config.launch.huge_pages)
+                .with_dedicated_cpu(self.config.launch.dedicated_cpu() || dedicated_cpu);
         if windowed {
             request = request.with_windowed_egress();
         }

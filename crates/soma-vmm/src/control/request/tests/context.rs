@@ -132,6 +132,37 @@ fn a_streaming_request_is_a_word_of_its_own_and_round_trips() {
 }
 
 #[test]
+fn a_32_kib_stdin_or_argument_round_trips_within_max_request_bytes() {
+    let ctx = crate::ExecuteContext {
+        stdin: vec![b's'; 32 * 1024],
+        ..crate::ExecuteContext::default()
+    };
+    let with_stdin = Request::Execute(execute().with_context(ctx));
+    let encoded_stdin = with_stdin.encode();
+    assert!(encoded_stdin.len() <= MAX_REQUEST_BYTES);
+    assert_eq!(Request::decode(&encoded_stdin), Ok(with_stdin));
+
+    let large_arg = crate::Execute::new(
+        operation(),
+        instance(),
+        crate::Program::new(b"/bin/sh".to_vec()).expect("program"),
+        vec![
+            crate::Argument::new(b"-c".to_vec()).expect("flag"),
+            crate::Argument::new(vec![b'a'; 32 * 1024]).expect("arg"),
+        ],
+        crate::ExecutionLimits::new(
+            crate::TimeoutMillis::new(5_000).expect("timeout"),
+            crate::OutputBytes::new(65_536).expect("output"),
+        ),
+    )
+    .expect("execute");
+    let with_arg = Request::Execute(large_arg);
+    let encoded_arg = with_arg.encode();
+    assert!(encoded_arg.len() <= MAX_REQUEST_BYTES);
+    assert_eq!(Request::decode(&encoded_arg), Ok(with_arg));
+}
+
+#[test]
 fn a_chunk_reply_round_trips_through_the_supervisors_decoder() {
     use crate::control::{Outcome, Reply};
 

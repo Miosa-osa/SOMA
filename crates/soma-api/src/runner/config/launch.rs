@@ -71,9 +71,17 @@ pub struct LaunchConfig {
     /// Opt-in transparent hugepages (`MADV_HUGEPAGE`) for dedicated compute runner VMs.
     #[serde(default)]
     pub huge_pages: bool,
+    /// Optional CPU tier (`"shared"` or `"dedicated"`); `"dedicated"` disables CPU bursting.
+    #[serde(default)]
+    pub cpu_tier: Option<String>,
 }
 
 impl LaunchConfig {
+    /// Whether this runner launches sandboxes in dedicated (non-bursting) CPU tier.
+    #[must_use]
+    pub fn dedicated_cpu(&self) -> bool {
+        self.cpu_tier.as_deref() == Some("dedicated")
+    }
     /// Gives the default shape its network, once, after the configuration is parsed.
     pub(crate) fn apply_egress_default(&mut self) {
         if self.public_egress

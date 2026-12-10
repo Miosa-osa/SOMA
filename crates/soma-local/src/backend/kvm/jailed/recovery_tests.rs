@@ -88,6 +88,7 @@ fn a_sealed_worker_recovers_a_published_checkpoint_after_reaping_the_source() {
         instance: &instance,
         instance_bytes: instance_bytes(&instance).expect("identity bytes"),
         generation_bytes: generation_bytes(&prepared.id).expect("Generation bytes"),
+        vcpus: prepared.manifest.shape.vcpu_count,
         memory_mib: prepared.manifest.shape.memory_bytes / (1024 * 1024),
         disk_mib: prepared.manifest.template.writable_storage_bytes / (1024 * 1024),
         checkpoint: None,
