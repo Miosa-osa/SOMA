@@ -16,9 +16,10 @@ use crate::runner::{
     body::{self, StreamedBody},
     journal::Journal,
     limits::{
-        Activity, BODY_READ_TIMEOUT, HEADER_READ_TIMEOUT, IDLE_CHECK, IDLE_TIMEOUT, IdleIo,
-        MAX_HEADER_BYTES, MAX_HTTP1_BUFFER_BYTES, MAX_STREAMS_PER_CONNECTION, PerIp,
-        TLS_HANDSHAKE_TIMEOUT,
+        Activity, BODY_READ_TIMEOUT, HEADER_READ_TIMEOUT, HTTP2_INITIAL_CONNECTION_WINDOW_BYTES,
+        HTTP2_INITIAL_STREAM_WINDOW_BYTES, HTTP2_MAX_FRAME_BYTES, HTTP2_MAX_SEND_BUF_BYTES,
+        IDLE_CHECK, IDLE_TIMEOUT, IdleIo, MAX_HEADER_BYTES, MAX_HTTP1_BUFFER_BYTES,
+        MAX_STREAMS_PER_CONNECTION, PerIp, TLS_HANDSHAKE_TIMEOUT,
     },
     service::{Runner, RunnerRequest, RunnerResponse, TunnelHandoff},
     tls::CertificateStore,
@@ -110,11 +111,18 @@ where
         .timer(TokioTimer::new())
         .header_read_timeout(HEADER_READ_TIMEOUT)
         .max_buf_size(MAX_HTTP1_BUFFER_BYTES);
+    // Explicit 4 MiB / 8 MiB initial windows instead of hyper's `adaptive_window(true)`
+    // because hyper resets initial windows to 64 KiB when adaptive mode is enabled, which stalls
+    // short and first-RTT WAN uploads at 64 KiB / RTT.
     builder
         .http2()
         .timer(TokioTimer::new())
         .max_concurrent_streams(MAX_STREAMS_PER_CONNECTION)
-        .max_header_list_size(MAX_HEADER_BYTES);
+        .max_header_list_size(MAX_HEADER_BYTES)
+        .initial_stream_window_size(HTTP2_INITIAL_STREAM_WINDOW_BYTES)
+        .initial_connection_window_size(HTTP2_INITIAL_CONNECTION_WINDOW_BYTES)
+        .max_frame_size(HTTP2_MAX_FRAME_BYTES)
+        .max_send_buf_size(HTTP2_MAX_SEND_BUF_BYTES);
     let connection = builder.serve_connection_with_upgrades(io, service);
     tokio::pin!(connection);
     let mut check = tokio::time::interval(IDLE_CHECK);

@@ -32,6 +32,18 @@ pub const MAX_HTTP1_BUFFER_BYTES: usize = 64 * 1024;
 pub const MAX_HEADER_BYTES: u32 = 16 * 1024;
 /// Concurrent requests on one HTTP/2 connection or HTTP/3 connection.
 pub const MAX_STREAMS_PER_CONNECTION: u32 = 128;
+/// Initial HTTP/2 per-stream flow-control window (4 MiB) so WAN uploads saturate from RTT 1.
+pub const HTTP2_INITIAL_STREAM_WINDOW_BYTES: u32 = 4 * 1024 * 1024;
+/// Initial HTTP/2 connection-level flow-control window (8 MiB).
+pub const HTTP2_INITIAL_CONNECTION_WINDOW_BYTES: u32 = 8 * 1024 * 1024;
+/// Largest HTTP/2 DATA frame payload accepted or sent (256 KiB vs 16 KiB RFC default).
+pub const HTTP2_MAX_FRAME_BYTES: u32 = 256 * 1024;
+/// Maximum HTTP/2 per-stream send buffer (4 MiB, matching one full filesystem transfer chunk).
+pub const HTTP2_MAX_SEND_BUF_BYTES: usize = 4 * 1024 * 1024;
+/// QUIC per-stream receive window (4 MiB) for HTTP/3 uploads.
+pub const QUIC_STREAM_WINDOW_BYTES: u32 = 4 * 1024 * 1024;
+/// QUIC connection-level receive and send window (8 MiB) for HTTP/3 transfers.
+pub const QUIC_CONNECTION_WINDOW_BYTES: u32 = 8 * 1024 * 1024;
 /// The default for connections one client IP may hold, TCP and QUIC together.
 pub const DEFAULT_CONNECTIONS_PER_IP: usize = 256;
 

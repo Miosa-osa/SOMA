@@ -8,8 +8,9 @@
 
 use std::fmt;
 
-/// Receive buffer the host advertises to the guest.
-pub const HOST_BUF_ALLOC: u32 = 1 << 16;
+/// Receive buffer the host advertises to the guest (1 MiB so pipelined file reads do not stall
+/// on per-chunk credit updates).
+pub const HOST_BUF_ALLOC: u32 = 1 << 20;
 
 /// Why a credit operation was refused.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

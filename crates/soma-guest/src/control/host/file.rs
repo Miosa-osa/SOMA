@@ -1,6 +1,8 @@
 //! One bounded filesystem request and the guest's single answer to it.
 
-use crate::{FileOutcome, FileRequest, GuestMessage, HostMessage};
+use std::time::Instant;
+
+use crate::{FileOutcome, FileRequest, GuestMessage, HostMessage, OperationId};
 
 use super::super::{
     channel::channel_failure,
@@ -19,6 +21,18 @@ impl<I: HostControlIo> RepairedHostControl<I> {
     ///
     /// Returns a redacted File error after poisoning the transport exactly once.
     pub fn file(mut self, request: FileRequest) -> Result<(Self, FileOutcome), ControlError> {
+        let deadline = deadline::file();
+        let operation = self.send_file_request(request, deadline)?;
+        let outcome = self.receive_file_outcome(operation, deadline)?;
+        Ok((self, outcome))
+    }
+
+    /// Reserves a fresh operation id and sends one filesystem request on the authenticated channel.
+    pub(super) fn send_file_request(
+        &mut self,
+        request: FileRequest,
+        deadline: Instant,
+    ) -> Result<OperationId, ControlError> {
         let Some(operation) = fresh_operation() else {
             return Err(self
                 .channel
@@ -29,7 +43,6 @@ impl<I: HostControlIo> RepairedHostControl<I> {
                 .channel
                 .fail(ControlStage::File, ControlFailureClass::Lifecycle));
         }
-        let deadline = deadline::file();
         if let Err(failure) = self
             .channel
             .send_host(&HostMessage::file(operation, request), deadline)
@@ -40,6 +53,15 @@ impl<I: HostControlIo> RepairedHostControl<I> {
                 failure,
             ));
         }
+        Ok(operation)
+    }
+
+    /// Receives and validates the guest's single filesystem outcome for `operation`.
+    pub(super) fn receive_file_outcome(
+        &mut self,
+        operation: OperationId,
+        deadline: Instant,
+    ) -> Result<FileOutcome, ControlError> {
         let response = match self.channel.receive_guest(deadline) {
             Ok(message) => message,
             Err(failure) => {
@@ -56,7 +78,7 @@ impl<I: HostControlIo> RepairedHostControl<I> {
                 .fail(ControlStage::File, ControlFailureClass::Protocol));
         }
         match response {
-            GuestMessage::FileOutcome { outcome, .. } => Ok((self, outcome)),
+            GuestMessage::FileOutcome { outcome, .. } => Ok(outcome),
             GuestMessage::Stdout { .. }
             | GuestMessage::Stderr { .. }
             | GuestMessage::Terminal { .. }

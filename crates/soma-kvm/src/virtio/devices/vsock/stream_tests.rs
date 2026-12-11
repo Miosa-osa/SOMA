@@ -165,13 +165,16 @@ fn a_stream_that_breaks_the_credit_contract_dies_alone() {
     let mut guest = GuestVsock::boot();
     connect(&mut guest);
     let port = open_stream(&mut guest, STREAM_GUEST_PORT);
-    // Two packets that together overrun the host's 64 KiB window on the stream.
-    let chunk = vec![7u8; 40_000];
+    // Enough packets to fill HOST_BUF_ALLOC, followed by one byte that overruns the stream window.
+    let chunk = vec![7u8; usize::try_from(MAX_PAYLOAD_LEN).expect("payload fits")];
+    let fill_packets = super::credit::HOST_BUF_ALLOC / MAX_PAYLOAD_LEN;
     guest.post_rx(4096);
-    for _ in 0..2 {
-        let header = to_stream(port, STREAM_GUEST_PORT, VSOCK_OP_RW, 40_000, 0);
+    for _ in 0..fill_packets {
+        let header = to_stream(port, STREAM_GUEST_PORT, VSOCK_OP_RW, MAX_PAYLOAD_LEN, 0);
         guest.send(header, &chunk);
     }
+    let overrun = to_stream(port, STREAM_GUEST_PORT, VSOCK_OP_RW, 1, 0);
+    guest.send(overrun, &[7u8]);
     let packets = guest.recv();
     assert!(
         packets

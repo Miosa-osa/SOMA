@@ -58,6 +58,12 @@ impl Staged {
         Ok(self.written)
     }
 
+    /// Marks that a write against this sibling was attempted, so [`Self::discard`] removes it
+    /// even if the first write failed after creating the file on disk.
+    pub(crate) const fn mark_attempted(&mut self) {
+        self.created = true;
+    }
+
     /// Removes the sibling, as best it can: its removal failing changes nothing about why the
     /// write it belonged to did.
     pub(crate) fn discard(&self, guest: &mut dyn GuestFiles) {

@@ -3,12 +3,14 @@
 //! owner as [`HostEndpoint`].
 
 use std::collections::VecDeque;
+use std::io::Read as _;
 
 use super::credit::{Credit, CreditError};
 use super::packet::{VSOCK_SHUTDOWN_RCV, VSOCK_SHUTDOWN_SEND};
 
-/// Largest number of host-written bytes waiting to be sent to the guest.
-pub const HOST_TX_BUFFER: usize = 1 << 16;
+/// Largest number of host-written bytes waiting to be sent to the guest (1 MiB so pipelined
+/// file writes can queue multiple 60 KiB records without blocking).
+pub const HOST_TX_BUFFER: usize = 1 << 20;
 
 /// Progress of a host-initiated orderly shutdown.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -56,14 +58,7 @@ impl HostEndpoint {
     /// Copies buffered guest bytes into `buf`; returns the count, zero at
     /// end of stream or when nothing is buffered (see [`Self::at_eof`]).
     pub fn read(&mut self, buf: &mut [u8]) -> usize {
-        let mut count = 0;
-        while count < buf.len() {
-            let Some(byte) = self.from_guest.pop_front() else {
-                break;
-            };
-            buf[count] = byte;
-            count += 1;
-        }
+        let count = self.from_guest.read(buf).unwrap_or(0);
         if count > 0 {
             self.credit
                 .consumed(u32::try_from(count).unwrap_or(u32::MAX));
@@ -151,7 +146,15 @@ impl HostEndpoint {
     pub(super) fn take_to_guest(&mut self, max: usize) -> Vec<u8> {
         let free = usize::try_from(self.credit.peer_free()).unwrap_or(usize::MAX);
         let take = max.min(free).min(self.to_guest.len());
-        let bytes: Vec<u8> = self.to_guest.drain(..take).collect();
+        let mut bytes = Vec::with_capacity(take);
+        let (first, second) = self.to_guest.as_slices();
+        let from_first = take.min(first.len());
+        bytes.extend_from_slice(&first[..from_first]);
+        let from_second = take - from_first;
+        if from_second > 0 {
+            bytes.extend_from_slice(&second[..from_second]);
+        }
+        self.to_guest.drain(..take);
         self.credit.sent(u32::try_from(take).unwrap_or(u32::MAX));
         self.credit_update_due = false;
         bytes

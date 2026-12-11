@@ -138,10 +138,14 @@ fn impossible_credit_and_window_overrun_reset_the_connection() {
     let mut guest = GuestVsock::boot();
     connect(&mut guest);
     let chunk = vec![1u8; usize::try_from(MAX_PAYLOAD_LEN).expect("small")];
-    guest.send(hdr(VSOCK_OP_RW, MAX_PAYLOAD_LEN, 0, 0), &chunk);
+    let packets_to_fill = HOST_BUF_ALLOC / MAX_PAYLOAD_LEN;
+    for _ in 0..packets_to_fill {
+        guest.send(hdr(VSOCK_OP_RW, MAX_PAYLOAD_LEN, 0, 0), &chunk);
+    }
+    let filled = usize::try_from(HOST_BUF_ALLOC).expect("window fits usize");
     assert_eq!(
         guest.device().endpoint().expect("endpoint").pending_read(),
-        65536
+        filled
     );
     guest.send(hdr(VSOCK_OP_RW, 1, 0, 0), &[2]);
     guest.post_rx(4096);
@@ -150,7 +154,7 @@ fn impossible_credit_and_window_overrun_reset_the_connection() {
     assert!(!endpoint.is_open());
     assert_eq!(
         endpoint.pending_read(),
-        65536,
+        filled,
         "accepted bytes stay readable"
     );
     assert_eq!(guest.device().counters().rejected, 1);

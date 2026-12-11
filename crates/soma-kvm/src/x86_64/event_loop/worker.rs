@@ -58,12 +58,22 @@ impl Worker {
     pub(super) fn host_work(&mut self) {
         let _ignored = self.host_work.read();
         bump(&mut self.report.host_wakeups);
-        {
-            let mut bus = self.shared.lock();
-            let outcome = bus.deliver_inbound(Slot::Vsock, &self.memory, WORK_BUDGET);
-            finish_pass_locked(&self.irq, &mut self.report, Slot::Vsock, 0, outcome);
+        let mut hit_pass_limit = true;
+        for _ in 0..PASS_LIMIT {
+            let exhausted = {
+                let mut bus = self.shared.lock();
+                let outcome = bus.deliver_inbound(Slot::Vsock, &self.memory, WORK_BUDGET);
+                finish_pass_locked(&self.irq, &mut self.report, Slot::Vsock, 0, outcome)
+            };
+            self.shared.notify_all();
+            if !exhausted {
+                hit_pass_limit = false;
+                break;
+            }
         }
-        self.shared.notify_all();
+        if hit_pass_limit {
+            let _ignored = self.host_work.write(1);
+        }
         self.arm_net_rx();
         self.net_frames();
         self.memory_config_change();
