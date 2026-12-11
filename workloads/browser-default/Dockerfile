@@ -10,6 +10,27 @@
 # day it is built. Move the pin deliberately:
 #
 #   docker buildx imagetools inspect node:22 | head -3
+FROM debian:bookworm-slim AS fsync-builder
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update -qq \
+ && apt-get install -y -qq --no-install-recommends gcc libc6-dev \
+ && printf '%s\n' \
+      '#include <fcntl.h>' \
+      '#include <stdio.h>' \
+      '#include <unistd.h>' \
+      'int main(int argc, char **argv) {' \
+      '  if (argc < 2) { sync(); return 0; }' \
+      '  int rc = 0;' \
+      '  for (int i = 1; i < argc; i++) {' \
+      '    int fd = open(argv[i], O_RDONLY);' \
+      '    if (fd < 0) { perror(argv[i]); rc = 1; continue; }' \
+      '    if (fsync(fd) < 0) { perror(argv[i]); rc = 1; }' \
+      '    close(fd);' \
+      '  }' \
+      '  return rc;' \
+      '}' > /tmp/fsync.c \
+ && gcc -O2 -static -s -o /tmp/fsync /tmp/fsync.c
+
 ARG NODE_IMAGE=node@sha256:0e5f906573693feaa1e21057ebdcfdb5bd5021f050b2dc7c9deceb629c7da2a8
 FROM ${NODE_IMAGE}
 
@@ -99,7 +120,7 @@ COPY --from=docker-engine --chmod=0755 docker-wrapper /usr/local/bin/docker
 # the whole screen through ffmpeg x11grab, with xdotool for input. python3-pip is for users and the code interpreter;
 # libegl1/libgles2 provide EGL/GLES support for headless WebGL and Playwright.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends xvfb xauth xdotool ffmpeg python3-pip libegl1 libgles2 \
+ && apt-get install -y --no-install-recommends xvfb xauth xdotool ffmpeg python3-pip python3-setuptools libegl1 libgles2 \
  && apt-get clean \
  && find /var/lib/apt/lists -type f -delete \
  && command -v Xvfb xauth xdotool ffmpeg pip3
@@ -142,3 +163,5 @@ for rev in revs["chromium-headless-shell"]:
             os.symlink(chrome, dst)
 ' \
  && rm -rf /root/.npm /root/.cache
+
+COPY --from=fsync-builder --chmod=0755 /tmp/fsync /usr/local/bin/fsync

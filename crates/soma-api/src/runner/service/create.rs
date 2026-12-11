@@ -4,9 +4,7 @@ use std::{
 };
 
 use crate::runner::journal::RefusalKind;
-use soma::{
-    DestroyMachineRequest, ExecutionReceipt, LaunchMachineRequest, MachineName, MachineShape,
-};
+use soma::{DestroyMachineRequest, ExecutionReceipt, LaunchMachineRequest, MachineName};
 
 use crate::{
     facade::CommandOutcome,
@@ -112,8 +110,9 @@ impl Runner {
             created: Instant::now(),
             slot: principal.tenant.counter(),
         };
-        let lifetime = Lifetime::from_seconds(
+        let lifetime = Lifetime::for_create(
             params.timeout_seconds,
+            params.idle_timeout_seconds,
             principal.tenant.policy.max_lifetime_seconds,
         );
         self.sandboxes.reserve(id.clone(), owner, lifetime);
@@ -126,13 +125,7 @@ impl Runner {
         // then. Held for the rest of the request so that however it ends - including being
         // dropped because the client reset the stream - the slot goes back.
         let mut reservation = Reservation::new(std::sync::Arc::clone(&self.sandboxes), id.clone());
-        let Some(launch) = self.launch_request(
-            &id,
-            &principal.key.tenant_id,
-            &params.shape,
-            params.windowed,
-            params.dedicated_cpu,
-        ) else {
+        let Some(launch) = self.launch_request(&id, &principal.key.tenant_id, &params) else {
             self.sandboxes.abandon(&id);
             return with_journal(
                 RunnerResponse::create_unavailable(),
@@ -161,18 +154,17 @@ impl Runner {
         &self,
         id: &SandboxId,
         tenant_id: &str,
-        shape: &MachineShape,
-        windowed: bool,
-        dedicated_cpu: bool,
+        params: &CreateParams,
     ) -> Option<LaunchMachineRequest> {
         let instance_id = id.instance_id()?;
         let operation = operation_id(None).ok()?;
+        let image = params.image.clone().unwrap_or_else(|| self.image.clone());
         let mut request =
-            LaunchMachineRequest::new(operation, instance_id, self.image.clone(), shape.clone())
+            LaunchMachineRequest::new(operation, instance_id, image, params.shape.clone())
                 .with_ephemeral_writeback(self.config.launch.ephemeral_writeback)
                 .with_huge_pages(self.config.launch.huge_pages)
-                .with_dedicated_cpu(self.config.launch.dedicated_cpu() || dedicated_cpu);
-        if windowed {
+                .with_dedicated_cpu(self.config.launch.dedicated_cpu() || params.dedicated_cpu);
+        if params.windowed {
             request = request.with_windowed_egress();
         }
         Some(

@@ -61,6 +61,9 @@ impl Runner {
             Route::Files(_, FileCall::Upload) if self.keys.admit(authorization).is_ok() => {
                 Some(files::MAX_UPLOAD_BODY_BYTES)
             }
+            Route::Files(_, FileCall::RawUpload) if self.keys.admit(authorization).is_ok() => {
+                Some(files::MAX_UPLOAD_FILE_BYTES)
+            }
             _ => None,
         }
     }
@@ -98,6 +101,7 @@ impl Runner {
         match call {
             FileCall::Download => self.download(held, request, timing).await,
             FileCall::Upload => self.upload(held, request, timing).await,
+            FileCall::RawUpload => self.raw_upload(held, request, timing).await,
             _ => self.planned(call, held.instance_id, request, timing).await,
         }
     }

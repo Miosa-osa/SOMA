@@ -19,6 +19,7 @@
 
 use std::{fmt, fs, path::Path};
 
+mod block;
 mod hardening;
 mod writeback;
 mod zram;
@@ -164,9 +165,10 @@ pub(crate) fn write_sysctl(name: &str, value: u64) -> Result<(), String> {
 #[must_use]
 pub fn apply() -> Report {
     let total_bytes = total_memory_bytes().unwrap_or(0);
-    // The lockdown step and the hosts line are not sizing decisions: they apply to every machine.
+    // The lockdown step, hosts line, and virtio-blk queue knobs apply to every machine size.
     let lockdown = hardening::lockdown().err();
     let hosts = hardening::ensure_localhost().err();
+    block::tune_virtio_queues();
     if !sizing_applies(total_bytes) {
         return Report {
             total_bytes,

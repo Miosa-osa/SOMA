@@ -7,6 +7,7 @@
 //! mode and renamed over the destination; anything that stops the upload first waits for any
 //! in-flight transfer, discards the sibling, and leaves the destination as it was.
 
+mod raw;
 mod writing;
 
 use soma::InstanceId;

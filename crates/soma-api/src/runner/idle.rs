@@ -7,21 +7,49 @@ pub const DEFAULT_IDLE_TIMEOUT_SECONDS: u64 = 300;
 /// The longest idle timeout a request may ask for.
 pub const MAX_IDLE_TIMEOUT_SECONDS: u64 = 86_400;
 
-/// How long a sandbox may live: an idle timeout every authenticated call resets, and a hard
-/// cap from the tenant's `max_lifetime_s`. `None` means no limit of that kind.
+/// How long a sandbox may live: an idle timeout every authenticated call resets, a hard lifetime
+/// cap from creation that polling does not extend, and an immutable tenant maximum lifetime.
+/// `None` means no limit of that kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Lifetime {
     pub idle: Option<Duration>,
     pub max: Option<Duration>,
+    pub tenant_max: Option<Duration>,
 }
 
 impl Lifetime {
     /// `idle_seconds` of 0 is no idle timeout (C7); the cap still applies.
     #[must_use]
     pub fn from_seconds(idle_seconds: u64, max_seconds: Option<u64>) -> Self {
+        let cap = max_seconds.map(Duration::from_secs);
         Self {
             idle: (idle_seconds > 0).then(|| Duration::from_secs(idle_seconds)),
-            max: max_seconds.map(Duration::from_secs),
+            max: cap,
+            tenant_max: cap,
+        }
+    }
+
+    /// Builds a create lifetime where `timeout_seconds` is a hard wall-clock deadline capped by
+    /// `tenant_max_lifetime_seconds` (never reset by `GET` or `exec`), and `idle_timeout_seconds`
+    /// is the optional inactivity timer.
+    #[must_use]
+    pub fn for_create(
+        timeout_seconds: u64,
+        idle_timeout_seconds: Option<u64>,
+        tenant_max_lifetime_seconds: Option<u64>,
+    ) -> Self {
+        let idle = idle_timeout_seconds
+            .and_then(|seconds| (seconds > 0).then(|| Duration::from_secs(seconds)));
+        let request_max = (timeout_seconds > 0).then(|| Duration::from_secs(timeout_seconds));
+        let tenant_max = tenant_max_lifetime_seconds.map(Duration::from_secs);
+        let max = match (request_max, tenant_max) {
+            (Some(req), Some(cap)) => Some(req.min(cap)),
+            (req, cap) => req.or(cap),
+        };
+        Self {
+            idle,
+            max,
+            tenant_max,
         }
     }
 }
@@ -32,6 +60,7 @@ pub struct Clock {
     idle: Option<Duration>,
     last_activity: Instant,
     hard_deadline: Option<Instant>,
+    tenant_hard_deadline: Option<Instant>,
 }
 
 impl Clock {
@@ -41,28 +70,39 @@ impl Clock {
             idle: lifetime.idle,
             last_activity: created,
             hard_deadline: lifetime.max.map(|max| created + max),
+            tenant_hard_deadline: lifetime.tenant_max.map(|max| created + max),
         }
     }
 
     /// Resets the idle timer: called for every authenticated call on the sandbox.
+    /// Never extends the hard lifetime deadline.
     pub fn touch(&mut self, now: Instant) {
         self.last_activity = self.last_activity.max(now);
     }
 
-    /// Replaces the idle timeout and resets the timer (`PATCH {"timeout": N}`).
-    pub fn extend(&mut self, idle: Option<Duration>, now: Instant) {
-        self.idle = idle;
+    /// Replaces the sandbox timeout (`PATCH {"timeout": N}`), capped by the tenant ceiling.
+    /// Passing `None` (`timeout: 0`) clears the request timeout and idle timer while preserving
+    /// any tenant `max_lifetime_seconds` cap.
+    pub fn extend(&mut self, timeout: Option<Duration>, now: Instant) {
+        self.hard_deadline = timeout.map(|duration| now + duration);
+        if timeout.is_none() {
+            self.idle = None;
+        }
         self.touch(now);
     }
 
-    /// When the sandbox ends unless touched again, or `None` if nothing will end it.
+    /// When the sandbox ends unless extended, or `None` if nothing will end it.
     #[must_use]
     pub fn deadline(&self) -> Option<Instant> {
         let idle = self.idle.map(|idle| self.last_activity + idle);
-        match (idle, self.hard_deadline) {
-            (Some(idle), Some(hard)) => Some(idle.min(hard)),
-            (idle, hard) => idle.or(hard),
-        }
+        let earliest = |a: Option<Instant>, b: Option<Instant>| match (a, b) {
+            (Some(x), Some(y)) => Some(x.min(y)),
+            (x, y) => x.or(y),
+        };
+        earliest(
+            earliest(idle, self.hard_deadline),
+            self.tenant_hard_deadline,
+        )
     }
 
     #[must_use]
@@ -99,9 +139,33 @@ mod tests {
     }
 
     #[test]
-    fn zero_is_no_idle_timeout_and_extend_replaces_it() {
+    fn hard_timeout_is_not_extended_by_activity_and_is_capped_by_tenant_policy() {
         let start = Instant::now();
-        let mut clock = Clock::start(Lifetime::from_seconds(0, None), start);
+        let mut clock = Clock::start(Lifetime::for_create(10, None, Some(25)), start);
+
+        clock.touch(start + Duration::from_secs(9));
+        assert!(
+            clock.expired(start + Duration::from_secs(10)),
+            "touch must not extend a hard timeout_sec deadline"
+        );
+
+        // Extending past the tenant cap is bounded by the tenant cap.
+        clock.extend(
+            Some(Duration::from_secs(600)),
+            start + Duration::from_secs(5),
+        );
+        assert!(!clock.expired(start + Duration::from_secs(24)));
+        assert!(clock.expired(start + Duration::from_secs(25)));
+
+        // A request timeout exceeding tenant_max is clamped at creation.
+        let clamped = Clock::start(Lifetime::for_create(120, None, Some(25)), start);
+        assert!(clamped.expired(start + Duration::from_secs(25)));
+    }
+
+    #[test]
+    fn zero_is_no_timeout_and_extend_replaces_it() {
+        let start = Instant::now();
+        let mut clock = Clock::start(Lifetime::for_create(0, None, None), start);
 
         assert_eq!(clock.deadline(), None);
         assert!(!clock.expired(start + Duration::from_secs(1_000_000)));
@@ -109,7 +173,8 @@ mod tests {
             Some(Duration::from_secs(5)),
             start + Duration::from_secs(100),
         );
-        assert_eq!(clock.idle_seconds(), 5);
         assert!(clock.expired(start + Duration::from_secs(105)));
+        clock.extend(None, start + Duration::from_secs(100));
+        assert_eq!(clock.deadline(), None);
     }
 }

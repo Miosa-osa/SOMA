@@ -137,6 +137,8 @@ impl EventLoop {
             net_rx,
             net_rx_armed: net_rx.is_some(),
             report: EventLoopReport::default(),
+            block_scratch: Vec::new(),
+            block_ranges: Vec::new(),
         };
         Self::start_worker(worker, stop)
     }

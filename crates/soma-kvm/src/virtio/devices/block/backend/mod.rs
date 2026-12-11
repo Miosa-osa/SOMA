@@ -5,9 +5,9 @@ use std::fmt;
 #[cfg(unix)]
 use crate::head_reads::HeadReadsHandle;
 
-#[cfg(unix)]
-use std::fs::File;
 use std::io;
+#[cfg(unix)]
+use std::{fs::File, sync::Arc};
 
 /// Why a backend operation failed; carries no host path or descriptor.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -72,6 +72,20 @@ pub trait BlockBackend {
     fn backing_file(&self) -> Option<&File> {
         None
     }
+    /// Clones a shared handle to the backing file for unlocked host I/O passes.
+    #[cfg(unix)]
+    fn backing_file_arc(&self) -> Option<Arc<File>> {
+        None
+    }
+    /// Optional head-read recorder for file-backed overlays.
+    #[cfg(unix)]
+    fn head_reads(&self) -> Option<HeadReadsHandle> {
+        None
+    }
+    /// Whether guest-initiated flushes skip host `sync_data()`.
+    fn is_no_flush(&self) -> bool {
+        false
+    }
 }
 
 fn in_range(capacity: u64, offset: u64, len: usize) -> Result<(), BackendError> {
@@ -88,14 +102,10 @@ fn in_range(capacity: u64, offset: u64, len: usize) -> Result<(), BackendError> 
 /// time; the device never grows the file.
 #[cfg(unix)]
 pub struct FileBackend {
-    file: File,
+    file: Arc<File>,
     capacity: u64,
     read_only: bool,
-    /// Opt-in ephemeral writeback mode: guest `VIRTIO_BLK_T_FLUSH` completes in host page cache
-    /// without calling `sync_data()`. Default `false` preserves strict durability.
     no_flush: bool,
-    /// Where the ranges a guest reads from this file are recorded, when a session asked for
-    /// them. A backend nothing watches reads exactly as it did before.
     reads: Option<HeadReadsHandle>,
 }
 
@@ -143,7 +153,7 @@ impl FileBackend {
         let len = file.metadata()?.len();
         let capacity = len - len % super::request::SECTOR_SIZE;
         Ok(Self {
-            file,
+            file: Arc::new(file),
             capacity,
             read_only,
             no_flush: false,
@@ -206,79 +216,24 @@ impl BlockBackend for FileBackend {
     fn backing_file(&self) -> Option<&File> {
         Some(&self.file)
     }
-}
 
-/// A host-heap store for tests; never used in production.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct MemoryBackend {
-    pub bytes: Vec<u8>,
-    pub read_only: bool,
-    pub flushes: u32,
-    /// When set, reads return this many bytes fewer than asked.
-    pub short_by: usize,
-    /// When set, every operation fails with this kind.
-    pub fail: Option<io::ErrorKind>,
-}
-
-impl MemoryBackend {
-    /// A zero-filled store of `sectors` sectors.
-    #[must_use]
-    pub fn zeroed(sectors: usize, read_only: bool) -> Self {
-        Self {
-            bytes: vec![0; sectors * 512],
-            read_only,
-            ..Self::default()
-        }
-    }
-}
-
-impl BlockBackend for MemoryBackend {
-    fn capacity_bytes(&self) -> u64 {
-        u64::try_from(self.bytes.len()).unwrap_or(u64::MAX)
+    fn backing_file_arc(&self) -> Option<Arc<File>> {
+        Some(Arc::clone(&self.file))
     }
 
-    fn read_only(&self) -> bool {
-        self.read_only
+    fn head_reads(&self) -> Option<HeadReadsHandle> {
+        self.reads.clone()
     }
 
-    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize, BackendError> {
-        if let Some(kind) = self.fail {
-            return Err(BackendError::Io(kind));
-        }
-        in_range(self.capacity_bytes(), offset, buf.len())?;
-        let start = usize::try_from(offset).map_err(|_| BackendError::OutOfRange)?;
-        let take = buf.len().saturating_sub(self.short_by);
-        buf[..take].copy_from_slice(&self.bytes[start..start + take]);
-        Ok(take)
-    }
-
-    fn write_at(&mut self, offset: u64, data: &[u8]) -> Result<usize, BackendError> {
-        if let Some(kind) = self.fail {
-            return Err(BackendError::Io(kind));
-        }
-        if self.read_only {
-            return Err(BackendError::ReadOnly);
-        }
-        in_range(self.capacity_bytes(), offset, data.len())?;
-        let start = usize::try_from(offset).map_err(|_| BackendError::OutOfRange)?;
-        let take = data.len().saturating_sub(self.short_by);
-        self.bytes[start..start + take].copy_from_slice(&data[..take]);
-        Ok(take)
-    }
-
-    fn flush(&mut self) -> Result<(), BackendError> {
-        if let Some(kind) = self.fail {
-            return Err(BackendError::Io(kind));
-        }
-        if self.read_only {
-            return Err(BackendError::ReadOnly);
-        }
-        self.flushes = self.flushes.saturating_add(1);
-        Ok(())
+    fn is_no_flush(&self) -> bool {
+        self.no_flush
     }
 }
 
 mod detached;
+mod memory;
+
+pub use memory::MemoryBackend;
 
 // The same gate every item inside carries: a Detached backend exists for the
 // prepared-worker seam, which is Linux x86_64 plus the portable tests.

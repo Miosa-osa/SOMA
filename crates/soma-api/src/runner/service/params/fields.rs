@@ -11,14 +11,13 @@
 /// on that path these requests fell through to the standard pipeline, and the runner has none.
 /// `cwd` is the one addition to that list: contract C2 names a create carrying it among the
 /// requests the runner does not serve, and only this list can refuse it with that answer.
-pub(super) const UNSUPPORTED_CREATE_PARAMS: [&str; 16] = [
+pub(super) const UNSUPPORTED_CREATE_PARAMS: [&str; 15] = [
     "snapshot_id",
     "source_snapshot_id",
     "snapshot",
     "source",
     "github_repo_url",
     "template_id",
-    "image",
     "env",
     "entrypoint",
     "services",

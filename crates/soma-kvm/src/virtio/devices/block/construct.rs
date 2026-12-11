@@ -44,8 +44,11 @@ impl BlockDevice {
             capacity_sectors: capacity_bytes / SECTOR_SIZE,
             serial,
             activated: false,
+            reset_epoch: 0,
             counters: BlockCounters::default(),
             scratch: Vec::new(),
+            #[cfg(unix)]
+            ranges: Vec::new(),
         })
     }
 }

@@ -32,7 +32,7 @@ fn a_complete_document_parses_with_defaults() {
     let config = parse(&document()).expect("the reference document parses");
 
     assert_eq!(config.host_tag, '3');
-    assert_eq!(config.rate_per_second, 300);
+    assert_eq!(config.rate_per_second, 2_000);
     assert_eq!(config.feed_stale_after().as_secs(), 900);
     assert_eq!(config.launch.default_timeout_seconds, 300);
     assert_eq!(config.journal.batch_lines, 500);

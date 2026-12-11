@@ -1,33 +1,67 @@
-//! Pre-`clocksource=kvm-clock` snapshot machine-contract digest for backwards-compatible restore.
+//! Backwards-compatible legacy snapshot digests for rolling host upgrades.
 //!
-//! PR #288 appended `clocksource=kvm-clock` to the generated kernel command line hashed by
-//! `machine_contract`. Snapshots captured immediately prior to #288 carry the digest of the
-//! identical layout and command line without `clocksource=kvm-clock`. Restore accepts either the
-//! current `kvm-clock` digest or this exact pre-`kvm-clock` digest, while all new captures still
-//! bind the current `clocksource=kvm-clock` digest.
+//! Covers two rolling-upgrade compatibility bridges while new captures bind the current digests:
+//! - Snapshots captured while `clocksource=kvm-clock` was appended after `cryptomgr.notests`.
+//! - Snapshots captured before guest CPUID masked host VMX/SVM nested virtualization bits.
+
+use kvm_bindings::{CpuId, KVM_MAX_CPUID_ENTRIES};
+use kvm_ioctls::Kvm;
 
 use crate::contract::MachineContract;
-use crate::snapshot::{Digest, Hasher};
+use crate::snapshot::{Digest, Hasher, kvm_state::CpuidEntries};
 use crate::virtio::DeviceSet;
-use crate::x86_64::{cmdline, launch_page, layout};
+use crate::x86_64::{cmdline, cpuid, launch_page, layout};
 
+use super::super::error::SnapshotError;
 use super::contract_domain;
 
+const BASE_ANCHOR: &str = "cryptomgr.notests";
 const KVM_CLOCK_ARGUMENT: &str = " clocksource=kvm-clock";
 
-/// Digest of the pre-`clocksource=kvm-clock` machine contract for `contract` and `devices`.
+/// Hashes one filtered CPUID template under its versioned contract domain.
+pub(super) fn hash_cpu_template(
+    template: &CpuId,
+    contract: MachineContract,
+) -> Result<Digest, SnapshotError> {
+    let entries = CpuidEntries::try_from(template)?;
+    let mut hasher = Hasher::new();
+    hasher.update(match contract {
+        MachineContract::V1 => b"SOMA-cpu-template-v1\0".as_slice(),
+        MachineContract::V2 => b"SOMA-cpu-template-v2\0".as_slice(),
+        MachineContract::V3 => b"SOMA-cpu-template-v3\0".as_slice(),
+        MachineContract::V4 => b"SOMA-cpu-template-v4\0".as_slice(),
+        MachineContract::V5 => b"SOMA-cpu-template-v5\0".as_slice(),
+        MachineContract::V6 => b"SOMA-cpu-template-v6\0".as_slice(),
+        MachineContract::V7 => b"SOMA-cpu-template-v7\0".as_slice(),
+    });
+    for entry in entries.entries() {
+        for word in [
+            entry.function,
+            entry.index,
+            entry.flags,
+            entry.eax,
+            entry.ebx,
+            entry.ecx,
+            entry.edx,
+        ] {
+            hasher.update(&word.to_be_bytes());
+        }
+    }
+    Ok(hasher.finish())
+}
+
+/// Digest of the legacy `clocksource=kvm-clock` machine contract for `contract` and `devices`.
 #[must_use]
 pub(super) fn legacy_machine_contract(
     contract: MachineContract,
     devices: DeviceSet,
 ) -> Option<Digest> {
-    if matches!(contract, MachineContract::V7) {
-        return None;
-    }
     let current = cmdline::compose_generation_for(devices, contract);
-    let (head, tail) = current.split_once(KVM_CLOCK_ARGUMENT)?;
-    let mut legacy_cmdline = String::with_capacity(head.len() + tail.len());
+    let (head, tail) = current.split_once(BASE_ANCHOR)?;
+    let mut legacy_cmdline = String::with_capacity(current.len() + KVM_CLOCK_ARGUMENT.len());
     legacy_cmdline.push_str(head);
+    legacy_cmdline.push_str(BASE_ANCHOR);
+    legacy_cmdline.push_str(KVM_CLOCK_ARGUMENT);
     legacy_cmdline.push_str(tail);
 
     let mut hasher = Hasher::new();
@@ -49,4 +83,17 @@ pub(super) fn legacy_machine_contract(
     }
     hasher.update(legacy_cmdline.as_bytes());
     Some(hasher.finish())
+}
+
+/// Digest of the pre-VMX/SVM-masking CPU template on hosts whose KVM advertises nested
+/// virtualization.
+pub(super) fn legacy_cpu_template(
+    kvm: &Kvm,
+    machine: cpuid::GuestMachine,
+) -> Result<Option<Digest>, SnapshotError> {
+    let mut template = kvm
+        .get_supported_cpuid(KVM_MAX_CPUID_ENTRIES)
+        .map_err(|error| SnapshotError::ioctl("KVM_GET_SUPPORTED_CPUID", error))?;
+    cpuid::apply_legacy_template(&mut template, 0, machine)?;
+    Ok(Some(hash_cpu_template(&template, machine.contract())?))
 }

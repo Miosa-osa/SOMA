@@ -18,7 +18,7 @@ use super::{
         vm_state::PausedVmState,
     },
     CheckpointRequest,
-    files::{CapturedBlock, finalize_block, seal_state, sync_staged, with_block_digest},
+    files::{CapturedBlock, finalize_block, seal_state, verify_staged_len, with_block_digest},
 };
 
 /// State captured during the paused window, finalized after `sandbox.resume()`.
@@ -33,14 +33,14 @@ pub(super) struct PausedCapture {
     pub(super) devices: Vec<(Slot, DeviceState)>,
 }
 
-/// Syncs staged files, computes `SOMACKP` v2 digests for any reflinked blocks, builds the
-/// manifest, and seals `state.somackp` after the live guest has already resumed.
+/// Verifies staged files, computes `SOMACKP` v2 digests for any reflinked blocks, builds the
+/// manifest, and writes `state.somackp` after the live guest has already resumed.
 pub(super) fn finish_capture(
     captured: PausedCapture,
     request: &CheckpointRequest<'_>,
     hotplug: Option<crate::memory_layout::HotplugRegion>,
 ) -> Result<CheckpointManifest, SnapshotError> {
-    sync_staged(Artifact::Memory, request.targets.memory, captured.ram_bytes)?;
+    verify_staged_len(Artifact::Memory, request.targets.memory, captured.ram_bytes)?;
     let overlay = finalize_block(Artifact::Overlay, captured.overlay, request.targets.overlay)?;
     let volume = finalize_block(Artifact::Volume, captured.volume, request.targets.volume)?;
     let mut devices = captured.devices;

@@ -11,10 +11,15 @@ pub const VIRTIO_BLK_F_SIZE_MAX: u64 = 1 << 1;
 pub const VIRTIO_BLK_F_SEG_MAX: u64 = 1 << 2;
 /// Largest number of data segments one request may use, as advertised through `seg_max`.
 ///
-/// One, so that `seg_max * size_max` is exactly [`MAX_REQUEST_BYTES`](super::request::MAX_REQUEST_BYTES)
-/// and a driver that respects both fields cannot form a request the parser rejects. It is also
-/// the only shape this path has ever run: a driver that has been told nothing builds exactly it.
-pub const TRANSFER_SEG_MAX: u32 = 1;
+/// 128 segments fits inside the 256-entry block queue (`1 header + 128 data + 1 status = 130`),
+/// lets Linux merge scattered 4 KiB page-cache writes into 512 KiB+ scatter-gather requests, and
+/// pairs with [`TRANSFER_SIZE_MAX`] so `seg_max * size_max == MAX_REQUEST_BYTES` (4 MiB).
+pub const TRANSFER_SEG_MAX: u32 = 128;
+/// Largest single data segment advertised through `size_max` (32 KiB).
+///
+/// Paired with [`TRANSFER_SEG_MAX`] (128), the worst-case request a compliant driver can form is
+/// `128 * 32 KiB = 4 MiB`, matching [`MAX_REQUEST_BYTES`](super::request::MAX_REQUEST_BYTES).
+pub const TRANSFER_SIZE_MAX: u32 = 32 * 1024;
 
 /// Whether a device tells its driver the largest request it answers.
 ///

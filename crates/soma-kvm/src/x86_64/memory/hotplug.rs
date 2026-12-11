@@ -80,6 +80,17 @@ impl HotplugRam {
             .is_some_and(|offset| self.mapping.write(offset, bytes))
     }
 
+    /// Returns a bounds-checked raw pointer to `[address, address + len)` inside the hotplug map.
+    pub(crate) fn raw_ptr_at(&self, address: u64, len: usize) -> Option<*mut u8> {
+        let length = u64::try_from(len).ok()?;
+        let offset = self
+            .region
+            .contains(address, length)
+            .then(|| self.region.offset_of(address))
+            .flatten()?;
+        self.mapping.raw_ptr_at(offset, len)
+    }
+
     /// Host memory the region currently holds, in bytes.
     ///
     /// # Errors

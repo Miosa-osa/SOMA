@@ -1,13 +1,16 @@
 //! Execution of one validated [`BlockOp`] against the backend.
 
-use super::request::{
-    BlockOp, BlockRequest, REQUEST_HEADER_LEN, RequestError, VIRTIO_BLK_S_IOERR, VIRTIO_BLK_S_OK,
-};
-use super::{BLOCK_SERIAL_LEN, BlockDevice};
+#[cfg(unix)]
+use crate::virtio::devices::segments::{collect_readable_ranges, collect_writable_ranges};
 use crate::virtio::devices::segments::{read_readable, write_writable};
 use crate::virtio::devices::service::DeviceFault;
 use crate::virtio::guest_memory::GuestMemory;
 use crate::virtio::queue::chain::DescriptorChain;
+
+use super::request::{
+    BlockOp, BlockRequest, REQUEST_HEADER_LEN, RequestError, VIRTIO_BLK_S_IOERR, VIRTIO_BLK_S_OK,
+};
+use super::{BLOCK_SERIAL_LEN, BlockDevice};
 
 impl BlockDevice {
     /// Runs a validated operation; returns the status and guest data bytes written.
@@ -20,6 +23,27 @@ impl BlockDevice {
         let outcome = match request.op {
             BlockOp::Read { offset, len } => {
                 let size = usize::try_from(len).map_err(|_| DeviceFault::Protocol)?;
+                #[cfg(unix)]
+                if let Some(file) = self.backend.backing_file() {
+                    if collect_writable_ranges(chain, 0, size, &mut self.ranges)? != size {
+                        return Err(DeviceFault::Protocol);
+                    }
+                    if let Some(result) = mem.read_from_file_vectored(file, offset, &self.ranges) {
+                        return Ok(match result {
+                            Ok(read) if read == size => {
+                                if let Some(reads) = self.backend.head_reads() {
+                                    crate::head_reads::record(
+                                        &reads,
+                                        offset,
+                                        u64::try_from(size).unwrap_or(u64::MAX),
+                                    );
+                                }
+                                (VIRTIO_BLK_S_OK, len)
+                            }
+                            _ => (VIRTIO_BLK_S_IOERR, 0),
+                        });
+                    }
+                }
                 if self.scratch.len() < size {
                     self.scratch.resize(size, 0);
                 }
@@ -36,6 +60,22 @@ impl BlockDevice {
             }
             BlockOp::Write { offset, len } => {
                 let size = usize::try_from(len).map_err(|_| DeviceFault::Protocol)?;
+                #[cfg(unix)]
+                if !self.backend.read_only()
+                    && let Some(file) = self.backend.backing_file()
+                {
+                    if collect_readable_ranges(chain, REQUEST_HEADER_LEN, size, &mut self.ranges)?
+                        != size
+                    {
+                        return Err(DeviceFault::Protocol);
+                    }
+                    if let Some(result) = mem.write_to_file_vectored(file, offset, &self.ranges) {
+                        return Ok(match result {
+                            Ok(written) if written == size => (VIRTIO_BLK_S_OK, 0),
+                            _ => (VIRTIO_BLK_S_IOERR, 0),
+                        });
+                    }
+                }
                 if self.scratch.len() < size {
                     self.scratch.resize(size, 0);
                 }

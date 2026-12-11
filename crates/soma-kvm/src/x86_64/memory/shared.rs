@@ -5,9 +5,9 @@
 //! boundary keeps one object whose second range starts at a different guest address than object
 //! offset, and an address inside the hole is refused rather than reading the wrong bytes.
 
-use std::sync::Arc;
+use std::{fs::File, io, sync::Arc};
 
-use super::{HotplugRam, RamMapping};
+use super::{HotplugRam, RamMapping, mapping::vectored};
 use crate::memory_layout::GuestLayout;
 use crate::virtio::{GuestAddress, GuestMemory, GuestMemoryError};
 
@@ -52,6 +52,44 @@ impl SharedRam {
         } else {
             None
         }
+    }
+
+    fn resolve_iovecs(&self, ranges: &[(GuestAddress, usize)]) -> Option<Vec<libc::iovec>> {
+        let mut iovecs = Vec::with_capacity(ranges.len());
+        for &(addr, len) in ranges {
+            if len == 0 {
+                continue;
+            }
+            let len_u64 = u64::try_from(len).ok()?;
+            self.check_range(addr, len_u64).ok()?;
+            if let Some((first_len, boundary)) = self.boundary_split(addr.raw(), len_u64) {
+                let offset = self.layout.host_offset(addr.raw())?;
+                let first_ptr = self.mapping.raw_ptr_at(offset, first_len)?;
+                let second_len = len - first_len;
+                let second_ptr = self.hotplug.as_ref()?.raw_ptr_at(boundary, second_len)?;
+                iovecs.push(libc::iovec {
+                    iov_base: first_ptr.cast(),
+                    iov_len: first_len,
+                });
+                iovecs.push(libc::iovec {
+                    iov_base: second_ptr.cast(),
+                    iov_len: second_len,
+                });
+            } else if let Some(offset) = self.layout.host_offset(addr.raw()) {
+                let ptr = self.mapping.raw_ptr_at(offset, len)?;
+                iovecs.push(libc::iovec {
+                    iov_base: ptr.cast(),
+                    iov_len: len,
+                });
+            } else {
+                let ptr = self.hotplug.as_ref()?.raw_ptr_at(addr.raw(), len)?;
+                iovecs.push(libc::iovec {
+                    iov_base: ptr.cast(),
+                    iov_len: len,
+                });
+            }
+        }
+        Some(iovecs)
     }
 }
 
@@ -137,5 +175,31 @@ impl GuestMemory for SharedRam {
         } else {
             Err(GuestMemoryError::OutOfRegion { addr, len })
         }
+    }
+
+    #[allow(unsafe_code)]
+    fn read_from_file_vectored(
+        &self,
+        file: &File,
+        file_offset: u64,
+        ranges: &[(GuestAddress, usize)],
+    ) -> Option<io::Result<usize>> {
+        let mut iovecs = self.resolve_iovecs(ranges)?;
+        // SAFETY: `resolve_iovecs` validated every `(iov_base, iov_len)` against `self.mapping`
+        // and `self.hotplug`, both held alive by `Arc` in `&self` across the syscall.
+        Some(unsafe { vectored::preadv_all(file, file_offset, &mut iovecs) })
+    }
+
+    #[allow(unsafe_code)]
+    fn write_to_file_vectored(
+        &self,
+        file: &File,
+        file_offset: u64,
+        ranges: &[(GuestAddress, usize)],
+    ) -> Option<io::Result<usize>> {
+        let mut iovecs = self.resolve_iovecs(ranges)?;
+        // SAFETY: `resolve_iovecs` validated every `(iov_base, iov_len)` against `self.mapping`
+        // and `self.hotplug`, both held alive by `Arc` in `&self` across the syscall.
+        Some(unsafe { vectored::pwritev_all(file, file_offset, &mut iovecs) })
     }
 }

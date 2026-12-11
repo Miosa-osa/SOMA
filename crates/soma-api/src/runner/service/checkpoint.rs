@@ -1,0 +1,251 @@
+//! First-class runner routes for creating and deleting sandbox checkpoints:
+//! `POST /api/v1/sandboxes/{id}/checkpoints` and `DELETE /api/v1/checkpoints/{id}`.
+
+mod index;
+
+use serde::Serialize;
+use soma::{GenerationId, InstanceId, MachineName, OperationId};
+use soma_local::CheckpointReceipt;
+
+use crate::{
+    runner::{
+        keys::Principal,
+        public_wire::{self, PlatformError},
+    },
+    wire::operation_id,
+};
+
+use super::{Runner, RunnerResponse, TENANT_LABEL_PREFIX, Timing, forward::unavailable};
+pub(super) use index::{CheckpointIndex, RetainedCheckpoint};
+use index::{checkpoint_error, checkpoint_not_found, discard_error};
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckpointBody {
+    operation_id: OperationId,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeleteCheckpointBody {
+    sandbox_id: Option<String>,
+    state_digest: Option<GenerationId>,
+}
+
+#[derive(Serialize)]
+struct CheckpointResponse<'a> {
+    checkpoint_id: &'a OperationId,
+    id: &'a OperationId,
+    ok: bool,
+    operation: &'static str,
+    result: &'a CheckpointReceipt,
+    sandbox_id: &'a str,
+}
+
+#[derive(Serialize)]
+struct DeletedResult<'a> {
+    checkpoint_id: &'a OperationId,
+    instance_id: &'a InstanceId,
+    state: &'static str,
+}
+
+#[derive(Serialize)]
+struct DeleteCheckpointResponse<'a> {
+    checkpoint_id: &'a OperationId,
+    deleted: bool,
+    id: &'a OperationId,
+    ok: bool,
+    operation: &'static str,
+    result: DeletedResult<'a>,
+    state: &'static str,
+}
+
+impl Runner {
+    /// `POST /api/v1/sandboxes/{id}/checkpoints`: captures a checkpoint directly on the runner.
+    pub(super) async fn checkpoint(
+        &self,
+        principal: &Principal,
+        raw_id: &str,
+        body: &[u8],
+        timing: &mut Timing,
+    ) -> RunnerResponse {
+        let id = match self.addressed(raw_id) {
+            Ok(id) => id,
+            Err(response) => return *response,
+        };
+        let waited = match self.wait_for_launch(&id, &principal.key.tenant_id).await {
+            Ok(waited) => waited,
+            Err(response) => return *response,
+        };
+        timing.wait = waited;
+        let _held = match self.sandboxes.hold(&id, &principal.key.tenant_id) {
+            Ok(held) => held,
+            Err(refused) => return unavailable(&refused),
+        };
+        let op_id = if body.iter().all(u8::is_ascii_whitespace) {
+            let Ok(minted) = operation_id(None) else {
+                return RunnerResponse::runtime_busy();
+            };
+            minted
+        } else {
+            let Ok(parsed) = serde_json::from_slice::<CheckpointBody>(body) else {
+                return RunnerResponse::platform(&PlatformError::invalid_param(
+                    "operation_id",
+                    "expected operation_id or an empty body",
+                ));
+            };
+            parsed.operation_id
+        };
+        let Some(instance_id) = id.instance_id() else {
+            return RunnerResponse::platform(&PlatformError::sandbox_not_found());
+        };
+        let target = instance_id.clone();
+        let operation = op_id.clone();
+        let result = self
+            .backend
+            .call(move |facade| facade.checkpoint(&target, &operation))
+            .await;
+        match result {
+            Ok((Ok(receipt), call)) => {
+                timing.call = call;
+                if let Ok(state_digest) = GenerationId::new(receipt.state_digest.clone()) {
+                    self.checkpoints.insert(RetainedCheckpoint {
+                        tenant_id: principal.key.tenant_id.clone(),
+                        sandbox_id: id.clone(),
+                        instance_id,
+                        checkpoint_id: receipt.checkpoint_id.clone(),
+                        state_digest,
+                        image: self.image.clone(),
+                        shape: self.config.launch.shape.clone(),
+                    });
+                }
+                let encoded = public_wire::encode(&CheckpointResponse {
+                    checkpoint_id: &receipt.checkpoint_id,
+                    id: &receipt.checkpoint_id,
+                    ok: true,
+                    operation: "sandbox.checkpoint",
+                    result: &receipt,
+                    sandbox_id: id.as_str(),
+                });
+                RunnerResponse::new(200, encoded)
+            }
+            Ok((Err(failure), call)) => {
+                timing.call = call;
+                checkpoint_error(failure)
+            }
+            Err(_busy) => RunnerResponse::runtime_busy(),
+        }
+    }
+
+    /// `DELETE /api/v1/checkpoints/{checkpoint_id}` (and
+    /// `DELETE /api/v1/sandboxes/{id}/checkpoints/{checkpoint_id}`).
+    pub(super) async fn delete_checkpoint(
+        &self,
+        principal: &Principal,
+        raw_checkpoint_id: &str,
+        raw_sandbox_id: Option<&str>,
+        body: &[u8],
+        timing: &mut Timing,
+    ) -> RunnerResponse {
+        let Ok(checkpoint_id) = OperationId::new(raw_checkpoint_id) else {
+            return RunnerResponse::platform(&PlatformError::invalid_param(
+                "checkpoint_id",
+                "expected a valid checkpoint id",
+            ));
+        };
+        let (instance_id, state_digest) = match self
+            .resolve_checkpoint_for_delete(principal, &checkpoint_id, raw_sandbox_id, body)
+            .await
+        {
+            Ok(target) => target,
+            Err(response) => return *response,
+        };
+        let target = instance_id.clone();
+        let ckpt = checkpoint_id.clone();
+        let digest = state_digest.clone();
+        let outcome = self
+            .backend
+            .call(move |facade| facade.discard_checkpoint(&target, &ckpt, &digest))
+            .await;
+        match outcome {
+            Ok((Ok(()), call)) => {
+                timing.call = call;
+                self.checkpoints.remove(checkpoint_id.as_str());
+                let encoded = public_wire::encode(&DeleteCheckpointResponse {
+                    checkpoint_id: &checkpoint_id,
+                    deleted: true,
+                    id: &checkpoint_id,
+                    ok: true,
+                    operation: "sandbox.checkpoint.discard",
+                    result: DeletedResult {
+                        checkpoint_id: &checkpoint_id,
+                        instance_id: &instance_id,
+                        state: "absent",
+                    },
+                    state: "absent",
+                });
+                RunnerResponse::new(200, encoded)
+            }
+            Ok((Err(failure), call)) => {
+                timing.call = call;
+                discard_error(failure)
+            }
+            Err(_busy) => RunnerResponse::runtime_busy(),
+        }
+    }
+
+    async fn resolve_checkpoint_for_delete(
+        &self,
+        principal: &Principal,
+        checkpoint_id: &OperationId,
+        raw_sandbox_id: Option<&str>,
+        body: &[u8],
+    ) -> Result<(InstanceId, GenerationId), Box<RunnerResponse>> {
+        if let Some(entry) = self.checkpoints.get(checkpoint_id.as_str()) {
+            if entry.tenant_id != principal.key.tenant_id {
+                return Err(Box::new(checkpoint_not_found()));
+            }
+            if let Some(expected_sandbox) = raw_sandbox_id
+                && entry.sandbox_id.as_str() != expected_sandbox
+            {
+                return Err(Box::new(checkpoint_not_found()));
+            }
+            return Ok((entry.instance_id, entry.state_digest));
+        }
+        if body.iter().all(u8::is_ascii_whitespace) {
+            return Err(Box::new(checkpoint_not_found()));
+        }
+        let Ok(parsed) = serde_json::from_slice::<DeleteCheckpointBody>(body) else {
+            return Err(Box::new(RunnerResponse::platform(
+                &PlatformError::invalid_param("body", "expected sandbox_id and state_digest"),
+            )));
+        };
+        let Some(raw_sandbox) = raw_sandbox_id.or(parsed.sandbox_id.as_deref()) else {
+            return Err(Box::new(checkpoint_not_found()));
+        };
+        let Some(state_digest) = parsed.state_digest else {
+            return Err(Box::new(RunnerResponse::platform(
+                &PlatformError::invalid_param("state_digest", "expected state_digest"),
+            )));
+        };
+        let id = self.addressed(raw_sandbox)?;
+        let Some(instance_id) = id.instance_id() else {
+            return Err(Box::new(checkpoint_not_found()));
+        };
+        let Ok(owner) =
+            MachineName::parse(format!("{TENANT_LABEL_PREFIX}{}", principal.key.tenant_id))
+        else {
+            return Err(Box::new(checkpoint_not_found()));
+        };
+        let probe = instance_id.clone();
+        match self
+            .backend
+            .call(move |facade| facade.restore_owner(&probe))
+            .await
+        {
+            Ok((Ok(Some(label)), _)) if label == owner => Ok((instance_id, state_digest)),
+            Ok((Ok(_), _)) => Err(Box::new(checkpoint_not_found())),
+            Ok((Err(_), _)) | Err(_) => Err(Box::new(RunnerResponse::runtime_busy())),
+        }
+    }
+}

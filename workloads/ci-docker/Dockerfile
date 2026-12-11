@@ -8,6 +8,27 @@
 #   docker build --platform=linux/amd64 \
 #     --build-context docker-engine=workloads/docker-engine \
 #     -t soma-ci-docker:1 workloads/ci-docker
+FROM debian:bookworm-slim AS fsync-builder
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update -qq \
+ && apt-get install -y -qq --no-install-recommends gcc libc6-dev \
+ && printf '%s\n' \
+      '#include <fcntl.h>' \
+      '#include <stdio.h>' \
+      '#include <unistd.h>' \
+      'int main(int argc, char **argv) {' \
+      '  if (argc < 2) { sync(); return 0; }' \
+      '  int rc = 0;' \
+      '  for (int i = 1; i < argc; i++) {' \
+      '    int fd = open(argv[i], O_RDONLY);' \
+      '    if (fd < 0) { perror(argv[i]); rc = 1; continue; }' \
+      '    if (fsync(fd) < 0) { perror(argv[i]); rc = 1; }' \
+      '    close(fd);' \
+      '  }' \
+      '  return rc;' \
+      '}' > /tmp/fsync.c \
+ && gcc -O2 -static -s -o /tmp/fsync /tmp/fsync.c
+
 FROM debian:bookworm-slim
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -27,6 +48,7 @@ RUN apt-get update -qq \
       nftables \
       procps \
       python3 \
+      python3-setuptools \
       tar \
       util-linux \
       xz-utils \
@@ -58,3 +80,4 @@ RUN printf '#!/bin/sh\nexit 0\n' > /usr/bin/systemctl \
 COPY --from=docker-engine --chmod=0644 daemon.json /etc/docker/daemon.json
 COPY --from=docker-engine --chmod=0755 soma-docker-ensure /usr/local/libexec/soma-docker-ensure
 COPY --from=docker-engine --chmod=0755 docker-wrapper /usr/local/bin/docker
+COPY --from=fsync-builder --chmod=0755 /tmp/fsync /usr/local/bin/fsync

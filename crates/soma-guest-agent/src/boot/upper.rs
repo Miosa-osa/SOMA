@@ -42,7 +42,7 @@ pub(super) fn compose() -> Result<(), BootFailure> {
         UPPER_MOUNT,
         "ext4",
         libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOATIME | MS_LAZYTIME,
-        "errors=remount-ro",
+        "errors=remount-ro,barrier=0,commit=60",
     )
     .map_err(|errno| BootFailure {
         step: BootStep::UpperMount,

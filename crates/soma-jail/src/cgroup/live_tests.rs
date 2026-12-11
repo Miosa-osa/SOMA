@@ -69,6 +69,19 @@ fn cpu_max_burst_tracks_quota_changes_when_present() {
         fs::read_to_string(&burst_path).expect("read burst"),
         "200000"
     );
+    assert_eq!(
+        leaf.set_cpu_max_burst(150_000).expect("set burst"),
+        Some(150_000)
+    );
+    assert_eq!(
+        fs::read_to_string(&burst_path).expect("read explicit burst"),
+        "150000"
+    );
+    fs::remove_file(&burst_path).expect("remove burst");
+    assert_eq!(
+        leaf.set_cpu_max_burst(150_000).expect("absent burst ok"),
+        None
+    );
 }
 
 #[test]

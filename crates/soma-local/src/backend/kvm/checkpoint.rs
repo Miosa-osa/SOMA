@@ -14,6 +14,7 @@ mod attestation;
 mod read;
 mod restore;
 pub(super) mod retention;
+mod seal;
 pub(super) use attestation::{stamps_hold, vouch_head};
 pub(crate) use discard::discard_checkpoint;
 use read::{read_bounded, read_published, read_staged};
@@ -83,7 +84,6 @@ pub(super) fn perform(
     }
     let published = root.join(format!("{}.{}", instance.as_str(), operation.as_str()));
     if let Some(receipt) = read_published(&published, instance, generation, operation)? {
-        sync_directory(&root)?;
         return Ok(receipt.receipt);
     }
     if paused {
@@ -257,10 +257,9 @@ impl Stage {
         let mut file = self.open(RECEIPT)?;
         file.write_all(&bytes)
             .map_err(|_| CheckpointFailure::Storage)?;
-        file.sync_all().map_err(|_| CheckpointFailure::Storage)?;
-        sync_directory(&self.path)?;
         rename_new(&self.path, path)?;
-        sync_directory(root)
+        seal::spawn_async_seal(path.to_path_buf(), root.to_path_buf());
+        Ok(())
     }
 }
 

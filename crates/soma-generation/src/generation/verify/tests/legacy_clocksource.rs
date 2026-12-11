@@ -1,5 +1,5 @@
-//! Backwards-compatible admission of pre-`clocksource=kvm-clock` Generations paired strictly with
-//! their matching legacy machine contract digest.
+//! Backwards-compatible admission of legacy `clocksource=kvm-clock` Generations paired strictly
+//! with their matching legacy machine contract digest.
 
 use crate::generation::{contracts, manifest::fixture, request::CompilerProfile};
 
@@ -45,20 +45,24 @@ fn legacy_pre_kvm_clock_pair_is_admitted_for_every_compiler_policy() {
             "current policy {policy} (contract v{version}) manifest must be admitted"
         );
 
+        assert!(
+            !String::from_utf8_lossy(&manifest.command_line).contains("clocksource=kvm-clock"),
+            "current cmdline must omit clocksource=kvm-clock"
+        );
         let legacy_cmdline =
             contracts::legacy_kernel_command_line_for(devices, version).expect("legacy cmdline");
         let legacy_contract =
             contracts::legacy_machine_contract_for(version).expect("legacy contract");
         assert!(
-            !String::from_utf8_lossy(&legacy_cmdline).contains("clocksource=kvm-clock"),
-            "legacy cmdline must omit clocksource=kvm-clock"
+            String::from_utf8_lossy(&legacy_cmdline).contains("clocksource=kvm-clock"),
+            "legacy cmdline must carry clocksource=kvm-clock"
         );
         manifest.command_line = legacy_cmdline;
         manifest.machine_contract = legacy_contract;
         assert_eq!(
             require_profile(&manifest, &profile).map_err(|e| e.incompatibility()),
             Ok(()),
-            "legacy pre-kvm-clock policy {policy} (contract v{version}) manifest must be admitted"
+            "legacy kvm-clock policy {policy} (contract v{version}) manifest must be admitted"
         );
     }
 }

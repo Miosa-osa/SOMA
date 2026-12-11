@@ -3,7 +3,7 @@ use std::os::unix::fs::{FileExt as _, MetadataExt as _};
 use crate::snapshot::{Digest, SparseBlockHasher};
 
 use super::super::sparse;
-use super::files::{CHUNK, CapturedBlock, finalize_block, seal_state, sync_staged};
+use super::files::{CHUNK, CapturedBlock, finalize_block, seal_state, verify_staged_len};
 use super::reflink::is_fallback_errno;
 use super::*;
 
@@ -83,7 +83,7 @@ fn checkpoint_copy_preserves_zero_spans_and_the_exact_trailing_length() {
     let mut recovered = vec![0; logical.len()];
     file.read_exact_at(&mut recovered, 0).unwrap();
     assert_eq!(recovered, logical);
-    sync_staged(Artifact::Overlay, &file, length).unwrap();
+    verify_staged_len(Artifact::Overlay, &file, length).unwrap();
 }
 
 #[test]
@@ -184,7 +184,7 @@ fn finalize_block_hashes_reflinked_post_resume_and_skips_rehash_for_already_hash
     assert_eq!(hashed, expected);
 
     // Apparent length drift is still rejected fail-closed.
-    let err = sync_staged(Artifact::Overlay, &write_only, size + 512).unwrap_err();
+    let err = verify_staged_len(Artifact::Overlay, &write_only, size + 512).unwrap_err();
     assert_eq!(err, SnapshotError::StagingDigestMismatch(Artifact::Overlay));
 }
 

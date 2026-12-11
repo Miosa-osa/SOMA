@@ -44,6 +44,42 @@ pub fn write_writable<M: GuestMemory + ?Sized>(
     })
 }
 
+/// Collects up to `len` bytes of device-readable guest ranges after `skip` into `out`.
+///
+/// # Errors
+/// Forwards a guest-memory overflow rejection.
+#[cfg(unix)]
+pub fn collect_readable_ranges(
+    chain: &DescriptorChain,
+    skip: u64,
+    len: usize,
+    out: &mut Vec<(GuestAddress, usize)>,
+) -> Result<usize, GuestMemoryError> {
+    out.clear();
+    span(chain.readable(), skip, len, |addr, start, end| {
+        out.push((addr, end - start));
+        Ok(())
+    })
+}
+
+/// Collects up to `len` bytes of device-writable guest ranges after `skip` into `out`.
+///
+/// # Errors
+/// Forwards a guest-memory overflow rejection.
+#[cfg(unix)]
+pub fn collect_writable_ranges(
+    chain: &DescriptorChain,
+    skip: u64,
+    len: usize,
+    out: &mut Vec<(GuestAddress, usize)>,
+) -> Result<usize, GuestMemoryError> {
+    out.clear();
+    span(chain.writable(), skip, len, |addr, start, end| {
+        out.push((addr, end - start));
+        Ok(())
+    })
+}
+
 /// Walks `segments`, skipping `skip` bytes, and calls `copy` for each host
 /// byte range `[start, end)` paired with its guest address until `len` bytes
 /// are covered or the segments run out.

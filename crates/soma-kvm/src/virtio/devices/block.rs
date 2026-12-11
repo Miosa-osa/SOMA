@@ -6,6 +6,7 @@
 
 mod attachment;
 pub mod backend;
+pub(crate) mod batch;
 mod chain;
 mod config;
 mod construct;
@@ -26,7 +27,9 @@ use request::{
     MAX_REQUEST_BYTES, REQUEST_HEADER_LEN, RequestError, RequestLimits, SECTOR_SIZE,
     VIRTIO_BLK_S_IOERR, parse_request,
 };
-pub use transfer::{TRANSFER_SEG_MAX, TransferShape, VIRTIO_BLK_F_SEG_MAX, VIRTIO_BLK_F_SIZE_MAX};
+pub use transfer::{
+    TRANSFER_SEG_MAX, TRANSFER_SIZE_MAX, TransferShape, VIRTIO_BLK_F_SEG_MAX, VIRTIO_BLK_F_SIZE_MAX,
+};
 
 /// Virtio device identifier for a block device.
 pub const VIRTIO_BLK_DEVICE_ID: u32 = 2;
@@ -111,10 +114,11 @@ pub struct BlockDevice {
     capacity_sectors: u64,
     serial: [u8; BLOCK_SERIAL_LEN],
     activated: bool,
+    reset_epoch: u64,
     counters: BlockCounters,
-    /// Reusable I/O bounce buffer; grows monotonically up to `MAX_REQUEST_BYTES` so steady-state
-    /// reads and writes incur zero heap allocations and zero zero-fills.
     scratch: Vec<u8>,
+    #[cfg(unix)]
+    ranges: Vec<(crate::virtio::guest_memory::GuestAddress, usize)>,
 }
 
 impl BlockDevice {
@@ -178,6 +182,11 @@ impl BlockDevice {
         self.activated
     }
 
+    #[must_use]
+    pub const fn reset_epoch(&self) -> u64 {
+        self.reset_epoch
+    }
+
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     pub(crate) fn flush_checkpoint(&mut self) -> Result<(), backend::BackendError> {
         self.backend.sync_durable()
@@ -203,8 +212,7 @@ impl BlockDevice {
         // The two fields are only read when their feature bits are negotiated, so a device that
         // advertises neither leaves them zero rather than publishing a limit nobody may use.
         if self.transfer == TransferShape::Declared {
-            let size_max = u32::try_from(MAX_REQUEST_BYTES).unwrap_or(u32::MAX);
-            raw[8..12].copy_from_slice(&size_max.to_le_bytes());
+            raw[8..12].copy_from_slice(&TRANSFER_SIZE_MAX.to_le_bytes());
             raw[12..16].copy_from_slice(&TRANSFER_SEG_MAX.to_le_bytes());
         }
         raw[20..24].copy_from_slice(&self.blk_size.to_le_bytes());
@@ -263,6 +271,7 @@ impl VirtioDevice for BlockDevice {
 
     fn reset(&mut self) {
         self.activated = false;
+        self.reset_epoch = self.reset_epoch.wrapping_add(1);
         self.scratch.clear();
     }
 

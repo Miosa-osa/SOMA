@@ -49,6 +49,7 @@ impl Sandboxes {
                 clock,
                 phase: Phase::Ready,
                 in_flight: 0,
+                paused: false,
             });
         }
     }

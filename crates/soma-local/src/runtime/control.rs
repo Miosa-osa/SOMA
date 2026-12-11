@@ -104,14 +104,22 @@ impl LocalRuntime {
     ///
     /// Returns the facade's typed managed failure.
     ///
-    /// The Instance's published checkpoints go with it: nothing can restore or fork a destroyed
-    /// Instance, so they would otherwise stay on the encrypted root with nothing to reclaim them.
-    /// A checkpoint that cannot be discarded is named on the log and does not fail the destroy.
+    /// When the Instance has retained published checkpoints, this stops the VM (releasing CPU,
+    /// RAM, and network) while preserving the durable owner record and checkpoint artifacts so
+    /// checkpoints remain forkable until explicitly deleted. Otherwise, the Instance is destroyed
+    /// and any orphan checkpoints are discarded.
     pub fn destroy_machine(
         &mut self,
         request: DestroyMachineRequest,
     ) -> Result<MachineDestroy, ManagedFailure> {
         let instance = request.instance_id().clone();
+        if self.has_published_checkpoints(&instance) {
+            let stopped = self.engine.stop_machine(StopMachineRequest::new(
+                request.operation_id().clone(),
+                instance,
+            ))?;
+            return Ok(MachineDestroy::from_stop(stopped));
+        }
         let destroyed = self.engine.destroy_machine(request)?;
         self.discard_checkpoints_of(&instance);
         Ok(destroyed)

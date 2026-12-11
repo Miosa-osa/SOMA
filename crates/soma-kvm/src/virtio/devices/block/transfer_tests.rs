@@ -105,16 +105,82 @@ fn the_declared_shape_advertises_the_largest_request_it_answers() {
     assert_ne!(device.features() & VIRTIO_BLK_F_SIZE_MAX, 0);
     assert_ne!(device.features() & VIRTIO_BLK_F_SEG_MAX, 0);
     let (size_max, seg_max) = advertised(&device);
-    assert_eq!(
-        u64::from(size_max),
-        MAX_REQUEST_BYTES,
-        "the limit the driver is told is the limit the parser enforces"
-    );
+    assert_eq!(size_max, TRANSFER_SIZE_MAX);
     assert_eq!(seg_max, TRANSFER_SEG_MAX);
-    assert!(
-        u64::from(size_max) * u64::from(seg_max) <= MAX_REQUEST_BYTES,
-        "a driver that respects both fields cannot form a request the parser refuses"
+    assert_eq!(
+        u64::from(size_max) * u64::from(seg_max),
+        MAX_REQUEST_BYTES,
+        "a driver that respects both fields can reach MAX_REQUEST_BYTES without exceeding it"
     );
+}
+
+#[test]
+fn multi_segment_scatter_gather_write_and_read_round_trip() {
+    use crate::virtio::devices::harness::Seg;
+
+    let (mut rig, mut t) = boot(BlockRole::PrivateOverlay, 64);
+    let mut header = [0u8; 16];
+    header[0..4].copy_from_slice(&VIRTIO_BLK_T_OUT.to_le_bytes());
+    header[8..16].copy_from_slice(&2_u64.to_le_bytes());
+    let header_addr = rig.alloc(&header);
+
+    // Four scattered 512-byte segments (2 KiB total) in a single virtio-blk write chain.
+    let mut write_segs = vec![Seg {
+        addr: header_addr,
+        len: 16,
+        writable: false,
+    }];
+    for idx in 0..4_u8 {
+        let addr = rig.alloc(&[idx + 1; 512]);
+        write_segs.push(Seg {
+            addr,
+            len: 512,
+            writable: false,
+        });
+    }
+    let write_status = rig.alloc_zeroed(1);
+    write_segs.push(Seg {
+        addr: write_status,
+        len: 1,
+        writable: true,
+    });
+    rig.submit(0, &write_segs);
+    let report = crate::virtio::devices::service::service_queue(&mut t, &rig.mem, 0, 8).unwrap();
+    assert_eq!(report.completed, 1);
+    assert_eq!(rig.read(write_status, 1)[0], VIRTIO_BLK_S_OK);
+
+    // Read all four scattered segments back in one multi-segment read chain.
+    header[0..4].copy_from_slice(&VIRTIO_BLK_T_IN.to_le_bytes());
+    let read_header = rig.alloc(&header);
+    let mut read_segs = vec![Seg {
+        addr: read_header,
+        len: 16,
+        writable: false,
+    }];
+    let mut read_addrs = Vec::with_capacity(4);
+    for _ in 0..4 {
+        let addr = rig.alloc_zeroed(512);
+        read_addrs.push(addr);
+        read_segs.push(Seg {
+            addr,
+            len: 512,
+            writable: true,
+        });
+    }
+    let read_status = rig.alloc_zeroed(1);
+    read_segs.push(Seg {
+        addr: read_status,
+        len: 1,
+        writable: true,
+    });
+    rig.submit(0, &read_segs);
+    let report = crate::virtio::devices::service::service_queue(&mut t, &rig.mem, 0, 8).unwrap();
+    assert_eq!(report.completed, 1);
+    assert_eq!(rig.read(read_status, 1)[0], VIRTIO_BLK_S_OK);
+    for (idx, addr) in read_addrs.into_iter().enumerate() {
+        let byte = u8::try_from(idx + 1).expect("small");
+        assert_eq!(rig.read(addr, 512), vec![byte; 512]);
+    }
 }
 
 #[test]

@@ -125,7 +125,9 @@ pub(crate) fn open_export(
 ) -> Result<CheckpointExport, CheckpointFailure> {
     let root = configured_root()?;
     super::require_encrypted(&root)?;
-    open_at(&super::published_path(&root, expected), expected)
+    let published = super::published_path(&root, expected);
+    super::seal::sync_published_dir(&published, &root)?;
+    open_at(&published, expected)
 }
 
 pub(super) fn open_at(

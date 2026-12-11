@@ -44,6 +44,7 @@ impl Sandboxes {
                 clock,
                 phase: Phase::Creating,
                 in_flight: 0,
+                paused: false,
             },
         );
     }
@@ -66,8 +67,16 @@ impl Sandboxes {
             clock,
             phase: Phase::Creating,
             in_flight: 0,
+            paused: false,
         });
         true
+    }
+
+    /// Records whether a live sandbox is paused in-place.
+    pub fn set_paused(&self, id: &SandboxId, paused: bool) {
+        if let Some(record) = self.lock().get_mut(id) {
+            record.paused = paused;
+        }
     }
 
     /// Marks a reserved sandbox as created and ready for commands.

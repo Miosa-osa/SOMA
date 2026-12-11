@@ -8,6 +8,7 @@
 use std::ptr;
 
 mod access;
+pub(crate) mod vectored;
 
 use kvm_bindings::kvm_userspace_memory_region;
 use kvm_ioctls::VmFd;
@@ -105,6 +106,14 @@ impl RamMapping {
         let offset = usize::try_from(offset).ok()?;
         let end = offset.checked_add(len)?;
         (end <= self.len).then_some(offset)
+    }
+
+    /// Returns a bounds-checked raw pointer to `[offset, offset + len)` inside this live mapping.
+    #[allow(unsafe_code)]
+    pub(crate) fn raw_ptr_at(&self, offset: u64, len: usize) -> Option<*mut u8> {
+        let start = self.range(offset, len)?;
+        // SAFETY: `range` proved `start + len <= self.len` inside this live mapping.
+        Some(unsafe { self.base.as_ptr().add(start) })
     }
 
     /// Returns `count` bytes at `offset` to the host and makes them read as zero again.

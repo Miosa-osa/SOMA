@@ -140,6 +140,30 @@ pub trait GuestMemory {
         value.write_le(buf);
         self.write_bytes(addr, buf)
     }
+
+    /// Directly reads from `file` at `file_offset` into validated guest `ranges` via vectored I/O
+    /// (`preadv`), returning `None` when this memory implementation uses bounce-buffered access.
+    #[cfg(unix)]
+    fn read_from_file_vectored(
+        &self,
+        _file: &std::fs::File,
+        _file_offset: u64,
+        _ranges: &[(GuestAddress, usize)],
+    ) -> Option<std::io::Result<usize>> {
+        None
+    }
+
+    /// Directly writes validated guest `ranges` into `file` at `file_offset` via vectored I/O
+    /// (`pwritev`), returning `None` when this memory implementation uses bounce-buffered access.
+    #[cfg(unix)]
+    fn write_to_file_vectored(
+        &self,
+        _file: &std::fs::File,
+        _file_offset: u64,
+        _ranges: &[(GuestAddress, usize)],
+    ) -> Option<std::io::Result<usize>> {
+        None
+    }
 }
 
 /// A rejected in-memory region layout.

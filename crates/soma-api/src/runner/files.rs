@@ -31,7 +31,7 @@ pub(crate) use guest::{OnFacade, Stop};
 pub(crate) use params::{Params, ParamsRefused};
 pub(crate) use plan::{MAX_JSON_FILE_BYTES, Plan};
 pub(crate) use run::{Answer, refusal};
-pub(crate) use upload::MAX_UPLOAD_BODY_BYTES;
+pub(crate) use upload::{MAX_UPLOAD_BODY_BYTES, MAX_UPLOAD_FILE_BYTES};
 
 /// The largest body a JSON write may carry: the largest file it moves, as base64, and room for
 /// the path and the JSON around it.

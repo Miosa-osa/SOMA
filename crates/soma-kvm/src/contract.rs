@@ -53,7 +53,7 @@ pub const V2_MAX_MEMORY_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 pub const V5_MAX_MEMORY_BYTES: u64 = 32 * 1024 * 1024 * 1024;
 
 /// The fixed ordered diagnostic arguments of machine contract version 1.
-pub const V1_BASE_ARGUMENTS: [&str; 10] = [
+pub const V1_BASE_ARGUMENTS: [&str; 9] = [
     "console=ttyS0",
     "reboot=k",
     "panic=1",
@@ -63,7 +63,6 @@ pub const V1_BASE_ARGUMENTS: [&str; 10] = [
     "acpi=off",
     "noapic",
     "cryptomgr.notests",
-    "clocksource=kvm-clock",
 ];
 
 /// The fixed ordered arguments of machine contract version 2.
@@ -71,7 +70,7 @@ pub const V1_BASE_ARGUMENTS: [&str; 10] = [
 /// Identical to version 1 except that `noapic` is gone: the whole point of version 2 is that
 /// the guest brings up its application processors and routes device interrupts through the
 /// I/O APIC the MP table describes, and `noapic` would forbid exactly that.
-pub const V2_BASE_ARGUMENTS: [&str; 9] = [
+pub const V2_BASE_ARGUMENTS: [&str; 8] = [
     "console=ttyS0",
     "reboot=k",
     "panic=1",
@@ -80,7 +79,6 @@ pub const V2_BASE_ARGUMENTS: [&str; 9] = [
     "pci=off",
     "acpi=off",
     "cryptomgr.notests",
-    "clocksource=kvm-clock",
 ];
 
 /// One of the machine contracts this implementation understands.

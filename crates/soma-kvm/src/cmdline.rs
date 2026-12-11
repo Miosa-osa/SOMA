@@ -14,7 +14,7 @@ use crate::virtio::DeviceSet;
 /// They are the version 1 list restated here so the diagnostic boot keeps the spelling it has
 /// always had; the contract module owns the list a Generation is composed from.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub(crate) const FIXED_ARGUMENTS: [&str; 10] = crate::contract::V1_BASE_ARGUMENTS;
+pub(crate) const FIXED_ARGUMENTS: [&str; 9] = crate::contract::V1_BASE_ARGUMENTS;
 
 /// Init path inside the SOMA initramfs fixture and the compiled Generation initramfs.
 pub(crate) const INITRAMFS_INIT: &str = "rdinit=/init";

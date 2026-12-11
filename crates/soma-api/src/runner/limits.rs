@@ -17,8 +17,8 @@ use std::{
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 /// A connection with no bytes moving either way for this long is closed once its in-flight
-/// requests finish; the loopback service uses the same 60 s.
-pub const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// requests finish; 300 s avoids mid-run GOAWAY collisions during sustained bursts.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// How often an idle connection is looked at.
 pub const IDLE_CHECK: Duration = Duration::from_secs(5);
 pub const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -31,7 +31,7 @@ pub const MAX_HTTP1_BUFFER_BYTES: usize = 64 * 1024;
 /// The largest decoded header block on HTTP/2 and HTTP/3.
 pub const MAX_HEADER_BYTES: u32 = 16 * 1024;
 /// Concurrent requests on one HTTP/2 connection or HTTP/3 connection.
-pub const MAX_STREAMS_PER_CONNECTION: u32 = 128;
+pub const MAX_STREAMS_PER_CONNECTION: u32 = 512;
 /// Initial HTTP/2 per-stream flow-control window (4 MiB) so WAN uploads saturate from RTT 1.
 pub const HTTP2_INITIAL_STREAM_WINDOW_BYTES: u32 = 4 * 1024 * 1024;
 /// Initial HTTP/2 connection-level flow-control window (8 MiB).

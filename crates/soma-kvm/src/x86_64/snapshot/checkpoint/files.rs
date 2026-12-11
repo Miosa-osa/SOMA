@@ -111,8 +111,8 @@ pub(super) fn capture_block(
     }
 }
 
-/// Syncs a captured block artifact after `sandbox.resume()` and produces its canonical `SOMACKP` v2
-/// sparse-block digest without re-reading artifacts already hashed during copy.
+/// Verifies a captured block artifact after `sandbox.resume()` and produces its canonical
+/// `SOMACKP` v2 sparse-block digest without blocking the HTTP response on `fsync`.
 pub(super) fn finalize_block(
     artifact: Artifact,
     captured: CapturedBlock,
@@ -121,11 +121,11 @@ pub(super) fn finalize_block(
     match (captured, target) {
         (CapturedBlock::Absent, None) => Ok(Digest::from_bytes([0; 32])),
         (CapturedBlock::Hashed { digest, size }, Some(file)) => {
-            sync_staged(artifact, file, size)?;
+            verify_staged_len(artifact, file, size)?;
             Ok(digest)
         }
         (CapturedBlock::Reflinked { size }, Some(file)) => {
-            sync_staged(artifact, file, size)?;
+            verify_staged_len(artifact, file, size)?;
             sparse::hash_sparse_blocks_file(artifact, file, size)
         }
         _ => Err(SnapshotError::NotQuiescent(
@@ -143,14 +143,15 @@ pub(super) fn copy_image(
     sparse::copy_sparse_blocks_image(artifact, file, size, read)
 }
 
-/// Syncs a private staging file after `sandbox.resume()` and verifies its exact apparent length.
-pub(super) fn sync_staged(
+/// Verifies the exact apparent length of a private staging file without blocking on `fsync`.
+///
+/// Durable `sync_all()` runs asynchronously after atomic publication on local capture, and
+/// synchronously before any off-host export.
+pub(super) fn verify_staged_len(
     artifact: Artifact,
     file: &File,
     expected_len: u64,
 ) -> Result<(), SnapshotError> {
-    file.sync_all()
-        .map_err(|error| SnapshotError::io(artifact, "sync checkpoint staging file", &error))?;
     let length = file
         .metadata()
         .map_err(|error| SnapshotError::io(artifact, "size checkpoint staging file", &error))?
@@ -161,13 +162,13 @@ pub(super) fn sync_staged(
     Ok(())
 }
 
-/// Writes, syncs, and verifies the bounded `state.somackp` manifest artifact.
+/// Writes and verifies the bounded `state.somackp` manifest artifact.
 pub(super) fn seal_state(file: &File, encoded: &[u8]) -> Result<(), SnapshotError> {
     file.write_all_at(encoded, 0).map_err(|error| {
         SnapshotError::io(Artifact::State, "write checkpoint staging file", &error)
     })?;
     let expected_len = u64::try_from(encoded.len()).unwrap_or(u64::MAX);
-    sync_staged(Artifact::State, file, expected_len)?;
+    verify_staged_len(Artifact::State, file, expected_len)?;
     let mut read_back = vec![0_u8; encoded.len()];
     file.read_exact_at(&mut read_back, 0).map_err(|error| {
         SnapshotError::io(Artifact::State, "rehash checkpoint staging file", &error)

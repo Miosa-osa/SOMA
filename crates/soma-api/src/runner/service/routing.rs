@@ -6,6 +6,18 @@ use crate::{http::request::Method, runner::files::FileCall};
 pub(super) enum Route<'a> {
     Health,
     Create,
+    /// `GET /api/v1/sandboxes/{id}`: inspect live sandbox state.
+    Get(&'a str),
+    /// `POST /api/v1/sandboxes/{id}/pause`: in-place KVM pause.
+    Pause(&'a str),
+    /// `POST /api/v1/sandboxes/{id}/resume`: in-place KVM resume.
+    Resume(&'a str),
+    /// `POST /api/v1/sandboxes/{id}/checkpoints`: capture a sandbox checkpoint.
+    Checkpoint(&'a str),
+    /// `DELETE /api/v1/checkpoints/{checkpoint_id}`: discard a retained checkpoint.
+    DeleteCheckpoint(&'a str),
+    /// `DELETE /api/v1/sandboxes/{id}/checkpoints/{checkpoint_id}`: discard a sandbox checkpoint.
+    DeleteSandboxCheckpoint(&'a str, &'a str),
     Exec(&'a str),
     /// The same command, answered as server-sent events.
     ExecStream(&'a str),
@@ -14,7 +26,7 @@ pub(super) enum Route<'a> {
     Fork(&'a str),
     /// `GET .../{id}/tunnel/{port}`: an HTTP/1.1 upgrade to raw bytes to a guest port.
     Tunnel(&'a str, &'a str),
-    /// `PATCH {"timeout": N}`: reset or extend the idle timer.
+    /// `PATCH {"timeout": N}`: reset or extend the sandbox timeout.
     Extend(&'a str),
     /// `POST .../{id}/network/egress`: open an egress window.
     EgressOpen(&'a str),
@@ -43,7 +55,12 @@ impl<'a> Route<'a> {
     /// The sandbox id a route names, if it names one.
     pub(super) const fn sandbox_id(self) -> Option<&'a str> {
         match self {
-            Self::Exec(id)
+            Self::Get(id)
+            | Self::Pause(id)
+            | Self::Resume(id)
+            | Self::Checkpoint(id)
+            | Self::DeleteSandboxCheckpoint(id, _)
+            | Self::Exec(id)
             | Self::ExecStream(id)
             | Self::Destroy(id)
             | Self::Restore(id)
@@ -55,7 +72,11 @@ impl<'a> Route<'a> {
             | Self::Tunnel(id, _)
             | Self::Files(id, _) => Some(id),
             Self::Forward(forward) => Some(forward.id),
-            Self::Health | Self::Create | Self::List | Self::NotFound => None,
+            Self::Health
+            | Self::Create
+            | Self::List
+            | Self::DeleteCheckpoint(_)
+            | Self::NotFound => None,
         }
     }
 }
@@ -64,6 +85,13 @@ pub(super) fn route<'a>(method: &http::Method, path: &'a str) -> Route<'a> {
     if path == "/healthz" {
         return if method == http::Method::GET {
             Route::Health
+        } else {
+            Route::NotFound
+        };
+    }
+    if let Some(rest) = path.strip_prefix("/api/v1/checkpoints/") {
+        return if method == http::Method::DELETE && !rest.is_empty() && !rest.contains('/') {
+            Route::DeleteCheckpoint(rest)
         } else {
             Route::NotFound
         };
@@ -82,6 +110,15 @@ pub(super) fn route<'a>(method: &http::Method, path: &'a str) -> Route<'a> {
     match (method, segments.as_slice()) {
         (&http::Method::POST, [""]) => Route::Create,
         (&http::Method::GET, [""]) => Route::List,
+        (&http::Method::GET, ["", id]) if !id.is_empty() => Route::Get(id),
+        (&http::Method::POST, ["", id, "pause"]) if !id.is_empty() => Route::Pause(id),
+        (&http::Method::POST, ["", id, "resume"]) if !id.is_empty() => Route::Resume(id),
+        (&http::Method::POST, ["", id, "checkpoints"]) if !id.is_empty() => Route::Checkpoint(id),
+        (&http::Method::DELETE, ["", id, "checkpoints", checkpoint_id])
+            if !id.is_empty() && !checkpoint_id.is_empty() =>
+        {
+            Route::DeleteSandboxCheckpoint(id, checkpoint_id)
+        }
         (&http::Method::POST, ["", id, "exec"]) if !id.is_empty() => Route::Exec(id),
         (&http::Method::POST, ["", id, "exec", "stream"]) if !id.is_empty() => {
             Route::ExecStream(id)
@@ -100,7 +137,6 @@ pub(super) fn route<'a>(method: &http::Method, path: &'a str) -> Route<'a> {
         (&http::Method::POST, ["", id, "restore"]) if !id.is_empty() => Route::Restore(id),
         (&http::Method::POST, ["", id, "fork"]) if !id.is_empty() => Route::Fork(id),
         (&http::Method::PATCH, ["", id]) if !id.is_empty() => Route::Extend(id),
-        (&http::Method::GET, ["", id]) if !id.is_empty() => forward(id, Method::Get),
         (&http::Method::GET | &http::Method::PATCH, ["", id, "resources"]) if !id.is_empty() => {
             forward(
                 id,
@@ -111,11 +147,7 @@ pub(super) fn route<'a>(method: &http::Method, path: &'a str) -> Route<'a> {
                 },
             )
         }
-        (&http::Method::POST, ["", id, "stop" | "pause" | "resume" | "checkpoints"])
-            if !id.is_empty() =>
-        {
-            forward(id, Method::Post)
-        }
+        (&http::Method::POST, ["", id, "stop"]) if !id.is_empty() => forward(id, Method::Post),
         (&http::Method::POST, ["", id, "filesystem" | "terminal", operation])
             if !id.is_empty() && !operation.is_empty() =>
         {
