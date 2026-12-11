@@ -119,7 +119,7 @@ pub(super) fn clone_sparse(
     }
 }
 
-fn copy_and_verify(
+pub(super) fn copy_and_verify(
     source: &File,
     target: &File,
     length: u64,

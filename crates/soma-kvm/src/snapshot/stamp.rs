@@ -146,13 +146,16 @@ impl ArtifactAttestation {
 ///
 /// The checkpoint memory and the Generation root are immutable after publication. A private head
 /// is listed only for the head the broker has just cloned from an attested saved overlay and
-/// stamped before any descriptor left it; any other head is hashed. A durable volume is writable
-/// by its guest, so a stamp says nothing about its content and it is always hashed.
+/// stamped before any descriptor left it; any other head is hashed. A volume is listed only for
+/// a private copy freshly materialized from an attested local checkpoint volume and exclusively
+/// locked before any descriptor reaches a guest; an active guest-writable volume or an
+/// unattested, cross-host, or tampered volume carries no attestation and is always hashed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AttestedArtifact {
     Memory,
     Root,
     Head,
+    Volume,
 }
 
 impl AttestedArtifact {
@@ -162,6 +165,7 @@ impl AttestedArtifact {
             Self::Memory => "memory",
             Self::Root => "root",
             Self::Head => "head",
+            Self::Volume => "volume",
         }
     }
 
@@ -171,6 +175,7 @@ impl AttestedArtifact {
             "memory" => Some(Self::Memory),
             "root" => Some(Self::Root),
             "head" => Some(Self::Head),
+            "volume" => Some(Self::Volume),
             _ => None,
         }
     }
@@ -182,6 +187,7 @@ pub struct RestoreAttestations {
     pub memory: Option<ArtifactAttestation>,
     pub root: Option<ArtifactAttestation>,
     pub head: Option<ArtifactAttestation>,
+    pub volume: Option<ArtifactAttestation>,
 }
 
 impl RestoreAttestations {
@@ -191,6 +197,7 @@ impl RestoreAttestations {
             AttestedArtifact::Memory => self.memory = Some(attestation),
             AttestedArtifact::Root => self.root = Some(attestation),
             AttestedArtifact::Head => self.head = Some(attestation),
+            AttestedArtifact::Volume => self.volume = Some(attestation),
         }
     }
 }
@@ -218,20 +225,27 @@ mod tests {
     }
 
     #[test]
-    fn a_durable_volume_can_never_be_named_for_attestation() {
+    fn attested_artifacts_round_trip_and_unknown_tokens_are_refused() {
         use super::{AttestedArtifact, RestoreAttestations};
-        for token in ["memory", "root", "head"] {
+        for token in ["memory", "root", "head", "volume"] {
             assert_eq!(
                 AttestedArtifact::from_token(token).map(AttestedArtifact::token),
                 Some(token)
             );
         }
-        for token in ["volume", "workspace", "overlay", ""] {
+        for token in ["workspace", "overlay", ""] {
             assert_eq!(AttestedArtifact::from_token(token), None, "{token}");
         }
-        // The restore attestations have no slot a volume could occupy.
-        let RestoreAttestations { memory, root, head } = RestoreAttestations::default();
-        assert_eq!((memory, root, head), (None, None, None));
+        let RestoreAttestations {
+            memory,
+            root,
+            head,
+            volume,
+        } = RestoreAttestations::default();
+        assert_eq!((memory, root, head, volume), (None, None, None, None));
+        let mut set = RestoreAttestations::default();
+        set.set(AttestedArtifact::Volume, attestation());
+        assert_eq!(set.volume, Some(attestation()));
     }
 
     #[test]
