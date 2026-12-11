@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::{locked, pool, spawn::terminate};
+use super::{locked, pool, spawn::retire};
 
 /// Kills every prepared host the desired set no longer wants, and returns how many it ended.
 ///
@@ -47,8 +47,8 @@ pub(super) fn retire_surplus() -> usize {
         doomed
     };
     let ended = doomed.len();
-    for mut host in doomed {
-        terminate(&mut host.child);
+    for host in doomed {
+        retire(host);
     }
     ended
 }

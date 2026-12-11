@@ -20,14 +20,14 @@ use crate::backend::kvm::boot::private_head_from;
 use crate::backend::kvm::{checkpoint::RestoreArtifacts, claim};
 
 /// Bytes in one mebibyte.
-const MIB: u64 = 1024 * 1024;
+pub(super) const MIB: u64 = 1024 * 1024;
 
 /// The ephemeral identity every jailed worker runs as inside its own user namespace.
 ///
 /// The value is fixed because it is never a host identity: each worker has its own user
 /// namespace, so two workers holding the same number share nothing at all. It is only required
 /// to be neither zero nor an overflow identity.
-const WORKER_IDENTITY: Identity = Identity {
+pub(super) const WORKER_IDENTITY: Identity = Identity {
     uid: 60_001,
     gid: 60_001,
 };
@@ -36,20 +36,20 @@ const WORKER_IDENTITY: Identity = Identity {
 ///
 /// The worker maps the memory image privately, so the guest's own pages are charged to it, and
 /// this covers the VMM's stacks, device buffers, and the retained operation receipts.
-const HOST_OVERHEAD_BYTES: u64 = 512 * MIB;
+pub(super) const HOST_OVERHEAD_BYTES: u64 = 512 * MIB;
 
 /// Descriptors shared by one machine, including the standard streams and launcher slots,
 /// VM, interrupt and queue eventfds, and the device loop's epoll and wakeup descriptors.
-const MACHINE_FD_BUDGET: u32 = 32;
+pub(super) const MACHINE_FD_BUDGET: u32 = 32;
 
 /// Each vCPU holds a KVM descriptor and a duplicate of each of up to ten queue eventfds.
-const VCPU_FD_BUDGET: u32 = 12;
+pub(super) const VCPU_FD_BUDGET: u32 = 12;
 
 /// Threads and processes one machine's jail may hold.
 ///
 /// A machine runs its vCPU, its device loop, and its sandbox thread; the ceiling is generous
 /// enough for the runtime's own helpers and finite enough that a worker cannot fork a host.
-const PIDS_MAX: u32 = 32;
+pub(super) const PIDS_MAX: u32 = 32;
 
 /// The descriptor roles one jailed machine receives, in manifest order.
 fn roles(overlay: bool, volume: bool, network: bool) -> Vec<DescriptorRole> {

@@ -107,4 +107,45 @@ impl KvmPlatform {
             Err(error) => Err(RestoreFailure::at_restore(faults::restore_recovery(error))),
         }
     }
+
+    /// Assigns fresh Instance authority to the parked sterile session and proves guest readiness.
+    pub(super) fn assign_restored(
+        &mut self,
+        launch: &Launch,
+    ) -> Result<super::ReadyAuthenticatedGuest, super::ReadinessFailure> {
+        if self.recovered && self.session.is_some() {
+            return Ok(super::ReadyAuthenticatedGuest::authenticated());
+        }
+        let overlay = self.overlay.take();
+        let Some(session) = self.session.as_mut() else {
+            return Err(faults::readiness(SessionError::Create));
+        };
+        let instance = *launch.instance_id().as_bytes();
+        let guest_cid = crate::sandbox::guest_cid_for(instance);
+        let (network, activation) =
+            super::network_for_cid(self.network.take(), guest_cid).map_err(faults::readiness)?;
+        let assignment = crate::sandbox::Assignment {
+            overlay,
+            volume: self
+                .volume
+                .take()
+                .map(crate::sandbox::AssignmentVolume::Descriptor),
+            generation: *launch.generation().id().as_bytes(),
+            instance,
+            operation: *launch.operation_id().as_bytes(),
+            guest_cid,
+            network,
+            secrets: Vec::new(),
+            ephemeral_writeback: launch.ephemeral_writeback(),
+        };
+        match session.assign(assignment, &mut |receipt| {
+            activation
+                .as_ref()
+                .ok_or(SessionError::Network)?
+                .ask(receipt)
+        }) {
+            Ok(()) => Ok(super::ReadyAuthenticatedGuest::authenticated()),
+            Err(error) => Err(faults::readiness(error)),
+        }
+    }
 }

@@ -110,7 +110,11 @@ pub(in crate::backend::kvm) fn launch(
         handoff,
         output,
         ..
-    } = if restore.is_some() || resume.is_some() || tuning.huge_pages {
+    } = if restore.is_some()
+        || resume.is_some()
+        || tuning.huge_pages
+        || (volume.is_some() && !crate::backend::kvm::jailed::Anchors::is_configured())
+    {
         sterile::spawn_unprimed()?
     } else {
         sterile::claim(
@@ -136,8 +140,8 @@ pub(in crate::backend::kvm) fn launch(
         // bundle-free machine) answers with a detached network, and that machine is torn down
         // here rather than handed back as one whose egress a window could change.
         Ok(launched) if !honours_windowed(windowed, launched.network.attachment()) => {
-            let _ignored = child.kill();
-            let _ignored = child.wait();
+            let _ignored = super::cleanup(directory, instance_id, true);
+            sterile::reap_gracefully(&mut child, std::time::Duration::from_millis(500));
             Err(BackendFailureKind::Unsupported)
         }
         Ok(launched) => {
@@ -155,8 +159,7 @@ pub(in crate::backend::kvm) fn launch(
             Ok(launched)
         }
         Err(kind) => {
-            let _ignored = child.kill();
-            let _ignored = child.wait();
+            sterile::reap_gracefully(&mut child, std::time::Duration::from_millis(500));
             Err(kind)
         }
     }

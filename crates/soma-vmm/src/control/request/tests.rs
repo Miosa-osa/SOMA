@@ -11,6 +11,7 @@ use crate::{
 };
 
 mod context;
+mod primed;
 mod tuning;
 
 fn operation() -> OperationId {

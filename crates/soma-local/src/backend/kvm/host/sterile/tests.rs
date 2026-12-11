@@ -23,7 +23,7 @@ use super::{
 };
 
 /// The pool is process-global, so tests that touch it run one at a time.
-static SERIAL: Mutex<()> = Mutex::new(());
+pub(super) static SERIAL: Mutex<()> = Mutex::new(());
 
 fn key(reference: &str) -> PrimedKey {
     PrimedKey {

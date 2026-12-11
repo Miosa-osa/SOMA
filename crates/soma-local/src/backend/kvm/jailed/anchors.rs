@@ -39,9 +39,23 @@ impl Anchors {
     /// jails, and [`BackendFailureKind::Unavailable`] when it was but the configuration does
     /// not describe a usable one.
     pub(crate) fn configured() -> Result<Self, BackendFailureKind> {
-        let cgroup_root = directory(CGROUP_ROOT)?;
-        let jail_root_parent = directory(JAIL_ROOT_PARENT)?;
-        let worker = PathBuf::from(named(WORKER_BINARY)?);
+        Self::configured_from(
+            std::env::var_os(CGROUP_ROOT).as_deref(),
+            std::env::var_os(JAIL_ROOT_PARENT).as_deref(),
+            std::env::var_os(WORKER_BINARY).as_deref(),
+            std::env::var_os(LOG_DIRECTORY).map(PathBuf::from),
+        )
+    }
+
+    pub(crate) fn configured_from(
+        cgroup_root: Option<&std::ffi::OsStr>,
+        jail_root_parent: Option<&std::ffi::OsStr>,
+        worker: Option<&std::ffi::OsStr>,
+        log_directory: Option<PathBuf>,
+    ) -> Result<Self, BackendFailureKind> {
+        let cgroup_root = abs_directory(cgroup_root)?;
+        let jail_root_parent = abs_directory(jail_root_parent)?;
+        let worker = PathBuf::from(worker.ok_or(BackendFailureKind::Unsupported)?);
         if !worker.is_file() {
             return Err(BackendFailureKind::Unavailable);
         }
@@ -52,7 +66,7 @@ impl Anchors {
                 jail_root_parent,
             },
             worker,
-            log_directory: std::env::var_os(LOG_DIRECTORY).map(PathBuf::from),
+            log_directory,
         })
     }
 
@@ -93,12 +107,8 @@ impl Anchors {
     }
 }
 
-fn named(variable: &str) -> Result<std::ffi::OsString, BackendFailureKind> {
-    std::env::var_os(variable).ok_or(BackendFailureKind::Unsupported)
-}
-
-fn directory(variable: &str) -> Result<PathBuf, BackendFailureKind> {
-    let path = PathBuf::from(named(variable)?);
+fn abs_directory(value: Option<&std::ffi::OsStr>) -> Result<PathBuf, BackendFailureKind> {
+    let path = PathBuf::from(value.ok_or(BackendFailureKind::Unsupported)?);
     if path.is_absolute() {
         Ok(path)
     } else {

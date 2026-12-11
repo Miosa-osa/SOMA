@@ -70,3 +70,51 @@ fn phase_difference_is_exactly_the_documented_set() {
             .any(|rule| rule.startup == ArgCheck::IoctlAllowlist)
     );
 }
+
+#[test]
+fn primed_claim_syscalls_narrow_after_steady_state_seal() {
+    let zero = [0; 6];
+    // Before sealing, a parked sterile worker can receive claim FDs, inspect them with fstat,
+    // bring up vCPU/device event loops, and invoke seccomp to narrow its own filter.
+    for name in [
+        "recvmsg",
+        "sendto",
+        "fstat",
+        "eventfd2",
+        "epoll_create1",
+        "timerfd_create",
+        "rt_sigaction",
+        "seccomp",
+    ] {
+        assert_eq!(
+            run(Phase::Startup, nr(name), zero),
+            bpf::RET_ALLOW,
+            "startup must allow {name} for primed prepare/claim/seal"
+        );
+    }
+    // After sealing to SteadyState, every startup-only syscall becomes a kill while control I/O
+    // remains allowed.
+    for name in [
+        "open",
+        "openat",
+        "execveat",
+        "eventfd2",
+        "epoll_create1",
+        "timerfd_create",
+        "rt_sigaction",
+        "seccomp",
+    ] {
+        assert_eq!(
+            run(Phase::SteadyState, nr(name), zero),
+            bpf::RET_KILL_PROCESS,
+            "steady state must kill {name} after claim seal"
+        );
+    }
+    for name in ["recvmsg", "sendto", "fstat"] {
+        assert_eq!(
+            run(Phase::SteadyState, nr(name), zero),
+            bpf::RET_ALLOW,
+            "steady state keeps {name} for control and disk I/O"
+        );
+    }
+}

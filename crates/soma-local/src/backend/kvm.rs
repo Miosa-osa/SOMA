@@ -115,6 +115,8 @@ pub(crate) struct KvmBackend {
     machines: MachinePool,
     /// The one identity-free restored machine a per-Instance host prepared before its request.
     primed: Option<(MachineKey, Session, Option<std::fs::File>)>,
+    /// The one attested sterile jail and paused VM a jailed per-Instance host prepared before claim.
+    primed_jailed: Option<(MachineKey, jailed::PrimedJailed)>,
     /// Where this host may build jails, when it was configured to jail its machines.
     ///
     /// It is resolved once rather than per request, because whether a host jails its machines
@@ -167,44 +169,7 @@ impl KvmBackend {
         Self::with_role(Role::MachineHost)
     }
 
-    /// Opens one machine host and restores its identity-free machine before accepting a request.
-    pub(in crate::backend::kvm) fn primed_machine_host(
-        prepared: &prepared::PreparedGeneration,
-        memory_mib: u64,
-        warm: &[crate::backend::kvm::host::HeadSpanWire],
-    ) -> Result<Self, LocalFailure> {
-        let mut backend = Self::with_role(Role::MachineHost)?;
-        if backend.jail.is_some() {
-            return Err(LocalFailure::new(LocalFailureKind::BackendUnavailable));
-        }
-        let recipe = claim::recipe_for(prepared, memory_mib)
-            .ok_or_else(|| LocalFailure::new(LocalFailureKind::BackendUnavailable))?;
-        let key = recipe.key().clone();
-        let spec = recipe
-            .spec()
-            .ok_or_else(|| LocalFailure::new(LocalFailureKind::BackendUnavailable))?;
-        let session = Session::prepare(spec)
-            .map_err(|_| LocalFailure::new(LocalFailureKind::BackendUnavailable))?;
-        let overlay = claim::prepared_overlay(prepared)
-            .map_err(|_| LocalFailure::new(LocalFailureKind::BackendUnavailable))?;
-        // A head is a fresh inode: its pages are shared with the Generation's template but not
-        // resident in it, so a guest's first read of it faults every page it touches in from the
-        // device. Reading them here, synchronously and before this host counts as prepared, is
-        // what makes that fault free and stops a claim racing a read still in flight.
-        if let Some(head) = overlay.as_ref() {
-            let spans: Vec<soma_kvm::head_reads::HeadSpan> =
-                warm.iter().copied().map(Into::into).collect();
-            if !spans.is_empty() {
-                // An unwarmed head is not a failure: the guest faults the pages itself, which is
-                // what happens today.
-                let _ignored = soma_kvm::head_reads::warm(head, &spans);
-            }
-        }
-        backend.primed = Some((key, session, overlay));
-        Ok(backend)
-    }
-
-    fn with_role(role: Role) -> Result<Self, LocalFailure> {
+    pub(in crate::backend::kvm) fn with_role(role: Role) -> Result<Self, LocalFailure> {
         let prepared_target = target_for(&role);
         let ownership = Ownership::resolve(Ownership::configured().as_deref())
             .map_err(|_| LocalFailure::new(LocalFailureKind::BackendUnavailable))?;
@@ -226,6 +191,7 @@ impl KvmBackend {
             ownership,
             live: None,
             primed: None,
+            primed_jailed: None,
             machines: MachinePool::open(limits(prepared_target))
                 .or_else(|_| MachinePool::open(limits(0)))
                 .expect("a pool that prepares nothing always has valid limits"),

@@ -19,6 +19,7 @@ use soma_vmm::{
 use crate::{channel::Channel, exit};
 
 mod checkpoint;
+mod claim;
 mod file;
 mod recovery;
 mod workspace;
@@ -65,6 +66,14 @@ pub fn serve(control: &Channel, manifest: &DescriptorManifest) -> i32 {
                 continue;
             }
         };
+        if let Request::Claim {
+            launch,
+            has_network,
+        } = request
+        {
+            claim::reply(&mut machine, control, launch, has_network, descriptors);
+            continue;
+        }
         if let Request::File(instance) = request {
             file::reply(&mut machine, control, instance, descriptors);
             continue;
@@ -125,6 +134,10 @@ fn perform(
 ) -> Option<i32> {
     match request {
         Request::Attest => control.send(&attest(manifest).encode()),
+        Request::Prepare(generation) => match machine.prepare(generation) {
+            Ok(()) => control.send(&Reply::Prepared.encode()),
+            Err(failure) => control.send(&Reply::Failure(&failure).encode()),
+        },
         Request::Launch(launch) => match machine.launch(launch) {
             Ok(ready) => control.send(&Reply::Ready(&ready).encode()),
             Err(failure) => control.send(&Reply::Failure(&failure).encode()),
@@ -174,7 +187,8 @@ fn perform(
             Err(failure) => control.send(&Reply::Failure(&failure).encode()),
         },
         Request::Workspace { .. } => unreachable!("descriptor requests are handled at receive"),
-        Request::File(_)
+        Request::Claim { .. }
+        | Request::File(_)
         | Request::Checkpoint(_)
         | Request::AttestArtifact(..)
         | Request::Recover(..)

@@ -9,6 +9,8 @@
 //! number of unprimed spares. The background refill builds what is missing, one machine at a time,
 //! and a shape that cannot be built backs off without holding up the others.
 
+#[cfg(test)]
+mod jailed_tests;
 mod refill;
 mod retire;
 mod snapshot;
@@ -37,6 +39,7 @@ use retire::retire_surplus;
 use spawn::{SpawnFailure, spawn, spawn_explained};
 
 pub(crate) use snapshot::snapshot;
+pub(super) use spawn::reap_gracefully;
 pub(super) use warm::{key_for, note_head_reads, warm_for};
 
 pub(super) struct SterileHost {

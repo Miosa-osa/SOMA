@@ -107,6 +107,11 @@ fn every_reply_the_worker_sends_decodes_to_what_it_meant() {
     assert_eq!(kind, crate::FailureKind::GenerationVerificationFailed);
 
     assert_eq!(
+        Outcome::decode(&Reply::Prepared.encode()),
+        Ok(Outcome::Prepared)
+    );
+    assert!(Outcome::decode("prepared extra").is_err());
+    assert_eq!(
         Outcome::decode(&Reply::Sealed.encode()),
         Ok(Outcome::Sealed)
     );

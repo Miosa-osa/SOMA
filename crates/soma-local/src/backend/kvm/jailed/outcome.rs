@@ -44,6 +44,15 @@ pub(super) fn describes_a_jail(report: &ProbeReport) -> bool {
         && !report.root.sys_visible
 }
 
+/// Admits only a Prepare that restored and parked an identity-free sterile VM.
+pub(super) fn prepared(outcome: &Outcome) -> Result<(), BackendFailureKind> {
+    match outcome {
+        Outcome::Prepared => Ok(()),
+        Outcome::Failure { kind, .. } => Err(refusal(*kind)),
+        _ => Err(BackendFailureKind::Unavailable),
+    }
+}
+
 /// Admits only a Launch that reached authenticated command readiness.
 pub(super) fn ready(outcome: &Outcome) -> Result<(), BackendFailureKind> {
     match outcome {

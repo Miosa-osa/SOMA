@@ -11,7 +11,7 @@ use crate::{
     },
 };
 
-const RESTORE_MILESTONES: [Milestone; 2] =
+pub(super) const RESTORE_MILESTONES: [Milestone; 2] =
     [Milestone::ArtifactsVerified, Milestone::MachineRestored];
 const READINESS_MILESTONES: [Milestone; 4] = [
     Milestone::GuestAuthenticated,
@@ -89,7 +89,7 @@ impl Machine {
         }
     }
 
-    fn authenticate_repair_and_ready(
+    pub(super) fn authenticate_repair_and_ready(
         &mut self,
         request: &Launch,
         restored: RestoredMachine,
@@ -119,7 +119,7 @@ impl Machine {
         }
     }
 
-    fn rollback_launch_failure(
+    pub(super) fn rollback_launch_failure(
         &mut self,
         request: &Launch,
         (kind, phase): (FailureKind, FailurePhase),
@@ -139,13 +139,13 @@ impl Machine {
     }
 }
 
-fn append_milestones(target: &mut Milestones, source: &[Milestone], count: usize) {
+pub(super) fn append_milestones(target: &mut Milestones, source: &[Milestone], count: usize) {
     for milestone in source.iter().take(count) {
         target.push(*milestone);
     }
 }
 
-const fn restore_failure(failure: RestoreFailure) -> (FailureKind, FailurePhase) {
+pub(super) const fn restore_failure(failure: RestoreFailure) -> (FailureKind, FailurePhase) {
     match failure.point() {
         RestoreFailurePoint::ArtifactVerification => (
             FailureKind::GenerationVerificationFailed,

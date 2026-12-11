@@ -1,9 +1,26 @@
-use crate::{Execute, Launch, Stop};
+use crate::{Execute, Generation, Launch, Stop};
 
 use super::{
     PlatformExecution, PlatformFailure, PlatformStop, ReadinessFailure, ReadyAuthenticatedGuest,
     RestoreFailure, RestoredMachine,
 };
+
+/// Per-Instance descriptors handed to a parked sterile worker when a tenant claims it.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[derive(Default)]
+pub struct ClaimResources {
+    pub overlay: Option<std::fs::File>,
+    pub volume: Option<std::fs::File>,
+    pub network: Option<(std::fs::File, crate::sandbox::ActivationChannel)>,
+}
+
+/// Placeholder for non-Linux targets so the portable [`crate::Machine`] state machine compiles and
+/// tests identically everywhere.
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[derive(Default)]
+pub struct ClaimResources {
+    _private: (),
+}
 
 pub(crate) trait Platform: Send {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -16,6 +33,23 @@ pub(crate) trait Platform: Send {
     ) -> Result<(), PlatformFailure> {
         Err(PlatformFailure::new(crate::Recovery::DoNotRetry))
     }
+
+    /// Restores one identity-free Generation and parks its paused VM before any Instance exists.
+    fn prepare_sterile(&mut self, _generation: &Generation) -> Result<(), RestoreFailure> {
+        Err(RestoreFailure::at_restore(crate::Recovery::RepairHost))
+    }
+
+    /// Attaches one Instance's descriptors to the parked sterile VM and proves restore completed.
+    fn attach_claim_resources(
+        &mut self,
+        _launch: &Launch,
+        _resources: ClaimResources,
+    ) -> Result<RestoredMachine, RestoreFailure> {
+        Err(RestoreFailure::at_restore(crate::Recovery::DoNotRetry))
+    }
+
+    /// Releases any parked sterile VM and adopted descriptors without serving an Instance.
+    fn discard_prepared(&mut self) {}
 
     /// Verifies the exact Generation and restores one private machine as one cohesive operation.
     fn verify_and_restore(&mut self, launch: &Launch) -> Result<RestoredMachine, RestoreFailure>;

@@ -58,7 +58,7 @@ pub use control::{ControlError, ControlSocket};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use descriptors::{
     DescriptorError, KVM_DEVICE, TAP_DEVICE, VerificationDepth, launcher_sealed_len, report_slot,
-    verify_sealed_table,
+    verify_received_descriptor, verify_sealed_table,
 };
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use namespaces::{

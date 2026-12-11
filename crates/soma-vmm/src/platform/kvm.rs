@@ -16,6 +16,7 @@ use faults::left_on_its_own;
 mod generation;
 mod network;
 use command::guest_command;
+mod primed;
 mod recovery;
 mod resources;
 use network::network_for_cid;
@@ -30,13 +31,12 @@ use soma_kvm::x86_64::{Hypervisor, NetworkAttachment, SnapshotObjects};
 use soma_kvm::{DeviceSet, MachineContract};
 
 use crate::sandbox::{
-    ActivationChannel, Assignment, AssignmentVolume, Network, Session, SessionError, SterileSpec,
-    guest_cid_for, link_down_network,
+    ActivationChannel, Network, Session, SessionError, SterileSpec, link_down_network,
 };
-use crate::{Execute, Launch, Recovery, Stop};
+use crate::{Execute, Generation, Launch, Recovery, Stop};
 
 use super::{
-    Platform, PlatformExecution, PlatformFailure, PlatformStop, ReadinessFailure,
+    ClaimResources, Platform, PlatformExecution, PlatformFailure, PlatformStop, ReadinessFailure,
     ReadyAuthenticatedGuest, RestoreFailure, RestoreProgress, RestoreStep, RestoredMachine,
 };
 
@@ -60,6 +60,7 @@ pub(crate) struct KvmPlatform {
     recovery: Option<recovery::Selection>,
     recovered: bool,
     checkpoint_geometry: Option<([u8; 32], MachineContract, bool, bool)>,
+    prepared_generation: Option<Generation>,
     /// The parked or serving sandbox.
     session: Option<Session>,
 }
@@ -74,6 +75,7 @@ impl KvmPlatform {
             network: None,
             session: None,
             checkpoint_geometry: None,
+            prepared_generation: None,
             recovery: None,
             recovered: false,
         })
@@ -100,6 +102,22 @@ impl Platform for KvmPlatform {
         Ok(())
     }
 
+    fn prepare_sterile(&mut self, generation: &Generation) -> Result<(), RestoreFailure> {
+        self.prepare_sterile_generation(generation)
+    }
+
+    fn attach_claim_resources(
+        &mut self,
+        launch: &Launch,
+        resources: ClaimResources,
+    ) -> Result<RestoredMachine, RestoreFailure> {
+        self.attach_claimed(launch, resources)
+    }
+
+    fn discard_prepared(&mut self) {
+        self.clear_held();
+    }
+
     fn verify_and_restore(&mut self, launch: &Launch) -> Result<RestoredMachine, RestoreFailure> {
         self.restore_generation(launch)
     }
@@ -109,37 +127,7 @@ impl Platform for KvmPlatform {
         launch: &Launch,
         _restored: RestoredMachine,
     ) -> Result<ReadyAuthenticatedGuest, ReadinessFailure> {
-        if self.recovered && self.session.is_some() {
-            return Ok(ReadyAuthenticatedGuest::authenticated());
-        }
-        let overlay = self.overlay.take();
-        let Some(session) = self.session.as_mut() else {
-            return Err(faults::readiness(SessionError::Create));
-        };
-        let instance = *launch.instance_id().as_bytes();
-        let guest_cid = guest_cid_for(instance);
-        let (network, activation) =
-            network_for_cid(self.network.take(), guest_cid).map_err(faults::readiness)?;
-        let assignment = Assignment {
-            overlay,
-            volume: self.volume.take().map(AssignmentVolume::Descriptor),
-            generation: *launch.generation().id().as_bytes(),
-            instance,
-            operation: *launch.operation_id().as_bytes(),
-            guest_cid,
-            network,
-            secrets: Vec::new(),
-            ephemeral_writeback: launch.ephemeral_writeback(),
-        };
-        match session.assign(assignment, &mut |receipt| {
-            activation
-                .as_ref()
-                .ok_or(SessionError::Network)?
-                .ask(receipt)
-        }) {
-            Ok(()) => Ok(ReadyAuthenticatedGuest::authenticated()),
-            Err(error) => Err(faults::readiness(error)),
-        }
+        self.assign_restored(launch)
     }
 
     fn execute(
@@ -288,11 +276,7 @@ impl Platform for KvmPlatform {
     }
 
     fn rollback(&mut self, _launch: &Launch) -> Result<(), PlatformFailure> {
-        // Dropping the session ends the sandbox thread, which finishes the machine before it
-        // returns, so the VM, its mapping, and every descriptor it owns are released here.
-        drop(self.session.take());
-        drop(self.resources.take());
-        drop(self.overlay.take());
+        self.clear_held();
         Ok(())
     }
 }

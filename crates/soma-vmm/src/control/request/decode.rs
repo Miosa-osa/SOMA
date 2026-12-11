@@ -24,7 +24,7 @@ pub(super) use super::super::field::end;
 pub(in crate::control) mod attestation;
 mod launch;
 
-pub(super) use launch::decode_launch;
+pub(super) use launch::{decode_launch, decode_prepare};
 
 pub(super) fn volume_capacity(token: Option<&str>) -> Result<NonZeroU64, ControlError> {
     NonZeroU64::new(number(token, "volume capacity")?)

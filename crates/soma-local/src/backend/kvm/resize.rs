@@ -147,15 +147,22 @@ fn resize_cpu(
         }
         CpuPlan::Apply => {}
     }
-    let Some(root) = std::env::var_os(CGROUP_ROOT).map(PathBuf::from) else {
-        return say(DimensionState::Unsupported, "no_cgroup_root");
-    };
-    let leaf = match leaf_for(&root, instance, jailed) {
-        Ok(leaf) => leaf,
-        Err(reason) => return say(DimensionState::Failed, reason),
-    };
     let share = burst::plan(wanted, booted, live.dedicated_cpu);
-    if let Err(reason) = apply_cpu_share(&leaf, share) {
+    let applied = if let Held::Jailed(jailed) = &live.held
+        && let Some(leaf) = jailed.cgroup()
+    {
+        apply_cpu_share(leaf, share)
+    } else {
+        let Some(root) = std::env::var_os(CGROUP_ROOT).map(PathBuf::from) else {
+            return say(DimensionState::Unsupported, "no_cgroup_root");
+        };
+        let leaf = match leaf_for(&root, instance, jailed) {
+            Ok(leaf) => leaf,
+            Err(reason) => return say(DimensionState::Failed, reason),
+        };
+        apply_cpu_share(&leaf, share)
+    };
+    if let Err(reason) = applied {
         return say(DimensionState::Failed, reason);
     }
     live.cpu_limit = wanted;
@@ -179,7 +186,10 @@ fn apply_initial_unjailed_cpu(instance: &InstanceId, live: &super::lifecycle::Li
     let _ignored = apply_cpu_share(&leaf, share);
 }
 
-fn apply_cpu_share(leaf: &CgroupLeaf, share: CpuSharePlan) -> Result<(), &'static str> {
+pub(in crate::backend::kvm) fn apply_cpu_share(
+    leaf: &CgroupLeaf,
+    share: CpuSharePlan,
+) -> Result<(), &'static str> {
     match leaf.set_cpu_weight(share.cpu_weight) {
         Ok(applied) if applied == share.cpu_weight => {}
         // Kernels without CONFIG_FAIR_GROUP_SCHED omit cpu.weight.

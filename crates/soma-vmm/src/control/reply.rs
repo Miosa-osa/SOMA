@@ -32,6 +32,8 @@ pub enum Reply<'a> {
     /// One bounded terminal answer.
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     Pty(&'a soma::PtyAnswer),
+    /// The identity-free Generation was restored and parked with vCPUs paused awaiting claim.
+    Prepared,
     /// The seccomp filter now denies every startup-only syscall.
     Sealed,
     /// The next checkpoint recovery may skip reading the attested artifact.
@@ -106,6 +108,7 @@ impl Reply<'_> {
                 "pty {}",
                 hex(&serde_json::to_vec(answer).expect("terminal answer serializes"))
             ),
+            Self::Prepared => "prepared".to_owned(),
             Self::Sealed => "sealed".to_owned(),
             Self::ArtifactAttested => "artifact_attested".to_owned(),
             Self::Rejected(reason) => format!("rejected {reason}"),

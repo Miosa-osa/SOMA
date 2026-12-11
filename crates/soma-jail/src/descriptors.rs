@@ -12,7 +12,7 @@ mod inspect;
 use std::{
     error::Error,
     fmt, io,
-    os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
+    os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd},
 };
 
 use self::inspect::{expect_kind, expect_slot, stat_slot};
@@ -239,4 +239,23 @@ pub fn verify_sealed_table(
         }
     }
     Ok(open)
+}
+
+/// Verifies one dynamically transferred descriptor matches `role` using `fstat` alone.
+///
+/// Used when a parked sterile worker receives per-Instance descriptors over its control socket
+/// via `SCM_RIGHTS` at claim time, after procfs is gone and inside the startup seccomp filter.
+///
+/// # Errors
+///
+/// Returns the [`DescriptorError`] naming why the descriptor is inadmissible for `role`.
+pub fn verify_received_descriptor(
+    fd: BorrowedFd<'_>,
+    role: DescriptorRole,
+) -> Result<(), DescriptorError> {
+    let slot = u32::try_from(fd.as_raw_fd()).map_err(|_| DescriptorError::Missing {
+        slot: u32::MAX,
+        errno: libc::EBADF,
+    })?;
+    expect_slot(slot, role, VerificationDepth::Sealed)
 }

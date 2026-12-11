@@ -140,3 +140,46 @@ fn unprimed_spares_are_preserved_when_targets_are_empty_or_smaller_than_workers(
     assert_eq!(super::unprimed_spares(64, &[]), 64);
     assert_eq!(super::unprimed_spares(0, &[]), 0);
 }
+
+#[test]
+fn jailed_hosts_allow_primed_targets_when_anchors_are_usable_and_fail_closed_otherwise() {
+    let root = scratch("jailed-anchors");
+    let cgroup = root.join("cgroup");
+    let jail_roots = root.join("roots");
+    let worker = root.join("soma-vmm");
+    std::fs::create_dir_all(&cgroup).expect("cgroup dir");
+    std::fs::write(&worker, b"elf").expect("worker stub");
+
+    let valid = crate::backend::kvm::jailed::Anchors::configured_from(
+        Some(cgroup.as_os_str()),
+        Some(jail_roots.as_os_str()),
+        Some(worker.as_os_str()),
+        None,
+    );
+    assert!(valid.is_ok(), "valid jail anchors must succeed");
+    assert_eq!(
+        super::check_jail_policy_for(true, true, || valid.is_ok()),
+        Ok(()),
+        "jailed hosts with usable anchors must admit primed targets"
+    );
+
+    let missing_worker = root.join("missing-soma-vmm");
+    let broken = crate::backend::kvm::jailed::Anchors::configured_from(
+        Some(cgroup.as_os_str()),
+        Some(jail_roots.as_os_str()),
+        Some(missing_worker.as_os_str()),
+        None,
+    );
+    assert!(broken.is_err(), "missing worker binary must fail closed");
+    assert_eq!(
+        super::check_jail_policy_for(true, true, || broken.is_ok()),
+        Err(PrewarmError::Unsupported),
+        "jailed hosts with broken anchors must refuse primed targets fail-closed"
+    );
+    assert_eq!(
+        super::check_jail_policy_for(false, true, || broken.is_ok()),
+        Ok(()),
+        "clearing targets remains allowed even if anchors are broken"
+    );
+    std::fs::remove_dir_all(root).ok();
+}

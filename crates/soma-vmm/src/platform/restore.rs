@@ -63,7 +63,6 @@ impl RestoreFailure {
     /// A platform that reads its artifacts through handles a broker already opened and checked
     /// does not run the installation-time verification, so a failure of its restore is a
     /// restore failure and must not be reported as a verification that did not happen.
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     pub(crate) const fn at_restore(recovery: Recovery) -> Self {
         Self::at(RestoreFailurePoint::Restore, recovery)
     }

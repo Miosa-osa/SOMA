@@ -1,4 +1,4 @@
-//! Parsing launch, recover, and fork payload fields, including optional hotplug and tuning.
+//! Parsing launch, prepare, claim, recover, and fork payload fields, including hotplug and tuning.
 
 use std::num::NonZeroU64;
 
@@ -49,6 +49,41 @@ pub(in crate::control::request) fn decode_launch<'a>(
     )
     .with_ephemeral_writeback(ephemeral_writeback)
     .with_huge_pages(huge_pages))
+}
+
+pub(in crate::control::request) fn decode_prepare<'a>(
+    tokens: &mut impl Iterator<Item = &'a str>,
+    volume_capacity: Option<NonZeroU64>,
+) -> Result<Generation, ControlError> {
+    let generation = GenerationId::new(identifier(tokens.next(), "generation")?)
+        .map_err(|_| ControlError::InvalidValue("generation"))?;
+    let vcpus = VcpuCount::new(number(tokens.next(), "vcpus")?)
+        .map_err(|_| ControlError::InvalidValue("vcpus"))?;
+    let memory = MemoryBytes::new(number(tokens.next(), "memory")?)
+        .map_err(|_| ControlError::InvalidValue("memory"))?;
+    let disk = DiskBytes::new(number(tokens.next(), "disk")?)
+        .map_err(|_| ControlError::InvalidValue("disk"))?;
+    let contract = ContractVersion::new(number(tokens.next(), "contract")?)
+        .map_err(|_| ControlError::InvalidValue("contract"))?;
+    let overlay = flag(tokens.next(), "declared overlay")?;
+    let network = flag(tokens.next(), "declared network")?;
+    let hotplug = tokens
+        .next()
+        .map(|token| {
+            HotplugBytes::new(number(Some(token), "hotplug")?)
+                .map_err(|_| ControlError::InvalidValue("hotplug"))
+        })
+        .transpose()?;
+    end(tokens)?;
+    let mut machine = MachineSpec::new(vcpus, memory, disk).with_contract(contract);
+    if let Some(hotplug) = hotplug {
+        machine = machine.with_hotplug(hotplug);
+    }
+    let mut devices = DeclaredDevices::new(overlay, network);
+    if let Some(capacity) = volume_capacity {
+        devices = devices.with_volume_capacity(capacity);
+    }
+    Ok(Generation::new(generation, machine, devices))
 }
 
 fn decode_launch_tail<'a>(
