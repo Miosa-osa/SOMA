@@ -11,8 +11,8 @@ use std::os::fd::OwnedFd;
 
 use soma::BackendFailureKind;
 use soma_jail::{
-    ArtifactKind, CgroupLimits, ControlSocket, CpuMax, DescriptorManifest, DescriptorRole,
-    Identity, JailSpec, LeafName, Phase, Resources, Rlimits,
+    ArtifactKind, CgroupLimits, ControlSocket, DescriptorManifest, DescriptorRole, Identity,
+    JailSpec, LeafName, Phase, Resources, Rlimits,
 };
 
 use super::{Launching, anchors::Anchors};
@@ -50,8 +50,6 @@ const VCPU_FD_BUDGET: u32 = 12;
 /// A machine runs its vCPU, its device loop, and its sandbox thread; the ceiling is generous
 /// enough for the runtime's own helpers and finite enough that a worker cannot fork a host.
 const PIDS_MAX: u32 = 32;
-/// The scheduling period a CPU quota is a multiple of.
-const CPU_PERIOD_US: u64 = 100_000;
 
 /// The descriptor roles one jailed machine receives, in manifest order.
 fn roles(overlay: bool, volume: bool, network: bool) -> Vec<DescriptorRole> {
@@ -213,14 +211,18 @@ pub(super) fn spec(
     let prepared = &launching.prepared.manifest;
     let (instance, memory_mib, disk_mib) =
         (launching.instance, launching.memory_mib, launching.disk_mib);
-    let vcpus = prepared.shape.vcpu_count;
+    let booted_vcpus = prepared.shape.vcpu_count;
     let overlay = prepared.device_set().overlay();
     let roles = roles(overlay, volume_bytes.is_some(), network);
     let manifest =
         DescriptorManifest::new(roles).map_err(|_| BackendFailureKind::WorkloadRejected)?;
     let slots =
         u32::try_from(manifest.roles().len()).map_err(|_| BackendFailureKind::WorkloadRejected)?;
-    let cpu_quota_us = u64::from(vcpus.max(1)) * CPU_PERIOD_US;
+    let share = crate::backend::kvm::resize::burst::plan(
+        launching.vcpus,
+        booted_vcpus,
+        launching.tuning.dedicated_cpu,
+    );
     Ok(JailSpec {
         identity: WORKER_IDENTITY,
         leaf: LeafName::new(&format!("soma-{}", instance.as_str()))
@@ -229,20 +231,17 @@ pub(super) fn spec(
             memory_max_bytes: memory_mib
                 .saturating_mul(MIB)
                 .saturating_add(HOST_OVERHEAD_BYTES),
-            // The machine's share is one CPU per vCPU it was built with. A quota fixed at one CPU
-            // would throttle an eight vCPU machine to an eighth of itself until its first resize.
-            cpu_max: CpuMax {
-                quota_us: cpu_quota_us,
-                period_us: CPU_PERIOD_US,
-            },
-            // Grant one full quota of CFS burst credit so bursty sandboxes absorb short spikes
-            // without hitting 50-90 ms CFS throttle walls; kernel enforces burst <= quota.
-            cpu_max_burst_us: Some(cpu_quota_us),
+            // Proportional cpu.weight enforces multi-tenant fairness under contention while
+            // cpu.max + cpu.max.burst allow host-aware elastic bursting up to the booted shape
+            // (or strict capping when SOMA_CPU_BURST=strict or cpu_tier=dedicated).
+            cpu_max: share.cpu_max,
+            cpu_max_burst_us: Some(share.cpu_max_burst_us),
+            cpu_weight: Some(share.cpu_weight),
             pids_max: PIDS_MAX,
             io_max: None,
         },
         rlimits: Rlimits {
-            nofile: slots + MACHINE_FD_BUDGET + u32::from(vcpus.max(1)) * VCPU_FD_BUDGET,
+            nofile: slots + MACHINE_FD_BUDGET + u32::from(booted_vcpus.max(1)) * VCPU_FD_BUDGET,
             nproc: PIDS_MAX,
             // The broker may also pass a writable checkpoint descriptor for the guest RAM.
             // The head, volume, and captured guest RAM can each be a different size.

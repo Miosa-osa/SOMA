@@ -43,6 +43,8 @@ pub(super) struct CreateParams {
     ///
     /// Only meaningful with `egress: denied`; the sandbox then holds a broker bundle from boot.
     pub(super) windowed: bool,
+    /// Whether this sandbox runs in dedicated CPU tier (strict `cpu.max`, no bursting).
+    pub(super) dedicated_cpu: bool,
     /// Whether the create waits for the sandbox to be up before it answers.
     ///
     /// Absent is `true`, the answer every client had before this field existed. `false` is the
@@ -67,6 +69,7 @@ impl fmt::Debug for CreateParams {
             .field("shape", &self.shape)
             .field("egress", &self.egress)
             .field("windowed", &self.windowed)
+            .field("dedicated_cpu", &self.dedicated_cpu)
             .field("wait_ready", &self.wait_ready)
             .field("run", &self.run.is_some())
             .finish()
@@ -156,6 +159,7 @@ impl CreateParams {
                     )
                 })?,
         };
+        let dedicated_cpu = dedicated_cpu(&params)?;
         let run = RunCommand::parse(&params, shell_free_exec)?;
         let wait_ready = wait_ready(&params)?;
         if run.is_some() && !wait_ready {
@@ -173,9 +177,23 @@ impl CreateParams {
             shape,
             egress,
             windowed,
+            dedicated_cpu,
             wait_ready,
             run,
         })
+    }
+}
+
+/// Whether a create asks for dedicated CPU enforcement (`cpu_tier: "dedicated"`).
+fn dedicated_cpu(params: &serde_json::Map<String, Value>) -> Result<bool, PlatformError> {
+    match params.get("cpu_tier") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::String(tier)) if tier == "shared" => Ok(false),
+        Some(Value::String(tier)) if tier == "dedicated" => Ok(true),
+        Some(_) => Err(PlatformError::invalid_param(
+            "cpu_tier",
+            "cpu_tier must be \"shared\" or \"dedicated\"",
+        )),
     }
 }
 

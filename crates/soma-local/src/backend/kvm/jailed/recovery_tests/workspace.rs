@@ -47,6 +47,7 @@ fn sealed_worker_reopens_its_workspace_after_graceful_stop() {
                 instance: &instance,
                 instance_bytes: instance_bytes(&instance).unwrap(),
                 generation_bytes: generation_bytes(&prepared.id).unwrap(),
+                vcpus: prepared.manifest.shape.vcpu_count,
                 memory_mib: prepared.manifest.shape.memory_bytes / (1024 * 1024),
                 disk_mib: prepared.manifest.template.writable_storage_bytes / (1024 * 1024),
                 checkpoint: None,

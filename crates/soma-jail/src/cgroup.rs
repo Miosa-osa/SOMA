@@ -30,6 +30,7 @@ pub struct CgroupReadback {
     pub oom_group: bool,
     pub cpu_max: CpuMax,
     pub cpu_max_burst_us: Option<u64>,
+    pub cpu_weight: Option<u32>,
     pub pids_max: u32,
     pub io_max: Option<String>,
 }
@@ -114,6 +115,9 @@ impl CgroupLeaf {
             let clamped = burst_us.min(quota_us);
             self.write_optional("cpu.max.burst", &clamped.to_string())?;
         }
+        if let Some(weight) = limits.cpu_weight {
+            self.write_optional("cpu.weight", &weight.to_string())?;
+        }
         self.write("pids.max", &limits.pids_max.to_string())?;
         if let Some(io) = limits.io_max {
             self.write("io.max", &io_max_line(io))?;
@@ -159,6 +163,10 @@ impl CgroupLeaf {
             .read("cpu.max.burst")
             .ok()
             .and_then(|value| value.parse().ok());
+        let cpu_weight = self
+            .read("cpu.weight")
+            .ok()
+            .and_then(|value| value.parse().ok());
         Ok(CgroupReadback {
             memory_max: parse_max("memory.max", &self.read("memory.max")?)?,
             swap_max: parse_max("memory.swap.max", &self.read("memory.swap.max")?)?,
@@ -168,6 +176,7 @@ impl CgroupLeaf {
                 period_us: parse_max("cpu.max", period)?,
             },
             cpu_max_burst_us,
+            cpu_weight,
             pids_max: u32::try_from(parse_max("pids.max", &self.read("pids.max")?)?)
                 .map_err(|_| readback("pids.max", "u32", "overflow"))?,
             io_max,

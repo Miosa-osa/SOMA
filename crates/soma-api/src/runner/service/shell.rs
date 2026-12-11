@@ -99,6 +99,40 @@ const ENV: &str = "/usr/bin/env";
 /// The shell the fast lane used, kept for the no-profile variant and for the rollback.
 pub(super) const SHELL: &str = "/bin/sh";
 
+/// Runs a long script arriving on standard input via a mode-0600 temp file so the caller's own
+/// umask is preserved, stdin inside the script sees EOF (`/dev/null`), and the script's exit code
+/// is returned verbatim.
+///
+/// Used when `command.len() > soma_guest::LEVEL_TWO_ARGUMENT_BYTES` (4096) and `stdin` is empty,
+/// so even older Level 2 guest agents (which enforce `MAX_FIELD_BYTES = 4096` per argument) run
+/// multi-kilobyte heredoc commands cleanly without hitting `GUEST_AGENT_OUTDATED` or `502`.
+pub(super) const LONG_COMMAND_WRAPPER: &str = "d=/tmp/.soma-cmd.$$; if (umask 077; cat >\"$d\"); then sh \"$d\" </dev/null; rc=$?; else rc=126; fi; rm -f \"$d\"; exit $rc";
+
+/// Whether `text` should be delivered over standard input through [`LONG_COMMAND_WRAPPER`].
+///
+/// Only applies when the command exceeds the Level 2 argument ceiling (`4096` bytes), fits in
+/// `stdin` (`<= 32 KiB`), has no NUL byte, and the caller did not already supply `stdin`.
+pub(super) fn should_wrap_via_stdin(text: &str, context: &soma::CommandContext) -> bool {
+    text.len() > soma_guest::LEVEL_TWO_ARGUMENT_BYTES
+        && text.len() <= soma::MAX_STDIN_BYTES
+        && context.stdin().is_empty()
+        && !text.contains('\0')
+}
+
+/// Builds a copy of `context` carrying `script` on standard input, preserving env, cwd, and user.
+pub(super) fn context_with_script_stdin(
+    context: &soma::CommandContext,
+    script: &str,
+) -> Option<soma::CommandContext> {
+    soma::CommandContext::new(
+        context.environment().to_vec(),
+        context.working_directory().map(ToOwned::to_owned),
+        context.user().map(ToOwned::to_owned),
+        script.as_bytes().to_vec(),
+    )
+    .ok()
+}
+
 /// One exec string's route to the guest.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Plan<'a> {

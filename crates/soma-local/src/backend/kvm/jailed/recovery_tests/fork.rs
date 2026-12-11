@@ -31,6 +31,7 @@ fn sealed_forks_keep_independent_identities_memory_and_disks() {
                 instance,
                 instance_bytes: instance_bytes(instance).unwrap(),
                 generation_bytes: generation_bytes(&prepared.id).unwrap(),
+                vcpus: prepared.manifest.shape.vcpu_count,
                 memory_mib: prepared.manifest.shape.memory_bytes / (1024 * 1024),
                 disk_mib: prepared.manifest.template.writable_storage_bytes / (1024 * 1024),
                 checkpoint: origin,

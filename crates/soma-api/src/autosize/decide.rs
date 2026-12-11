@@ -74,8 +74,10 @@ fn cpu(policy: &Policy, sample: &Sample, calm: &mut Calm) -> Option<u16> {
     }
     if sample.cpu_used >= limit * 0.85 && sample.cpu_limit < ceiling {
         calm.cpu = 0;
-        // Doubling reaches a busy build's real need in a few readings instead of one core at a time.
-        return Some(sample.cpu_limit.saturating_mul(2).clamp(floor, ceiling));
+        // Jump straight to observed burst demand when it already exceeds doubling, otherwise
+        // double so a hard-capped sandbox reaches its real need in a few readings.
+        let target = cores(sample.cpu_used).max(sample.cpu_limit.saturating_mul(2));
+        return Some(target.clamp(floor, ceiling));
     }
     if sample.cpu_used < limit * 0.35 && sample.cpu_limit > floor {
         calm.cpu += 1;

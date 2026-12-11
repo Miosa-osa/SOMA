@@ -207,14 +207,6 @@ fn executed_answer(
 }
 
 /// One command's argv, chosen by [`shell::plan`] and admitted by the machine's exec contract.
-///
-/// With `shell_free_exec` off this is the fast lane's own `/bin/sh -lc <command>` for every
-/// command. With it on, a command that is only whitespace-separated words runs with no shell at
-/// all, and everything else runs under `/bin/sh -c` without sourcing a profile.
-///
-/// The plan says how the command would reach the guest; [`exec_contract::admit`] says whether
-/// anything will carry it. Both answers have to be given here, because a command the guest would
-/// refuse is only refusable while no machine has been asked to run it.
 #[cfg(test)]
 pub(super) fn exec_command(
     text: &str,
@@ -229,31 +221,40 @@ pub(super) fn exec_command(
     )
 }
 
-/// [`exec_command`] for a command that carries an environment, working directory or user.
+/// Builds one runner command, wrapping scripts above 4096 bytes via stdin when stdin is empty.
 pub(super) fn exec_command_in(
     text: &str,
     shell_free_exec: bool,
     timeout_millis: u64,
     context: &CommandContext,
 ) -> Result<DirectCommand, PlatformError> {
-    let (program, arguments) = match shell::plan(text, shell_free_exec) {
-        shell::Plan::LoginShell(command) => (shell::SHELL, vec!["-lc", command]),
-        shell::Plan::PlainShell(command) => (shell::SHELL, vec!["-c", command]),
-        shell::Plan::Direct { program, arguments } => (program, arguments),
+    let wrapped_context;
+    let (program, arguments, effective_context) = if shell::should_wrap_via_stdin(text, context) {
+        let flag = if shell_free_exec { "-c" } else { "-lc" };
+        wrapped_context = shell::context_with_script_stdin(context, text).ok_or_else(|| {
+            PlatformError::invalid_param("command", "the command is not one this runner can send")
+        })?;
+        (
+            shell::SHELL,
+            vec![flag, shell::LONG_COMMAND_WRAPPER],
+            &wrapped_context,
+        )
+    } else {
+        let (program, arguments) = match shell::plan(text, shell_free_exec) {
+            shell::Plan::LoginShell(command) => (shell::SHELL, vec!["-lc", command]),
+            shell::Plan::PlainShell(command) => (shell::SHELL, vec!["-c", command]),
+            shell::Plan::Direct { program, arguments } => (program, arguments),
+        };
+        (program, arguments, context)
     };
-    exec_contract::admit_in(program, &arguments, timeout_millis, context)
+    exec_contract::admit_in(program, &arguments, timeout_millis, effective_context)
         .map_err(exec_contract::Refusal::error)?;
-    let command = DirectCommand::new(program, arguments).map_err(|_| {
-        // The contract above is stricter than this type on every field, so a command that got
-        // here is one this constructor takes; a refusal from it would be a runner bug rather
-        // than a request a caller can fix.
-        PlatformError::invalid_param("command", "the command is not one this runner can send")
-    })?;
-    // `admit_in` already ran the guest's own constructor over the whole command, context
-    // included, so this only moves the verified context onto the facade's command.
-    command.with_context(context.clone()).map_err(|_| {
-        PlatformError::invalid_param("command", "the command is not one this runner can send")
-    })
+    let unbuildable =
+        || PlatformError::invalid_param("command", "the command is not one this runner can send");
+    DirectCommand::new(program, arguments)
+        .map_err(|_| unbuildable())?
+        .with_context(effective_context.clone())
+        .map_err(|_| unbuildable())
 }
 
 /// The request one exec carries to the facade.

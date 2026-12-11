@@ -98,8 +98,9 @@ fn the_whole_command_is_bounded_by_one_record_exactly_and_the_refusal_names_its_
 }
 
 #[test]
-fn a_twelve_kilobyte_heredoc_is_admitted_and_reaches_the_guest_as_one_argument() {
+fn a_twelve_kilobyte_heredoc_is_wrapped_via_stdin_when_stdin_is_empty() {
     // ComputeSDK's cpu-burst command is two heredocs and a node run in one string, about 12 KB.
+    // Wrapping via stdin keeps every argv field under 4096 bytes for older Level 2 guest agents.
     let heredoc = format!(
         "cat > /tmp/w.js <<'EOF'\n{}\nEOF\nnode /tmp/w.js",
         "// x\n".repeat(2_400)
@@ -107,7 +108,21 @@ fn a_twelve_kilobyte_heredoc_is_admitted_and_reaches_the_guest_as_one_argument()
     assert!(heredoc.len() > 12_000);
     let command = exec_command(&heredoc, false, 30_000).expect("admitted");
     assert_eq!(command.executable(), "/bin/sh");
-    assert_eq!(command.arguments(), ["-lc".to_owned(), heredoc]);
+    assert_eq!(command.arguments()[0], "-lc");
+    assert!(command.arguments()[1].len() <= soma_guest::LEVEL_TWO_ARGUMENT_BYTES);
+    assert_eq!(command.context().stdin(), heredoc.as_bytes());
+
+    let plain = exec_command(&heredoc, true, 30_000).expect("admitted plain");
+    assert_eq!(plain.executable(), "/bin/sh");
+    assert_eq!(plain.arguments()[0], "-c");
+    assert_eq!(plain.context().stdin(), heredoc.as_bytes());
+
+    // When the caller already supplies stdin, keep the command inline rather than clobbering it.
+    let with_stdin = soma::CommandContext::new(Vec::new(), None, None, b"keep".to_vec()).unwrap();
+    let inline = super::super::command::exec_command_in(&heredoc, true, 30_000, &with_stdin)
+        .expect("admitted inline");
+    assert_eq!(inline.arguments(), ["-c".to_owned(), heredoc]);
+    assert_eq!(inline.context().stdin(), b"keep");
 }
 
 #[test]

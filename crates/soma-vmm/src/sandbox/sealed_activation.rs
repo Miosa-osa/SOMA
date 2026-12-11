@@ -211,7 +211,7 @@ mod tests {
         .expect("network");
         let pending = PendingActivation {
             challenge: ActivationChallenge::from_bytes([9; 32]).expect("challenge"),
-            generation: 1,
+            generation: 4,
             intent: [7; 32],
         };
 

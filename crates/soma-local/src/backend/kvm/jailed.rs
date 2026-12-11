@@ -74,6 +74,7 @@ pub(super) struct Launching<'a> {
     pub(super) operation: &'a soma::OperationId,
     pub(super) instance_bytes: [u8; 16],
     pub(super) generation_bytes: [u8; 32],
+    pub(super) vcpus: u16,
     pub(super) memory_mib: u64,
     pub(super) disk_mib: u64,
     pub(super) checkpoint: Option<(&'a InstanceId, &'a soma::OperationId)>,

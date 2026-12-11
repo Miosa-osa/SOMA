@@ -176,48 +176,33 @@ fn command_with_stdin(bytes: usize) -> GuestCommand {
         .expect("a command the guest protocol itself admits")
 }
 
-/// Standard input travels hex encoded inside one control packet, so the packet, not the guest
-/// protocol, is what bounds it on the jailed road. A request the packet cannot carry is refused
-/// by name before any worker is addressed, instead of being cut short by the kernel or hanging.
+/// Standard input and arguments up to the full guest-protocol ceilings (`32 KiB`) travel hex
+/// encoded inside one control packet now that `MAX_REQUEST_BYTES` is 144 KiB and `ControlSocket`
+/// raises `SO_SNDBUF`/`SO_RCVBUF` to at least 256 KiB.
 #[test]
-fn stdin_the_control_packet_cannot_carry_is_refused_before_a_worker_is_addressed() {
+fn large_stdin_up_to_guest_limit_is_sent_whole_over_control_socket() {
     for stdin in [8 * 1024, 16 * 1024, 32 * 1024] {
         for streaming in [false, true] {
             let (supervisor, far) = ControlSocket::pair().expect("pair");
             let mut jailed = Jailed::for_test(supervisor);
-            let started = std::time::Instant::now();
-            let failure = if streaming {
-                jailed
-                    .execute_streaming(&command_with_stdin(stdin), &mut |_, _| panic!("no chunk"))
-                    .err()
+            let worker = worker(far, vec![executed(0, 0)]);
+            let outcome = if streaming {
+                jailed.execute_streaming(&command_with_stdin(stdin), &mut |_, _| {})
             } else {
-                jailed.execute(&command_with_stdin(stdin)).err()
+                jailed.execute(&command_with_stdin(stdin))
             };
-            assert_eq!(
-                failure,
-                Some(BackendFailureKind::WorkloadRejected),
-                "{stdin} {streaming}"
-            );
+            assert_eq!(outcome.err(), None, "{stdin} {streaming}");
+            assert!(!jailed.poisoned);
+            let packet = worker.join().expect("worker");
             assert!(
-                started.elapsed() < std::time::Duration::from_secs(1),
-                "the refusal must not wait"
+                packet.len() > stdin * 2,
+                "the whole {stdin}-byte stdin travelled hex encoded"
             );
-            assert!(
-                !jailed.poisoned,
-                "a refusal made before the wire leaves the handle usable"
-            );
-            // Nothing was sent: the worker end sees the supervisor close without a request.
-            drop(jailed);
-            let socket = ControlSocket::adopt(far);
-            assert!(
-                socket
-                    .receive(
-                        soma_vmm::control::MAX_REQUEST_BYTES,
-                        std::time::Duration::from_millis(200)
-                    )
-                    .is_err(),
-                "a worker was addressed with a request the packet cannot carry"
-            );
+            let decoded = Request::decode(&packet).expect("decodes whole packet");
+            assert!(matches!(
+                decoded,
+                Request::Execute(_) | Request::ExecuteStreaming(_)
+            ));
         }
     }
 }

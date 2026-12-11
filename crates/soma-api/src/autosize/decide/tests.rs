@@ -28,6 +28,15 @@ fn a_busy_sandbox_doubles_its_processors_at_once() {
 }
 
 #[test]
+fn a_bursting_sandbox_ramps_straight_to_its_observed_demand() {
+    let mut calm = Calm::default();
+    // Under elastic CPU bursting, a 2-vCPU sandbox can report >4 cores used on its first reading.
+    assert_eq!(cpu(&POLICY, &sample(7.4, 2, 0, 4096), &mut calm), Some(8));
+    assert_eq!(cpu(&POLICY, &sample(14.2, 2, 0, 4096), &mut calm), Some(15));
+    assert_eq!(cpu(&POLICY, &sample(20.0, 2, 0, 4096), &mut calm), Some(16));
+}
+
+#[test]
 fn processors_shrink_only_after_a_calm_run() {
     let mut calm = Calm::default();
     for _ in 0..CALM_READINGS - 1 {

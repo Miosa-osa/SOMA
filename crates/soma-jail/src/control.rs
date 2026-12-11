@@ -13,8 +13,16 @@
 #![allow(unsafe_code)]
 
 use std::io;
+use std::mem::size_of;
 use std::os::fd::{AsFd, AsRawFd as _, BorrowedFd, FromRawFd as _, OwnedFd};
 use std::time::Duration;
+
+/// Minimum send and receive buffer size requested on each end of a control socket pair.
+///
+/// Linux bounds one `AF_UNIX` `SOCK_SEQPACKET` datagram by the sender's `SO_SNDBUF`, so raising
+/// both ends to at least 256 KiB ensures control packets up to 144 KiB cross whole without
+/// `EMSGSIZE` even when `net.core.wmem_default` is smaller.
+const MIN_SOCKET_BUFFER_BYTES: libc::c_int = 256 * 1024;
 
 /// Why a control exchange did not complete.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -57,6 +65,10 @@ impl ControlSocket {
         // SAFETY: `fds` is valid storage for two descriptors.
         if unsafe { libc::socketpair(libc::AF_UNIX, kind, 0, fds.as_mut_ptr()) } != 0 {
             return Err(ControlError::Unavailable(errno()));
+        }
+        for fd in fds {
+            raise_socket_buffer(fd, libc::SO_SNDBUF, MIN_SOCKET_BUFFER_BYTES);
+            raise_socket_buffer(fd, libc::SO_RCVBUF, MIN_SOCKET_BUFFER_BYTES);
         }
         // SAFETY: both descriptors were just created and nothing else owns them.
         let (supervisor, worker) =
@@ -157,6 +169,57 @@ impl AsFd for ControlSocket {
     }
 }
 
+fn raise_socket_buffer(fd: libc::c_int, option: libc::c_int, min_bytes: libc::c_int) {
+    let mut current: libc::c_int = 0;
+    let mut len = libc::socklen_t::try_from(size_of::<libc::c_int>()).expect("c_int fits socklen");
+    // SAFETY: `current` and `len` point to valid writable storage of size `c_int`.
+    let got = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            option,
+            (&raw mut current).cast(),
+            &raw mut len,
+        )
+    };
+    if got == 0 && current >= min_bytes {
+        return;
+    }
+    let val_len = libc::socklen_t::try_from(size_of::<libc::c_int>()).expect("c_int fits socklen");
+    // SAFETY: `min_bytes` is a valid `c_int` buffer size option value.
+    let _ignored = unsafe {
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            option,
+            (&raw const min_bytes).cast(),
+            val_len,
+        )
+    };
+}
+
 fn errno() -> i32 {
     io::Error::last_os_error().raw_os_error().unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_socket_pair_carries_144_kib_seqpacket_whole() {
+        let (supervisor, worker_fd) = ControlSocket::pair().expect("pair");
+        let worker = ControlSocket::adopt(worker_fd);
+        let payload = vec![b'a'; 144 * 1024];
+        let handle = std::thread::spawn(move || {
+            let mut received = vec![0_u8; 144 * 1024];
+            let count = worker
+                .receive_into(&mut received, Duration::from_secs(5))
+                .expect("receive 144 KiB");
+            received.truncate(count);
+            received
+        });
+        supervisor.send_bytes(&payload).expect("send 144 KiB");
+        assert_eq!(handle.join().expect("worker"), payload);
+    }
 }

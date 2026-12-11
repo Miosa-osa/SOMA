@@ -7,6 +7,10 @@ pub use outcomes::{
 use crate::{DirectCommand, ExecutionLimits, InstanceId, MachineName, OciImage, OperationId};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "launch request carries independent optional launch booleans"
+)]
 pub struct LaunchMachineRequest {
     pub(super) operation_id: OperationId,
     pub(super) instance_id: InstanceId,
@@ -18,6 +22,7 @@ pub struct LaunchMachineRequest {
     pub(super) resume: Option<std::path::PathBuf>,
     pub(super) ephemeral_writeback: bool,
     pub(super) huge_pages: bool,
+    pub(super) dedicated_cpu: bool,
 }
 
 /// The durable volume one Instance's machine binds, as the host resolved it.
@@ -65,6 +70,7 @@ impl LaunchMachineRequest {
             resume: None,
             ephemeral_writeback: false,
             huge_pages: false,
+            dedicated_cpu: false,
         }
     }
 
@@ -152,6 +158,20 @@ impl LaunchMachineRequest {
     #[must_use]
     pub const fn huge_pages(&self) -> bool {
         self.huge_pages
+    }
+
+    /// Disables opportunistic CPU bursting (`cpu_tier == "dedicated"`), enforcing a strict
+    /// `cpu.max` cap equal to the requested vCPU allocation.
+    #[must_use]
+    pub const fn with_dedicated_cpu(mut self, dedicated: bool) -> Self {
+        self.dedicated_cpu = dedicated;
+        self
+    }
+
+    /// Whether the launch requested dedicated (non-bursting) CPU enforcement.
+    #[must_use]
+    pub const fn dedicated_cpu(&self) -> bool {
+        self.dedicated_cpu
     }
 }
 

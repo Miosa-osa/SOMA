@@ -20,15 +20,8 @@ use soma::{
 use soma_vmm::sandbox::Network;
 
 use super::{
-    KvmBackend, claim,
-    evidence::effective_network,
-    fit,
-    held::Held,
-    host::Launched,
-    identity::LaunchIdentity,
-    network::Egress,
-    prepared::PreparedGeneration,
-    start::{Launching, Started},
+    KvmBackend, claim, evidence::effective_network, fit, held::Held, host::Launched,
+    identity::LaunchIdentity, network::Egress, prepared::PreparedGeneration, start::Launching,
 };
 
 /// How long one bounded command may take before the session is considered gone.
@@ -47,6 +40,10 @@ pub(super) enum Force {
 pub(super) type Ran = (CommandStatus, Vec<u8>, Vec<u8>);
 
 /// The live sandbox this Backend is driving.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "live sandbox state tracks independent runtime flags"
+)]
 pub(super) struct Live {
     pub(super) instance: InstanceId,
     /// Whichever process holds this Instance's machine.
@@ -63,6 +60,8 @@ pub(super) struct Live {
     pub(super) vcpus: u16,
     /// The vCPUs the machine is limited to now.
     pub(super) cpu_limit: u16,
+    /// Whether this sandbox runs in dedicated CPU tier (strict `cpu.max`, no bursting).
+    pub(super) dedicated_cpu: bool,
     /// The memory the machine booted with, in MiB.
     pub(super) memory_mib: u64,
     /// Whether this machine holds a bundle whose egress may be opened and closed.
@@ -211,6 +210,7 @@ impl KvmBackend {
             instance,
             prepared,
             identity,
+            vcpus: shape.vcpu_count(),
             memory_mib: boot_mib,
             storage_mib: shape.storage_mib(),
             network,
@@ -221,12 +221,7 @@ impl KvmBackend {
             resume,
             tuning,
         };
-        let Started {
-            preparation,
-            held,
-            launched,
-            head_reads,
-        } = if self.jail.is_some() {
+        let started = if self.jail.is_some() {
             self.launch_in_a_jail(operation, launching, &mut egress)?
         } else {
             match claimed {
@@ -234,9 +229,13 @@ impl KvmBackend {
                 None => self.restore_on_demand(operation, launching, &mut egress)?,
             }
         };
+        let cpu_limit = self
+            .jail
+            .as_ref()
+            .map_or(booted_vcpus, |_| shape.vcpu_count());
         self.live = Some(Live {
             instance: instance.clone(),
-            held,
+            held: started.held,
             workspace_offline: false,
             paused: false,
             generation: prepared.id.clone(),
@@ -244,7 +243,8 @@ impl KvmBackend {
             egress,
             network: observed.clone(),
             vcpus: booted_vcpus,
-            cpu_limit: booted_vcpus,
+            cpu_limit,
+            dedicated_cpu: tuning.dedicated_cpu,
             memory_mib: boot_mib,
             windowed,
         });
@@ -256,12 +256,12 @@ impl KvmBackend {
             return Err(self.fail(operation, kind));
         }
         Ok(launch_answer(
-            preparation,
+            started.preparation,
             shape,
             storage_mib,
-            head_reads,
+            started.head_reads,
             observed,
-            launched,
+            started.launched,
         ))
     }
 }
