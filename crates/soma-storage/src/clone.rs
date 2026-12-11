@@ -16,8 +16,10 @@ use crate::fiemap::{self, ExtentSummary};
 use crate::head::HeadName;
 
 mod error;
+mod reflink;
 
 pub use error::CloneError;
+pub use reflink::{ReflinkOutcome, is_fallback_errno, reflink_file};
 
 /// One created and verified head.
 #[derive(Debug)]

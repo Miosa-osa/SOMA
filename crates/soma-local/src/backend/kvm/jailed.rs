@@ -158,8 +158,11 @@ impl Jailed {
             launching,
             recovery_volume.as_ref().map(|volume| &volume.attachment),
         )?;
+        let volume_origin = recovery_volume
+            .as_ref()
+            .and_then(super::jailed_volume::RecoveryWorkspace::origin);
         let spec = build::spec(launching, volume_bytes, tap.is_some())?;
-        let opened = build::open(anchors, launching, checkpoint, volume, tap)?;
+        let opened = build::open(anchors, launching, checkpoint, (volume, volume_origin), tap)?;
         let handle =
             soma_jail::launch(&spec, &anchors.host, opened.resources).map_err(|error| {
                 anchors.record(

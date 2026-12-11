@@ -6,12 +6,14 @@
 //! restore and device construction from TTI.
 //!
 //! What the pool keeps is a desired set (ADR 0052): a list of shapes with a count each, plus a
-//! number of unprimed spares. The background refill builds what is missing, one machine at a time,
-//! and a shape that cannot be built backs off without holding up the others.
+//! number of unprimed spares. The background refill builds what is missing with bounded
+//! parallelism, and a shape that cannot be built backs off without holding up the others.
 
 #[cfg(test)]
 mod jailed_tests;
 mod refill;
+#[cfg(test)]
+mod refill_tests;
 mod retire;
 mod snapshot;
 mod spawn;
@@ -25,7 +27,7 @@ use std::{
     io::BufReader,
     os::unix::net::UnixStream,
     process::{Child, ChildStdout},
-    sync::{Arc, Mutex, OnceLock, atomic::AtomicBool},
+    sync::{Arc, Condvar, Mutex, OnceLock, atomic::AtomicBool},
     time::Instant,
 };
 
@@ -93,7 +95,10 @@ struct Target {
     key: PrimedKey,
     build: Builder,
     count: usize,
-    building: bool,
+    /// Workers currently building this shape; `in_flight > 0` is reported as `building`.
+    in_flight: usize,
+    /// True once at least one build succeeded; while false or backing off, only one probe runs.
+    ever_succeeded: bool,
     last_failure: Option<String>,
     /// Consecutive failed builds, which sets how long the next attempt waits.
     failures: u32,
@@ -117,6 +122,8 @@ struct Desired {
     targets: Vec<Target>,
     /// Counted per (reference, memory), so a shape nobody asked to prepare still shows its demand.
     demand: std::collections::BTreeMap<(String, u64), Demand>,
+    /// Workers currently spawning unprimed spares.
+    spare_in_flight: usize,
     /// Same backoff for the unprimed spares.
     spare_failures: u32,
     spare_retry_at: Option<Instant>,
@@ -126,6 +133,8 @@ struct Pool {
     available: Mutex<Vec<SterileHost>>,
     desired: Mutex<Desired>,
     replenishing: AtomicBool,
+    wake: Condvar,
+    shutdown: AtomicBool,
     /// What each Generation's guest read from its head on launches that already happened, so the
     /// next head for that Generation can be warmed while it is prepared rather than while a guest
     /// waits.
@@ -166,6 +175,8 @@ fn pool() -> &'static Pool {
         available: Mutex::new(Vec::new()),
         desired: Mutex::new(Desired::default()),
         replenishing: AtomicBool::new(false),
+        wake: Condvar::new(),
+        shutdown: AtomicBool::new(false),
         warm: Mutex::new(Vec::new()),
     })
 }
@@ -187,19 +198,21 @@ pub(crate) fn prewarm(target: usize, plan: Option<&PrewarmPlan>) -> Result<(), B
             count: target,
         })
         .into_iter()
-        .collect();
-    install_sets(targets, if plan.is_some() { 0 } else { target });
-    let mut available = locked(&pool().available);
-    while available.len() < target {
-        available.push(spawn(plan)?);
-    }
+        .collect::<Vec<_>>();
+    set_desired(
+        targets.into_iter().map(Wanted::from).collect(),
+        if plan.is_some() { 0 } else { target },
+    );
+    retire_surplus();
+    refill::prewarm_parallel(target, plan)?;
+    schedule_refill();
     Ok(())
 }
 
 /// Replaces the desired set: what to keep prepared, per shape, and how many unprimed spares.
 ///
-/// Surplus machines are retired at once; missing ones are built by the background refill, one at
-/// a time, so this returns without waiting for them.
+/// Surplus machines are retired at once; missing ones are built by the bounded parallel background
+/// refill, so this returns without waiting for them.
 pub(crate) fn install_sets(targets: Vec<TargetPlan>, generic: usize) {
     set_desired(targets.into_iter().map(Wanted::from).collect(), generic);
     retire_surplus();
@@ -210,7 +223,7 @@ fn set_desired(wanted: Vec<Wanted>, generic: usize) {
     let mut desired = locked(&pool().desired);
     let mut next = Vec::with_capacity(wanted.len());
     for want in wanted {
-        // A target that survives keeps its history; a new one starts clean.
+        // A target that survives keeps its history and in-flight count; a new one starts clean.
         let kept = desired
             .targets
             .iter()
@@ -220,7 +233,8 @@ fn set_desired(wanted: Vec<Wanted>, generic: usize) {
             key: want.key,
             build: want.build,
             count: want.count,
-            building: kept.as_ref().is_some_and(|old| old.building),
+            in_flight: kept.as_ref().map_or(0, |old| old.in_flight),
+            ever_succeeded: kept.as_ref().is_some_and(|old| old.ever_succeeded),
             last_failure: kept.as_ref().and_then(|old| old.last_failure.clone()),
             failures: kept.as_ref().map_or(0, |old| old.failures),
             retry_at: kept.and_then(|old| old.retry_at),
@@ -228,6 +242,7 @@ fn set_desired(wanted: Vec<Wanted>, generic: usize) {
     }
     desired.targets = next;
     desired.generic = generic;
+    pool().wake.notify_all();
 }
 
 /// Spawns one host with nothing primed in it, for a launch that restores its own machine.

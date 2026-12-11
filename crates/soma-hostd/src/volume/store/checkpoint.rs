@@ -15,11 +15,16 @@ use super::VOLUME_FILE;
 use super::{DirectoryVolumes, SIDECAR_FILE};
 
 #[cfg(target_os = "linux")]
+mod attest;
+#[cfg(target_os = "linux")]
 mod import;
 #[cfg(target_os = "linux")]
 mod replace;
 mod sparse_copy;
 mod stage;
+
+#[cfg(target_os = "linux")]
+use attest::{VolumeAttestation, read_archive_attestation, stage_checkpoint_volume};
 
 use crate::VolumeError;
 #[cfg(target_os = "linux")]
@@ -80,13 +85,15 @@ impl DirectoryVolumes {
         let source = source.clone();
         // Copying a large disk can take minutes. Do not hold the store lock while reading it.
         drop(state);
-        let archive = open_archive(request.source, request.checkpoint)?;
+        let (archive, archive_attest) =
+            open_archive_with_attestation(request.source, request.checkpoint)?;
         let pending = Staging::new(&self.root)?;
-        clone_sparse(
-            archive,
-            &pending.path.join(VOLUME_FILE),
+        stage_checkpoint_volume(
+            &archive,
+            &pending,
             u64::from(source.size_class_gib) << 30,
             request.digest.as_bytes(),
+            archive_attest,
         )?;
         pending.write(ORIGIN, &intent)?;
 
@@ -172,6 +179,14 @@ fn open_archive(
     source: crate::InstanceId,
     checkpoint: crate::OperationId,
 ) -> Result<File, VolumeError> {
+    open_archive_with_attestation(source, checkpoint).map(|(file, _)| file)
+}
+
+#[cfg(target_os = "linux")]
+fn open_archive_with_attestation(
+    source: crate::InstanceId,
+    checkpoint: crate::OperationId,
+) -> Result<(File, Option<VolumeAttestation>), VolumeError> {
     let root = PathBuf::from(
         std::env::var_os("SOMA_CHECKPOINT_DIR")
             .ok_or(VolumeError::Missing("checkpoint storage is unavailable"))?,
@@ -192,11 +207,13 @@ fn open_archive(
             "checkpoint storage is unavailable or unencrypted",
         ));
     }
-    OpenOptions::new()
+    let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(archive.join("volume.raw"))
-        .map_err(|_| VolumeError::Missing("the checkpoint disk is unavailable"))
+        .map_err(|_| VolumeError::Missing("the checkpoint disk is unavailable"))?;
+    let attestation = read_archive_attestation(&archive);
+    Ok((file, attestation))
 }
 
 #[cfg(test)]

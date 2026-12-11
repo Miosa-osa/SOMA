@@ -21,7 +21,8 @@ use swap::{publish, require_worker_lock, rollback, verify_stage};
 
 use super::{
     CheckpointVolumeBinding, DirectoryVolumes, IO_FAILURE, Request, Staging, VOLUME_FILE,
-    VolumeError, VolumeState, clone_sparse, open_archive,
+    VolumeAttestation, VolumeError, VolumeState, open_archive_with_attestation,
+    stage_checkpoint_volume,
 };
 use crate::{
     OperationId,
@@ -48,15 +49,24 @@ impl DirectoryVolumes {
         &self,
         request: &WorkspaceRestoreRequest,
     ) -> Result<CheckpointVolumeBinding, VolumeError> {
-        self.stage_workspace_from(request, || {
-            open_archive(request.checkpoint.source, request.checkpoint.checkpoint)
+        self.stage_workspace_with_attestation(request, || {
+            open_archive_with_attestation(request.checkpoint.source, request.checkpoint.checkpoint)
         })
     }
 
+    #[cfg(test)]
     fn stage_workspace_from(
         &self,
         request: &WorkspaceRestoreRequest,
         archive: impl FnOnce() -> Result<File, VolumeError>,
+    ) -> Result<CheckpointVolumeBinding, VolumeError> {
+        self.stage_workspace_with_attestation(request, || archive().map(|file| (file, None)))
+    }
+
+    fn stage_workspace_with_attestation(
+        &self,
+        request: &WorkspaceRestoreRequest,
+        archive: impl FnOnce() -> Result<(File, Option<VolumeAttestation>), VolumeError>,
     ) -> Result<CheckpointVolumeBinding, VolumeError> {
         let fingerprint = self.restore_fingerprint(request)?;
         let state = self.state.lock().map_err(|_| IO_FAILURE)?;
@@ -87,11 +97,13 @@ impl DirectoryVolumes {
             drop(state);
             let pending = Staging::new(&self.root)?;
             let staged = pending.path.join(VOLUME_FILE);
-            clone_sparse(
-                archive()?,
-                &staged,
+            let (archive_file, archive_attest) = archive()?;
+            stage_checkpoint_volume(
+                &archive_file,
+                &pending,
                 u64::from(owner.size_class_gib) << 30,
                 request.checkpoint.digest.as_bytes(),
+                archive_attest,
             )?;
             let intent = Intent {
                 fingerprint,

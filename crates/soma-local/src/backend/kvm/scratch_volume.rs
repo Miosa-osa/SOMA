@@ -9,8 +9,9 @@
 //! The file belongs to the machine: it is made at launch, made again if a stopped host left it,
 //! and removed with the machine.
 
-use std::fs::OpenOptions;
-use std::os::unix::fs::OpenOptionsExt as _;
+use std::fs::{DirBuilder, OpenOptions};
+use std::os::fd::AsFd as _;
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
 use std::path::PathBuf;
 
 use soma::{BackendFailureKind, InstanceId, OperationId, VolumeAttachment};
@@ -82,7 +83,7 @@ pub(super) fn exists(instance: &InstanceId) -> bool {
 }
 
 /// Materializes an ephemeral scratch disk for `destination` from a published checkpoint's
-/// saved `volume.raw`, preserving sparse holes so unused gigabytes cost neither I/O nor blocks.
+/// saved `volume.raw`, using `FICLONE` when available and falling back to sparse extent copy.
 pub(super) fn clone_from_checkpoint(
     destination: &InstanceId,
     source: &InstanceId,
@@ -96,23 +97,60 @@ pub(super) fn clone_from_checkpoint(
     }
     let dest_path = path(destination);
     if let Some(directory) = dest_path.parent() {
-        std::fs::create_dir_all(directory).map_err(unavailable)?;
+        create_private_dir(directory)?;
     }
+    // Always create a fresh inode so a restored scratch volume can never alias a prior run.
+    let _absent = std::fs::remove_file(&dest_path);
     let mut dest = OpenOptions::new()
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .read(true)
         .write(true)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
         .open(&dest_path)
         .map_err(unavailable)?;
-    if super::boot::head::copy_template(&mut saved, &mut dest).is_err() {
+    let cloned = match soma_storage::reflink_file(saved.as_fd(), dest.as_fd()) {
+        Ok(soma_storage::ReflinkOutcome::Cloned) => {
+            dest.metadata().map_err(unavailable)?.len() == expected
+        }
+        Ok(soma_storage::ReflinkOutcome::Unsupported) => false,
+        Err(_) => {
+            let _ = std::fs::remove_file(&dest_path);
+            return Err(BackendFailureKind::Unavailable);
+        }
+    };
+    if !cloned && super::boot::head::copy_template(&mut saved, &mut dest).is_err() {
         let _ = std::fs::remove_file(&dest_path);
         return Err(BackendFailureKind::Unavailable);
     }
     let id = super::identity::instance_bytes(destination)?;
     Ok(VolumeAttachment::new(id, dest_path))
+}
+
+/// Whether both the head root and its `scratch-volumes` directory are private to this broker.
+pub(super) fn scratch_root_is_private() -> bool {
+    if !super::boot::head::head_root_is_private() {
+        return false;
+    }
+    let dir = head_root().join("scratch-volumes");
+    std::fs::symlink_metadata(dir).is_ok_and(|metadata| {
+        let shared = metadata.mode() & 0o077 != 0;
+        metadata.is_dir() && !shared && metadata.uid() == rustix::process::geteuid().as_raw()
+    })
+}
+
+fn create_private_dir(directory: &std::path::Path) -> Result<(), BackendFailureKind> {
+    if directory.exists() {
+        return Ok(());
+    }
+    if let Some(parent) = directory.parent() {
+        std::fs::create_dir_all(parent).map_err(unavailable)?;
+    }
+    match DirBuilder::new().mode(0o700).create(directory) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(_) => Err(BackendFailureKind::Unavailable),
+    }
 }
 
 /// Removes `instance`'s scratch disk, if it has one.

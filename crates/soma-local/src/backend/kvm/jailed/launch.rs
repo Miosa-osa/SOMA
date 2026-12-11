@@ -162,6 +162,7 @@ impl Jailed {
             (AttestedArtifact::Memory, attestations.memory),
             (AttestedArtifact::Root, attestations.root),
             (AttestedArtifact::Head, attestations.head),
+            (AttestedArtifact::Volume, attestations.volume),
         ] {
             let Some(record) = record else { continue };
             let reply = self.control.ask(
