@@ -18,7 +18,7 @@ const MEMMAP_TYPE_RAM: u32 = 1;
 const MEMMAP_TYPE_RESERVED: u32 = 2;
 
 /// The fixed diagnostic command line from the machine contract.
-pub(crate) const DIAGNOSTIC_CMDLINE: &str = "console=ttyS0 reboot=k panic=1 nomodule random.trust_cpu=off pci=off acpi=off noapic cryptomgr.notests clocksource=kvm-clock";
+pub(crate) const DIAGNOSTIC_CMDLINE: &str = "console=ttyS0 reboot=k panic=1 nomodule random.trust_cpu=off pci=off acpi=off noapic cryptomgr.notests";
 
 /// Encodes one `hvm_start_info` with an optional single module entry.
 pub(crate) fn start_info(memmap_entries: u32, module_count: u32) -> [u8; START_INFO_BYTES] {

@@ -26,6 +26,9 @@ pub(crate) enum FileCall {
     Chmod,
     /// `POST fs/upload`: a file from a `multipart/form-data` body, streamed into the guest.
     Upload,
+    /// `PUT fs/raw?path=...`: raw binary bytes (`application/octet-stream`), streamed directly
+    /// into the guest with zero multipart boundary scanning.
+    RawUpload,
     /// `GET fs/download`: a file's raw bytes, streamed out of the guest.
     Download,
     /// A route of the platform's contract this runner does not serve, by its platform name.
@@ -45,6 +48,7 @@ impl FileCall {
             Self::Delete => "delete",
             Self::Chmod => "chmod",
             Self::Upload => "upload",
+            Self::RawUpload => "raw-upload",
             Self::Download => "download",
             Self::Unserved(route) => route,
         }
@@ -55,6 +59,7 @@ impl FileCall {
         let files = prefix == "files";
         let get = *method == http::Method::GET;
         let post = *method == http::Method::POST;
+        let put = *method == http::Method::PUT;
         Some(match rest {
             [] if get => Self::List,
             [] if *method == http::Method::DELETE => Self::Delete,
@@ -67,6 +72,7 @@ impl FileCall {
             ["rename"] if post => Self::Rename,
             ["chmod"] if post => Self::Chmod,
             ["upload"] if post => Self::Upload,
+            ["raw"] if put => Self::RawUpload,
             ["download"] if get => Self::Download,
             ["write-batch" | "write-many"] if post => Self::Unserved("write-many"),
             ["copy"] if post => Self::Unserved("copy"),
@@ -124,6 +130,10 @@ mod tests {
             assert_eq!(
                 resolve(&Method::POST, prefix, &["upload"]),
                 Some(FileCall::Upload)
+            );
+            assert_eq!(
+                resolve(&Method::PUT, prefix, &["raw"]),
+                Some(FileCall::RawUpload)
             );
             assert_eq!(
                 resolve(&Method::GET, prefix, &["download"]),

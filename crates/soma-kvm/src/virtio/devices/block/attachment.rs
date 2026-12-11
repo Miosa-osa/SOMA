@@ -21,6 +21,7 @@ impl BlockDevice {
                 false,
             ));
             self.placeholder = true;
+            self.reset_epoch = self.reset_epoch.wrapping_add(1);
         }
         Ok(())
     }
@@ -54,6 +55,7 @@ impl BlockDevice {
         }
         self.backend = backend;
         self.placeholder = false;
+        self.reset_epoch = self.reset_epoch.wrapping_add(1);
         Ok(())
     }
 }

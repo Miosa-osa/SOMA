@@ -79,6 +79,8 @@ pub(super) struct Record {
     /// Calls that hold the sandbox without its lifecycle slot (inspect, files, terminal).
     /// They overlap freely with each other and with a command; the sweep waits for all.
     pub(super) in_flight: u32,
+    /// Whether this sandbox is currently paused in-place via KVM pause/resume.
+    pub(super) paused: bool,
 }
 
 impl Sandboxes {

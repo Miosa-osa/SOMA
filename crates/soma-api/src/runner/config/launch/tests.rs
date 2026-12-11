@@ -3,13 +3,16 @@ use super::*;
 fn config(public_egress: bool, shape: MachineShape) -> LaunchConfig {
     LaunchConfig {
         image: "docker.io/library/node:22".into(),
+        image_generations: BTreeMap::new(),
         shape,
+        small: None,
+        medium: None,
         large: None,
         template_id: "miosa-sandbox-soma".into(),
         default_timeout_seconds: 300,
         public_egress,
         allow_unrestricted_egress: false,
-        ephemeral_writeback: false,
+        ephemeral_writeback: true,
         huge_pages: false,
         cpu_tier: None,
     }
@@ -95,19 +98,55 @@ fn a_shape_with_a_network_an_operator_composed_is_not_overridden() {
 }
 
 #[test]
-fn tuning_flags_default_to_false_and_parse_when_opted_in() {
+fn ephemeral_writeback_defaults_true_and_remains_configurable() {
     let shape = serde_json::to_value(isolated_shape()).expect("shape json");
     let base = serde_json::json!({"image": "node:22", "shape": shape, "template_id": "t"});
     let parsed: LaunchConfig = serde_json::from_value(base).expect("default launch config");
-    assert!(!parsed.ephemeral_writeback && !parsed.huge_pages && !parsed.dedicated_cpu());
-    let tuned = serde_json::json!({
+    assert!(parsed.ephemeral_writeback);
+    assert!(!parsed.huge_pages && !parsed.dedicated_cpu());
+
+    let explicit_off = serde_json::json!({
         "image": "node:22",
         "shape": serde_json::to_value(isolated_shape()).expect("shape json"),
         "template_id": "t",
-        "ephemeral_writeback": true,
+        "ephemeral_writeback": false,
         "huge_pages": true,
         "cpu_tier": "dedicated",
     });
-    let parsed: LaunchConfig = serde_json::from_value(tuned).expect("tuned launch config");
-    assert!(parsed.ephemeral_writeback && parsed.huge_pages && parsed.dedicated_cpu());
+    let parsed: LaunchConfig = serde_json::from_value(explicit_off).expect("explicit config");
+    assert!(!parsed.ephemeral_writeback && parsed.huge_pages && parsed.dedicated_cpu());
+}
+
+#[test]
+fn image_generations_maps_oci_aliases_and_rejects_unmapped_images() {
+    let mut cfg = config(false, isolated_shape());
+    cfg.image_generations.insert(
+        "ubuntu:24.04".into(),
+        "docker.io/library/miosa-ubuntu-2404:latest".into(),
+    );
+    cfg.image_generations.insert(
+        "ubuntu:noble".into(),
+        "docker.io/library/miosa-ubuntu-2404:latest".into(),
+    );
+    cfg.image_generations.insert(
+        "ubuntu:latest".into(),
+        "docker.io/library/miosa-ubuntu-2404:latest".into(),
+    );
+    assert_eq!(
+        cfg.resolve_image("ubuntu:24.04"),
+        Some("docker.io/library/miosa-ubuntu-2404:latest")
+    );
+    assert_eq!(
+        cfg.resolve_image("docker.io/library/ubuntu:24.04"),
+        Some("docker.io/library/miosa-ubuntu-2404:latest")
+    );
+    assert_eq!(
+        cfg.resolve_image("ubuntu:noble"),
+        Some("docker.io/library/miosa-ubuntu-2404:latest")
+    );
+    assert_eq!(
+        cfg.resolve_image("node:22"),
+        Some("docker.io/library/node:22")
+    );
+    assert_eq!(cfg.resolve_image("python:3.12"), None);
 }

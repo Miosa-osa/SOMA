@@ -162,7 +162,35 @@ pub fn early_init(deadline: Instant) -> Result<Declared, BootFailure> {
     switch_root(root)?;
     // Shut down and restart work in every instance, whatever its image ships (SOMA#258).
     crate::power::install_commands();
+    // Ensure `/lib/modules/<uname -r>` exists on writable roots so tooling checking the running
+    // kernel's module directory sees a present (empty) directory for the built-in kernel.
+    ensure_kernel_modules_dir();
     Ok(declared)
+}
+
+const KERNEL_OSRELEASE: &str = "/proc/sys/kernel/osrelease";
+const KERNEL_MODULES_ROOT: &str = "/lib/modules";
+
+fn ensure_kernel_modules_dir() {
+    if let Ok(release) = fs::read_to_string(KERNEL_OSRELEASE) {
+        let _ignored = ensure_kernel_modules_dir_in(Path::new(KERNEL_MODULES_ROOT), &release);
+    }
+}
+
+fn ensure_kernel_modules_dir_in(modules_root: &Path, raw_release: &str) -> std::io::Result<()> {
+    let release = raw_release.trim();
+    if release.is_empty()
+        || release.contains('/')
+        || release.contains('\\')
+        || release == "."
+        || release == ".."
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid kernel release string",
+        ));
+    }
+    fs::create_dir_all(modules_root.join(release))
 }
 
 fn mount_pseudo(
@@ -225,5 +253,24 @@ pub(super) fn failure(step: BootStep, error: &std::io::Error) -> BootFailure {
     BootFailure {
         step,
         errno: error.raw_os_error().unwrap_or(0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ensure_kernel_modules_dir_in;
+
+    #[test]
+    fn creates_kernel_modules_directory_and_rejects_malformed_releases() {
+        let root = tempfile::tempdir().expect("tempdir");
+        ensure_kernel_modules_dir_in(root.path(), "6.12.22-soma-v1\n").expect("creates dir");
+        assert!(root.path().join("6.12.22-soma-v1").is_dir());
+
+        for bad in ["", "   \n", "..", ".", "a/b", r"a\b"] {
+            assert!(
+                ensure_kernel_modules_dir_in(root.path(), bad).is_err(),
+                "{bad:?} must be refused"
+            );
+        }
     }
 }

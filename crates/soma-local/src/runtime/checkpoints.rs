@@ -193,6 +193,23 @@ impl LocalRuntime {
             .map_err(|_| CheckpointFailure::Unconfirmed)
     }
 
+    /// Whether `instance` currently has at least one published checkpoint on this host.
+    pub(super) fn has_published_checkpoints(&self, instance: &soma::InstanceId) -> bool {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            if self.host_directory.is_none() {
+                return false;
+            }
+            crate::backend::published_checkpoints(instance)
+                .is_ok_and(|published| !published.is_empty())
+        }
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        {
+            let _ = (self, instance);
+            false
+        }
+    }
+
     /// Discards every checkpoint a destroyed Instance published, naming each one that stays.
     pub(super) fn discard_checkpoints_of(&self, instance: &soma::InstanceId) {
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

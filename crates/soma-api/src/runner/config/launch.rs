@@ -6,10 +6,12 @@
 //! the create path is what makes "this host serves large machines" a property of the host rather
 //! than a request a caller can invent.
 
+use std::{collections::BTreeMap, io};
+
 use serde::Deserialize;
 use soma::{Capabilities, MachineShape, NetworkPolicy};
 
-/// The idle timeout a create gets when neither the request nor the tenant names one.
+/// The default hard lifetime timeout a create gets when neither the request nor the tenant names one.
 const DEFAULT_TIMEOUT_SECONDS: u64 = crate::runner::idle::DEFAULT_IDLE_TIMEOUT_SECONDS;
 
 /// The vCPUs a large machine gets when an operator names none: the machine contract v2 ceiling.
@@ -17,9 +19,6 @@ const DEFAULT_LARGE_VCPU_COUNT: u16 = 8;
 /// The guest RAM a large machine gets when an operator names none: the contract v2 ceiling.
 const DEFAULT_LARGE_MEMORY_MIB: u64 = 16 * 1024;
 /// The writable storage a large machine gets when an operator names none.
-///
-/// Twenty gigabytes is the shape the large workload was measured at: a checkout, a package
-/// install of a few thousand modules, and a type check fit with room for their caches.
 const DEFAULT_LARGE_STORAGE_MIB: u64 = 20 * 1024;
 
 /// What a create launches, and what the compact create answer reports about it.
@@ -31,20 +30,19 @@ const DEFAULT_LARGE_STORAGE_MIB: u64 = 20 * 1024;
 )]
 pub struct LaunchConfig {
     pub image: String,
+    /// Optional map from requested OCI references (e.g. `"ubuntu:24.04"`, `"ubuntu:noble"`,
+    /// `"docker.io/library/ubuntu:24.04"`) to prewarmed Generation image references served locally.
+    #[serde(default)]
+    pub image_generations: BTreeMap<String, String>,
     /// The shape a create gets when it names no size, or names `xs`.
-    ///
-    /// This is the machine the host is sized and prewarmed for, so it is the one shape a create
-    /// may always have. A request for another size is refused unless [`Self::large`] names one.
     pub shape: MachineShape,
-    /// The shape a create gets when it names `size: "large"`, absent on a runner that serves
-    /// exactly one shape.
-    ///
-    /// A runner that serves large machines says so here, and a create that asks for one is then
-    /// served it: the size resolves to this shape, and every later check -- `cpu_count`,
-    /// `memory_mb`, the compact answer, the launch itself -- is made against it rather than
-    /// against [`Self::shape`]. On a runner without this block a `size: "large"` create is
-    /// answered with the same 400 an unknown size gets, so two hosts can never disagree about
-    /// what `large` means.
+    /// Optional shape for `size: "small"` when this runner serves it.
+    #[serde(default)]
+    pub small: Option<SizedShape>,
+    /// Optional shape for `size: "medium"` when this runner serves it.
+    #[serde(default)]
+    pub medium: Option<SizedShape>,
+    /// Optional shape for `size: "large"` when this runner serves it.
     #[serde(default)]
     pub large: Option<LargeShape>,
     /// The template id the compact answer reports, as the standard path's `template_id`.
@@ -52,21 +50,14 @@ pub struct LaunchConfig {
     #[serde(default = "default_timeout_seconds")]
     pub default_timeout_seconds: u64,
     /// Whether the default shape reaches the public internet. On unless an operator says off.
-    ///
-    /// It applies to a shape whose capabilities were left isolated, so a shape an operator
-    /// composed a network for is never overridden. Off keeps the isolated machine: a Generation
-    /// is built for exactly one network policy, so turning this off on a host serving the
-    /// network Generation is refused at launch rather than served as a different machine.
     #[serde(default = "default_public_egress")]
     pub public_egress: bool,
-    /// Whether a create may ask for `network.egress: "unrestricted"`. Off unless an operator says
-    /// on: unrestricted is the broader, trusted-workload network, so a tenant's request alone
-    /// never reaches it.
+    /// Whether a create may ask for `network.egress: "unrestricted"`. Off unless an operator says on.
     #[serde(default)]
     pub allow_unrestricted_egress: bool,
-    /// Opt-in writeback mode for ephemeral private overlays (skips host `fdatasync` on guest
-    /// flush). Applies only to ephemeral private overlays and never to durable volumes.
-    #[serde(default)]
+    /// Writeback mode for ephemeral private overlays (skips host `fdatasync` on guest flush).
+    /// Defaults to `true` for ephemeral runner sandboxes; never applies to durable volumes.
+    #[serde(default = "default_ephemeral_writeback")]
     pub ephemeral_writeback: bool,
     /// Opt-in transparent hugepages (`MADV_HUGEPAGE`) for dedicated compute runner VMs.
     #[serde(default)]
@@ -82,6 +73,71 @@ impl LaunchConfig {
     pub fn dedicated_cpu(&self) -> bool {
         self.cpu_tier.as_deref() == Some("dedicated")
     }
+
+    /// Resolves a requested `image` parameter against `image_generations` or the runner's default
+    /// image, normalizing bare Docker Hub library names (`ubuntu:24.04` <->
+    /// `docker.io/library/ubuntu:24.04`). Returns `None` for custom images so the caller falls
+    /// back with `400 RUNNER_UNSUPPORTED_REQUEST`.
+    #[must_use]
+    pub fn resolve_image(&self, requested: &str) -> Option<&str> {
+        let trimmed = requested.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Some(mapped) = self.image_generations.get(trimmed) {
+            return Some(mapped.as_str());
+        }
+        let canonical = canonical_oci_ref(trimmed);
+        if let Some(mapped) = self.image_generations.get(canonical) {
+            return Some(mapped.as_str());
+        }
+        for (key, value) in &self.image_generations {
+            if canonical_oci_ref(key) == canonical {
+                return Some(value.as_str());
+            }
+        }
+        if trimmed == self.image || canonical == canonical_oci_ref(&self.image) {
+            return Some(self.image.as_str());
+        }
+        None
+    }
+
+    /// Validates launch image, optional sized shapes, and `image_generations` entries at startup.
+    pub(crate) fn validate(&self) -> io::Result<()> {
+        let invalid = |msg: &str| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("runner configuration: {msg}"),
+            )
+        };
+        if self.default_timeout_seconds > crate::runner::idle::MAX_IDLE_TIMEOUT_SECONDS {
+            return Err(invalid("default_timeout_seconds must be 0 to 86400"));
+        }
+        soma::OciImage::parse(self.image.clone())
+            .map_err(|_| invalid("launch.image is not a valid OCI reference"))?;
+        for (requested, target) in &self.image_generations {
+            if requested.trim().is_empty() {
+                return Err(invalid("launch.image_generations keys must not be empty"));
+            }
+            soma::OciImage::parse(target.clone()).map_err(|_| {
+                invalid("launch.image_generations value is not a valid OCI reference")
+            })?;
+        }
+        if let Some(small) = &self.small {
+            MachineShape::new(small.vcpu_count, small.memory_mib, small.storage_mib)
+                .map_err(|_| invalid("launch.small is not a valid machine shape"))?;
+        }
+        if let Some(medium) = &self.medium {
+            MachineShape::new(medium.vcpu_count, medium.memory_mib, medium.storage_mib)
+                .map_err(|_| invalid("launch.medium is not a valid machine shape"))?;
+        }
+        if let Some(large) = &self.large {
+            MachineShape::new(large.vcpu_count, large.memory_mib, large.storage_mib)
+                .map_err(|_| invalid("launch.large is not a valid machine shape"))?;
+        }
+        Ok(())
+    }
+
     /// Gives the default shape its network, once, after the configuration is parsed.
     pub(crate) fn apply_egress_default(&mut self) {
         if self.public_egress
@@ -95,13 +151,7 @@ impl LaunchConfig {
         }
     }
 
-    /// The first key whose machines would need a network this host cannot give, asking `serves`
-    /// about every network this configuration makes a default or allows a create to ask for.
-    ///
-    /// `public_egress` is on unless an operator says off, so a configuration written before the
-    /// key existed gives its default shape the public internet. On hosts with no egress broker
-    /// that failed every create with `unsupported_backend` for four hours (SOMA#56). A host that
-    /// cannot give the network now refuses the configuration when it starts, by this key.
+    /// The first key whose machines would need a network this host cannot give.
     pub fn unservable_network(
         &self,
         serves: impl Fn(&NetworkPolicy) -> bool,
@@ -117,6 +167,16 @@ impl LaunchConfig {
                 },
             );
         }
+        if let Some(small) = &self.small
+            && !serves(small.machine_shape().capabilities().network_policy())
+        {
+            return Some("launch.small.public_egress");
+        }
+        if let Some(medium) = &self.medium
+            && !serves(medium.machine_shape().capabilities().network_policy())
+        {
+            return Some("launch.medium.public_egress");
+        }
         if let Some(large) = &self.large
             && !serves(large.machine_shape().capabilities().network_policy())
         {
@@ -130,19 +190,38 @@ impl LaunchConfig {
     }
 }
 
+/// An explicit machine shape configured for `size: "small"` or `size: "medium"`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SizedShape {
+    pub vcpu_count: u16,
+    pub memory_mib: u64,
+    pub storage_mib: u64,
+    /// Whether this size reaches the public internet. On unless an operator says off.
+    #[serde(default = "default_public_egress")]
+    pub public_egress: bool,
+}
+
+impl SizedShape {
+    /// The machine shape this block describes.
+    ///
+    /// # Panics
+    ///
+    /// Panics only if a configured shape is invalid, which startup validation refuses.
+    #[must_use]
+    pub fn machine_shape(&self) -> MachineShape {
+        let capabilities = if self.public_egress {
+            Capabilities::isolated().with_network_access()
+        } else {
+            Capabilities::isolated()
+        };
+        MachineShape::new(self.vcpu_count, self.memory_mib, self.storage_mib)
+            .expect("a validated sized shape is a valid machine shape")
+            .with_capabilities(capabilities)
+    }
+}
+
 /// The large machine a `size: "large"` create selects.
-///
-/// Every field defaults, so an operator names only what they change away from the shape the large
-/// workload was measured at. The defaults are that shape: eight vCPUs, sixteen gigabytes of guest
-/// RAM, and twenty gigabytes of writable storage. They are also the machine contract v2 ceiling,
-/// so a Generation built for this shape is the one that boots it, and a Generation built for any
-/// other is refused rather than served as a smaller machine.
-///
-/// [`Self::public_egress`] is the network knob. On, the machine is built with the platform's
-/// public-internet policy: the backend leases an egress bundle from this host's broker on the
-/// launch path, and the guest resolves and fetches through it. Off, the same machine is built
-/// with the isolated policy and reaches nothing. There is no third value, and a machine is never
-/// reported as having a network it was not given.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LargeShape {
@@ -162,8 +241,7 @@ impl LargeShape {
     ///
     /// # Panics
     ///
-    /// Panics only if a configured shape is invalid, which the configuration loader refuses long
-    /// before a create can reach here.
+    /// Panics only if a configured shape is invalid, which startup validation refuses.
     #[must_use]
     pub fn machine_shape(&self) -> MachineShape {
         let capabilities = if self.public_egress {
@@ -175,6 +253,14 @@ impl LargeShape {
             .expect("a validated large shape is a valid machine shape")
             .with_capabilities(capabilities)
     }
+}
+
+fn canonical_oci_ref(reference: &str) -> &str {
+    let trimmed = reference.trim();
+    trimmed
+        .strip_prefix("docker.io/library/")
+        .or_else(|| trimmed.strip_prefix("library/"))
+        .unwrap_or(trimmed)
 }
 
 const fn default_timeout_seconds() -> u64 {
@@ -194,6 +280,10 @@ const fn default_large_storage_mib() -> u64 {
 }
 
 const fn default_public_egress() -> bool {
+    true
+}
+
+const fn default_ephemeral_writeback() -> bool {
     true
 }
 

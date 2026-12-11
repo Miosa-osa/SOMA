@@ -191,8 +191,15 @@ fn apply_cpu_share(leaf: &CgroupLeaf, share: CpuSharePlan) -> Result<(), &'stati
         Err(_) => return Err("cgroup_write_failed"),
     }
     match leaf.set_cpu_max(share.cpu_max) {
-        Ok(applied) if applied == share.cpu_max => Ok(()),
-        Ok(_) => Err("kernel_reported_a_different_share"),
+        Ok(applied) if applied == share.cpu_max => {}
+        Ok(_) => return Err("kernel_reported_a_different_share"),
+        Err(_) => return Err("cgroup_write_failed"),
+    }
+    let burst_us = share.cpu_max_burst_us.min(share.cpu_max.quota_us);
+    match leaf.set_cpu_max_burst(burst_us) {
+        Ok(Some(applied)) if applied == burst_us => Ok(()),
+        Ok(None) => Ok(()),
+        Ok(_) => Err("kernel_reported_a_different_burst"),
         Err(_) => Err("cgroup_write_failed"),
     }
 }

@@ -106,3 +106,50 @@ fn a_machine_of_the_large_size_can_be_built_without_a_network() {
         "public_egress: false builds the same machine with no network"
     );
 }
+
+#[test]
+fn configured_small_medium_and_image_generations_resolve_and_unknowns_fall_back() {
+    use crate::runner::config::SizedShape;
+
+    let mut config = launch();
+    config.small = Some(SizedShape {
+        vcpu_count: 2,
+        memory_mib: 1_024,
+        storage_mib: 4_096,
+        public_egress: true,
+    });
+    config.medium = Some(SizedShape {
+        vcpu_count: 4,
+        memory_mib: 4_096,
+        storage_mib: 8_192,
+        public_egress: false,
+    });
+    config.image_generations.insert(
+        "ubuntu:24.04".into(),
+        "docker.io/library/miosa-ubuntu-2404:latest".into(),
+    );
+
+    let small = CreateParams::parse(
+        br#"{"size":"small","image":"docker.io/library/ubuntu:24.04"}"#,
+        3_600,
+        &config,
+        true,
+    )
+    .expect("configured small + mapped image");
+    assert_eq!(small.shape.vcpu_count(), 2);
+    assert_eq!(small.shape.memory_mib(), 1_024);
+    assert_eq!(
+        small.image.as_ref().map(soma::OciImage::as_str),
+        Some("docker.io/library/miosa-ubuntu-2404:latest")
+    );
+
+    let medium = CreateParams::parse(br#"{"size":"medium"}"#, 3_600, &config, true)
+        .expect("configured medium");
+    assert_eq!(medium.shape.vcpu_count(), 4);
+    assert_eq!(medium.shape.memory_mib(), 4_096);
+
+    let custom_image = CreateParams::parse(br#"{"image":"alpine:3.20"}"#, 3_600, &config, true)
+        .expect_err("custom image falls back");
+    assert_eq!(custom_image.status, 400);
+    assert_eq!(custom_image.code, "RUNNER_UNSUPPORTED_REQUEST");
+}

@@ -22,7 +22,7 @@ fn version_one_statement_keeps_the_fields_that_make_its_digest() {
     let text = core::str::from_utf8(MACHINE_CONTRACT_V1).unwrap();
     assert!(text.starts_with("soma-x86_64-machine-contract-v1\n"));
     assert!(text.contains("vcpu=1 ram-min=134217728 ram-max=3221225472 ram-step=4096"));
-    assert!(text.ends_with("noapic cryptomgr.notests clocksource=kvm-clock\n"));
+    assert!(text.ends_with("noapic cryptomgr.notests\n"));
 }
 
 #[test]

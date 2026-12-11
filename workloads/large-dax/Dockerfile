@@ -66,6 +66,25 @@ RUN curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-l
  && node --version \
  && npm --version
 
+# Static /usr/local/bin/fsync helper for filesystem durability benchmarks.
+RUN printf '%s\n' \
+      '#include <fcntl.h>' \
+      '#include <stdio.h>' \
+      '#include <unistd.h>' \
+      'int main(int argc, char **argv) {' \
+      '  if (argc < 2) { sync(); return 0; }' \
+      '  int rc = 0;' \
+      '  for (int i = 1; i < argc; i++) {' \
+      '    int fd = open(argv[i], O_RDONLY);' \
+      '    if (fd < 0) { perror(argv[i]); rc = 1; continue; }' \
+      '    if (fsync(fd) < 0) { perror(argv[i]); rc = 1; }' \
+      '    close(fd);' \
+      '  }' \
+      '  return rc;' \
+      '}' > /tmp/fsync.c \
+ && gcc -O2 -static -s -o /usr/local/bin/fsync /tmp/fsync.c \
+ && rm -f /tmp/fsync.c
+
 # The apt index lists are the one time-dependent thing in this image, and they have to be fresh
 # when a Generation is captured: an index that has moved on is re-downloaded whole, and one stale
 # index costs about as much as having no lists at all. The refresh cannot happen any later than

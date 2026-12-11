@@ -54,11 +54,16 @@ const LEAF_FEATURES: u32 = 0x1;
 const LEAF_CACHE: u32 = 0x4;
 const LEAF_TOPOLOGY: u32 = 0xb;
 const LEAF_TOPOLOGY_V2: u32 = 0x1f;
+const LEAF_EXTENDED_FEATURES: u32 = 0x8000_0001;
 const LEAF_AMD_CACHE: u32 = 0x8000_001d;
 const LEAF_AMD_TOPOLOGY: u32 = 0x8000_001e;
 const LEAF_L2_CACHE: u32 = 0x8000_0006;
 const LEAF_AMD_FEATURES: u32 = 0x8000_0008;
 const LEAF_KVM_SIGNATURE: u32 = 0x4000_0000;
+/// `CPUID.1:ECX[5]`, Intel VMX hardware virtualization.
+const FEATURES_ECX_VMX: u32 = 1 << 5;
+/// `CPUID.80000001:ECX[2]`, AMD SVM hardware virtualization.
+const EXTENDED_ECX_SVM: u32 = 1 << 2;
 const FEATURES_ECX_HYPERVISOR: u32 = 1 << 31;
 const FEATURES_EBX_APIC_ID_MASK: u32 = 0xff << 24;
 /// `CPUID.1:ECX[24]`, the TSC deadline timer.
@@ -165,16 +170,45 @@ pub(crate) fn apply_template(
     apic_id: u8,
     machine: GuestMachine,
 ) -> Result<(), MachineError> {
+    apply_template_inner(cpuid, apic_id, machine, true)
+}
+
+/// Applies the pre-nested-masking template so snapshots captured before VMX/SVM masking remain
+/// restorable on hosts whose KVM advertises nested virtualization.
+pub(crate) fn apply_legacy_template(
+    cpuid: &mut CpuId,
+    apic_id: u8,
+    machine: GuestMachine,
+) -> Result<(), MachineError> {
+    apply_template_inner(cpuid, apic_id, machine, false)
+}
+
+fn apply_template_inner(
+    cpuid: &mut CpuId,
+    apic_id: u8,
+    machine: GuestMachine,
+    mask_nested: bool,
+) -> Result<(), MachineError> {
     let mut signature_seen = false;
     let identifier = u32::from(apic_id) << 24;
     for entry in cpuid.as_mut_slice() {
         match entry.function {
             LEAF_FEATURES => {
                 entry.ebx = (entry.ebx & !FEATURES_EBX_APIC_ID_MASK) | identifier;
+                if mask_nested {
+                    // Nested KVM is never exposed to SOMA guests, so clear VMX rather than
+                    // advertising a capability without `/dev/kvm`.
+                    entry.ecx &= !FEATURES_ECX_VMX;
+                }
                 entry.ecx |= FEATURES_ECX_HYPERVISOR;
                 if machine.states_its_own_processors() {
                     entry.ecx |= FEATURES_ECX_TSC_DEADLINE;
                     entry.edx |= FEATURES_EDX_HTT;
+                }
+            }
+            LEAF_EXTENDED_FEATURES => {
+                if mask_nested {
+                    entry.ecx &= !EXTENDED_ECX_SVM;
                 }
             }
             LEAF_CACHE => {

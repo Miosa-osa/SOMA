@@ -15,7 +15,6 @@ use crate::snapshot::{
     Digest, Hasher,
     compatibility::{DeviceExpectation, HostProfile, Incompatibility},
     device_state::{DeviceKind, MAX_QUEUES},
-    kvm_state::CpuidEntries,
     manifest::{Architecture, HostCapability, HostRequirements, PageSize, SCHEMA_VERSION},
 };
 use crate::virtio::{
@@ -171,37 +170,9 @@ pub(in crate::x86_64) fn cpu_template(
     let mut template = kvm
         .get_supported_cpuid(KVM_MAX_CPUID_ENTRIES)
         .map_err(|error| SnapshotError::ioctl("KVM_GET_SUPPORTED_CPUID", error))?;
-    // The canonical digest describes the bootstrap processor's template; the per-processor
-    // identifier is implied by the certified vCPU count rather than hashed N times. It is built
-    // from the same machine the host installs from, so a version 2 machine compares against the
-    // template it actually runs rather than against the host's own answer.
     cpuid::apply_template(&mut template, 0, machine)?;
-    let entries = CpuidEntries::try_from(&template)?;
-    let mut hasher = Hasher::new();
-    // Each contract version gets its own domain; version 1 keeps its certified domain string.
-    hasher.update(match machine.contract() {
-        MachineContract::V1 => b"SOMA-cpu-template-v1\0".as_slice(),
-        MachineContract::V2 => b"SOMA-cpu-template-v2\0".as_slice(),
-        MachineContract::V3 => b"SOMA-cpu-template-v3\0".as_slice(),
-        MachineContract::V4 => b"SOMA-cpu-template-v4\0".as_slice(),
-        MachineContract::V5 => b"SOMA-cpu-template-v5\0".as_slice(),
-        MachineContract::V6 => b"SOMA-cpu-template-v6\0".as_slice(),
-        MachineContract::V7 => b"SOMA-cpu-template-v7\0".as_slice(),
-    });
-    for entry in entries.entries() {
-        for word in [
-            entry.function,
-            entry.index,
-            entry.flags,
-            entry.eax,
-            entry.ebx,
-            entry.ecx,
-            entry.edx,
-        ] {
-            hasher.update(&word.to_be_bytes());
-        }
-    }
-    Ok((template, hasher.finish()))
+    let digest = legacy::hash_cpu_template(&template, machine.contract())?;
+    Ok((template, digest))
 }
 
 /// Checks a resident checkpoint's CPU template before staging its large artifacts.
@@ -216,8 +187,9 @@ pub fn check_checkpoint_cpu(
     vcpus: u16,
 ) -> Result<(), SnapshotError> {
     let kvm = Kvm::new().map_err(|error| SnapshotError::ioctl("open /dev/kvm", error))?;
-    let (_, actual) = cpu_template(&kvm, cpuid::GuestMachine::new(contract, vcpus))?;
-    if expected != actual {
+    let machine = cpuid::GuestMachine::new(contract, vcpus);
+    let (_, actual) = cpu_template(&kvm, machine)?;
+    if expected != actual && legacy::legacy_cpu_template(&kvm, machine)? != Some(expected) {
         return Err(SnapshotError::Incompatible(Incompatibility::CpuTemplate {
             expected,
             actual,
@@ -285,6 +257,10 @@ pub(in crate::x86_64) fn host_profile(
         legacy_machine_contract: legacy::legacy_machine_contract(contract, devices),
         device_contract: device_contract(devices, contract),
         cpu_template,
+        legacy_cpu_template: legacy::legacy_cpu_template(
+            kvm,
+            cpuid::GuestMachine::new(contract, vcpus),
+        )?,
         vcpu_count: vcpus,
         memory_bytes,
         guest_protocol_version: GUEST_PROTOCOL_VERSION,

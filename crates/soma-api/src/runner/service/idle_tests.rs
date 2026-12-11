@@ -20,7 +20,7 @@ async fn every_authenticated_call_resets_the_idle_timer() {
         &runner,
         http::Method::POST,
         "/api/v1/sandboxes",
-        r#"{"timeout":1}"#,
+        r#"{"timeout_sec":0,"idle_timeout_sec":1}"#,
     )
     .await;
     let id = id_of(&created);
@@ -45,6 +45,41 @@ async fn every_authenticated_call_resets_the_idle_timer() {
     tokio::time::sleep(Duration::from_millis(400)).await;
     runner.reap().await;
     assert_eq!(engine.destroys.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn polling_and_exec_do_not_extend_a_hard_timeout_deadline() {
+    let engine = Arc::new(Engine::default());
+    let runner = runner(&engine, r#""*""#, "null");
+    let created = call(
+        &runner,
+        http::Method::POST,
+        "/api/v1/sandboxes",
+        r#"{"timeout_sec":1}"#,
+    )
+    .await;
+    assert_eq!(created.status, 201);
+    let id = id_of(&created);
+
+    // Repeated exec activity before the 1s deadline must NOT extend a hard timeout_sec.
+    for _ in 0..2 {
+        tokio::time::sleep(Duration::from_millis(450)).await;
+        let exec = call(
+            &runner,
+            http::Method::POST,
+            &format!("/api/v1/sandboxes/{id}/exec"),
+            r#"{"command":"true"}"#,
+        )
+        .await;
+        assert_eq!(exec.status, 200);
+    }
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    runner.reap().await;
+    assert_eq!(
+        engine.destroys.load(Ordering::SeqCst),
+        1,
+        "hard timeout_sec expires even when polled or exec'd"
+    );
 }
 
 #[tokio::test]
@@ -108,7 +143,7 @@ async fn a_command_longer_than_the_idle_timeout_holds_its_sandbox() {
         &runner,
         http::Method::POST,
         "/api/v1/sandboxes",
-        r#"{"timeout":1}"#,
+        r#"{"timeout_sec":0,"idle_timeout_sec":1}"#,
     )
     .await;
     let id = id_of(&created);
@@ -154,7 +189,7 @@ async fn a_terminal_read_longer_than_the_idle_timeout_holds_its_sandbox_without_
         &runner,
         http::Method::POST,
         "/api/v1/sandboxes",
-        r#"{"timeout":1}"#,
+        r#"{"timeout_sec":0,"idle_timeout_sec":1}"#,
     )
     .await;
     let id = id_of(&created);

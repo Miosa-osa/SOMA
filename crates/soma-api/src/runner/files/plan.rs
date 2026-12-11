@@ -126,7 +126,9 @@ impl Plan {
             }
             // The streaming calls are performed as their bodies move, never planned whole; the
             // service hands them to their own routes before a plan is asked for.
-            FileCall::Upload | FileCall::Download => Err(FileError::unserved(call.name())),
+            FileCall::Upload | FileCall::RawUpload | FileCall::Download => {
+                Err(FileError::unserved(call.name()))
+            }
             FileCall::Unserved(route) => Err(FileError::unserved(route)),
         }
     }

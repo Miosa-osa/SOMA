@@ -1,0 +1,127 @@
+//! Fake pause/resume/inspect and checkpoint/fork/discard methods for `Engine`.
+
+use std::sync::atomic::Ordering;
+
+use soma::{
+    BackendFailureKind, BackendKind, InspectMachineRequest, LaunchMachineRequest, ManagedFailure,
+};
+
+use crate::facade::{LifecycleOutcome, SandboxSnapshot};
+
+use super::Engine;
+
+impl Engine {
+    pub(super) fn fake_inspect(
+        &self,
+        request: &InspectMachineRequest,
+        receipt: soma::ExecutionReceipt,
+    ) -> SandboxSnapshot {
+        let paused = self
+            .paused_instances
+            .lock()
+            .expect("paused")
+            .contains(request.instance_id().as_str());
+        SandboxSnapshot {
+            instance_id: request.instance_id().clone(),
+            state: if paused {
+                soma::MachineState::Paused
+            } else {
+                soma::MachineState::Ready
+            },
+            backend: BackendKind::LinuxKvm,
+            receipt,
+            machine_lost: false,
+            shut_down_by_guest: false,
+        }
+    }
+
+    pub(super) fn fake_pause(
+        &self,
+        instance_id: &soma::InstanceId,
+        pausing: bool,
+    ) -> Result<(), soma_local::PauseFailure> {
+        if !self.pause_enabled.load(Ordering::SeqCst) {
+            return Err(soma_local::PauseFailure::Unavailable);
+        }
+        let mut paused = self.paused_instances.lock().expect("paused");
+        if pausing {
+            paused.insert(instance_id.as_str().to_owned());
+        } else {
+            paused.remove(instance_id.as_str());
+        }
+        Ok(())
+    }
+
+    pub(super) fn fake_checkpoint(
+        &self,
+        instance: &soma::InstanceId,
+        operation: &soma::OperationId,
+    ) -> Result<soma_local::CheckpointReceipt, soma_local::CheckpointFailure> {
+        if !self.checkpoint_enabled.load(Ordering::SeqCst) {
+            return Err(soma_local::CheckpointFailure::Unsupported);
+        }
+        let receipt = soma_local::CheckpointReceipt {
+            instance_id: instance.clone(),
+            checkpoint_id: operation.clone(),
+            generation_id: soma::GenerationId::new(format!("sha256:{}", "11".repeat(32)))
+                .expect("generation"),
+            state_digest: format!("sha256:{}", "22".repeat(32)),
+            memory_digest: format!("sha256:{}", "33".repeat(32)),
+            memory_bytes: 512 * 1024 * 1024,
+            overlay_bytes: 1024 * 1024,
+            overlay_digest: Some(format!("sha256:{}", "44".repeat(32))),
+            volume: None,
+        };
+        self.checkpoints
+            .lock()
+            .expect("checkpoints")
+            .insert(operation.as_str().to_owned(), receipt.clone());
+        Ok(receipt)
+    }
+
+    pub(super) fn fake_discard_checkpoint(
+        &self,
+        instance: &soma::InstanceId,
+        checkpoint: &soma::OperationId,
+        state_digest: &soma::GenerationId,
+    ) -> Result<(), soma_local::CheckpointFailure> {
+        if !self.checkpoint_enabled.load(Ordering::SeqCst) {
+            return Err(soma_local::CheckpointFailure::Unsupported);
+        }
+        let mut guard = self.checkpoints.lock().expect("checkpoints");
+        let Some(existing) = guard.get(checkpoint.as_str()) else {
+            return Err(soma_local::CheckpointFailure::NotFound);
+        };
+        if existing.instance_id != *instance || existing.state_digest != state_digest.as_str() {
+            return Err(soma_local::CheckpointFailure::CaptureRefused);
+        }
+        guard.remove(checkpoint.as_str());
+        Ok(())
+    }
+
+    pub(super) fn fake_fork(
+        &self,
+        request: &LaunchMachineRequest,
+        source: &soma::InstanceId,
+        checkpoint: &soma::OperationId,
+        mut outcome: LifecycleOutcome,
+    ) -> Result<LifecycleOutcome, ManagedFailure> {
+        if !self.checkpoint_enabled.load(Ordering::SeqCst) {
+            return Err(ManagedFailure::Backend(BackendFailureKind::Unsupported));
+        }
+        let exists = self
+            .checkpoints
+            .lock()
+            .expect("checkpoints")
+            .get(checkpoint.as_str())
+            .is_some_and(|receipt| receipt.instance_id == *source);
+        if !exists {
+            return Err(ManagedFailure::State(
+                soma::ManagedStateError::MachineNotFound,
+            ));
+        }
+        self.forks.fetch_add(1, Ordering::SeqCst);
+        outcome.instance_id = request.instance_id().clone();
+        Ok(outcome)
+    }
+}

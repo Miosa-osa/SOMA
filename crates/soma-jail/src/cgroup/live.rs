@@ -103,6 +103,27 @@ impl CgroupLeaf {
         })
     }
 
+    /// Sets `cpu.max.burst` in microseconds when the kernel exposes it, returning the value read
+    /// back or `None` when `cpu.max.burst` is absent (`ENOENT`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CgroupError::Write`] or [`CgroupError::Readback`] if the file exists and refuses
+    /// the write or returns an unparsable value.
+    pub fn set_cpu_max_burst(&self, burst_us: u64) -> Result<Option<u64>, CgroupError> {
+        if !self.path.join("cpu.max.burst").exists() {
+            return Ok(None);
+        }
+        self.write_optional("cpu.max.burst", &burst_us.to_string())?;
+        let text = self.read("cpu.max.burst")?;
+        let parsed = text.parse::<u64>().map_err(|_| CgroupError::Readback {
+            file: "cpu.max.burst",
+            expected: "u64 microseconds".to_owned(),
+            found: text,
+        })?;
+        Ok(Some(parsed))
+    }
+
     /// Sets `cpu.weight` and returns what the kernel reports afterwards.
     ///
     /// # Errors

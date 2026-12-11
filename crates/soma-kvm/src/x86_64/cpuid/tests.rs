@@ -210,3 +210,35 @@ fn version_two_places_every_processor_in_its_own_compute_unit() {
         "the package holds eight threads, whatever the host holds"
     );
 }
+
+#[test]
+fn nested_virtualization_bits_are_masked_from_guest_cpuid() {
+    let mut cpuid = CpuId::from_entries(&[
+        cpuid_entry(LEAF_FEATURES, 0, 0, 0, FEATURES_ECX_VMX | 0x0001_0001, 0),
+        cpuid_entry(
+            LEAF_EXTENDED_FEATURES,
+            0,
+            0,
+            0,
+            EXTENDED_ECX_SVM | 0x0000_0021,
+            0,
+        ),
+        signature(),
+    ])
+    .unwrap();
+    apply_template(&mut cpuid, 0, GuestMachine::new(MachineContract::V7, 4)).unwrap();
+    let features = leaf(&cpuid, LEAF_FEATURES, 0);
+    assert_eq!(features.ecx & FEATURES_ECX_VMX, 0, "VMX must be masked");
+    assert_eq!(
+        features.ecx & 0x0001_0001,
+        0x0001_0001,
+        "unrelated feature bits remain intact"
+    );
+    let extended = leaf(&cpuid, LEAF_EXTENDED_FEATURES, 0);
+    assert_eq!(extended.ecx & EXTENDED_ECX_SVM, 0, "SVM must be masked");
+    assert_eq!(
+        extended.ecx & 0x0000_0021,
+        0x0000_0021,
+        "unrelated extended feature bits remain intact"
+    );
+}

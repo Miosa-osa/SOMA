@@ -78,8 +78,28 @@ impl SandboxFacade for Fake {
         Ok(lifecycle())
     }
 
-    fn inspect(&mut self, _: InspectMachineRequest) -> Result<SandboxSnapshot, ManagedFailure> {
-        unreachable!("not a runner route")
+    fn inspect(
+        &mut self,
+        request: InspectMachineRequest,
+    ) -> Result<SandboxSnapshot, ManagedFailure> {
+        Ok(self.0.fake_inspect(&request, lifecycle().receipt))
+    }
+
+    fn pause(&mut self, instance_id: &soma::InstanceId) -> Result<(), soma_local::PauseFailure> {
+        self.0.fake_pause(instance_id, true)
+    }
+
+    fn resume(&mut self, instance_id: &soma::InstanceId) -> Result<(), soma_local::ResumeFailure> {
+        self.0.fake_pause(instance_id, false)
+    }
+
+    fn fork(
+        &mut self,
+        request: LaunchMachineRequest,
+        source: &soma::InstanceId,
+        checkpoint: &soma::OperationId,
+    ) -> Result<LifecycleOutcome, ManagedFailure> {
+        self.0.fake_fork(&request, source, checkpoint, lifecycle())
     }
 
     fn execute(&mut self, _: ExecuteMachineRequest) -> Result<CommandOutcome, ManagedFailure> {
@@ -191,4 +211,22 @@ impl SandboxFacade for Fake {
     }
 }
 
-impl SandboxStorage for Fake {}
+impl SandboxStorage for Fake {
+    fn checkpoint(
+        &mut self,
+        instance: &soma::InstanceId,
+        operation: &soma::OperationId,
+    ) -> Result<soma_local::CheckpointReceipt, soma_local::CheckpointFailure> {
+        self.0.fake_checkpoint(instance, operation)
+    }
+
+    fn discard_checkpoint(
+        &mut self,
+        instance: &soma::InstanceId,
+        checkpoint: &soma::OperationId,
+        state_digest: &soma::GenerationId,
+    ) -> Result<(), soma_local::CheckpointFailure> {
+        self.0
+            .fake_discard_checkpoint(instance, checkpoint, state_digest)
+    }
+}

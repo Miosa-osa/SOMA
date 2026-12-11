@@ -1,6 +1,7 @@
 //! The public runner's request handling, independent of the HTTP version that carried it.
 
 mod addressing;
+mod checkpoint;
 mod command;
 mod create;
 mod download;
@@ -30,11 +31,14 @@ mod forward;
 #[cfg(test)]
 mod idle_tests;
 mod journal;
+#[cfg(test)]
+mod lifecycle_routes_tests;
 mod lifetime;
 mod outcome;
 #[cfg(test)]
 mod outcome_tests;
 mod params;
+mod pause;
 mod ready;
 mod relay;
 mod response;
@@ -76,6 +80,7 @@ use crate::tunnel::TunnelTable;
 pub use exchange::{RunnerRequest, RunnerResponse};
 pub use tunnel::TunnelHandoff;
 
+use checkpoint::CheckpointIndex;
 use command::failure_code;
 use journal::{entry, refused_sandbox, with_journal};
 use routing::{Route, route};
@@ -101,6 +106,7 @@ pub struct Runner {
     config: Arc<RunnerConfig>,
     keys: Arc<KeyTable>,
     sandboxes: Arc<Sandboxes>,
+    checkpoints: CheckpointIndex,
     windows: Windows,
     limiter: RateLimiter,
     backend: Backend,
@@ -125,6 +131,7 @@ impl Runner {
             admission: tokio::sync::Semaphore::new(config.admission()),
             keys: Arc::new(KeyTable::new()),
             sandboxes: Arc::new(Sandboxes::new()),
+            checkpoints: CheckpointIndex::default(),
             windows: Windows::default(),
             limiter: RateLimiter::new(),
             config,
@@ -175,6 +182,12 @@ impl Runner {
             Route::Health => return self.health(),
             Route::NotFound => return RunnerResponse::refusal(404, "not_found"),
             Route::Create
+            | Route::Get(_)
+            | Route::Pause(_)
+            | Route::Resume(_)
+            | Route::Checkpoint(_)
+            | Route::DeleteCheckpoint(_)
+            | Route::DeleteSandboxCheckpoint(..)
             | Route::Exec(_)
             | Route::ExecStream(_)
             | Route::Destroy(_)
@@ -209,6 +222,18 @@ impl Runner {
         }
         match route {
             Route::Create => self.create(&principal, &request.body, timing).await,
+            Route::Get(id) => self.get_sandbox(&principal, id, timing).await,
+            Route::Pause(id) => self.pause(&principal, id, &request.body, timing).await,
+            Route::Resume(id) => self.resume(&principal, id, &request.body, timing).await,
+            Route::Checkpoint(id) => self.checkpoint(&principal, id, &request.body, timing).await,
+            Route::DeleteCheckpoint(checkpoint_id) => {
+                self.delete_checkpoint(&principal, checkpoint_id, None, &request.body, timing)
+                    .await
+            }
+            Route::DeleteSandboxCheckpoint(id, checkpoint_id) => {
+                self.delete_checkpoint(&principal, checkpoint_id, Some(id), &request.body, timing)
+                    .await
+            }
             Route::Exec(id) => self.exec(&principal, id, &request.body, timing).await,
             Route::ExecStream(id) => {
                 self.exec_stream(&principal, id, &request.body, request.received, timing)

@@ -25,6 +25,7 @@ pub(crate) fn matching_host() -> HostProfile {
         legacy_machine_contract: None,
         device_contract: header.device_contract,
         cpu_template: header.cpu_template,
+        legacy_cpu_template: None,
         vcpu_count: 1,
         memory_bytes: MEMORY_BYTES,
         guest_protocol_version: header.guest_protocol_version,

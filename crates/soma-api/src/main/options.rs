@@ -10,8 +10,8 @@ use soma_local::BackendSelection;
 /// scheme, so a default that exposed it to a network would be a default that leaked sandboxes.
 const DEFAULT_LISTEN: &str = "127.0.0.1:8787";
 
-/// Enough preopened runtimes for a public 100-way burst plus overlapping command requests.
-const DEFAULT_WORKERS: usize = 128;
+/// Enough preopened runtimes for high-concurrency public bursts plus overlapping command requests.
+const DEFAULT_WORKERS: usize = 512;
 
 /// Prevents an accidental configuration from consuming unbounded host descriptors and threads.
 const MAXIMUM_WORKERS: usize = 1024;
@@ -88,7 +88,7 @@ mod tests {
         let options = Options::parse(std::iter::empty()).expect("empty arguments parse");
 
         assert_eq!(options.listen, "127.0.0.1:8787");
-        assert_eq!(options.workers, 128);
+        assert_eq!(options.workers, 512);
         assert!(
             options.runner_config.is_none(),
             "the public runner is off by default"

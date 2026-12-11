@@ -272,5 +272,6 @@ impl MmioBus {
     }
 }
 
+mod block_batch;
 mod restore;
 use restore::{apply_device, restore_optional, restore_transport};

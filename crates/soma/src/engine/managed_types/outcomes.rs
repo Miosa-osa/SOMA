@@ -75,6 +75,14 @@ pub struct MachineDestroy {
 }
 
 impl MachineDestroy {
+    /// Wraps a graceful stop outcome when a host retains published checkpoints after teardown.
+    #[must_use]
+    pub fn from_stop(stop: MachineStop) -> Self {
+        Self {
+            receipt: stop.receipt,
+        }
+    }
+
     #[must_use]
     pub const fn receipt(&self) -> &ExecutionReceipt {
         &self.receipt

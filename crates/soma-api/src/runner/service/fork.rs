@@ -11,6 +11,7 @@ use crate::{
         public_wire::PlatformError,
         sandboxes::{Held, Owner, Reservation, Unavailable},
     },
+    wire::operation_id,
 };
 
 use super::{Runner, RunnerResponse, TENANT_LABEL_PREFIX, Timing, forward};
@@ -18,10 +19,10 @@ use super::{Runner, RunnerResponse, TENANT_LABEL_PREFIX, Timing, forward};
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ForkBody {
-    operation_id: OperationId,
+    operation_id: Option<OperationId>,
     checkpoint_id: OperationId,
-    image: String,
-    shape: MachineShape,
+    image: Option<String>,
+    shape: Option<MachineShape>,
 }
 
 enum ForkDestination<'a> {
@@ -67,19 +68,11 @@ impl Runner {
             Ok((Ok(_), _)) => return not_found(),
             Ok((Err(_), _)) | Err(_) => return RunnerResponse::runtime_busy(),
         }
-        let Ok(body) = serde_json::from_slice::<ForkBody>(body) else {
-            return RunnerResponse::platform(&PlatformError::invalid_param(
-                "body",
-                "expected operation_id, checkpoint_id, image, and shape",
-            ));
+        let (op_id, checkpoint_id, image, shape) = match self.parse_fork_body(body) {
+            Ok(parsed) => parsed,
+            Err(response) => return *response,
         };
-        let Ok(image) = OciImage::parse(body.image) else {
-            return RunnerResponse::platform(&PlatformError::invalid_param(
-                "image",
-                "expected a valid OCI image reference",
-            ));
-        };
-        let destination = id.fork(tenant, &body.operation_id);
+        let destination = id.fork(tenant, &op_id);
         let Some(instance) = destination.instance_id() else {
             return RunnerResponse::runtime_busy();
         };
@@ -89,8 +82,12 @@ impl Runner {
             Err(response) => return *response,
         };
         let registry = Arc::clone(&self.sandboxes);
-        let launch = LaunchMachineRequest::new(body.operation_id, instance, image, body.shape)
+        let launch = LaunchMachineRequest::new(op_id, instance, image, shape)
+            .with_ephemeral_writeback(self.config.launch.ephemeral_writeback)
+            .with_huge_pages(self.config.launch.huge_pages)
+            .with_dedicated_cpu(self.config.launch.dedicated_cpu())
             .with_name(owner);
+        let destination_id = destination.as_str().to_owned();
         let result = self
             .backend
             .call(move |facade| {
@@ -98,7 +95,7 @@ impl Runner {
                     facade,
                     launch,
                     &source,
-                    &body.checkpoint_id,
+                    &checkpoint_id,
                     destination.as_str(),
                 );
                 if response.status == 200
@@ -113,10 +110,52 @@ impl Runner {
         match result {
             Ok((response, call)) => {
                 timing.call = call;
-                RunnerResponse::new(response.status, response.body)
+                let response_body = if response.status == 200 {
+                    enrich_fork_body(&response.body, &destination_id)
+                } else {
+                    response.body
+                };
+                RunnerResponse::new(response.status, response_body)
             }
             Err(_) => RunnerResponse::runtime_busy(),
         }
+    }
+
+    fn parse_fork_body(
+        &self,
+        body: &[u8],
+    ) -> Result<(OperationId, OperationId, OciImage, MachineShape), Box<RunnerResponse>> {
+        let Ok(body) = serde_json::from_slice::<ForkBody>(body) else {
+            return Err(Box::new(RunnerResponse::platform(
+                &PlatformError::invalid_param(
+                    "body",
+                    "expected checkpoint_id and optional operation_id, image, and shape",
+                ),
+            )));
+        };
+        let retained = self.checkpoints.get(body.checkpoint_id.as_str());
+        let op_id = match body.operation_id {
+            Some(op) => op,
+            None => operation_id(None).map_err(|_| Box::new(RunnerResponse::runtime_busy()))?,
+        };
+        let image = match body.image {
+            Some(raw) => OciImage::parse(raw).map_err(|_| {
+                Box::new(RunnerResponse::platform(&PlatformError::invalid_param(
+                    "image",
+                    "expected a valid OCI image reference",
+                )))
+            })?,
+            None => retained
+                .as_ref()
+                .map_or_else(|| self.image.clone(), |entry| entry.image.clone()),
+        };
+        let shape = body.shape.unwrap_or_else(|| {
+            retained.as_ref().map_or_else(
+                || self.config.launch.shape.clone(),
+                |entry| entry.shape.clone(),
+            )
+        });
+        Ok((op_id, body.checkpoint_id, image, shape))
     }
 
     fn reserve_fork(
@@ -140,12 +179,13 @@ impl Runner {
             created: Instant::now(),
             slot: principal.tenant.counter(),
         };
-        let lifetime = Lifetime::from_seconds(
+        let lifetime = Lifetime::for_create(
             principal
                 .tenant
                 .policy
                 .default_timeout_seconds
                 .unwrap_or(self.config.launch.default_timeout_seconds),
+            None,
             principal.tenant.policy.max_lifetime_seconds,
         );
         if !self
@@ -160,6 +200,19 @@ impl Runner {
             destination.clone(),
         )))
     }
+}
+
+fn enrich_fork_body(body: &[u8], destination_id: &str) -> Vec<u8> {
+    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return body.to_vec();
+    };
+    if let Some(map) = value.as_object_mut() {
+        map.entry("id")
+            .or_insert_with(|| serde_json::Value::String(destination_id.to_owned()));
+        map.entry("state")
+            .or_insert_with(|| serde_json::Value::String("running".to_owned()));
+    }
+    serde_json::to_vec(&value).unwrap_or_else(|_| body.to_vec())
 }
 
 fn not_found() -> RunnerResponse {

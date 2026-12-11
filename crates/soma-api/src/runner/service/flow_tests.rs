@@ -34,6 +34,7 @@ use crate::{
     },
 };
 
+mod checkpoint_fake;
 mod fake;
 mod read;
 pub(super) use read::{body_of, created_id, reap_until_destroyed, timing_of};
@@ -76,6 +77,13 @@ pub(super) struct Engine {
     >,
     /// The guest every file call reaches.
     pub(super) guest: Mutex<crate::runner::files::tests::MemoryGuest>,
+    /// Enables in-place pause/resume simulation on the fake facade.
+    pub(super) pause_enabled: std::sync::atomic::AtomicBool,
+    pub(super) paused_instances: Mutex<std::collections::HashSet<String>>,
+    /// Enables checkpoint/fork/discard simulation on the fake facade.
+    pub(super) checkpoint_enabled: std::sync::atomic::AtomicBool,
+    pub(super) checkpoints: Mutex<std::collections::HashMap<String, soma_local::CheckpointReceipt>>,
+    pub(super) forks: AtomicUsize,
 }
 
 /// Chunks for one streaming command and the gate between its first chunk and the rest.

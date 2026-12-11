@@ -14,13 +14,16 @@ pub(super) fn shape() -> soma::MachineShape {
 pub(super) fn launch() -> LaunchConfig {
     LaunchConfig {
         image: "docker.io/library/node:22".into(),
+        image_generations: std::collections::BTreeMap::new(),
         shape: shape(),
+        small: None,
+        medium: None,
         large: None,
         template_id: "miosa-sandbox-soma".into(),
         default_timeout_seconds: 300,
         public_egress: false,
         allow_unrestricted_egress: false,
-        ephemeral_writeback: false,
+        ephemeral_writeback: true,
         huge_pages: false,
         cpu_tier: None,
     }
@@ -60,8 +63,39 @@ fn routes_only_the_contract_paths() {
         route(&http::Method::PATCH, &format!("/api/v1/sandboxes/{id}")),
         Route::Extend(id)
     );
+    assert_eq!(
+        route(&http::Method::GET, &format!("/api/v1/sandboxes/{id}")),
+        Route::Get(id)
+    );
+    assert_eq!(
+        route(
+            &http::Method::POST,
+            &format!("/api/v1/sandboxes/{id}/pause")
+        ),
+        Route::Pause(id)
+    );
+    assert_eq!(
+        route(
+            &http::Method::POST,
+            &format!("/api/v1/sandboxes/{id}/resume")
+        ),
+        Route::Resume(id)
+    );
+    assert_eq!(
+        route(
+            &http::Method::POST,
+            &format!("/api/v1/sandboxes/{id}/checkpoints")
+        ),
+        Route::Checkpoint(id)
+    );
+    assert_eq!(
+        route(
+            &http::Method::DELETE,
+            "/api/v1/checkpoints/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ),
+        Route::DeleteCheckpoint("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    );
     for (method, suffix, internal) in [
-        (http::Method::GET, "", Method::Get),
         (http::Method::POST, "/stop", Method::Post),
         (http::Method::POST, "/filesystem/read", Method::Post),
         (http::Method::POST, "/terminal/open", Method::Post),

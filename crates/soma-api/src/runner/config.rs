@@ -1,15 +1,13 @@
 use std::{io, net::SocketAddr, path::PathBuf, time::Duration};
 
 use serde::Deserialize;
-use soma::MachineShape;
 
 mod launch;
 
-pub use launch::{LargeShape, LaunchConfig};
+pub use launch::{LargeShape, LaunchConfig, SizedShape};
 
-/// The per-key request budget when the feed does not set one, matching the fast-lane edge's own
-/// default so a key sees the same ceiling on either path.
-pub const DEFAULT_RATE_PER_SECOND: u32 = 300;
+/// The per-key request budget when the feed does not set one.
+pub const DEFAULT_RATE_PER_SECOND: u32 = 2_000;
 
 /// How old the key feed may grow before new creates are refused.
 ///
@@ -240,17 +238,7 @@ impl RunnerConfig {
             ));
         }
         self.tunnel.validate()?;
-        if self.launch.default_timeout_seconds > crate::runner::idle::MAX_IDLE_TIMEOUT_SECONDS {
-            return Err(invalid(&"default_timeout_seconds must be 0 to 86400"));
-        }
-        soma::OciImage::parse(self.launch.image.clone())
-            .map_err(|_| invalid(&"launch.image is not a valid OCI reference"))?;
-        // The large shape is resolved on every `size: "large"` create, so an unusable one is
-        // refused here rather than on a request path that cannot answer an operator.
-        if let Some(large) = &self.launch.large {
-            MachineShape::new(large.vcpu_count, large.memory_mib, large.storage_mib)
-                .map_err(|_| invalid(&"launch.large is not a valid machine shape"))?;
-        }
+        self.launch.validate()?;
         control_plane_authority(&self.control_plane.url)?;
         if let Some(peers) = &self.peers {
             for (tag, peer) in &peers.runners {

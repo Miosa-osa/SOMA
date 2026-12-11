@@ -1,21 +1,21 @@
 use std::fmt;
 
 use serde_json::Value;
-use soma::{Capabilities, DirectCommand, MachineShape};
+use soma::{Capabilities, DirectCommand, MachineShape, OciImage};
 
 use crate::runner::{
-    config::{LargeShape, LaunchConfig},
-    idle::MAX_IDLE_TIMEOUT_SECONDS,
-    public_wire::PlatformError,
+    config::LaunchConfig, idle::MAX_IDLE_TIMEOUT_SECONDS, public_wire::PlatformError,
 };
 
 mod exec;
 mod fields;
 mod network;
 mod run;
+mod select;
 
 use fields::{CREATE_FIELDS, UNSUPPORTED_CREATE_PARAMS};
 use network::apply_network;
+use select::{select_image, select_shape};
 
 pub(super) use exec::ExecParams;
 pub(super) use network::EgressRequest;
@@ -26,35 +26,20 @@ pub(super) use run::RunCommand;
 pub(super) struct CreateParams {
     pub(super) project_id: Option<String>,
     pub(super) timeout_seconds: u64,
+    pub(super) idle_timeout_seconds: Option<u64>,
+    /// Optional resolved Generation image when the create named a mapped `image`.
+    pub(super) image: Option<OciImage>,
     /// The machine this create launches: the shape its `size` selected.
-    ///
-    /// The one shape a create may always have is the runner's own, so a request that names no
-    /// size, or names `xs`, carries exactly the shape the host was sized and prewarmed for.
-    /// `large` carries the runner's large shape, and is only reachable on a runner that
-    /// configured one.
     pub(super) shape: MachineShape,
     /// The egress the create named in `network.egress`, if it named one.
-    ///
-    /// Already applied to [`Self::shape`]: this sandbox's network is what the request said, not
-    /// what the host's `launch.public_egress` defaults a shape to. Kept so a launch that cannot
-    /// serve it is answered as an egress refusal rather than as a generic outage.
     pub(super) egress: Option<EgressRequest>,
     /// Whether the sandbox is created with a denied network whose egress can be opened later.
-    ///
-    /// Only meaningful with `egress: denied`; the sandbox then holds a broker bundle from boot.
     pub(super) windowed: bool,
     /// Whether this sandbox runs in dedicated CPU tier (strict `cpu.max`, no bursting).
     pub(super) dedicated_cpu: bool,
     /// Whether the create waits for the sandbox to be up before it answers.
-    ///
-    /// Absent is `true`, the answer every client had before this field existed. `false` is the
-    /// early `201`: the runner answers as soon as the launch has taken a facade lease and keeps
-    /// bringing the sandbox up behind the answer, and every later call on it waits.
     pub(super) wait_ready: bool,
     /// The command a create-and-run carries, already through every check the exec door makes.
-    ///
-    /// A create that carries one always waits for its sandbox first, so this and
-    /// [`Self::wait_ready`] are never both set away from their defaults.
     pub(super) run: Option<RunCommand>,
 }
 
@@ -66,6 +51,8 @@ impl fmt::Debug for CreateParams {
             .debug_struct("CreateParams")
             .field("project_id", &self.project_id)
             .field("timeout_seconds", &self.timeout_seconds)
+            .field("idle_timeout_seconds", &self.idle_timeout_seconds)
+            .field("image", &self.image)
             .field("shape", &self.shape)
             .field("egress", &self.egress)
             .field("windowed", &self.windowed)
@@ -93,18 +80,8 @@ impl CreateParams {
                 )));
             }
         }
-        // The size vocabulary is closed and small: the runner's own shape, and the large one
-        // when this runner configured it. Anything else, including a size this platform names
-        // but this host cannot build, is refused by name rather than served as another size.
-        let shape = match params.get("size").map(Value::as_str) {
-            None | Some(Some("xs")) => launch.shape.clone(),
-            Some(Some("large")) => launch
-                .large
-                .as_ref()
-                .map(LargeShape::machine_shape)
-                .ok_or_else(|| PlatformError::unsupported("a size other than xs"))?,
-            Some(_) => return Err(PlatformError::unsupported("a size other than xs or large")),
-        };
+        let image = select_image(params.get("image"), launch)?;
+        let shape = select_shape(params.get("size"), launch)?;
         let (shape, egress, windowed) = apply_network(shape, params.get("network"), launch)?;
         if params.get("persistent").is_some_and(truthy) {
             return Err(PlatformError::unsupported("persistent sandboxes"));
@@ -132,40 +109,13 @@ impl CreateParams {
                 )));
             }
         }
-        let project_id = match params.get("project_id") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(project)) if project.is_empty() => None,
-            Some(Value::String(project)) => Some(project.clone()),
-            Some(_) => {
-                return Err(PlatformError::invalid_param(
-                    "project_id",
-                    "project_id must be a string",
-                ));
-            }
-        };
-        let requested = params
-            .get("timeout_sec")
-            .filter(|value| !value.is_null())
-            .or_else(|| params.get("timeout"));
-        let timeout_seconds = match requested {
-            None | Some(Value::Null) => default_timeout,
-            Some(value) => value
-                .as_u64()
-                .filter(|seconds| *seconds <= MAX_IDLE_TIMEOUT_SECONDS)
-                .ok_or_else(|| {
-                    PlatformError::invalid_param(
-                        "timeout",
-                        "timeout must be an integer between 0 and 86400 seconds; 0 is no idle timeout",
-                    )
-                })?,
-        };
+        let project_id = parse_project_id(params.get("project_id"))?;
+        let timeout_seconds = parse_timeout(&params, default_timeout)?;
+        let idle_timeout_seconds = parse_idle_timeout(params.get("idle_timeout_sec"))?;
         let dedicated_cpu = dedicated_cpu(&params)?;
         let run = RunCommand::parse(&params, shell_free_exec)?;
         let wait_ready = wait_ready(&params)?;
         if run.is_some() && !wait_ready {
-            // The command cannot run before the sandbox is up, so a create that carries one has
-            // nothing to answer early about: it waits, and says so rather than silently ignoring
-            // the field it was given.
             return Err(PlatformError::invalid_param(
                 "wait_ready",
                 "a create that runs a command waits for its sandbox; send `wait_ready` as true or leave it out",
@@ -174,6 +124,8 @@ impl CreateParams {
         Ok(Self {
             project_id,
             timeout_seconds,
+            idle_timeout_seconds,
+            image,
             shape,
             egress,
             windowed,
@@ -181,6 +133,56 @@ impl CreateParams {
             wait_ready,
             run,
         })
+    }
+}
+
+fn parse_project_id(value: Option<&Value>) -> Result<Option<String>, PlatformError> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(project)) if project.is_empty() => Ok(None),
+        Some(Value::String(project)) => Ok(Some(project.clone())),
+        Some(_) => Err(PlatformError::invalid_param(
+            "project_id",
+            "project_id must be a string",
+        )),
+    }
+}
+
+fn parse_timeout(
+    params: &serde_json::Map<String, Value>,
+    default_timeout: u64,
+) -> Result<u64, PlatformError> {
+    let requested = params
+        .get("timeout_sec")
+        .filter(|value| !value.is_null())
+        .or_else(|| params.get("timeout"));
+    match requested {
+        None | Some(Value::Null) => Ok(default_timeout),
+        Some(value) => value
+            .as_u64()
+            .filter(|seconds| *seconds <= MAX_IDLE_TIMEOUT_SECONDS)
+            .ok_or_else(|| {
+                PlatformError::invalid_param(
+                    "timeout",
+                    "timeout must be an integer between 0 and 86400 seconds; 0 is no timeout",
+                )
+            }),
+    }
+}
+
+fn parse_idle_timeout(value: Option<&Value>) -> Result<Option<u64>, PlatformError> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .filter(|seconds| *seconds <= MAX_IDLE_TIMEOUT_SECONDS)
+            .map(Some)
+            .ok_or_else(|| {
+                PlatformError::invalid_param(
+                    "idle_timeout_sec",
+                    "idle_timeout_sec must be an integer between 0 and 86400 seconds; 0 is no idle timeout",
+                )
+            }),
     }
 }
 

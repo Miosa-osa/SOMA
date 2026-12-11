@@ -74,6 +74,12 @@ impl LaunchMachineRequest {
         }
     }
 
+    /// The Instance this launch creates.
+    #[must_use]
+    pub const fn instance_id(&self) -> &InstanceId {
+        &self.instance_id
+    }
+
     /// This request resuming the Suspension decrypted into `directory` (ADR 0034).
     ///
     /// The machine is restored from that directory's members instead of from its Generation's
@@ -226,6 +232,12 @@ impl InspectMachineRequest {
             instance_id,
         }
     }
+
+    /// The Instance this inspect reads.
+    #[must_use]
+    pub const fn instance_id(&self) -> &InstanceId {
+        &self.instance_id
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -247,6 +259,12 @@ impl DestroyMachineRequest {
     #[must_use]
     pub const fn instance_id(&self) -> &InstanceId {
         &self.instance_id
+    }
+
+    /// The caller operation id identifying this destroy request.
+    #[must_use]
+    pub const fn operation_id(&self) -> &OperationId {
+        &self.operation_id
     }
 }
 

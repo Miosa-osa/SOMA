@@ -6,6 +6,7 @@ use super::{
     ServiceReport, SharedBus, SharedRam, Slot, TOKEN_HOST_WORK, TOKEN_NET_RX, TOKEN_STOP,
     WORK_BUDGET, bump,
 };
+use crate::virtio::GuestAddress;
 use std::{io, sync::Arc};
 
 pub(super) struct Worker {
@@ -18,6 +19,8 @@ pub(super) struct Worker {
     pub(super) net_rx: Option<RawFd>,
     pub(super) net_rx_armed: bool,
     pub(super) report: EventLoopReport,
+    pub(super) block_scratch: Vec<u8>,
+    pub(super) block_ranges: Vec<(GuestAddress, usize)>,
 }
 
 impl Worker {
@@ -169,8 +172,45 @@ impl Worker {
         bump(&mut self.report.slots[usize::from(slot.index())].wakeups);
         let mut net_rx_starved = false;
         let mut hit_pass_limit = true;
+        let is_block = matches!(slot, Slot::Root | Slot::Overlay | Slot::Volume);
         for _ in 0..PASS_LIMIT {
-            let (exhausted, starved) = {
+            let (exhausted, starved) = if is_block {
+                let popped = {
+                    let mut bus = self.shared.lock();
+                    bus.pop_block_batch(slot, queue, &self.memory, WORK_BUDGET)
+                };
+                match popped {
+                    Ok(Some(batch)) => {
+                        let executed = batch.execute(
+                            &self.memory,
+                            &mut self.block_scratch,
+                            &mut self.block_ranges,
+                        );
+                        let mut bus = self.shared.lock();
+                        let outcome = bus.complete_block_batch(slot, &self.memory, executed);
+                        let exhausted =
+                            finish_pass_locked(&self.irq, &mut self.report, slot, queue, outcome);
+                        (exhausted, false)
+                    }
+                    Ok(None) => {
+                        let mut bus = self.shared.lock();
+                        let outcome = bus.service(slot, queue, &self.memory, WORK_BUDGET);
+                        let exhausted =
+                            finish_pass_locked(&self.irq, &mut self.report, slot, queue, outcome);
+                        (exhausted, false)
+                    }
+                    Err(error) => {
+                        let exhausted = finish_pass_locked(
+                            &self.irq,
+                            &mut self.report,
+                            slot,
+                            queue,
+                            Err(error),
+                        );
+                        (exhausted, false)
+                    }
+                }
+            } else {
                 let mut bus = self.shared.lock();
                 let outcome = bus.service(slot, queue, &self.memory, WORK_BUDGET);
                 let starved = matches!(

@@ -44,6 +44,7 @@ pub struct HostProfile {
     pub legacy_machine_contract: Option<Digest>,
     pub device_contract: Digest,
     pub cpu_template: Digest,
+    pub legacy_cpu_template: Option<Digest>,
     pub vcpu_count: u16,
     pub memory_bytes: u64,
     pub guest_protocol_version: u16,
@@ -184,11 +185,14 @@ fn check_state_header(host: &HostProfile, manifest: StateView<'_>) -> Result<(),
     exact(host.vcpu_count, header.vcpu_count, |expected, actual| {
         Incompatibility::VcpuCount { expected, actual }
     })?;
-    exact(
-        host.cpu_template,
-        header.cpu_template,
-        |expected, actual| Incompatibility::CpuTemplate { expected, actual },
-    )?;
+    if header.cpu_template != host.cpu_template
+        && host.legacy_cpu_template != Some(header.cpu_template)
+    {
+        return Err(Incompatibility::CpuTemplate {
+            expected: host.cpu_template,
+            actual: header.cpu_template,
+        });
+    }
     exact(
         host.kvm_api_version,
         header.host.kvm_api_version(),
