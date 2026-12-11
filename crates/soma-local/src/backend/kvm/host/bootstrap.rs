@@ -116,7 +116,13 @@ fn serve_primed(
     let Some(request) = channel::read_line::<LaunchWire>(input) else {
         return REFUSED;
     };
-    if request.checkpoint.is_some() || request.fork_source.is_some() || request.volume.is_some() {
+    let volume_refused =
+        request.volume.is_some() && !crate::backend::kvm::jailed::Anchors::is_configured();
+    if request.checkpoint.is_some()
+        || request.fork_source.is_some()
+        || request.resume.is_some()
+        || volume_refused
+    {
         return refuse(BackendFailureKind::Unsupported);
     }
     if request.reference != prepared.reference

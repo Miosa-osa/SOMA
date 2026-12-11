@@ -132,4 +132,56 @@ mod tests {
         assert_eq!(stat_slot(u32::MAX).unwrap_err(), libc::EBADF);
         assert!(stat_slot(1).is_ok());
     }
+
+    #[test]
+    fn received_claim_descriptors_must_match_their_expected_kind() {
+        use std::os::fd::AsFd as _;
+        use std::os::unix::net::UnixStream;
+
+        let path = std::env::temp_dir().join(format!(
+            "soma-jail-recv-fd-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .expect("temp file");
+        let _ = std::fs::remove_file(&path);
+        let (left, _right) = UnixStream::pair().expect("socket pair");
+
+        assert!(
+            super::super::verify_received_descriptor(file.as_fd(), DescriptorRole::OverlayHead)
+                .is_ok()
+        );
+        assert!(
+            super::super::verify_received_descriptor(file.as_fd(), DescriptorRole::DataVolume)
+                .is_ok()
+        );
+        assert!(
+            super::super::verify_received_descriptor(
+                left.as_fd(),
+                DescriptorRole::NetworkActivation
+            )
+            .is_ok()
+        );
+        assert!(matches!(
+            super::super::verify_received_descriptor(file.as_fd(), DescriptorRole::Tap),
+            Err(DescriptorError::Kind { .. })
+        ));
+        assert!(matches!(
+            super::super::verify_received_descriptor(
+                file.as_fd(),
+                DescriptorRole::NetworkActivation
+            ),
+            Err(DescriptorError::Kind { .. })
+        ));
+        assert!(matches!(
+            super::super::verify_received_descriptor(left.as_fd(), DescriptorRole::OverlayHead),
+            Err(DescriptorError::Kind { .. })
+        ));
+    }
 }

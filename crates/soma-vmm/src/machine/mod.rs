@@ -8,6 +8,7 @@ mod launch;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod memory;
 mod pause;
+mod primed;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod pty;
 mod stop;
@@ -15,7 +16,7 @@ mod stop;
 mod workspace;
 
 use crate::{
-    InstanceId,
+    Generation, InstanceId,
     operation::OperationLedger,
     platform::{Platform, ReadyAuthenticatedGuest, UnavailablePlatform},
 };
@@ -27,6 +28,7 @@ pub struct Machine {
     platform: Box<dyn Platform>,
     state: State,
     operations: OperationLedger,
+    prepared_generation: Option<Generation>,
     instance_id: Option<InstanceId>,
     guest: Option<ReadyAuthenticatedGuest>,
 }
@@ -38,6 +40,7 @@ impl Machine {
             platform: Box::new(UnavailablePlatform),
             state: State::New,
             operations: OperationLedger::default(),
+            prepared_generation: None,
             instance_id: None,
             guest: None,
         }
@@ -60,6 +63,7 @@ impl Machine {
             platform: Box::new(platform),
             state: State::New,
             operations: OperationLedger::default(),
+            prepared_generation: None,
             instance_id: None,
             guest: None,
         }
@@ -75,6 +79,7 @@ impl Default for Machine {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum State {
     New,
+    Prepared,
     Launching,
     Ready,
     Paused,

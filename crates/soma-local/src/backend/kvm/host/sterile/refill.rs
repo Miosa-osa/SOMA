@@ -12,7 +12,7 @@ use std::{
 
 use super::{
     Builder, PrimedKey, SterileHost, locked, pool,
-    spawn::{SpawnFailure, spawn_explained, terminate},
+    spawn::{SpawnFailure, retire, spawn_explained},
 };
 
 /// Refill begins after the first command should have completed, so maintenance cannot inflate TTI.
@@ -187,8 +187,8 @@ pub(super) fn admit(host: SterileHost, key: Option<&PrimedKey>) -> bool {
     };
     match rejected {
         None => true,
-        Some(mut host) => {
-            terminate(&mut host.child);
+        Some(host) => {
+            retire(host);
             false
         }
     }

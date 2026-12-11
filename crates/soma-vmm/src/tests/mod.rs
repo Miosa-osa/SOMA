@@ -4,6 +4,7 @@ mod launch;
 mod operation_safety;
 mod pause;
 mod platform;
+mod primed;
 mod stop;
 mod streaming;
 mod validation;

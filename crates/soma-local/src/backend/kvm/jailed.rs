@@ -18,6 +18,8 @@ mod launch;
 mod memory;
 mod outcome;
 mod pause;
+mod primed;
+mod primed_build;
 mod pty;
 mod restore_inputs;
 mod workspace;
@@ -38,6 +40,7 @@ use soma_vmm::{
 };
 
 pub(super) use anchors::Anchors;
+pub(super) use primed::PrimedJailed;
 
 use super::identity::{fresh16, instance_bytes};
 use super::network::Egress;

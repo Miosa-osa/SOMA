@@ -5,6 +5,8 @@ use std::{
     os::fd::{AsFd as _, OwnedFd},
     os::unix::net::UnixStream,
     process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
 use soma::BackendFailureKind;
@@ -14,6 +16,11 @@ use crate::backend::kvm::host::{
     channel,
     wire::{InitialWire, PrewarmReady, PrewarmWire},
 };
+
+/// How long a retiring primed machine host gets to reconcile its jail on stdin EOF before SIGKILL.
+const RETIRE_GRACE: Duration = Duration::from_secs(2);
+/// Polling interval while waiting for a retiring machine host to finish cleanup.
+const RETIRE_POLL: Duration = Duration::from_millis(5);
 
 pub(super) fn spawn(plan: Option<&PrewarmPlan>) -> Result<SterileHost, BackendFailureKind> {
     spawn_explained(plan).map_err(|failure| failure.kind)
@@ -69,10 +76,39 @@ pub(super) fn spawn_explained(plan: Option<&PrewarmPlan>) -> Result<SterileHost,
     if let Some(plan) = plan
         && let Err(failure) = prime(&mut host, plan)
     {
-        terminate(&mut host.child);
+        retire(host);
         return Err(failure);
     }
     Ok(host)
+}
+
+/// Gracefully retires one sterile host: closes its handoff channel first so a primed host wakes
+/// on stdin EOF and reconciles its jail, cgroup v2 leaf, and empty jail root cleanly before any
+/// fallback `SIGKILL`.
+pub(super) fn retire(mut host: SterileHost) {
+    let was_primed = host.output.is_some();
+    drop(host.handoff);
+    drop(host.output);
+    if was_primed {
+        reap_gracefully(&mut host.child, RETIRE_GRACE);
+    } else {
+        terminate(&mut host.child);
+    }
+}
+
+/// Waits up to `grace` for `child` to exit cleanly before falling back to `SIGKILL`.
+pub(in crate::backend::kvm::host) fn reap_gracefully(child: &mut Child, grace: Duration) {
+    let deadline = Instant::now() + grace;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) if Instant::now() < deadline => thread::sleep(RETIRE_POLL),
+            _ => {
+                terminate(child);
+                return;
+            }
+        }
+    }
 }
 
 pub(super) fn terminate(child: &mut Child) {

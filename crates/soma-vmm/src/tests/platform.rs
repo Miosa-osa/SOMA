@@ -1,9 +1,9 @@
 use crate::{
-    Execute, ExitStatus, Launch, Recovery, Stop,
+    Execute, ExitStatus, Generation, Launch, Recovery, Stop,
     platform::{
-        Platform, PlatformExecution, PlatformFailure, PlatformStop, ReadinessFailure,
-        ReadinessProgress, ReadinessStep, ReadyAuthenticatedGuest, RestoreFailure, RestoreProgress,
-        RestoreStep, RestoredMachine,
+        ClaimResources, Platform, PlatformExecution, PlatformFailure, PlatformStop,
+        ReadinessFailure, ReadinessProgress, ReadinessStep, ReadyAuthenticatedGuest,
+        RestoreFailure, RestoreProgress, RestoreStep, RestoredMachine,
     },
 };
 
@@ -12,6 +12,8 @@ pub(crate) struct DeterministicPlatform {
     execution_count: u64,
     rollback_fails: bool,
     stop_failures_remaining: u8,
+    prepared: Option<Generation>,
+    discarded: bool,
 }
 
 impl DeterministicPlatform {
@@ -57,6 +59,8 @@ impl DeterministicPlatform {
             execution_count: 0,
             rollback_fails,
             stop_failures_remaining,
+            prepared: None,
+            discarded: false,
         }
     }
 
@@ -89,6 +93,39 @@ pub(crate) enum TestStage {
 }
 
 impl Platform for DeterministicPlatform {
+    fn prepare_sterile(&mut self, generation: &Generation) -> Result<(), RestoreFailure> {
+        if self.fail_at == Some(TestStage::Restore) {
+            return Err(RestoreFailure::for_test(
+                RestoreProgress::from_steps([RestoreStep::ArtifactsVerified]),
+                Recovery::ReplaceMachine,
+            ));
+        }
+        self.prepared = Some(generation.clone());
+        Ok(())
+    }
+
+    fn attach_claim_resources(
+        &mut self,
+        launch: &Launch,
+        _resources: ClaimResources,
+    ) -> Result<RestoredMachine, RestoreFailure> {
+        let Some(prepared) = self.prepared.take() else {
+            return Err(RestoreFailure::at_restore(Recovery::DoNotRetry));
+        };
+        if &prepared != launch.generation() || launch.huge_pages() {
+            return Err(RestoreFailure::at_restore(Recovery::DoNotRetry));
+        }
+        RestoredMachine::for_test(RestoreProgress::from_steps([
+            RestoreStep::ArtifactsVerified,
+            RestoreStep::MachineRestored,
+        ]))
+    }
+
+    fn discard_prepared(&mut self) {
+        self.prepared = None;
+        self.discarded = true;
+    }
+
     fn verify_and_restore(&mut self, _launch: &Launch) -> Result<RestoredMachine, RestoreFailure> {
         if self.fail_at == Some(TestStage::VerifyGeneration) {
             return Err(RestoreFailure::for_test(
@@ -204,6 +241,7 @@ impl Platform for DeterministicPlatform {
     }
 
     fn rollback(&mut self, _launch: &Launch) -> Result<(), PlatformFailure> {
+        self.prepared = None;
         if self.rollback_fails {
             Err(PlatformFailure::new(Recovery::RepairHost))
         } else {

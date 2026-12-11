@@ -23,7 +23,11 @@ impl<'a> Link<'a> {
         match held {
             Held::Resident(session) => Self::Resident(ResidentLink::new(session)),
             Held::Jailed(jailed) => Self::Jailed(JailedLink {
-                leaf: jail_leaf(instance),
+                leaf: if jailed.cgroup().is_some() {
+                    None
+                } else {
+                    jail_leaf(instance)
+                },
                 jailed,
             }),
         }
@@ -80,7 +84,7 @@ impl MemoryLink for JailedLink<'_> {
     // A jail whose leaf cannot be found or written is refused a plug rather than grown past the
     // limit the kernel would enforce by killing it.
     fn set_memory_max(&mut self, bytes: u64) -> Result<(), ()> {
-        let leaf = self.leaf.as_ref().ok_or(())?;
+        let leaf = self.jailed.cgroup().or(self.leaf.as_ref()).ok_or(())?;
         leaf.set_memory_max(bytes).map(|_| ()).map_err(|_| ())
     }
 }

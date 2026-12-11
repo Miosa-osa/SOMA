@@ -1,12 +1,12 @@
-use crate::{Execute, InstanceId, Launch, Stop};
+use crate::{Execute, Generation, InstanceId, Launch, Stop};
 
 use super::{ControlError, field::hex, window::OutputWindow};
 
 mod decode;
 mod encode;
 
-use decode::{decode_execute, decode_launch, decode_output, decode_stop};
-use encode::{encode_execute, encode_execute_in};
+use decode::{decode_execute, decode_launch, decode_output, decode_prepare, decode_stop};
+use encode::{encode_claim, encode_execute, encode_execute_in, encode_launch, encode_prepare};
 
 /// The largest control packet a worker accepts.
 ///
@@ -24,6 +24,13 @@ pub enum Request {
     /// The observation needs the startup-only syscalls that enumerate the root, so this
     /// request is admitted before [`Request::Seal`] and is a seccomp kill after it.
     Attest,
+    /// Restore one identity-free Generation inside the jail and park its paused VM before claim.
+    Prepare(Generation),
+    /// Claim a parked sterile VM for one Instance, attaching descriptors passed via `SCM_RIGHTS`.
+    Claim {
+        launch: Launch,
+        has_network: bool,
+    },
     Launch(Launch),
     /// Recover a stopped Instance against the authoritative checkpoint digest.
     Recover(Launch, [u8; 32]),
@@ -89,6 +96,11 @@ impl Request {
     pub fn encode(&self) -> String {
         match self {
             Self::Attest => "attest".to_owned(),
+            Self::Prepare(generation) => encode_prepare(generation),
+            Self::Claim {
+                launch,
+                has_network,
+            } => encode_claim(launch, *has_network),
             Self::Launch(launch) => match launch.generation().devices().volume_capacity() {
                 Some(capacity) => encode_launch(&format!("launch_volume {capacity}"), launch),
                 None => encode_launch("launch", launch),
@@ -178,6 +190,31 @@ impl Request {
         let mut tokens = text.split_whitespace();
         match tokens.next().unwrap_or_default() {
             "attest" => decode::end(tokens).map(|()| Self::Attest),
+            verb @ ("prepare" | "prepare_volume") => {
+                let capacity = if verb == "prepare_volume" {
+                    Some(decode::volume_capacity(tokens.next())?)
+                } else {
+                    None
+                };
+                decode_prepare(&mut tokens, capacity).map(Self::Prepare)
+            }
+            verb @ ("claim" | "claim_net" | "claim_volume" | "claim_volume_net") => {
+                let has_volume = matches!(verb, "claim_volume" | "claim_volume_net");
+                let has_network = matches!(verb, "claim_net" | "claim_volume_net");
+                let capacity = if has_volume {
+                    Some(decode::volume_capacity(tokens.next())?)
+                } else {
+                    None
+                };
+                let launch = decode_launch(&mut tokens, capacity)?;
+                if has_network && !launch.generation().devices().network() {
+                    return Err(ControlError::InvalidValue("declared network"));
+                }
+                Ok(Self::Claim {
+                    launch,
+                    has_network,
+                })
+            }
             "seal" => decode::end(tokens).map(|()| Self::Seal),
             "shutdown" => decode::decode_shutdown(&mut tokens),
             "launch" => decode_launch(&mut tokens, None).map(Self::Launch),
@@ -231,34 +268,6 @@ impl Request {
             _ => Err(ControlError::UnknownRequest),
         }
     }
-}
-
-fn encode_launch(verb: &str, launch: &Launch) -> String {
-    let machine = launch.generation().machine();
-    let devices = launch.generation().devices();
-    let mut text = format!(
-        "{verb} {} {} {} {} {} {} {} {} {}",
-        hex(launch.operation_id().as_bytes()),
-        hex(launch.instance_id().as_bytes()),
-        hex(launch.generation().id().as_bytes()),
-        machine.vcpus().get(),
-        machine.memory().get(),
-        machine.writable_disk().get(),
-        machine.contract().get(),
-        u8::from(devices.writable_disk()),
-        u8::from(devices.network()),
-    );
-    // A machine with no resizable region encodes exactly as every earlier launch did.
-    if let Some(hotplug) = machine.hotplug() {
-        text.push(' ');
-        text.push_str(&hotplug.get().to_string());
-    }
-    let tuning = u8::from(launch.ephemeral_writeback()) | (u8::from(launch.huge_pages()) << 1);
-    if tuning != 0 {
-        text.push_str(" tuning=");
-        text.push_str(&tuning.to_string());
-    }
-    text
 }
 
 #[cfg(test)]

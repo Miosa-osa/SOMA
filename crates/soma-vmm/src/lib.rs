@@ -18,6 +18,7 @@ pub use error::{CleanupEvidence, Failure, FailureKind, FailurePhase, Recovery};
 pub use ids::{GenerationId, IdError, InstanceId, OperationId};
 pub use machine::Machine;
 pub use operation::{MAX_OPERATION_RECEIPT_BYTES, MAX_OPERATION_RECEIPTS};
+pub use platform::ClaimResources;
 pub use receipt::{Executed, ExitStatus, Milestone, Milestones, Ready, Stopped};
 pub use request::{
     Argument, CommandError, Execute, ExecuteContext, ExecutionLimits, Launch, OutputBytes, Program,

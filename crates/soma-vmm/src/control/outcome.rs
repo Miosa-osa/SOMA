@@ -56,6 +56,8 @@ pub enum Outcome {
     /// One bounded terminal answer.
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     Pty(soma::PtyAnswer),
+    /// The identity-free Generation was restored and parked awaiting claim.
+    Prepared,
     /// The filter reached its steady-state phase.
     Sealed,
     /// The worker holds the broker's artifact attestation for the next recovery.
@@ -74,6 +76,7 @@ impl Outcome {
     pub fn decode(text: &str) -> Result<Self, ControlError> {
         let (head, rest) = text.split_once(' ').unwrap_or((text, ""));
         match head {
+            "prepared" => field::end(rest.split_whitespace()).map(|()| Self::Prepared),
             "sealed" => Ok(Self::Sealed),
             "artifact_attested" => Ok(Self::ArtifactAttested),
             "rejected" => Ok(Self::Rejected(rest.to_owned())),

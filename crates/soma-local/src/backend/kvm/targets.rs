@@ -73,12 +73,9 @@ pub(crate) fn start(state_root: &Path, workers: usize) -> Result<(), BackendFail
             Ok((plans, committed))
         }) {
             Ok((plans, committed)) => {
-                if super::jailed::Anchors::is_configured()
-                    && plans.iter().any(|plan| plan.count > 0)
-                {
+                if check_jail_policy(&plans).is_err() {
                     guard.persisted_error = Some(
-                        "primed prewarm targets are unsupported while jail isolation is enabled"
-                            .to_owned(),
+                        "jail isolation is configured but its anchors are unusable".to_owned(),
                     );
                 } else {
                     let spares = unprimed_spares(workers, &plans);
@@ -101,12 +98,9 @@ pub(crate) fn start(state_root: &Path, workers: usize) -> Result<(), BackendFail
 pub(crate) fn set(targets: &[PrewarmTarget]) -> Result<PrewarmStatus, PrewarmError> {
     let plans = resolve(targets)?;
     let committed = committed_mib(&plans)?;
-    // A jailed host cannot hold in-process primed sessions (`KvmBackend::primed_machine_host`
-    // refuses `backend.jail.is_some()`), so refuse primed targets before persisting or disturbing
-    // the active unprimed worker pool.
-    if super::jailed::Anchors::is_configured() && plans.iter().any(|plan| plan.count > 0) {
-        return Err(PrewarmError::Unsupported);
-    }
+    // On a jailed host, verify the jail anchors are usable before persisting or disturbing the
+    // pool; valid jailed hosts route primed targets to attested jailed prewarm workers.
+    check_jail_policy(&plans)?;
     let mut guard = lock();
     let Some(root) = guard.state_root.clone() else {
         return Err(PrewarmError::Unsupported);
@@ -166,6 +160,27 @@ pub(crate) fn status() -> PrewarmStatus {
             })
             .collect(),
     }
+}
+
+/// Verifies that if jail isolation is configured and primed targets are requested, the jail
+/// anchors are usable; fails closed rather than building unjailed workers on a misconfigured host.
+pub(super) fn check_jail_policy(plans: &[host::TargetPlan]) -> Result<(), PrewarmError> {
+    check_jail_policy_for(
+        plans.iter().any(|plan| plan.count > 0),
+        super::jailed::Anchors::is_configured(),
+        || super::jailed::Anchors::configured().is_ok(),
+    )
+}
+
+pub(super) fn check_jail_policy_for(
+    has_primed: bool,
+    jail_configured: bool,
+    anchors_usable: impl FnOnce() -> bool,
+) -> Result<(), PrewarmError> {
+    if jail_configured && has_primed && !anchors_usable() {
+        return Err(PrewarmError::Unsupported);
+    }
+    Ok(())
 }
 
 fn lock() -> std::sync::MutexGuard<'static, Manager> {

@@ -206,6 +206,28 @@ impl Jailed {
         Outcome::decode(&text).map_err(|_| BackendFailureKind::Unavailable)
     }
 
+    /// Adopts a claimed prewarmed jail into a live [`Jailed`] handle.
+    pub(super) const fn from_claimed(
+        handle: Option<JailHandle>,
+        control: super::control::Control,
+        instance: VmmInstanceId,
+        attestation: ProbeReport,
+    ) -> Self {
+        Self {
+            handle,
+            control,
+            instance,
+            attestation,
+            poisoned: false,
+        }
+    }
+
+    /// The cgroup v2 leaf this jailed worker runs inside, whether cold-launched or claimed from
+    /// the prewarm pool.
+    pub(in super::super) fn cgroup(&self) -> Option<&soma_jail::CgroupLeaf> {
+        self.handle.as_ref().map(JailHandle::cgroup)
+    }
+
     /// The worker process holding this machine, while it is held.
     pub(in super::super) fn pid(&self) -> Option<i32> {
         self.handle.as_ref().map(JailHandle::pid)
