@@ -6,35 +6,38 @@
 //!
 //! The lockdown block narrows the information surface a workload can read about the machine it is
 //! sharing: the kernel log and pointer addresses through the `dmesg_restrict`, `kptr_restrict`, and
-//! `perf_event_paranoid` sysctls, then the two procfs and device files that carry the same facts,
-//! then `/proc/version`, which names the exact kernel build. None of this is a boundary against
-//! root inside the guest; it is what a non-root workload is allowed to learn.
+//! `perf_event_paranoid` sysctls, then the device and procfs files that carry the same facts. None
+//! of this is a boundary against root inside the guest; it is what a non-root workload is allowed
+//! to learn.
+//!
+//! `/proc` must stay completely free of child mounts (overmounts). Whenever a process inside an
+//! unprivileged user namespace calls `mount("proc", ..., "proc", ...)`, Linux's
+//! `fs/namespace.c:mount_too_revealing()` checks `mnt_already_visible()` and rejects the mount
+//! with `EPERM` if `/proc` has any child mount over a file or non-empty directory. Bind-mounting
+//! over `/proc/version` therefore breaks `bwrap --proc /proc --unshare-all`,
+//! `unshare --user --map-root-user --pid --fork --mount-proc`, and rootless container runtimes
+//! across every guest. `/proc/version` already carries only the deterministic build identity
+//! pinned in `kernel/source.json`, while `chmod 0o000` on `/proc/config.gz` changes only the inode
+//! mode and adds no child mount.
 
 #![allow(unsafe_code)]
 
 use std::{fs, os::unix::fs::PermissionsExt as _, path::Path};
 
-use crate::mounts;
-
 use super::write_sysctl;
 
-/// The private tmpfs the cover step mounts, and the empty file on it that covers the version file.
-const COVER_DIR: &str = "/dev/.soma-lockdown";
-const COVER_FILE: &str = "/dev/.soma-lockdown/version";
-/// The procfs file whose content the cover hides.
-const PROC_VERSION: &str = "/proc/version";
-/// Files whose read permission is removed outright.
+/// Files whose read permission is removed outright without mounting over `/proc`.
 const HIDDEN: [&str; 2] = ["/dev/kmsg", "/proc/config.gz"];
 /// The `SYSLOG_ACTION_CLEAR` request of the kernel's `syslog` syscall.
 const SYSLOG_ACTION_CLEAR: libc::c_int = 5;
 
-/// Applies the lockdown block and covers the version file.
+/// Applies the lockdown sysctls and strips permissions on restricted files.
 ///
 /// # Errors
 ///
-/// Returns a short reason for the first sysctl or the cover mount that could not be applied. The
-/// per-file mode change is best effort and never fails the step: root keeps `CAP_DAC_OVERRIDE`
-/// regardless, so it narrows what a non-root workload reads and nothing else.
+/// Returns a short reason for the first sysctl that could not be applied. The per-file mode change
+/// is best effort and never fails the step: root keeps `CAP_DAC_OVERRIDE` regardless, so it
+/// narrows what a non-root workload reads and nothing else.
 pub(super) fn lockdown() -> Result<(), String> {
     for (name, value) in [
         ("kernel/dmesg_restrict", 1),
@@ -44,11 +47,21 @@ pub(super) fn lockdown() -> Result<(), String> {
         write_sysctl(name, value)?;
     }
     for path in HIDDEN {
-        if Path::new(path).exists() {
-            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o000));
-        }
+        hide_path(Path::new(path));
     }
-    cover_proc_version()
+    Ok(())
+}
+
+/// Removes every permission bit on `path` when it exists and is not a symlink.
+///
+/// Updating the inode mode on `/proc/config.gz` avoids creating a mount under `/proc`, keeping
+/// procfs fully visible to `mount_too_revealing()` inside unprivileged user namespaces.
+fn hide_path(path: &Path) {
+    if let Ok(metadata) = fs::symlink_metadata(path)
+        && !metadata.file_type().is_symlink()
+    {
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o000));
+    }
 }
 
 /// Drops everything the golden boot wrote into the kernel ring buffer.
@@ -65,27 +78,6 @@ pub fn clear_boot_log() {
             0,
         );
     }
-}
-
-/// Mounts an empty in-memory file over `/proc/version`.
-///
-/// A tmpfs cannot cover a single file, so the cover is a tmpfs holding one empty file, bind
-/// mounted over the target. `/dev` is devtmpfs and writable, so the mount point needs nothing
-/// from the possibly read-only composed root.
-fn cover_proc_version() -> Result<(), String> {
-    fs::create_dir_all(COVER_DIR).map_err(|error| short("cover-dir", &error))?;
-    match mounts::mount(
-        "tmpfs",
-        COVER_DIR,
-        "tmpfs",
-        libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
-        "size=8k",
-    ) {
-        Ok(()) | Err(mounts::Errno(libc::EBUSY)) => {}
-        Err(errno) => return Err(format!("cover-mount:{}", errno.0)),
-    }
-    fs::write(COVER_FILE, b"").map_err(|error| short("cover-file", &error))?;
-    mounts::bind_mount(COVER_FILE, PROC_VERSION).map_err(|errno| format!("cover-bind:{}", errno.0))
 }
 
 /// Ensures `/etc/hosts` names localhost.
@@ -133,9 +125,42 @@ mod tests {
     }
 
     #[test]
-    fn the_cover_lives_on_a_devtmpfs_directory() {
-        assert!(COVER_DIR.starts_with("/dev/"));
-        assert!(COVER_FILE.starts_with(COVER_DIR));
-        assert_eq!(PROC_VERSION, "/proc/version");
+    fn hidden_paths_do_not_include_proc_version() {
+        assert_eq!(HIDDEN, ["/dev/kmsg", "/proc/config.gz"]);
+        assert!(!HIDDEN.contains(&"/proc/version"));
+    }
+
+    #[test]
+    fn hide_path_clears_mode_bits_and_skips_missing_or_symlinks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        let file = dir.path().join("config.gz");
+        fs::write(&file, b"config").expect("seed file");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).expect("readable mode");
+        hide_path(&file);
+        let mode = fs::symlink_metadata(&file)
+            .expect("stat file")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o000);
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("restore for cleanup");
+
+        let missing = dir.path().join("absent");
+        hide_path(&missing);
+        assert!(!missing.exists());
+
+        let target = dir.path().join("target");
+        fs::write(&target, b"keep").expect("seed target");
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).expect("readable target");
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).expect("create symlink");
+        hide_path(&link);
+        let target_mode = fs::symlink_metadata(&target)
+            .expect("stat target")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(target_mode, 0o644);
     }
 }

@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use crate::mounts::{self, Errno};
 
-use self::devices::wait_for_devices;
+use self::devices::{prepare_user_devices, wait_for_devices};
 use self::superblock::{erofs_superblock_ok, verify_superblock};
 
 mod declared;
@@ -119,6 +119,7 @@ pub fn early_init(deadline: Instant) -> Result<Declared, BootFailure> {
         "devpts",
         "mode=0620,ptmxmode=0666",
     )?;
+    prepare_user_devices();
     mount_pseudo(BootStep::Procfs, "proc", "/proc", "proc", "")?;
     mount_pseudo(BootStep::Sysfs, "sysfs", "/sys", "sysfs", "")?;
     // The declaration is read only after procfs exists and before any device is waited for, so

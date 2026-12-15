@@ -43,7 +43,9 @@ echo "CHRT1=$(chrt -p 1 2>&1 | tr '\n' ' ')"
 echo "DMESG_NONROOT=$(setpriv --reuid=65534 --regid=65534 --clear-groups dmesg 2>&1 | head -1)"
 echo "KMSG_NONROOT=$(setpriv --reuid=65534 --regid=65534 --clear-groups head -c 1 /dev/kmsg 2>&1 | head -1)"
 echo "CONFIG_GZ_NONROOT=$(setpriv --reuid=65534 --regid=65534 --clear-groups head -c 1 /proc/config.gz 2>&1 | head -1)"
-echo "PROC_VERSION_BYTES=$(wc -c < /proc/version)"
+echo "PROC_OVERMOUNTS=$(awk '$5 ~ /^\/proc\// { c++ } END { print c+0 }' /proc/self/mountinfo)"
+echo "USERNS_MOUNT_PROC=$(setpriv --reuid=65534 --regid=65534 --clear-groups unshare --user --map-root-user --pid --fork --mount-proc id -u 2>&1 | head -1)"
+echo "FUSE_MODE=$(stat -c '%a' /dev/fuse 2>/dev/null || echo missing)"
 echo "HOSTS_LOCALHOST=$(grep -c localhost /etc/hosts)"
 echo "LO_FLAGS=$(cat /sys/class/net/lo/flags)"
 echo "BASH=$(bash --version | head -1)"
@@ -158,10 +160,28 @@ fn assert_tuning(stdout: &str) {
             .is_some_and(|v| v.contains("denied") || v.contains("not permitted")),
         "non-root /dev/kmsg was not refused: stdout={stdout:?}"
     );
+    assert!(
+        line(stdout, "config_gz_nonroot")
+            .is_some_and(|v| v.contains("denied") || v.contains("not permitted")),
+        "non-root /proc/config.gz was not refused: stdout={stdout:?}"
+    );
+    // `/proc` must remain free of child bind-mounts so Linux `mount_too_revealing()` permits
+    // unprivileged user namespaces (such as Bubblewrap and rootless `unshare --mount-proc`) to
+    // mount a fresh procfs, and `/dev/fuse` must be world read/write for unprivileged FUSE.
     assert_eq!(
-        reported(stdout, "proc_version_bytes"),
+        reported(stdout, "proc_overmounts"),
         Some(0),
-        "/proc/version was not covered"
+        "/proc has a child mount that breaks mount_too_revealing(): stdout={stdout:?}"
+    );
+    assert_eq!(
+        line(stdout, "userns_mount_proc"),
+        Some("0"),
+        "unprivileged userns --mount-proc failed: stdout={stdout:?}"
+    );
+    assert_eq!(
+        line(stdout, "fuse_mode"),
+        Some("666"),
+        "/dev/fuse is not mode 0666 for unprivileged FUSE: stdout={stdout:?}"
     );
 
     // The machine's own network and the RAM write.
@@ -210,5 +230,40 @@ mod tests {
         assert_eq!(line(report, "absent"), None);
         // A line with no `=` is not a pair and is skipped, so `END` never matches a key.
         assert_eq!(line(report, "end"), None);
+    }
+
+    #[test]
+    fn assert_tuning_requires_clean_proc_userns_and_world_rw_fuse() {
+        let valid = "\
+NPROC=8
+MEMTOTAL_MIB=16380
+FREE_G_TOTAL=15
+DIRTY_BYTES=4294967296
+DIRTY_BACKGROUND_BYTES=3221225472
+DIRTY_EXPIRE_CENTISECS=360000
+DIRTY_RATIO=0
+DIRTY_BACKGROUND_RATIO=0
+ROOT_OPTS=rw,noatime,lowerdir=/mnt/lower,upperdir=/mnt/upper/upper
+SWAP_DEVICES=/dev/zram0
+SWAP_TOTAL_KIB=4194240
+NODE=v22.23.3
+CHRT1=pid 1's current scheduling policy: SCHED_FIFO pid 1's current scheduling priority: 10
+DMESG_NONROOT=dmesg: read kernel buffer failed: Operation not permitted
+KMSG_NONROOT=head: cannot open '/dev/kmsg' for reading: Permission denied
+CONFIG_GZ_NONROOT=head: cannot open '/proc/config.gz' for reading: Permission denied
+PROC_OVERMOUNTS=0
+USERNS_MOUNT_PROC=0
+FUSE_MODE=666
+HOSTS_LOCALHOST=1
+LO_FLAGS=0x9
+FILL_BYTES=16106127360
+OOM_KILL=0
+END
+";
+        assert_tuning(valid);
+        assert!(SCRIPT.contains("PROC_OVERMOUNTS="));
+        assert!(SCRIPT.contains("USERNS_MOUNT_PROC="));
+        assert!(SCRIPT.contains("FUSE_MODE="));
+        assert!(!SCRIPT.contains("PROC_VERSION_BYTES="));
     }
 }
