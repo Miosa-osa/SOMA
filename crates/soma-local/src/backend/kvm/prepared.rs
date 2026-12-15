@@ -17,10 +17,12 @@ use soma_generation::{ArtifactDescriptor, GenerationManifest, generation_manifes
 mod cache;
 mod entry;
 mod prune;
+mod publish;
 mod scan;
 
 pub(super) use entry::from_handoff;
 pub(crate) use prune::prune;
+pub(crate) use publish::publish;
 pub(crate) use scan::catalog;
 #[cfg(test)]
 use scan::catalog_in;

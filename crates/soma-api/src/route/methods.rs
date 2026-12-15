@@ -30,6 +30,15 @@ pub(super) fn autosize(request: &Request, instance: &str) -> Result<Route, ApiEr
     }
 }
 
+pub(super) fn prepared(request: &Request, rest: &[&str]) -> Result<Route, ApiError> {
+    match rest {
+        [] => get_only(request, Route::ListPrepared),
+        ["generations"] => post_only(request, Route::PublishPrepared),
+        ["prune"] => post_only(request, Route::PrunePrepared),
+        _ => Err(ApiError::not_found()),
+    }
+}
+
 pub(super) fn get_only(request: &Request, route: Route) -> Result<Route, ApiError> {
     if request.method == Method::Get {
         Ok(route)

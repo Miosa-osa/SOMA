@@ -2,7 +2,7 @@ mod capacity;
 pub(crate) mod checkpoint;
 mod create;
 mod pause;
-mod prepared;
+pub(crate) mod prepared;
 pub(crate) mod prewarm;
 pub(crate) mod scope;
 mod support;
@@ -143,6 +143,7 @@ fn dispatch<F: SandboxFacade + ?Sized>(
         Route::DestroySuspension(id) => suspension::destroy(facade, &id),
         Route::PrunePrepared => prepared::prune(facade, operation, body),
         Route::ListPrepared => prepared::catalog(operation, tenant),
+        Route::PublishPrepared => prepared::publish(operation, body, tenant),
         Route::Capacity => capacity::report(facade, operation),
         Route::Autosize(id, change) => crate::autosize::serve(facade, &id, change, body),
         Route::RunCommand(instance_id) => {

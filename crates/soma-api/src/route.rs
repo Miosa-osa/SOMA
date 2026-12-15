@@ -115,20 +115,14 @@ pub enum Route {
     /// holds every facade cannot also block a caller trying to change what is prepared.
     Prewarm(bool),
     /// `POST` plans, and with `apply` performs, the release of prepared Generations (ADR 0054).
-    ///
-    /// Served with a facade, because whether a Generation is still in use is what the durable
-    /// store's records say.
     PrunePrepared,
-    /// `GET` lists what the prepared store can launch, with each Generation's shape and memory
-    /// ceiling, for the platform only.
+    /// `GET` lists what the prepared store can launch, for the platform only.
     ListPrepared,
+    /// `POST` verifies and publishes (or compiles and publishes) a prepared Generation, platform only.
+    PublishPrepared,
     /// One durable data volume operation (ADR 0053 Step A).
-    ///
-    /// The read carries its volume id on the path and no body; the others carry a body and no id.
     Volume(VolumeOperation, Option<String>),
-    /// `GET` reads the API version, the build identity, and the protocols this service speaks.
-    ///
-    /// Served by the connection, not by a handler: it needs no sandbox facade.
+    /// `GET` reads the API version, build identity, and protocols spoken (no facade).
     Version,
     /// Moving a capture to and from off-host storage; the platform tenant only (ADR 0077).
     CheckpointTransfer(TransferRoute),
@@ -165,6 +159,7 @@ impl Route {
             Self::Prewarm(true) => "prewarm.set",
             Self::PrunePrepared => "prepared.prune",
             Self::ListPrepared => "prepared.list",
+            Self::PublishPrepared => "prepared.publish",
             Self::Volume(operation, _) => operation.name(),
             Self::Version => crate::version::VERSION_OPERATION,
             Self::CheckpointTransfer(transfer) => transfer.operation(),
@@ -191,8 +186,7 @@ pub fn resolve(request: &Request) -> Result<Route, ApiError> {
             Method::Put => Ok(Route::Prewarm(true)),
             _ => Err(ApiError::method_not_allowed()),
         },
-        ["v1", "prepared"] => get_only(request, Route::ListPrepared),
-        ["v1", "prepared", "prune"] => post_only(request, Route::PrunePrepared),
+        ["v1", "prepared", rest @ ..] => prepared(request, rest),
         ["v1", "capacity"] => get_only(request, Route::Capacity),
         ["v1", "sandboxes"] => match request.method {
             Method::Post => Ok(Route::CreateSandbox),
@@ -293,6 +287,6 @@ fn resolve_transfer(method: Method, rest: &[&str]) -> Result<Route, ApiError> {
 mod methods;
 mod operations;
 pub mod transfer;
-use methods::{autosize, get_only, post_only, tunnel};
+use methods::{autosize, get_only, post_only, prepared, tunnel};
 use operations::{filesystem_operation, terminal_operation};
 pub use transfer::{TransferArtifact, TransferRoute};

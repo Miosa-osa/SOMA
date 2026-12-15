@@ -10,6 +10,7 @@ mod error;
 mod file_store;
 mod pause;
 mod prepared_catalog;
+mod prepared_publish;
 mod prewarm;
 mod prune;
 mod resize;
@@ -29,6 +30,10 @@ mod test_support;
 pub use backend::{BackendProbe, BackendSelection, MachineHosting, machine_hosting, probe_backend};
 pub use egress::{EgressSetFailure, EgressSetOutcome, EgressSetRequest};
 pub use prepared_catalog::{CatalogError, PreparedSummary, prepared_catalog};
+pub use prepared_publish::{
+    PublishPreparedError, PublishPreparedOutcome, PublishPreparedRequest,
+    publish_prepared_generation,
+};
 pub use prewarm::{
     MAX_TARGET_COUNT, MAX_TARGETS, PrewarmError, PrewarmStatus, PrewarmTarget, Source,
     TargetStatus, UncoveredDemand,

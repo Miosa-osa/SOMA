@@ -79,6 +79,15 @@ impl<T: Clone + Retained> Cache<T> {
         true
     }
 
+    /// Drops any cached value for `key` that is not held outside the cache, so the next lookup
+    /// reads the prepared root again.
+    pub(super) fn invalidate(&self, key: &CacheKey) {
+        let mut map = self.lock();
+        if !map.get(key).is_some_and(Retained::held_elsewhere) {
+            map.remove(key);
+        }
+    }
+
     /// Takes `key` out of the cache and moves `from` to `to`, or does neither.
     pub(super) fn release(&self, key: &CacheKey, from: &Path, to: &Path) -> Release<T> {
         let mut map = self.lock();
