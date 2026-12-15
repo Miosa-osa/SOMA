@@ -32,7 +32,9 @@ echo "DIRTY_RATIO=$(cat /proc/sys/vm/dirty_ratio)"
 echo "SWAP_DEVICES=$(awk 'NR>1 {print $1}' /proc/swaps | tr '\n' ' ')"
 echo "CHRT1=$(chrt -p 1 2>&1 | tr '\n' ' ')"
 echo "NODE=$(node --version)"
-echo "PROC_VERSION_BYTES=$(wc -c < /proc/version)"
+echo "PROC_OVERMOUNTS=$(awk '$5 ~ /^\/proc\// { c++ } END { print c+0 }' /proc/self/mountinfo)"
+echo "USERNS_MOUNT_PROC=$(setpriv --reuid=65534 --regid=65534 --clear-groups unshare --user --map-root-user --pid --fork --mount-proc id -u 2>&1 | head -1)"
+echo "FUSE_MODE=$(stat -c '%a' /dev/fuse 2>/dev/null || echo missing)"
 echo "HOSTS_LOCALHOST=$(grep -c localhost /etc/hosts)"
 echo "END""#;
 
@@ -87,9 +89,19 @@ fn the_large_generation_captures_and_restores_carrying_its_tuning() {
         "the restored Instance cannot run the workload's runtime: stdout={stdout:?}"
     );
     assert_eq!(
-        reported(&stdout, "proc_version_bytes"),
+        reported(&stdout, "proc_overmounts"),
         Some(0),
-        "the restored Instance exposed its kernel version: stdout={stdout:?}"
+        "the restored Instance has a child mount under /proc: stdout={stdout:?}"
+    );
+    assert_eq!(
+        line(&stdout, "userns_mount_proc"),
+        Some("0"),
+        "the restored Instance could not mount proc in an unprivileged user namespace: stdout={stdout:?}"
+    );
+    assert_eq!(
+        line(&stdout, "fuse_mode"),
+        Some("666"),
+        "the restored Instance lost mode 0666 on /dev/fuse: stdout={stdout:?}"
     );
     assert!(stdout.contains("END"), "the guest script did not finish");
 }

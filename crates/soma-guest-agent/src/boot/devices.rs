@@ -2,12 +2,40 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{BootFailure, BootStep, Declared, OVERLAY_DEVICE, ROOT_DEVICE, VOLUME_DEVICE};
 
 const DEVICE_POLL: Duration = Duration::from_millis(5);
+/// FUSE control device created by `devtmpfs` when `CONFIG_FUSE_FS=y`.
+const FUSE_DEVICE: &str = "/dev/fuse";
+/// World read/write mode matching standard `udev` rules for `/dev/fuse`.
+const USER_DEVICE_MODE: u32 = 0o666;
+
+/// Opens user-facing character devices in `/dev` to non-root workloads.
+///
+/// Linux `fs/fuse/dev.c` registers `fuse_miscdevice` with no explicit `.mode`, so `devtmpfs`
+/// creates `/dev/fuse` as `0600` (`root:root`). Because guests run without `udev` to apply
+/// `KERNEL=="fuse", MODE="0666"`, early init adjusts `/dev/fuse` before moving `/dev` into the
+/// composed root so unprivileged workloads can use FUSE and `fuse-overlayfs` natively.
+///
+/// Best-effort: if `/dev/fuse` is absent (for example on a kernel built without `CONFIG_FUSE_FS`),
+/// boot continues unchanged.
+pub(super) fn prepare_user_devices() {
+    allow_user_device(Path::new(FUSE_DEVICE));
+}
+
+/// Sets `path` to [`USER_DEVICE_MODE`] when it exists and is not a symlink.
+fn allow_user_device(path: &Path) {
+    if let Ok(metadata) = fs::symlink_metadata(path)
+        && !metadata.file_type().is_symlink()
+    {
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(USER_DEVICE_MODE));
+    }
+}
 
 /// Waits until the declared block devices, and no others, exist.
 ///
@@ -120,5 +148,44 @@ mod tests {
         assert_eq!(names.len(), 2);
         assert!(names.contains("vdc") && !names.contains("vdb"));
         assert_eq!(volume_only.block_devices(), 2);
+    }
+
+    #[test]
+    fn fuse_device_mode_matches_unprivileged_fuse_contract() {
+        assert_eq!(FUSE_DEVICE, "/dev/fuse");
+        assert_eq!(USER_DEVICE_MODE, 0o666);
+    }
+
+    #[test]
+    fn allow_user_device_opens_existing_node_and_skips_missing_or_symlinks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        let fuse = dir.path().join("fuse");
+        fs::write(&fuse, b"").expect("seed fuse node");
+        fs::set_permissions(&fuse, fs::Permissions::from_mode(0o600)).expect("restrict mode");
+        allow_user_device(&fuse);
+        let mode = fs::symlink_metadata(&fuse)
+            .expect("stat fuse node")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o666);
+
+        let missing = dir.path().join("absent");
+        allow_user_device(&missing);
+        assert!(!missing.exists());
+
+        let target = dir.path().join("target");
+        fs::write(&target, b"").expect("seed target");
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).expect("restrict target");
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).expect("create symlink");
+        allow_user_device(&link);
+        let target_mode = fs::symlink_metadata(&target)
+            .expect("stat target")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(target_mode, 0o600);
     }
 }
