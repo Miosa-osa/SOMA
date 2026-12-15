@@ -50,6 +50,7 @@ fn every_route() -> Vec<Route> {
         Route::Prewarm(false),
         Route::PrunePrepared,
         Route::ListPrepared,
+        Route::PublishPrepared,
         Route::Capacity,
         Route::Autosize(instance(), false),
         Route::CreateSandbox,
@@ -213,6 +214,10 @@ fn surface() -> String {
         ("PrewarmSetBody", fields::<PrewarmSetBody>()),
         ("PrewarmTarget", fields::<soma_local::PrewarmTarget>()),
         ("PruneRequest", fields::<soma_local::PruneRequest>()),
+        (
+            "PublishPreparedRequest",
+            fields::<soma_local::PublishPreparedRequest>(),
+        ),
         ("ResourcesBody", fields::<ResourcesBody>()),
         (
             "RestoreBody",

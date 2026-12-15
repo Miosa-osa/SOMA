@@ -5,8 +5,12 @@
 //! plan and once after the entries are out of the root, so a launch that recorded itself in
 //! between keeps its entry.
 
+mod publish;
+
 use serde::Serialize;
 use soma_local::{CatalogError, InstanceHolds, PreparedSummary, PruneError, PruneRequest};
+
+pub(super) use publish::publish;
 
 use super::{ApiError, Response, failure_body_with_result, optional_body, success};
 use crate::{facade::SandboxFacade, failure::managed_error, tenant::TenantId};

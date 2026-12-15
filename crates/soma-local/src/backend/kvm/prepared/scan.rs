@@ -106,9 +106,26 @@ pub(crate) fn catalog() -> Result<Vec<crate::PreparedSummary>, crate::CatalogErr
     catalog_in(&store_root().ok_or(crate::CatalogError::Unsupported)?)
 }
 
+pub(super) fn summary_from(found: &PreparedGeneration) -> crate::PreparedSummary {
+    const MIB: u64 = 1024 * 1024;
+    let manifest = &found.manifest;
+    let shape = &manifest.shape;
+    let persistence = &manifest.persistence;
+    crate::PreparedSummary {
+        reference: found.reference.clone(),
+        generation_id: Some(found.id.as_str().to_owned()),
+        vcpus: Some(shape.vcpu_count),
+        memory_mib: Some(shape.memory_bytes / MIB),
+        ceiling_mib: Some(shape.memory_bytes.saturating_add(shape.hotplug_bytes) / MIB),
+        disk_mib: Some(manifest.template.writable_storage_bytes / MIB),
+        volume_class_gib: persistence.enabled.then_some(persistence.size_class_gib),
+        compiler_policy: Some(manifest.compiler_policy_version),
+        refusal: None,
+    }
+}
+
 pub(super) fn catalog_in(root: &Path) -> Result<Vec<crate::PreparedSummary>, crate::CatalogError> {
     use crate::{CatalogError, PreparedSummary};
-    const MIB: u64 = 1024 * 1024;
     let entries = std::fs::read_dir(root).map_err(|_| CatalogError::StoreUnavailable)?;
     let mut catalog = Vec::new();
     for entry in entries {
@@ -126,22 +143,7 @@ pub(super) fn catalog_in(root: &Path) -> Result<Vec<crate::PreparedSummary>, cra
             continue;
         }
         catalog.push(match find(Some(root), &reference) {
-            Ok(found) => {
-                let manifest = &found.manifest;
-                let shape = &manifest.shape;
-                let persistence = &manifest.persistence;
-                PreparedSummary {
-                    generation_id: Some(found.id.as_str().to_owned()),
-                    vcpus: Some(shape.vcpu_count),
-                    memory_mib: Some(shape.memory_bytes / MIB),
-                    ceiling_mib: Some(shape.memory_bytes.saturating_add(shape.hotplug_bytes) / MIB),
-                    disk_mib: Some(manifest.template.writable_storage_bytes / MIB),
-                    volume_class_gib: persistence.enabled.then_some(persistence.size_class_gib),
-                    compiler_policy: Some(manifest.compiler_policy_version),
-                    refusal: None,
-                    reference,
-                }
-            }
+            Ok(found) => summary_from(&found),
             Err(error) => PreparedSummary::refused(reference, refusal_code(&error)),
         });
     }

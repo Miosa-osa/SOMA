@@ -27,6 +27,8 @@ pub mod kernel_config;
 pub mod manifest;
 /// Sterile ext4 overlay-template contract, creation, and verification.
 pub mod overlay;
+/// Atomic staging, verification, compilation, and publication of prepared Generations.
+pub mod prepared;
 mod process;
 mod publish;
 mod request;
@@ -52,6 +54,13 @@ pub use kernel::VerifiedKernel;
 pub use kernel_config::{VerifiedKernelConfig, verify_kernel_config, verify_kernel_config_for};
 pub use manifest::{GenerationManifest, SnapshotBinding};
 pub use overlay::OverlayEvidence;
+pub use prepared::{
+    CompiledPreparedCandidate, MAX_PREPARED_REFERENCE_BYTES, PreparedBundleSource,
+    PreparedCompileHost, PreparedCompileInput, PreparedCompileRequest, PreparedCompileShape,
+    PreparedPublishError, PreparedPublishErrorKind, PreparedPublishOutcome, ValidatedReference,
+    build_oci_layout_from_rootfs_tar, compile_prepared_candidate, entry_name_for_reference,
+    publish_prepared_bundle, select_compiler_profile, validate_prepared_reference,
+};
 pub use process::ToolOutcome;
 pub use publish::open_artifact;
 pub use request::{

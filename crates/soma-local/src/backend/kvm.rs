@@ -57,6 +57,7 @@ use soma_vmm::sandbox::Session;
 pub(crate) use host::host_machine;
 pub(crate) use prepared::catalog as prepared_catalog;
 pub(crate) use prepared::prune as prune_prepared;
+pub(crate) use prepared::publish as publish_prepared_generation;
 pub(crate) use targets::{
     set as set_prewarm_targets, start as start_prewarm, status as prewarm_status,
 };
