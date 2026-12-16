@@ -19,7 +19,7 @@
 use std::{
     fs::{self, File, OpenOptions},
     io::Write as _,
-    os::unix::fs::OpenOptionsExt as _,
+    os::unix::fs::{MetadataExt as _, OpenOptionsExt as _},
     path::Path,
 };
 
@@ -28,13 +28,17 @@ use soma_kvm::{
     x86_64::{Artifact, attest_all},
 };
 
-use super::{MEMORY, OVERLAY, open_private, read_bounded, sync_directory};
+use super::{MEMORY, OVERLAY, VOLUME, open_private, read_bounded, sync_directory};
 
 /// Each sealed artifact with a record, the record's name, and where the record is staged.
-const RECORDS: [(&str, &str, &str); 2] = [
+const RECORDS: [(&str, &str, &str); 3] = [
     (MEMORY, "memory.attest", "memory.attest.tmp"),
     (OVERLAY, "overlay.attest", "overlay.attest.tmp"),
+    (VOLUME, "volume.attest", "volume.attest.tmp"),
 ];
+
+/// Sidecar name used for a freshly staged workspace volume attestation.
+pub(in crate::backend::kvm) const VOLUME_ATTESTATION: &str = "volume.attest";
 
 /// Every name a record may have in a published checkpoint directory, staged or not.
 pub(super) fn names() -> impl Iterator<Item = &'static str> {
@@ -67,13 +71,18 @@ fn record_of(artifact: &str) -> Option<(&'static str, &'static str)> {
         .map(|(_, record, staging)| (record, staging))
 }
 
-/// Records the stamps of a just-published checkpoint's sealed memory and, when there is one,
-/// saved overlay, with the digests capture sealed them against.
+/// Records the stamps of a just-published checkpoint's sealed memory, saved overlay, and saved
+/// volume with the digests capture sealed them against.
 ///
 /// This runs after the directory rename, so each stamp is the one restore will see, it never
-/// reads either file, and both wait out one settle together. Any failure leaves that record out,
-/// and a restore then hashes the artifact.
-pub(super) fn record(published: &Path, memory: Digest, overlay: Option<Digest>) {
+/// reads any file, and all present artifacts share one settle. Any failure leaves that record
+/// out, and a restore then hashes the artifact.
+pub(super) fn record(
+    published: &Path,
+    memory: Digest,
+    overlay: Option<Digest>,
+    volume: Option<Digest>,
+) {
     let open = |artifact: &str| {
         open_private(&published.join(artifact))
             .ok()
@@ -83,19 +92,31 @@ pub(super) fn record(published: &Path, memory: Digest, overlay: Option<Digest>) 
         return;
     };
     let overlay = overlay.and_then(|digest| Some((open(OVERLAY)?, digest)));
-    let records = match &overlay {
-        Some((file, digest)) => attest_all([
+    let volume = volume.and_then(|digest| Some((open(VOLUME)?, digest)));
+    let records = match (&overlay, &volume) {
+        (Some((ov_file, ov_digest)), Some((vol_file, vol_digest))) => attest_all([
             (Artifact::Memory, &memory_file, memory),
-            (Artifact::Overlay, file, *digest),
+            (Artifact::Overlay, ov_file, *ov_digest),
+            (Artifact::Volume, vol_file, *vol_digest),
         ]),
-        None => {
-            attest_all([(Artifact::Memory, &memory_file, memory)]).map(|[memory]| [memory, None])
+        (Some((ov_file, ov_digest)), None) => attest_all([
+            (Artifact::Memory, &memory_file, memory),
+            (Artifact::Overlay, ov_file, *ov_digest),
+        ])
+        .map(|[m, o]| [m, o, None]),
+        (None, Some((vol_file, vol_digest))) => attest_all([
+            (Artifact::Memory, &memory_file, memory),
+            (Artifact::Volume, vol_file, *vol_digest),
+        ])
+        .map(|[m, v]| [m, None, v]),
+        (None, None) => {
+            attest_all([(Artifact::Memory, &memory_file, memory)]).map(|[m]| [m, None, None])
         }
     };
     let Ok(records) = records else {
         return;
     };
-    // The records are in the order of `RECORDS`: memory, then overlay.
+    // The records are in the order of `RECORDS`: memory, overlay, then volume.
     for ((_, name, staging), attestation) in RECORDS.into_iter().zip(records) {
         if let Some(attestation) = attestation {
             let _ignored = write(published, (name, staging), &attestation);
@@ -122,14 +143,70 @@ pub(in crate::backend::kvm) fn vouch_head(
     record: Option<ArtifactAttestation>,
     head: &File,
 ) -> Option<ArtifactAttestation> {
+    vouch_clone(saved, record, head)
+}
+
+/// The broker's attestation of a freshly cloned private checkpoint volume (ephemeral scratch).
+pub(in crate::backend::kvm) fn vouch_volume(
+    saved: &File,
+    record: Option<ArtifactAttestation>,
+    volume: &File,
+) -> Option<ArtifactAttestation> {
+    vouch_clone(saved, record, volume)
+}
+
+/// The broker's attestation of a `soma-hostd`-staged durable volume cloned from a local attested
+/// checkpoint `volume.raw`.
+///
+/// Unlike a freshly created ephemeral clone, a staged workspace directory can survive an
+/// interrupted restore attempt whose guest already wrote to `volume.img`. This therefore requires
+/// both:
+/// 1. the local checkpoint `volume.raw` still matches its publication `volume.attest` (so
+///    cross-host imported or tampered checkpoints are never attested), and
+/// 2. `staged_dir/volume.attest` (written once by `soma-hostd` when it freshly materialized the
+///    stage) vouches for the exact current stamp, size, and digest of the exclusively locked
+///    `volume` descriptor.
+pub(in crate::backend::kvm) fn vouch_staged_volume(
+    saved: &File,
+    checkpoint_record: Option<ArtifactAttestation>,
+    staged_dir: &Path,
+    volume: &File,
+) -> Option<ArtifactAttestation> {
+    let ckpt = checkpoint_record?;
+    if !stamps_hold(saved) || !stamps_hold(volume) {
+        return None;
+    }
+    if FileStamp::of(&saved.metadata().ok()?) != ckpt.stamp() {
+        return None;
+    }
+    let dir_meta = fs::symlink_metadata(staged_dir).ok()?;
+    if !dir_meta.is_dir() || dir_meta.mode() & 0o077 != 0 {
+        return None;
+    }
+    let bytes = read_bounded(&staged_dir.join(VOLUME_ATTESTATION)).ok()?;
+    let stage = ArtifactAttestation::decode(std::str::from_utf8(&bytes).ok()?)?;
+    let vol_meta = volume.metadata().ok()?;
+    if vol_meta.len() != ckpt.stamp().size() {
+        return None;
+    }
+    stage
+        .vouches(FileStamp::of(&vol_meta), vol_meta.len(), ckpt.digest())
+        .map(|_| stage)
+}
+
+fn vouch_clone(
+    saved: &File,
+    record: Option<ArtifactAttestation>,
+    cloned: &File,
+) -> Option<ArtifactAttestation> {
     let record = record?;
-    if !stamps_hold(saved) || !stamps_hold(head) {
+    if !stamps_hold(saved) || !stamps_hold(cloned) {
         return None;
     }
     let saved = FileStamp::of(&saved.metadata().ok()?);
-    let head = head.metadata().ok()?;
-    (saved == record.stamp() && head.len() == record.stamp().size())
-        .then(|| ArtifactAttestation::new(record.digest(), FileStamp::of(&head)))
+    let cloned = cloned.metadata().ok()?;
+    (saved == record.stamp() && cloned.len() == record.stamp().size())
+        .then(|| ArtifactAttestation::new(record.digest(), FileStamp::of(&cloned)))
 }
 
 fn write(

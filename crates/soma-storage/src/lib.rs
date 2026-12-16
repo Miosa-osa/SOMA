@@ -77,7 +77,10 @@ pub use release::{ReleaseError, ReleaseOutcome};
 pub use shard::{DEFAULT_HEAD_SHARDS, create_shards, open_shard};
 
 #[cfg(target_os = "linux")]
-pub use clone::{CloneError, ClonePhases, ClonedHead, Durability, clone_head, clone_head_timed};
+pub use clone::{
+    CloneError, ClonePhases, ClonedHead, Durability, ReflinkOutcome, clone_head, clone_head_timed,
+    reflink_file,
+};
 #[cfg(target_os = "linux")]
 pub use fan::{DEFAULT_TEMPLATE_COPIES, FanError, FanReport, open_replica, warm};
 #[cfg(target_os = "linux")]

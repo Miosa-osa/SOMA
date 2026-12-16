@@ -38,10 +38,10 @@ pub struct ResidentRestoreRequest {
     pub vcpus: u16,
     pub contract: MachineContract,
     pub hotplug: Option<HotplugRegion>,
-    /// The broker's records of the checkpoint memory, the Generation root, and a head it has just
-    /// cloned from an attested saved overlay, filled only by the broker that opened the
-    /// descriptors. A file whose stamp, size, or digest differs is hashed; a durable volume
-    /// always is.
+    /// The broker's records of the checkpoint memory, the Generation root, a head cloned from an
+    /// attested saved overlay, and a volume freshly materialized from an attested local checkpoint
+    /// volume, filled only by the broker that opened the descriptors. Any file without a matching
+    /// stamp, size, and digest is hashed in full.
     pub attestations: RestoreAttestations,
 }
 
@@ -92,9 +92,9 @@ impl PreparedCheckpoint {
 /// Rebuilds a broker-authorized checkpoint for the original Instance after its owner stopped.
 ///
 /// All mapped artifacts must remain private to the trusted broker and immutable for the lifetime
-/// of the restored machine. The memory file and the root are hashed unless the broker's
-/// attestation vouches for their exact current stamps, and so is a head the broker has just
-/// cloned from an attested saved overlay; the durable volume always is.
+/// of the restored machine. Each input is hashed unless the broker's attestation vouches for its
+/// exact current stamp, size, and manifest digest; an unattested, cross-host, or modified volume
+/// is always hashed in full.
 /// The broker owns the same-Instance lease and must exclude another active owner. This entry
 /// point performs no scheduling or tenant authorization of its own.
 ///
@@ -206,7 +206,7 @@ fn prepare_for(
         sparse_blocks,
     )?;
     if let Some(file) = &mut volume {
-        let vol_record = (Slot::Volume, Artifact::Volume, None);
+        let vol_record = (Slot::Volume, Artifact::Volume, attestations.volume);
         verify_disk(vol_record, file, &state, sparse_blocks)?;
     }
     let facts = facts(manifest.state(), state_digest, Vec::new(), &state)?;

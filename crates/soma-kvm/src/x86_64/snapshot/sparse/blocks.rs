@@ -36,7 +36,7 @@ fn flush_sparse_blocks(
             }
         } else {
             let block_offset = base_offset + u64::try_from(sub).unwrap_or(u64::MAX);
-            hasher.update_block(block_offset, block);
+            hasher.update_nonzero_block(block_offset, block);
             run_start.get_or_insert(sub);
         }
         sub = block_end;

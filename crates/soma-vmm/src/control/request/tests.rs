@@ -88,18 +88,22 @@ fn a_launch_without_a_region_encodes_exactly_as_before_and_one_with_it_round_tri
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
-fn a_volume_attestation_is_refused_as_an_unknown_artifact() {
+fn attested_artifact_tokens_accept_known_inputs_and_refuse_unknown_ones() {
     let line = format!(
         "{} 2049 77 4096 1 2 3 4",
         soma_kvm::snapshot::Digest::of(b"volume")
     );
-    for kind in ["volume", "workspace", ""] {
+    for kind in ["workspace", "overlay", ""] {
         assert!(
             Request::decode(&format!("artifact_attestation {kind} {line}")).is_err(),
             "{kind}"
         );
     }
-    assert!(Request::decode(&format!("artifact_attestation head {line}")).is_ok());
+    for kind in ["memory", "root", "head", "volume"] {
+        let encoded = format!("artifact_attestation {kind} {line}");
+        let decoded = Request::decode(&encoded).expect(kind);
+        assert_eq!(decoded.encode(), encoded);
+    }
 }
 
 #[test]

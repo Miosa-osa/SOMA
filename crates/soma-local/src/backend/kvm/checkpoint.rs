@@ -15,7 +15,7 @@ mod read;
 mod restore;
 pub(super) mod retention;
 mod seal;
-pub(super) use attestation::{stamps_hold, vouch_head};
+pub(super) use attestation::{stamps_hold, vouch_head, vouch_staged_volume, vouch_volume};
 pub(crate) use discard::discard_checkpoint;
 use read::{read_bounded, read_published, read_staged};
 pub(super) use restore::{RestoreArtifacts, restore_artifacts};
@@ -127,7 +127,8 @@ pub(super) fn perform(
     };
     if let Some(memory) = sealed(&receipt.memory_digest) {
         let overlay = receipt.overlay_digest.as_ref().and_then(sealed);
-        attestation::record(&published, memory, overlay);
+        let volume = receipt.volume.as_ref().and_then(|vol| sealed(&vol.digest));
+        attestation::record(&published, memory, overlay, volume);
     }
     Ok(receipt)
 }
