@@ -47,6 +47,7 @@ pub(in crate::backend) use client_launch::LaunchHandoff;
 pub(super) use client_launch::{HostedLaunch, launch};
 pub(super) use command::{execute, execute_streaming};
 pub(in crate::backend::kvm) use live_cgroup::{remove_leaf as remove_live_cgroup, under_root_lock};
+pub(in crate::backend::kvm) use serve::worker_is_running;
 pub(crate) use sterile::{
     PrewarmPlan, TargetPlan, install_sets, prewarm as prewarm_machine_hosts, snapshot,
 };

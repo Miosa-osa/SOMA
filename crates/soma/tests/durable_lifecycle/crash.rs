@@ -195,3 +195,25 @@ fn a_stopped_sandbox_reads_as_stopped() {
     assert_eq!(inspection.state(), soma::MachineState::Stopped);
     assert!(!inspection.machine_lost(), "a stop is not a lost machine");
 }
+
+#[test]
+fn a_vanished_host_is_reported_absent_in_list_and_stopped_machine_lost_in_inspect() {
+    let store = soma::MemoryStateStore::new();
+    let (live, _) = TestBackend::new(Mode::Happy);
+    Engine::with_state_store(live, store.clone())
+        .launch_machine(launch_request(operation('1'), instance()))
+        .expect("launch");
+
+    let (crashed, _) = TestBackend::new(Mode::Crashed);
+    let mut engine = Engine::with_state_store(crashed, store);
+
+    let entries = engine.list_machines().expect("list succeeds");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].liveness(), soma::SandboxLiveness::Absent);
+
+    let inspection = engine
+        .inspect_machine(soma::InspectMachineRequest::new(operation('2'), instance()))
+        .expect("inspect reports stopped instead of ready or failure");
+    assert_eq!(inspection.state(), soma::MachineState::Stopped);
+    assert!(inspection.machine_lost());
+}

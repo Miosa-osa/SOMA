@@ -20,6 +20,7 @@ pub struct LaunchRequest<'a, P> {
     ephemeral_writeback: bool,
     huge_pages: bool,
     dedicated_cpu: bool,
+    keep_alive: bool,
 }
 
 impl<'a, P> LaunchRequest<'a, P> {
@@ -42,6 +43,7 @@ impl<'a, P> LaunchRequest<'a, P> {
             ephemeral_writeback: false,
             huge_pages: false,
             dedicated_cpu: false,
+            keep_alive: false,
         }
     }
 
@@ -122,6 +124,19 @@ impl<'a, P> LaunchRequest<'a, P> {
     #[must_use]
     pub const fn dedicated_cpu(&self) -> bool {
         self.dedicated_cpu
+    }
+
+    /// Disables the machine host's idle shutdown ceiling for always-on sandboxes.
+    #[must_use]
+    pub const fn with_keep_alive(mut self, enabled: bool) -> Self {
+        self.keep_alive = enabled;
+        self
+    }
+
+    /// Whether the launch disabled the machine host's idle shutdown ceiling.
+    #[must_use]
+    pub const fn keep_alive(&self) -> bool {
+        self.keep_alive
     }
 
     #[must_use]

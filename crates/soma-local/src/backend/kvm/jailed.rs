@@ -68,6 +68,10 @@ pub(super) struct Jailed {
     attestation: ProbeReport,
     /// Set once an exchange ended without a certain answer.
     pub(super) poisoned: bool,
+    #[cfg(test)]
+    test_pid: Option<i32>,
+    #[cfg(test)]
+    pub(in crate::backend::kvm) test_worker_alive: bool,
 }
 
 /// Everything one jailed launch is built from.
@@ -175,6 +179,10 @@ impl Jailed {
                 .map_err(|_| BackendFailureKind::WorkloadRejected)?,
             attestation: outcome::UNATTESTED,
             poisoned: false,
+            #[cfg(test)]
+            test_pid: None,
+            #[cfg(test)]
+            test_worker_alive: true,
         };
         jailed.attestation = jailed.admit(anchors, launching.instance)?;
         let mut declared = DeclaredDevices::new(devices.overlay(), devices.net());
@@ -238,6 +246,12 @@ impl Jailed {
     /// A handle over a control socket whose far end a test plays, with no jail behind it.
     #[cfg(test)]
     pub(super) fn for_test(socket: soma_jail::ControlSocket) -> Self {
+        Self::for_test_with_pid(socket, None)
+    }
+
+    /// A test handle reporting a synthetic host worker PID when exercising PID attribution.
+    #[cfg(test)]
+    pub(super) fn for_test_with_pid(socket: soma_jail::ControlSocket, pid: Option<i32>) -> Self {
         Self {
             handle: None,
             control: control::Control::adopt(socket),
@@ -258,6 +272,8 @@ impl Jailed {
                 },
             },
             poisoned: false,
+            test_pid: pid,
+            test_worker_alive: true,
         }
     }
 

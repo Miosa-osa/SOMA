@@ -41,12 +41,25 @@ impl Held {
         }
     }
 
+    /// Whether the underlying VM worker process is still running.
+    pub(super) fn worker_alive(&self) -> bool {
+        match self {
+            Self::Resident(session) => session.is_usable(),
+            Self::Jailed(jailed) => jailed.worker_alive(),
+        }
+    }
+
     /// The jailed worker's process, which ends with a status naming a guest's own end.
     pub(super) fn worker_pid(&self) -> Option<i32> {
         match self {
             Self::Resident(_) => None,
             Self::Jailed(jailed) => jailed.pid(),
         }
+    }
+
+    /// The host-namespace PID of the process holding guest RAM and vCPU threads.
+    pub(super) fn host_pid(&self) -> u32 {
+        host_pid_for(self.worker_pid(), std::process::id())
     }
 
     /// Runs one bounded command on the machine, wherever it is.
@@ -260,6 +273,14 @@ fn shutdown_method(evidence: &SandboxEvidence) -> CleanupMethod {
         Ok(exit) if exit.ended_by_the_guest() => CleanupMethod::Graceful,
         Ok(_) | Err(_) => CleanupMethod::GracefulThenForced,
     }
+}
+
+/// Resolves the host PID to report for autosize and operator accounting.
+pub(super) fn host_pid_for(worker_pid: Option<i32>, fallback_pid: u32) -> u32 {
+    worker_pid
+        .and_then(|pid| u32::try_from(pid).ok())
+        .filter(|&pid| pid != 0)
+        .unwrap_or(fallback_pid)
 }
 
 #[cfg(test)]

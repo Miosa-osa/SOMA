@@ -32,6 +32,7 @@ impl KvmBackend {
             return Err(ResizeFailure::NotFound);
         };
         let jailed = matches!(live.held, Held::Jailed(_));
+        let host_pid = live.held.host_pid();
         let cpu = match request.cpu_count {
             None => report(
                 live.vcpus,
@@ -54,7 +55,7 @@ impl KvmBackend {
             ),
         };
         Ok(ResizeOutcome {
-            host_pid: std::process::id(),
+            host_pid,
             cpu,
             memory,
         })

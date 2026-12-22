@@ -63,16 +63,20 @@ pub(super) fn measure<F: SandboxFacade + ?Sized>(
 
 fn from_host(pid: u32) -> Option<Reading> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // The command name may hold spaces; the fields after its closing parenthesis are fixed.
-    let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
-    let busy = fields.get(11)?.parse::<u64>().ok()? + fields.get(12)?.parse::<u64>().ok()?;
     let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-    let rss_kb = meminfo_kb(&status, "VmRSS:")?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?
         .as_millis();
     let hundredths = u64::try_from(now / 10).ok()?;
+    parse_host_proc(&stat, &status, hundredths)
+}
+
+fn parse_host_proc(stat: &str, status: &str, hundredths: u64) -> Option<Reading> {
+    // The command name may hold spaces; the fields after its closing parenthesis are fixed.
+    let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
+    let busy = fields.get(11)?.parse::<u64>().ok()? + fields.get(12)?.parse::<u64>().ok()?;
+    let rss_kb = meminfo_kb(status, "VmRSS:")?;
     Some(Reading {
         ticks: (busy, hundredths, true),
         memory_used_mb: (rss_kb / 1024).saturating_sub(MONITOR_OVERHEAD_MB),
@@ -132,6 +136,31 @@ mod tests {
                 "MemAvailable:"
             ),
             Some(1024)
+        );
+    }
+
+    #[test]
+    fn host_proc_reading_captures_jailed_vmm_cpu_and_memory_above_monitor_overhead() {
+        let stat_t0 =
+            "4242 (soma-vmm) S 100 4242 4242 0 -1 4194304 10 0 0 0 250 50 0 0 20 0 4 0 100\n";
+        let stat_t1 =
+            "4242 (soma-vmm) S 100 4242 4242 0 -1 4194304 10 0 0 0 400 100 0 0 20 0 4 0 100\n";
+        let status_vmm = "Name:\tsoma-vmm\nVmRSS:\t  524288 kB\n";
+        let first = parse_host_proc(stat_t0, status_vmm, 1_000).expect("t0 reading");
+        let second = parse_host_proc(stat_t1, status_vmm, 1_100).expect("t1 reading");
+
+        assert_eq!(first.memory_used_mb, 512 - MONITOR_OVERHEAD_MB);
+        let cores = second.cores_since(first.ticks, 4);
+        assert!(
+            (cores - 2.0).abs() < 1e-6,
+            "200 ticks across 1s wall clock is 2.0 cores, got {cores}"
+        );
+
+        let status_supervisor = "Name:\tsoma-api\nVmRSS:\t    7168 kB\n";
+        let supervisor = parse_host_proc(stat_t0, status_supervisor, 1_000).expect("supervisor");
+        assert_eq!(
+            supervisor.memory_used_mb, 0,
+            "a 7 MiB supervisor saturates below MONITOR_OVERHEAD_MB"
         );
     }
 }

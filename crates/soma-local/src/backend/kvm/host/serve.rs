@@ -12,6 +12,8 @@
 mod guest_end;
 mod requests;
 
+pub(in crate::backend::kvm) use guest_end::worker_is_running;
+
 use std::{
     io,
     os::fd::OwnedFd,
@@ -51,6 +53,11 @@ const REQUEST_CEILING: Duration = Duration::from_secs(30);
 
 const RELEASED: i32 = 0;
 const REFUSED: i32 = 1;
+
+/// Returns the idle shutdown ceiling for a launch, or `None` when `keep_alive` disables it.
+pub(super) const fn idle_ceiling(keep_alive: bool) -> Option<Duration> {
+    if keep_alive { None } else { Some(IDLE_CEILING) }
+}
 
 pub(super) fn serve_machine(
     listener: &UnixListener,
@@ -140,7 +147,15 @@ fn answer_until_released(
     let instance = &request.instance_id;
     let activity = Arc::new(AtomicU64::new(0));
     let started = Instant::now();
-    watch_for_idleness(socket.to_path_buf(), Arc::clone(&activity), started);
+    if let Some(ceiling) = idle_ceiling(request.keep_alive) {
+        watch_for_idleness(
+            socket.to_path_buf(),
+            Arc::clone(&activity),
+            started,
+            ceiling,
+            IDLE_TICK,
+        );
+    }
     let mut worker_pid = backend.worker_pid(instance);
     guest_end::watch(socket.to_path_buf(), worker_pid);
     for accepted in listener.incoming() {
@@ -218,11 +233,18 @@ fn answer_until_released(
         }
         let is_inspect = matches!(call, Call::Inspect { .. });
         let answer = requests::perform(backend, call);
-        if is_inspect
-            && matches!(answer, Answer::Refused(_))
-            && guest_end::observed_power_off(worker_pid)
-        {
-            let _ignored = std::fs::write(guest_end::shutdown_marker(socket), b"");
+        if is_inspect && matches!(answer, Answer::Refused(_)) {
+            if guest_end::observed_power_off(worker_pid) {
+                let _ignored = std::fs::write(guest_end::shutdown_marker(socket), b"");
+            }
+            if !backend.worker_alive(instance) {
+                // Unlink the socket before replying so the caller's liveness probe immediately
+                // observes `SandboxLiveness::Absent` rather than racing host teardown.
+                let _ignored = std::fs::remove_file(socket);
+                let _ignored = channel::write_line(&mut stream, &answer);
+                drop(stream);
+                break;
+            }
         }
         let _ignored = channel::write_line(&mut stream, &answer);
         activity.store(started.elapsed().as_secs(), Ordering::Relaxed);
@@ -235,21 +257,26 @@ fn answer_until_released(
     RELEASED
 }
 
-/// Ends a host whose machine nothing has addressed for [`IDLE_CEILING`].
+/// Ends a host whose machine nothing has addressed for `ceiling`.
 ///
 /// The shutdown is asked for over the host's own socket rather than by reaching into the machine
 /// from another thread, so the release still happens on the one thread that owns it.
-fn watch_for_idleness(socket: PathBuf, activity: Arc<AtomicU64>, started: Instant) {
+pub(super) fn watch_for_idleness(
+    socket: PathBuf,
+    activity: Arc<AtomicU64>,
+    started: Instant,
+    ceiling: Duration,
+    tick: Duration,
+) {
     let _ignored = thread::Builder::new()
         .name("soma-machine-idle".to_owned())
         .spawn(move || {
             loop {
-                thread::sleep(IDLE_TICK);
+                thread::sleep(tick);
                 let idle_for = started
                     .elapsed()
-                    .as_secs()
-                    .saturating_sub(activity.load(Ordering::Relaxed));
-                if idle_for < IDLE_CEILING.as_secs() {
+                    .saturating_sub(Duration::from_secs(activity.load(Ordering::Relaxed)));
+                if idle_for < ceiling {
                     continue;
                 }
                 if let Ok(mut stream) = UnixStream::connect(&socket) {

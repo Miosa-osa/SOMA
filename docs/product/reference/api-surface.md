@@ -77,6 +77,7 @@ Response fields and error codes are held to the rule above by each route's integ
 | 1.12 | sha256:e5089911157f648a95f9f35d47a523c6890bc6347a916b4efb7802b634486737 | Adds opt-in `ephemeral_writeback` and `huge_pages` fields to `POST /v1/sandboxes` for dedicated ephemeral compute workloads. |
 | 1.13 | sha256:152096a5dce1bd47d28c28dd995f88270673d453d06c3d5ed15709baf1463987 | Adds optional `cpu_tier` (`shared` or `dedicated`) to `POST /v1/sandboxes` to disable opportunistic CPU bursting for dedicated-tier sandboxes. |
 | 1.14 | sha256:665e3e83dafd63456138e2fcad67389065e5a00ff682271859aec952eae876db | Adds platform-only `POST /v1/prepared/generations` to verify and atomically publish (or locally compile, certify, and publish) prepared Generations into `SOMA_GENERATION_STORE`. |
+| 1.15 | sha256:f86105f4c23a88df811558c51016c9b1d55f1301095ea47d97ecd5d617835752 | Adds opt-in `keep_alive` to `POST /v1/sandboxes` to disable the machine host's 30-minute idle shutdown ceiling for always-on sandboxes. |
 
 The upstream development branch numbered these additions 1.1 through 1.3 before integration.
 The integrated API continues the resident lifecycle sequence and serves both sets of routes starting at 1.8.
@@ -87,7 +88,7 @@ The surface of the current version, one fact per line: the API version, the enve
 The digest in the table above is the SHA-256 of this block's text.
 
 ```text
-api 1.14
+api 1.15
 envelope soma.api.v1 error operation receipt result schema status
 route DELETE /v1/checkpoints/imports/{import} checkpoint.import.abort
 route DELETE /v1/sandboxes/{instance} sandbox.destroy
@@ -148,7 +149,7 @@ body AutosizeBody enabled min_cpu max_cpu min_memory_mb max_memory_mb
 body CheckpointCommitBody owner receipt absent tenant
 body CheckpointExportBody owner receipt artifact
 body ControlBody operation_id
-body CreateSandboxBody image volume_id shape name instance_id operation_id ephemeral_writeback huge_pages cpu_tier
+body CreateSandboxBody image volume_id shape name instance_id operation_id ephemeral_writeback huge_pages cpu_tier keep_alive
 body DiscardBody checkpoint_id(required) state_digest(required)
 body FilesystemBody path content recursive to offset length mode create shorten operation_id
 body ForkBody operation_id checkpoint_id instance_id image shape name

@@ -23,6 +23,7 @@ pub struct LaunchMachineRequest {
     pub(super) ephemeral_writeback: bool,
     pub(super) huge_pages: bool,
     pub(super) dedicated_cpu: bool,
+    pub(super) keep_alive: bool,
 }
 
 /// The durable volume one Instance's machine binds, as the host resolved it.
@@ -71,6 +72,7 @@ impl LaunchMachineRequest {
             ephemeral_writeback: false,
             huge_pages: false,
             dedicated_cpu: false,
+            keep_alive: false,
         }
     }
 
@@ -139,8 +141,7 @@ impl LaunchMachineRequest {
         self.machine_name.as_ref()
     }
 
-    /// Opts into ephemeral writeback mode for the private overlay disk (no host `fdatasync` on
-    /// guest flush). Never applies to durable volumes or the immutable root.
+    /// Opts into ephemeral writeback mode for the private overlay disk only.
     #[must_use]
     pub const fn with_ephemeral_writeback(mut self, enabled: bool) -> Self {
         self.ephemeral_writeback = enabled;
@@ -166,8 +167,7 @@ impl LaunchMachineRequest {
         self.huge_pages
     }
 
-    /// Disables opportunistic CPU bursting (`cpu_tier == "dedicated"`), enforcing a strict
-    /// `cpu.max` cap equal to the requested vCPU allocation.
+    /// Disables opportunistic CPU bursting (`cpu_tier == "dedicated"`).
     #[must_use]
     pub const fn with_dedicated_cpu(mut self, dedicated: bool) -> Self {
         self.dedicated_cpu = dedicated;
@@ -178,6 +178,19 @@ impl LaunchMachineRequest {
     #[must_use]
     pub const fn dedicated_cpu(&self) -> bool {
         self.dedicated_cpu
+    }
+
+    /// Disables the machine host's idle shutdown ceiling for always-on sandboxes.
+    #[must_use]
+    pub const fn with_keep_alive(mut self, enabled: bool) -> Self {
+        self.keep_alive = enabled;
+        self
+    }
+
+    /// Whether the launch disabled the machine host's idle shutdown ceiling.
+    #[must_use]
+    pub const fn keep_alive(&self) -> bool {
+        self.keep_alive
     }
 }
 

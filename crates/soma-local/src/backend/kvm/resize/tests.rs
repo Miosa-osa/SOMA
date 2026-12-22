@@ -92,3 +92,90 @@ fn dedicated_cpu_tier_disables_bursting_under_ratio_and_elastic_host_modes() {
     assert_eq!(dedicated_elastic.cpu_max.quota_us, 200_000);
     assert_eq!(dedicated_elastic.cpu_weight, 200);
 }
+
+fn jailed_backend_with_pid(
+    instance: &InstanceId,
+    worker_pid: Option<i32>,
+) -> (KvmBackend, std::thread::JoinHandle<()>) {
+    use soma::{EffectiveNetwork, GenerationId, ObservationUnavailable};
+    use soma_jail::ControlSocket;
+    use soma_kvm::{MachineContract, snapshot::Digest};
+    use soma_vmm::{control::Reply, sandbox::CheckpointSource};
+
+    let (supervisor, far) = ControlSocket::pair().expect("control socket pair");
+    let worker = std::thread::spawn(move || {
+        let socket = ControlSocket::adopt(far);
+        if socket
+            .receive(
+                soma_vmm::control::MAX_REQUEST_BYTES,
+                std::time::Duration::from_secs(5),
+            )
+            .is_ok()
+        {
+            let _ = socket.send(&Reply::Rejected("no_device").encode());
+        }
+    });
+    let mut backend =
+        KvmBackend::with_role(super::super::host::Role::MachineHost).expect("machine host backend");
+    backend.live = Some(super::super::lifecycle::Live {
+        instance: instance.clone(),
+        held: Held::Jailed(Box::new(super::super::jailed::Jailed::for_test_with_pid(
+            supervisor, worker_pid,
+        ))),
+        workspace_offline: false,
+        paused: false,
+        generation: GenerationId::new(format!("sha256:{}", "3".repeat(64))).expect("gen"),
+        checkpoint_source: CheckpointSource {
+            instance_id: [2; 16],
+            candidate_id: [3; 32],
+            root_digest: Digest::from_bytes([4; 32]),
+            contract: MachineContract::V1,
+            has_overlay: false,
+            has_volume: false,
+        },
+        egress: super::super::network::Egress::Declined,
+        network: EffectiveNetwork::unavailable(ObservationUnavailable::NotVerified),
+        vcpus: 4,
+        cpu_limit: 2,
+        dedicated_cpu: false,
+        memory_mib: 1024,
+        windowed: false,
+    });
+    (backend, worker)
+}
+
+#[test]
+fn resize_resident_reports_jailed_worker_pid_and_falls_back_to_self_when_absent() {
+    let instance = InstanceId::new("0123456789abcdef0123456789abcdef").expect("instance");
+    let jailed_pid = if std::process::id() == 4242 {
+        4243
+    } else {
+        4242
+    };
+
+    let (mut jailed_backend, worker) = jailed_backend_with_pid(&instance, Some(jailed_pid));
+    let jailed_outcome = jailed_backend
+        .resize_resident(&instance, ResizeRequest::default())
+        .expect("jailed resize reports status");
+    worker.join().expect("worker thread");
+    assert_eq!(
+        jailed_outcome.host_pid,
+        u32::try_from(jailed_pid).expect("positive pid"),
+        "jailed machines must report the jailed soma-vmm PID rather than the supervisor PID"
+    );
+
+    let (mut unjailed_backend, worker) = jailed_backend_with_pid(&instance, None);
+    let fallback_outcome = unjailed_backend
+        .resize_resident(&instance, ResizeRequest::default())
+        .expect("fallback resize reports status");
+    worker.join().expect("worker thread");
+    assert_eq!(
+        fallback_outcome.host_pid,
+        std::process::id(),
+        "when no jailed worker PID exists, resize reports the resident process PID"
+    );
+    assert_eq!(super::super::held::host_pid_for(Some(4242), 999), 4242);
+    assert_eq!(super::super::held::host_pid_for(None, 999), 999);
+    assert_eq!(super::super::held::host_pid_for(Some(0), 999), 999);
+    assert_eq!(super::super::held::host_pid_for(Some(-1), 999), 999);
+}

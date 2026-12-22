@@ -98,6 +98,7 @@ impl KvmBackend {
                 shape: request.shape(),
                 volume: request.volume(),
                 windowed: request.windowed(),
+                keep_alive: request.keep_alive(),
                 restore,
                 resume: request.resume(),
                 tuning,
@@ -146,7 +147,7 @@ impl KvmBackend {
             .and_then(|command| self.execute_resident(&instance, command)),
             Some(directory) => host::execute(&directory, &instance, parts)
                 .map(|executed| (executed.status, executed.stdout, executed.stderr))
-                .map_err(|failure| self.host_kind(failure, &instance)),
+                .map_err(Self::host_kind),
         };
         let (status, stdout, stderr) = outcome.map_err(|kind| self.fail(operation, kind))?;
         let finished = self.clocks.elapsed_ns(operation);
@@ -186,7 +187,7 @@ impl KvmBackend {
             .and_then(|command| self.execute_resident_streaming(&instance, command, sink)),
             Some(directory) => host::execute_streaming(&directory, &instance, parts, sink)
                 .map(|executed| (executed.status, executed.stdout, executed.stderr))
-                .map_err(|failure| self.host_kind(failure, &instance)),
+                .map_err(Self::host_kind),
         };
         let (status, stdout, stderr) = outcome.map_err(|kind| self.fail(operation, kind))?;
         let finished = self.clocks.elapsed_ns(operation);
@@ -208,8 +209,7 @@ impl KvmBackend {
         let instance = request.instance_id().clone();
         let outcome = match self.hosted_directory() {
             None => self.inspect_resident(&instance),
-            Some(directory) => host::inspect(&directory, &instance)
-                .map_err(|failure| self.host_kind(failure, &instance)),
+            Some(directory) => host::inspect(&directory, &instance).map_err(Self::host_kind),
         };
         let (state, network) = outcome.map_err(|kind| self.fail(operation, kind))?;
         Ok(InspectionObservation::observed(
@@ -283,14 +283,13 @@ impl KvmBackend {
         }
     }
 
-    /// The failure kind for an operation that never reached a host.
-    pub(super) fn host_kind(
-        &self,
-        failure: HostFailure,
-        instance: &InstanceId,
-    ) -> BackendFailureKind {
+    /// The failure kind for an operation that never reached a hosted machine.
+    ///
+    /// On the hosted path, an absent socket means the machine host exited or died; it is never an
+    /// unsupported backend capability (`501`), even if `hostd` still retains a record.
+    pub(super) const fn host_kind(failure: HostFailure) -> BackendFailureKind {
         match failure {
-            HostFailure::Absent => self.absent_kind(instance),
+            HostFailure::Absent => BackendFailureKind::Unavailable,
             HostFailure::Refused(kind) => kind,
         }
     }
