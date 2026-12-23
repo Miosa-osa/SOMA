@@ -334,6 +334,7 @@ The Host was `Linux 7.0.0-30-generic` on Ubuntu 24.04.4 LTS with Rust `1.98.0`, 
 
 The design for the complete KVM sandbox is written down in the research documents and ADRs, and the decision map tracks every ticket.
 The repository's own wording for what the cold-boot proof does not show, taken from [the first sandbox command evidence](../evidence/2026-08-29-x86_64-first-sandbox-command.md) and [the VMM decision map](../research/vmm-decision-map.md), is reproduced here so this guide cannot overstate it.
+Each quote describes that run, and [the claim ledger](../claim-ledger.md) carries the status of the current code, which has since passed several of them.
 
 Snapshot capture and restore.
 The cold-boot evidence says of its own run: "No snapshot capture or restore: this is a cold boot from the compiled artifacts; the snapshot codec was not exercised and no memory object was captured."
@@ -344,12 +345,12 @@ On current bytes capture and restore are therefore component-tested, and recaptu
 
 Prepared workers and the VMM process.
 "No prepared workers, allocator, or `soma-vmm` process topology: the test process drove the machine directly through crate-internal seams and `soma-guest`."
-`crates/soma-vmm` is the provider-neutral lifecycle interface with an `UnavailablePlatform`, no crate depends on it, and [the jail evidence](../evidence/2026-08-29-vmm-jail-live.md) records that "the real `soma-vmm` binary: it does not exist yet."
+At that time `crates/soma-vmm` was only the provider-neutral lifecycle interface, and [the jail evidence](../evidence/2026-08-29-vmm-jail-live.md) records that "the real `soma-vmm` binary: it does not exist yet."
 Ticket #12 is component-tested behind launcher and broker seams.
 
 Jail around the real VMM.
 "No jail: the VMM process ran with the test's own privileges, no seccomp, namespace, or cgroup policy was applied, and the container used for the run is a host-access workaround, not an isolation claim."
-The launcher "constrains the static `jail-probe` stand-in and does not yet wrap the real `soma-vmm` binary, transfer a TAP endpoint, or serve prepared workers."
+That run's launcher "constrains the static `jail-probe` stand-in and does not yet wrap the real `soma-vmm` binary, transfer a TAP endpoint, or serve prepared workers."
 
 Network attach to the Machine.
 "No network egress: the network device sits behind the link-down loopback backend; the guest configured `eth0` and a default route, but no frame left the machine and no TAP or host network profile exists."
@@ -526,6 +527,7 @@ hermes mcp add soma --command /absolute/path/to/soma-mcp
 ```
 
 The `backend` tool input accepts `auto`, `local`, `kvm`, `macos`, and `docker` and follows the same fail-closed selection as the CLI, so a KVM selection can only answer `soma_doctor` today.
+A call cannot choose Docker by itself: the server refuses it unless its operator started it with `--backend docker`, and `--backend` fixes one backend for every call.
 
 ### 6.3 The KVM path, test-only
 

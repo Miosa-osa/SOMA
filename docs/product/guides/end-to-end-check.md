@@ -24,7 +24,9 @@ never hidden by a cascade of secondary failures.
 | `prepare_generation` | `scripts/prepare-generation.sh` | one OCI image is exported and compiled into one prepared entry that carries a Candidate, an artifact store, and the reference it was prepared for |
 | `capture_snapshot` | `crates/soma-local/examples/capture_snapshot.rs` | the entry gains `snapshot/state.somasnap` and a sterile `snapshot/overlay.raw`, so later launches restore instead of cold booting |
 | `run_sandbox` | `soma --backend kvm run ... --format json`, twice | each envelope reports `status: ok`, the guest command exits zero, the guest's own stdout matches the expected pattern, and the receipt reports every owned resource released |
-| `cleanup_proof` | host probes taken either side of the runs | no overlay head, no process, no network namespace, no nftables table, and no state root byte outlived the sandbox |
+| `runner_files` | `crates/soma-api/examples/runner_files` against the same Generation, with a state root of its own | every call of the platform's file contract answers as the contract requires |
+| `large_command` | one more `soma run` whose command is a 12 KB heredoc | the guest runs the script the heredoc wrote |
+| `cleanup_proof` | host probes taken either side of the runs | no overlay head, no process, no network namespace, no nftables table, no machine socket, and no state root byte outlived the sandbox |
 
 The run stage runs twice on purpose. The first run creates the durable state a fresh state root
 has never held; the second proves a steady state run adds nothing to it. One run cannot separate
@@ -38,15 +40,20 @@ recorded separately in `cleanup-checks.tsv` as `clean`, `leaked`, or `unverified
 - **`overlay_heads`**: the head directory must hold no entry. The KVM backend creates each private
   head and unlinks its name immediately, keeping only the descriptor, so a named file surviving the
   run means an Instance disk outlived its Instance.
-- **`processes`**: no process whose argument vector names this run's state root may be alive
-  afterwards. Matching on the state root rather than on the word `soma` keeps another agent's
-  concurrent run on the same host from reading as this run's orphan.
+- **`processes`**: no process of this run may be alive ten seconds after the last sandbox ended.
+  A machine host carries no path in its arguments, so a process counts when its environment names
+  this run's head directory or its arguments name one of this run's state roots.
+  Matching on those rather than on the word `soma` keeps another agent's concurrent run on the same
+  host from reading as this run's orphan.
 - **`netns`**: the set of network namespaces must be the same before and after.
 - **`nftables`**: the set of nftables tables must be the same before and after. This one is
   recorded `unverified` rather than passed when `nft` cannot be read.
 - **`state_root`**: the state root's byte count and its entry count must both be identical across
   the second run. Bytes alone are not enough, because an added empty file or directory does not
   move them.
+
+- **`runner_state`**: the runner's own state root keeps its records and journal, but must hold no
+  machine socket and must not change once the `runner_files` stage has ended.
 
 The stage fails only when a check observed a difference. An `unverified` check is printed in the
 summary and carried into the results file rather than being counted as a pass.

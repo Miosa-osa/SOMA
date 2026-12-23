@@ -77,6 +77,7 @@ Response fields and error codes are held to the rule above by each route's integ
 | 1.12 | sha256:e5089911157f648a95f9f35d47a523c6890bc6347a916b4efb7802b634486737 | Adds opt-in `ephemeral_writeback` and `huge_pages` fields to `POST /v1/sandboxes` for dedicated ephemeral compute workloads. |
 | 1.13 | sha256:152096a5dce1bd47d28c28dd995f88270673d453d06c3d5ed15709baf1463987 | Adds optional `cpu_tier` (`shared` or `dedicated`) to `POST /v1/sandboxes` to disable opportunistic CPU bursting for dedicated-tier sandboxes. |
 | 1.14 | sha256:665e3e83dafd63456138e2fcad67389065e5a00ff682271859aec952eae876db | Adds platform-only `POST /v1/prepared/generations` to verify and atomically publish (or locally compile, certify, and publish) prepared Generations into `SOMA_GENERATION_STORE`. |
+| 1.15 | sha256:1605b0e90877038e0e9360b7deee47131ae58a2bd4365270c5eff567882a4442 | Makes `GET /v1/capacity`, `POST /v1/prepared/prune` and `PUT /v1/prewarm` platform-only, and adds the refusals `sandbox_busy`, `connection_limit` and `request_timeout`, a per-tenant `runtime_busy`, and `resize_unavailable` and `unsupported_backend` on autosize (ADR 0079). |
 
 The upstream development branch numbered these additions 1.1 through 1.3 before integration.
 The integrated API continues the resident lifecycle sequence and serves both sets of routes starting at 1.8.
@@ -87,7 +88,7 @@ The surface of the current version, one fact per line: the API version, the enve
 The digest in the table above is the SHA-256 of this block's text.
 
 ```text
-api 1.14
+api 1.15
 envelope soma.api.v1 error operation receipt result schema status
 route DELETE /v1/checkpoints/imports/{import} checkpoint.import.abort
 route DELETE /v1/sandboxes/{instance} sandbox.destroy
@@ -223,6 +224,27 @@ The source must have been created with a tenant name and the child must use the 
 The source can remain running.
 A successful reply reports ready for the exact child instance.
 Retry with the same values to recover the original receipt.
+
+## Host-wide routes
+
+`GET /v1/capacity`, `POST /v1/prepared/prune` and `PUT /v1/prewarm` read or change what every tenant on the host shares, so they answer the `soma-platform` tenant only.
+Any other caller receives `403 platform_only`.
+Before 1.15 these three answered every identified caller; [ADR 0079](../../engineering/adr/0079-platform-only-host-routes-and-admission-refusals.md) records why that changed within the major and what to change first.
+`GET /v1/prewarm` stays open to every identified caller.
+
+## Limits a caller can meet
+
+A request whose head or body takes longer than 60 seconds in all to arrive receives `408 request_timeout`, and its connection is closed.
+A restore and a resume from a suspension count toward the concurrent create limit, and receive the same `503 runtime_busy` with `Retry-After: 0`.
+Commands, filesystem calls and terminal calls wait for one turn at their sandbox.
+One sandbox may have an eighth of the service's workers in flight, or four when that is more, and never the whole pool unless it is one worker; beyond that it answers `429 sandbox_busy`.
+One tenant may hold three quarters of the workers across its sandboxes, beyond which it receives `503 runtime_busy`.
+A stop or a destroy is never counted, so it always reaches a busy sandbox.
+A connection beyond the service's connection limit receives `503 connection_limit`.
+These refusals are all retryable.
+
+`GET` and `PUT /v1/sandboxes/{instance}/autosize` answer `503 resize_unavailable`, which is retryable, for a sandbox that runs but could not be reached, and `404 machine_not_found` only for one that does not run here.
+A range for a sandbox whose size can never change while it runs receives `501 unsupported_backend`.
 
 ## Publish a prepared Generation
 

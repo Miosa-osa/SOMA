@@ -16,6 +16,9 @@ Use the absolute path to `target/release/soma-mcp` in client configuration.
 The stdio MCP transport requires no API key and has no remote MCP endpoint.
 The selected backend may contact a configured OCI registry while resolving an image.
 Do not put secrets in MCP arguments because tool inputs can be retained in an agent transcript.
+Start the server with `--backend kvm`, `--backend macos`, or `--backend docker` to fix the backend for every tool call.
+A call that names any other backend is then refused as `unsupported`.
+Without `--backend`, a call may name KVM or macOS but never Docker, because a container shares a kernel and only the operator may accept that.
 
 ## Client setup
 

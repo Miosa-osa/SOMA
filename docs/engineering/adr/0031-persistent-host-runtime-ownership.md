@@ -179,3 +179,57 @@ Managed sandboxes outlive individual CLI and MCP processes without weakening the
 Lifecycle complexity concentrates inside one Host Runtime interface instead of spreading across every client.
 The existing `soma-hostd` pool and daemon become the foundation rather than being replaced by a benchmark workaround.
 Production work must complete certification, jail, prepared restore, networking, ownership, reconciliation, and evidence gates before performance admission.
+
+## Amendment: bounded replay window and single-owner ledger
+
+Status of this amendment: Proposed.
+
+### Context
+
+The pool ledger kept every record of every worker for the life of the host, and every replay that was not in memory read the whole directory.
+Nothing stopped a second process from opening the same ledger and reconciling workers that the first still owned.
+A record was written under its final name, so a crash during a write could leave a partial record that made every later read of the ledger fail.
+
+### Decision
+
+The rules below are in `crates/soma-hostd/src/pool/ledger.rs` and its submodules.
+
+A closed worker that a claim once took keeps its records until at least 4096 later claimed workers have closed.
+Closed workers that no claim took are retired without a window.
+Workers are retired in batches of at least 64, so up to 63 due workers can wait for the next batch.
+
+Inside the window the recorded claim still answers.
+A Launch replay whose worker has closed is refused as `InstanceError::Terminated`, a changed intent conflicts, and a repeated Destroy returns the same receipt.
+
+Beyond the window only the operation identity is kept.
+Once the in-memory binding is also gone, a Launch replay is refused with `ClaimError::Retired`, wire code Terminated, whatever intent it presents.
+It is never granted a second worker.
+A repeated Destroy returns `InstanceError::Unknown`, because no record of the Instance remains.
+
+One process owns a ledger directory at a time through an advisory lock on `owner.lock`, and a second `Ledger::open` is refused with `LedgerError::Owned`.
+
+The directory holds these files:
+
+- `<seq>.rec` is one record, written and synced under a temporary name and then linked to its final one.
+- `.tmp` is an unpublished write, and the next open removes it.
+- `.torn` is a record that was cut short at the very end, set aside when the ledger opens.
+  A damaged record anywhere else still fails the open.
+- `retired.list` names the records of a retirement in progress, and the next open finishes it.
+- `operations.retired` holds sixteen bytes for each retired operation.
+  It is synced before the retirement intent, loaded into memory at open, and never pruned.
+
+### Consequences
+
+This amendment bounds the promise in the verification gates that an identical Operation request replays exactly.
+A client that repeats a Destroy after the window must treat an unknown Instance as already gone.
+`operations.retired` has no checksum, so damage to it is not detected, and a damaged identity could let an old operation claim again.
+The record format is unchanged, but a build from before this amendment ignores `operations.retired` and `owner.lock`.
+After a rollback to such a build, a late replay of a retired operation can be granted a second worker, and the two builds must never run against one ledger at the same time.
+`DirectoryVolumes::with_keys` is replaced by `DirectoryVolumes::open_with_keys`, because opening the store finishes interrupted destroys and must use the caller's keyring.
+
+### Evidence
+
+The author of the change reported that 57 library tests of `soma-hostd` for the ledger and the volume store passed, with the four tests in `crates/soma-hostd/tests/replay.rs` and the one in `crates/soma-hostd/tests/volume_takeover.rs`.
+They include `a_replay_beyond_the_window_is_refused_instead_of_granted_a_second_worker` and `a_ledger_has_one_owner_at_a_time`.
+They use in-process test launchers.
+Nothing was run on KVM.

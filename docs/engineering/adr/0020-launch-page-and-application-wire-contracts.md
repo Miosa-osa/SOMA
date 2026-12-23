@@ -217,7 +217,8 @@ The isolated `fuzz/` package pins `libfuzzer-sys` 0.4.13 and is not a member of 
 Its application-codec target sends raw arbitrary bytes through both directional decoders, then requires every accepted value to re-encode to the identical canonical bytes and decode to the identical typed message.
 It also exercises deterministic canonical seeds for every message kind, a maximum-length command, a maximum output chunk, and header-preserving body mutations so actual runs reach deep valid parsers.
 The reviewed cargo-fuzz release for this decision is 0.13.2.
-A bounded cargo-fuzz smoke requires a supported nightly toolchain and remains a required CI or developer gate when that toolchain is available.
+A bounded cargo-fuzz smoke under a sanitizer requires a supported nightly toolchain and remains a developer gate when that toolchain is available.
+Without a sanitizer the pinned stable toolchain is enough: `scripts/fuzz-smoke.sh` builds and runs every target that way, and the `Fuzz` workflow runs it when a parser changes.
 
 ## Consequences
 

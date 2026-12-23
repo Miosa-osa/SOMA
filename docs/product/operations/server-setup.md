@@ -212,7 +212,7 @@ Do not delete entries from the prepared store by hand: `soma-api` holds every en
 Ask it for a plan instead, naming every reference the control plane may still launch:
 
 ```sh
-curl -s -X POST -H 'x-soma-tenant: ops' http://127.0.0.1:18787/v1/prepared/prune \
+curl -s -X POST -H 'x-soma-tenant: soma-platform' http://127.0.0.1:18787/v1/prepared/prune \
   -d '{"keep": ["soma-default:G20-sr1", "node:22@1024"]}'
 ```
 

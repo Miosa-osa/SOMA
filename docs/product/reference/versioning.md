@@ -118,7 +118,7 @@ A release publishes these files, all built from the tagged commit:
 | File | What it is |
 | --- | --- |
 | `soma-vX.Y.Z-source.tar.gz` | The committed tree, from `git archive`, byte-identical for one commit. |
-| `soma-host-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz` | `soma-api`, `soma-hostd`, `soma-netd`, `soma-vmm`, the static `soma-guest-agent`, `prepare_from_template`, `capture_snapshot`, and `install_generation`. |
+| `soma-host-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz` | `soma-api`, `soma-hostd`, `soma-netd`, the static `soma-vmm`, the static `soma-guest-agent`, `prepare_from_template`, `capture_snapshot`, and `install_generation`. |
 | `soma-vX.Y.Z-TARGET.tar.gz` | The `soma` command line and `soma-mcp` for Linux x86_64, macOS arm64, and Windows x86_64. |
 | `soma-vX.Y.Z-manifest.json` | The release manifest described below. |
 | `SHA256SUMS` | The SHA-256 of every other file. |

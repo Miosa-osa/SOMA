@@ -11,6 +11,7 @@ Understand the implementation, work on the code, and trace decisions and claims 
 - [Protocol specification](protocol/v1.md) defines the local VMM wire contract.
 - [Glossary](../../GLOSSARY.md) and [naming guide](architecture/naming.md) define the shared terminology.
 - [Architecture decisions](adr/) record design choices and their rationale.
+- [Decisions waiting for an owner](adr/README-pending-decisions.md) lists open questions that need a decision record before the code changes.
 - [Contributing](../../CONTRIBUTING.md) explains the development and review workflow.
 
 ## Security, tests, and evidence

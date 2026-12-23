@@ -12,17 +12,19 @@ This document assigns responsibilities and dependency direction for the initial 
 It prevents lifecycle, KVM, protocol, and provider concerns from accumulating in one god file.
 It is a code ownership map rather than a claim that the complete VMM, restore path, device model, or production security architecture already exists.
 
-The current workspace contains sixteen crates:
+The current workspace contains nineteen crates:
 
 ```text
 crates/
   soma/
+  soma-api/
   soma-cli/
   soma-generation/
   soma-guest/
   soma-guest-agent/
   soma-hostd/
   soma-jail/
+  soma-kernels/
   soma-kvm/
   soma-local/
   soma-macos/
@@ -31,13 +33,15 @@ crates/
   soma-storage/
   soma-supervise/
   soma-template/
+  soma-version/
   soma-vmm/
 ```
 
-The current alpha contains a portable use-case facade, durable local lifecycle state, a semantic Machine-contract slice, Linux KVM capability probes, explicit-fixture ARM64 KVM cold-boot and challenge-bound direct-command proofs, a development-only macOS VM-per-OCI backend, a verified bounded local OCI-layout importer, a deterministic normalized logical rootfs artifact, portable authenticated-session primitives, a statically linked Linux PID 1 guest agent that boots inside a SOMA virtual machine and reaches an authenticated first command, a Template compiler slice that parses one versioned Template document, composes built-in modules, applies the required validation classes, and emits a canonical Template Lock, a Linux XFS reflink storage profile with sterile ext4 templates, descriptor-only head cloning, single-use leases, and a retained clone-latency matrix, a node-local host allocator library with bounded sterile-worker pools, single-winner idempotent claims, exactly-once authority transfer, a durable lifecycle ledger, restart reconciliation, and multi-dimension capacity admission behind launcher and broker seams, a Linux x86_64 VMM jail launcher with retained privileged-container evidence that does not yet wrap the real VMM, a command-line adapter, and a bounded stdio MCP adapter.
+The current alpha contains a portable use-case facade, durable local lifecycle state, a semantic Machine-contract slice, Linux KVM capability probes, explicit-fixture ARM64 KVM cold-boot and challenge-bound direct-command proofs, a development-only macOS VM-per-OCI backend, a verified bounded local OCI-layout importer, a deterministic normalized logical rootfs artifact, portable authenticated-session primitives, a statically linked Linux PID 1 guest agent that boots inside a SOMA virtual machine and reaches an authenticated first command, a Template compiler slice that parses one versioned Template document, composes built-in modules, applies the required validation classes, and emits a canonical Template Lock, a Linux XFS reflink storage profile with sterile ext4 templates, descriptor-only head cloning, single-use leases, and a retained clone-latency matrix, a node-local host allocator library with bounded sterile-worker pools, single-winner idempotent claims, exactly-once authority transfer, a durable lifecycle ledger, restart reconciliation, and multi-dimension capacity admission behind launcher and broker seams, a Linux x86_64 VMM jail launcher that runs the real `soma-vmm` worker, an HTTP lifecycle service with a public runner beside it, a command-line adapter, and a bounded stdio MCP adapter.
 Snapshot capture and restore are implemented in `soma-kvm` and component-tested on schema 2.
 The `5d71524` live run is historical because ADR 0032 changed the snapshot and Generation identities and added the captured overlay to the certified binding.
-The workspace still does not contain Generation certification, a Generation built from a Template Lock, the jail launcher behind the host allocator, a production network attachment to the Machine, the KVM adapter ticket #13 specifies, or remote transport. A cold-boot slice of that adapter exists as of `08e4d45` and is live-proved for one sandbox: it resolves a prepared Candidate, cold boots, runs one command, and cleans up, without snapshot restore, capacity admission, prepared workers, or networking.
+Generation certification, prepared publication, the KVM Backend that restores and claims machines, its broker-leased network attachment, and its jailed workers are component-tested; the [claim ledger](../claim-ledger.md) says which parts have a retained live run and which do not.
+The workspace still does not contain signed attestations, an egress proxy, a certified Generation booted under the jail with a leased network in one retained run, or a remote transport for the portable facade.
 
 The long-term direction is a state-of-the-art hardware-isolated sandbox engine across clouds, resource shapes, and disk sizes.
 The only initial production target is Ubuntu 24.04 x86_64 with KVM.
@@ -57,7 +61,9 @@ human, agent, SDK, or operator
           v               v
      soma-macos       soma-kvm
 
-    soma-vmm semantic lifecycle prototype
+    soma-vmm         -> soma-kvm machine, soma-jail descriptor table, soma-guest session
+    soma-local       -> soma-vmm control protocol, soma-jail launcher, soma-netd client,
+                        soma-hostd registry and suspension store
 
     soma-generation -> soma identity types, soma-supervise tool containment
     soma-template   -> soma request types
@@ -68,7 +74,7 @@ human, agent, SDK, or operator
     soma-supervise   -> libc only; the one bounded external-tool containment
     soma-storage     independent Linux storage mechanism
     soma-kvm live tests -> soma-guest, soma-generation, soma (dev-dependencies only)
-    soma-jail        -> libc only; the launcher that will exec soma-vmm
+    soma-jail        -> libc only; the launcher that execs soma-vmm
     soma-hostd       -> soma-storage leases, soma-netd bundle types, soma-guest launch identity
 ```
 
@@ -91,7 +97,7 @@ The portable `soma` facade owns use-case orchestration and execution-receipt con
 `soma-kvm` must not depend on `soma-vmm`, provider control planes, OCI clients, or benchmark code.
 `soma-kvm` is a public package while `soma-guest` is private, so the sandbox machine exposes a byte-level control channel and launch-page slot, and the `soma-guest` protocol glue that turns them into an authenticated session lives in the crate's live test as a dev-dependency until `soma-vmm` owns it.
 No provider adapter belongs below the public Machine seam.
-The current low-level crates remain independent while `soma-vmm` uses an unavailable production platform adapter.
+`soma-vmm` runs a machine on the KVM platform when its descriptor table names one, exits when that table is incomplete, and answers with an unavailable platform when it names none.
 The conceptual arrows become Rust dependencies only when a deep implementation requires them.
 
 ## External seam
@@ -968,6 +974,8 @@ crates/soma-netd/src/
   intent/codec.rs
   ipam.rs
   ledger.rs
+  ledger/ports.rs
+  ledger/prune.rs
   ledger/record.rs
   link.rs
   listener.rs
@@ -1005,7 +1013,8 @@ crates/soma-netd/tests/
 `ipam.rs` carves `/30` guest and transit leases from the profile plans without index reuse inside one cleanup generation and derives the locally administered MAC pair from the bundle identity.
 `firewall.rs` renders the per-bundle sandbox and host `inet` tables as text; `nft.rs` is the version 1 mechanism that feeds that text to the pinned `nft` binary and flushes conntrack zones through the pinned `conntrack` binary, and every such invocation runs inside the `soma-supervise` containment so a refused ruleset write, a deadline, a flooded stream, or a wedged descendant ends as a typed failure instead of blocking the single-threaded broker.
 `namespace.rs`, `tap.rs`, `link.rs`, `netlink.rs`, and `sysctl.rs` are the direct syscall mechanisms: `unshare` plus a bind-mounted pin, `TUNSETIFF`, `ifreq` and `rtentry` `ioctl` calls, a minimal `RTM_NEWLINK` and `RTM_DELLINK` encoder, and `/proc/sys/net` writes inside the namespace of a dedicated thread.
-`ledger.rs` is the durable append-only ownership ledger of create-exclusive, synced, hard-linked records; `bundle.rs` prepares sterile bundles and assigns them by recording ownership before any intent-specific kernel change and producing the exact `LaunchNetwork` values.
+`ledger.rs` is the durable ownership ledger of create-exclusive, synced, hard-linked records, append-only until an assignment is released; `ledger/prune.rs` removes released records after their retention and `ledger/ports.rs` records the host ports a publication resolved, both as [ADR 0083](../adr/0083-network-ledger-retention-and-port-records.md) proposes.
+`bundle.rs` prepares sterile bundles and assigns them by recording ownership before any intent-specific kernel change and producing the exact `LaunchNetwork` values.
 `activate.rs` consumes the assignment's single-use activation challenge, requires the `soma-guest` receipt that only a repaired authenticated session mints for this exact Instance, generation, operation, and intent digest, verifies namespace, links, rulesets, and forwarding against the ledger, and only then raises links, installs routes, and enables forwarding; a rejected, replayed, or failed attempt leaves forwarding disabled and the daemon releases the assignment.
 `release.rs` and `reconcile.rs` tear down in the specification order with per-step dispositions and compare ledger intent with kernel reality without removing unowned objects.
 `authority.rs` and `listener.rs` own the control socket's authority: an explicitly owned directory and socket node whose owner, group, and mode are set, read back, and reverified before every accept, one kernel-derived peer identity per connection, and the lifecycle and reconcile capabilities described in [the Linux network profile](../research/linux-network-profile-v1.md).
@@ -1086,7 +1095,7 @@ The retained loop-backed result in `docs/engineering/evidence` is a decision inp
 ## `soma-hostd` responsibilities
 
 `soma-hostd` is the node-local host allocator accepted by ADR 0006 and specified in [the prepared worker protocol](../research/prepared-worker-protocol.md).
-It owns bounded pools of sterile single-use workers and resource bundles keyed by the exact host profile, Generation, CPU and memory class, overlay class, and network profile, the typestated worker state machine, the single-winner idempotent claim, the exactly-once transfer of fresh per-Instance authority, bounded replenishment and explicit backpressure, the durable append-only lifecycle ledger, restart reconciliation, and the multi-dimension capacity admission of the visual atlas.
+It owns bounded pools of sterile single-use workers and resource bundles keyed by the exact host profile, Generation, CPU and memory class, overlay class, and network profile, the typestated worker state machine, the single-winner idempotent claim, the exactly-once transfer of fresh per-Instance authority, bounded replenishment and explicit backpressure, the durable single-owner lifecycle ledger with its bounded replay window, restart reconciliation, and the multi-dimension capacity admission of the visual atlas.
 It never executes guest device logic, never proxies steady-state Machine commands, and never returns an assigned worker to a pool.
 
 The source map is:
@@ -1115,10 +1124,15 @@ crates/soma-hostd/src/
   pool/key.rs
   pool/launcher.rs
   pool/ledger.rs
+  pool/ledger/error.rs
+  pool/ledger/files.rs
   pool/ledger/fold.rs
+  pool/ledger/index.rs
   pool/ledger/record.rs
   pool/ledger/record/tests.rs
   pool/ledger/tests.rs
+  pool/ledger/tests/recovery.rs
+  pool/ledger/tombstones.rs
   pool/reconcile.rs
   pool/release.rs
   pool/release/types.rs

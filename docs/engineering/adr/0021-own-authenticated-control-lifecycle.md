@@ -81,6 +81,7 @@ Valid nonzero exit, signal, timeout, exact output-limit, exec failure, and agent
 
 Every operation identity is single-use within its authenticated session, including the Launch identity.
 The host and guest each retain a private ledger capped at 65,536 identities per session.
+[ADR 0084](0084-guest-operation-replay-window.md) proposes replacing this cap with a sliding window.
 Reuse or exhaustion is a lifecycle failure that consumes and poisons the owner before another request can be accepted.
 This prevents a late terminal record from being interpreted as the result of a later operation that reused the same identity.
 
