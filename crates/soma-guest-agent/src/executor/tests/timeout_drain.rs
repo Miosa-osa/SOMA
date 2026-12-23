@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use soma_guest::TerminalStatus;
 
-use super::super::TIMEOUT_DRAIN;
+use super::super::{REAP_BUDGET, TIMEOUT_DRAIN};
 use super::{command, run};
 
 #[test]
@@ -28,5 +28,7 @@ fn a_pipe_held_outside_the_group_cannot_delay_the_report_past_the_delivery_grace
         elapsed < timeout + crate::lifecycle::DELIVERY_GRACE / 2,
         "the report must leave room inside the delivery grace, took {elapsed:?}"
     );
-    assert!(TIMEOUT_DRAIN < crate::lifecycle::DELIVERY_GRACE / 2);
+    // The worst case after a deadline, a drain and then a reap that both run to their bounds,
+    // still leaves half of the grace for the report itself.
+    assert!(TIMEOUT_DRAIN + REAP_BUDGET <= crate::lifecycle::DELIVERY_GRACE / 2);
 }

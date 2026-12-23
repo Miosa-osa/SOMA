@@ -9,7 +9,7 @@
 
 use std::panic;
 
-use crate::console;
+use crate::{console, held};
 
 const EXIT_NOT_PID1: i32 = 3;
 
@@ -68,22 +68,12 @@ pub fn poweroff() -> ! {
 /// Reaps every already-exited orphan as PID 1 and returns the number reaped.
 ///
 /// Callers must invoke this only while no other child is being awaited elsewhere.
+/// A child some owner registered with [`crate::held`] is not an orphan and is left to it.
 pub fn reap_orphans() -> usize {
     if !is_pid1() {
         return 0;
     }
-    let mut reaped = 0;
-    loop {
-        let mut status = 0;
-        // SAFETY: `waitpid` writes one integer into the provided valid local and never blocks
-        // with `WNOHANG`; `-1` selects any child, which is safe here because PID 1 owns every
-        // orphan and no executor is concurrently waiting.
-        let pid = unsafe { libc::waitpid(-1, &raw mut status, libc::WNOHANG) };
-        if pid <= 0 {
-            return reaped;
-        }
-        reaped += 1;
-    }
+    held::reap_others()
 }
 
 #[cfg(test)]

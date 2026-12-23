@@ -7,19 +7,27 @@
 //! whatever the child produces.
 //! The moment the allowance is reached or the sink fails, the complete process group is killed
 //! and the loop switches to a drain that is bounded by [`KILL_GRACE`].
+//!
+//! The child's own exit is polled with the pipes. A pipe stays open for as long as any process
+//! holds it, and a daemon the command started on purpose holds it for good, so once the child
+//! has exited the loop waits [`EXIT_DRAIN`] for anything more and then stops: the command is
+//! over, and its status is the child's.
+//! That bound is on waiting for other holders only. What the pipes held when the child exited
+//! is the command's own output and is owed to the caller, so it is read out however long the
+//! sink takes, up to the output allowance and the command's deadline.
 
 #![allow(unsafe_code)]
 
 use std::fs::File;
 use std::io::{ErrorKind, Read as _};
-use std::os::fd::{AsRawFd as _, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::process::{ChildStderr, ChildStdout};
 use std::time::{Duration, Instant};
 
 use crate::descendants;
 use crate::output::OutputBudget;
 
-use super::{KILL_GRACE, OutputSink, RESIDENT_OUTPUT_BYTES, SinkFault, TIMEOUT_DRAIN};
+use super::{EXIT_DRAIN, KILL_GRACE, OutputSink, RESIDENT_OUTPUT_BYTES, SinkFault, TIMEOUT_DRAIN};
 
 /// Upper bound on one `poll` wait so a lost wake-up cannot stall the loop.
 const POLL_CEILING_MILLIS: libc::c_int = 250;
@@ -44,16 +52,19 @@ pub(super) struct Streamed {
 struct Source {
     file: File,
     stream: Stream,
+    /// Bytes that were in the pipe when the child was seen to have exited and are not read yet.
+    owed: usize,
 }
 
-/// Streams admitted output into `sink` until both pipes close or a bound is reached.
+/// Streams admitted output into `sink` until both pipes close, the child behind `exit` has
+/// exited and been drained, or a bound is reached.
 pub(super) fn stream(
-    stdout: Option<ChildStdout>,
-    stderr: Option<ChildStderr>,
+    (stdout, stderr): (Option<ChildStdout>, Option<ChildStderr>),
     budget: &mut OutputBudget,
     sink: &mut impl OutputSink,
     deadline: Instant,
     process_group: i32,
+    exit: Option<&OwnedFd>,
 ) -> Streamed {
     let mut sources: Vec<Source> = [
         stdout.map(|pipe| Source::new(OwnedFd::from(pipe), Stream::Stdout)),
@@ -72,19 +83,44 @@ pub(super) fn stream(
     };
     let mut buffer = [0_u8; RESIDENT_OUTPUT_BYTES];
     let mut killed = false;
+    // The exit is watched until it is seen once; a descriptor that stayed in the set after
+    // that would be readable forever and turn the drain into a spin.
+    let mut exit = exit.map(AsRawFd::as_raw_fd);
+    let mut exited = false;
+    // No drain, whatever started it, may run later than this: the report has a deadline too.
+    let last_drain = deadline + TIMEOUT_DRAIN;
     while !sources.is_empty() {
-        let Some(timeout) = wait_millis(observed.kill_by) else {
-            if killed {
-                break;
+        let timeout = match wait_millis(observed.kill_by) {
+            Some(timeout) => timeout,
+            None if killed => break,
+            // The wait for other holders is over. Only what the child itself left is read on,
+            // without waiting, since those bytes are already in the pipes.
+            None if exited && !sources.iter().any(|source| source.owed > 0) => break,
+            None if exited && Instant::now() < deadline => 0,
+            // The deadline, with the child still running or its own output still undelivered.
+            None => {
+                observed.timed_out = true;
+                killed = true;
+                kill(&mut observed, process_group, TIMEOUT_DRAIN, last_drain);
+                continue;
             }
-            observed.timed_out = true;
-            killed = true;
-            kill(&mut observed, process_group, TIMEOUT_DRAIN);
-            continue;
         };
         let mut fds: Vec<libc::pollfd> = sources.iter().map(Source::pollfd).collect();
+        fds.extend(exit.map(readable));
         if !poll(&mut fds, timeout) {
             continue;
+        }
+        if exit.is_some() && fds.pop().is_some_and(|fd| fd.revents != 0) {
+            exit = None;
+            exited = true;
+            // A pipe is first in, first out and only this loop reads it, so everything the
+            // child wrote is within the bytes pending now, whoever else still holds the pipe.
+            for source in &mut sources {
+                source.owed = source.pending();
+            }
+            if !killed {
+                observed.kill_by = observed.kill_by.min(Instant::now() + EXIT_DRAIN);
+            }
         }
         // Every ready stream reads a share of the remaining room in this pass, so a fast
         // writer on one pipe cannot spend the whole allowance before the other is read.
@@ -104,7 +140,7 @@ pub(super) fn stream(
             let open = outcome.unwrap_or(false);
             if (observed.sink_failed || observed.limit_hit) && !killed {
                 killed = true;
-                kill(&mut observed, process_group, KILL_GRACE);
+                kill(&mut observed, process_group, KILL_GRACE, last_drain);
             }
             if open {
                 index += 1;
@@ -117,9 +153,17 @@ pub(super) fn stream(
     observed
 }
 
-fn kill(observed: &mut Streamed, process_group: i32, drain: Duration) {
+fn kill(observed: &mut Streamed, process_group: i32, drain: Duration, last_drain: Instant) {
     descendants::kill_group(process_group);
-    observed.kill_by = Instant::now() + drain;
+    observed.kill_by = (Instant::now() + drain).min(last_drain);
+}
+
+const fn readable(fd: RawFd) -> libc::pollfd {
+    libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    }
 }
 
 /// Returns the bounded `poll` timeout, or `None` when the current bound has elapsed.
@@ -147,15 +191,25 @@ impl Source {
         Self {
             file: File::from(fd),
             stream,
+            owed: 0,
+        }
+    }
+
+    /// Bytes waiting in the pipe right now; zero when the kernel will not say.
+    fn pending(&self) -> usize {
+        let mut count: libc::c_int = 0;
+        // SAFETY: `FIONREAD` writes one `int` through the pointer to the live local, on a
+        // descriptor this source owns.
+        let result = unsafe { libc::ioctl(self.file.as_raw_fd(), libc::FIONREAD, &raw mut count) };
+        if result == 0 {
+            usize::try_from(count).unwrap_or(0)
+        } else {
+            0
         }
     }
 
     fn pollfd(&self) -> libc::pollfd {
-        libc::pollfd {
-            fd: self.file.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        }
+        readable(self.file.as_raw_fd())
     }
 
     /// Reads at most this stream's share of the reserved room and delivers the admitted prefix.
@@ -205,7 +259,10 @@ impl Source {
     fn read(&mut self, destination: &mut [u8]) -> Option<usize> {
         match self.file.read(destination) {
             Ok(0) => None,
-            Ok(count) => Some(count),
+            Ok(count) => {
+                self.owed = self.owed.saturating_sub(count);
+                Some(count)
+            }
             Err(error)
                 if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
             {

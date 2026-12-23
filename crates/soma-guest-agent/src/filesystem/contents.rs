@@ -5,32 +5,42 @@
 //! read reports whether it reached the end: it is the only way the caller knows to stop asking.
 
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 
 use soma_guest::{FileFailure, FileOutcome, MAX_CHUNK_BYTES};
 
 use super::failure;
 
+/// Flags every open here carries, so that no path a workload controls can hold the agent.
+///
+/// Opening a FIFO blocks until a peer opens the other end, and the agent serves every request
+/// on its one thread, so a workload that put a FIFO where a file is read from would park the
+/// whole Instance in `open`. `O_NONBLOCK` makes that open return at once, and it changes
+/// nothing about reading or writing the regular files these operations go on to accept.
+/// `O_NOCTTY` keeps a terminal device at the path from becoming the agent's controlling terminal.
+const OPEN_FLAGS: libc::c_int = libc::O_NONBLOCK | libc::O_NOCTTY;
+
 /// Reads at most `length` bytes from `offset`, never more than one record can carry.
 ///
 /// A request built inside the guest could ask for more than the outcome can encode, so the
 /// length is capped rather than refused: a short read is already part of this contract, and the
 /// caller learns the file has not ended and asks again.
+///
+/// The end is what the read itself found, not what the size said beforehand. A file in `/sys`
+/// reports a page and holds a line, one in `/proc` reports nothing and holds any amount, and a
+/// workload can shorten a file between the two calls; in each case a size-derived flag either
+/// cut the file short or promised bytes that never came, which the host treats as a broken peer.
 pub(super) fn read(path: &Path, offset: u64, length: u32) -> FileOutcome {
-    let mut file = match File::open(path) {
+    let mut file = match regular(OpenOptions::new().read(true), path) {
         Ok(file) => file,
+        Err(outcome) => return outcome,
+    };
+    let size = match file.metadata() {
+        Ok(metadata) => metadata.len(),
         Err(error) => return failure::failed(&error),
     };
-    let metadata = match file.metadata() {
-        Ok(metadata) => metadata,
-        Err(error) => return failure::failed(&error),
-    };
-    // Opening a directory succeeds and only the read fails, so the kind is checked here to name
-    // the cause instead of letting the read report it as an unclassified failure.
-    if !metadata.is_file() {
-        return FileOutcome::Failed(FileFailure::WrongKind);
-    }
     if let Err(error) = file.seek(SeekFrom::Start(offset)) {
         return failure::failed(&error);
     }
@@ -44,9 +54,13 @@ pub(super) fn read(path: &Path, offset: u64, length: u32) -> FileOutcome {
     };
     bytes.resize(filled, 0);
     let reached = offset.saturating_add(u64::try_from(filled).unwrap_or(u64::MAX));
+    // `fill` stops short only when a read returned nothing, which is the end itself. A read that
+    // filled the buffer exactly cannot tell, so a size that is really reported settles it and
+    // saves the caller one empty round trip; a file that reports none is simply asked again.
+    let end = filled < wanted || ((size > 0 || wanted == 0) && reached >= size);
     FileOutcome::Read {
         bytes: bytes.into_boxed_slice(),
-        end: reached >= metadata.len(),
+        end,
     }
 }
 
@@ -62,9 +76,9 @@ pub(super) fn write(
     shorten: bool,
     bytes: &[u8],
 ) -> FileOutcome {
-    let mut file = match OpenOptions::new().write(true).create(create).open(path) {
+    let mut file = match regular(OpenOptions::new().write(true).create(create), path) {
         Ok(file) => file,
-        Err(error) => return failure::failed(&error),
+        Err(outcome) => return outcome,
     };
     if let Err(error) = file.seek(SeekFrom::Start(offset)) {
         return failure::failed(&error);
@@ -79,17 +93,39 @@ pub(super) fn write(
     FileOutcome::Written { bytes: written }
 }
 
+/// Opens `path` without ever waiting on it and accepts only a regular file.
+///
+/// The kind is read from the descriptor rather than from the path, so what was checked is what
+/// is then read or written, whatever a workload renames into place meanwhile. Opening a
+/// directory for reading succeeds and only the read fails, so the check also names that cause
+/// instead of letting the read report it as an unclassified failure.
+fn regular(options: &mut OpenOptions, path: &Path) -> Result<File, FileOutcome> {
+    let file = options
+        .custom_flags(OPEN_FLAGS)
+        .open(path)
+        .map_err(|error| match error.raw_os_error() {
+            // A FIFO nobody reads, or a device with nothing behind it, opened for writing.
+            Some(libc::ENXIO) => FileOutcome::Failed(FileFailure::WrongKind),
+            _ => failure::failed(&error),
+        })?;
+    match file.metadata() {
+        Ok(metadata) if metadata.is_file() => Ok(file),
+        Ok(_) => Err(FileOutcome::Failed(FileFailure::WrongKind)),
+        Err(error) => Err(failure::failed(&error)),
+    }
+}
+
 /// Fills as much of the buffer as the file has, returning how many bytes arrived.
 ///
 /// A single `read` may return less than the file holds for reasons that are not the end of it,
 /// so a short read is retried; only a zero-length one means the file ended.
-fn fill(file: &mut File, bytes: &mut [u8]) -> std::io::Result<usize> {
+fn fill(file: &mut File, bytes: &mut [u8]) -> io::Result<usize> {
     let mut filled = 0;
     while filled < bytes.len() {
         match file.read(&mut bytes[filled..]) {
             Ok(0) => break,
             Ok(count) => filled += count,
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
         }
     }

@@ -5,13 +5,15 @@
 //! after 50 microseconds and doubled up to 5 milliseconds, so a command that exited at 4 ms was
 //! noticed at about 6.35 ms, and later still when the sleeps overshot on a busy machine (issue
 //! #128).
+//!
+//! The same descriptor is what lets the output loop see the exit while a pipe is still open
+//! (see [`super::pipes`]).
 
-#![allow(unsafe_code)]
-
-use std::io;
-use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::process::Child;
 use std::time::Instant;
+
+use crate::pidfd;
 
 /// How one watched wait ended.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -24,54 +26,19 @@ pub(super) enum Watched {
     Unwatchable,
 }
 
-/// Waits until `child` exits or `until` passes.
+/// Opens a process descriptor for the child, or `None` when the kernel refuses one.
 ///
 /// The child has not been reaped, so its process identifier cannot have been reused and the
 /// descriptor names exactly this child.
-pub(super) fn watch(child: &Child, until: Instant) -> Watched {
-    let Some(pidfd) = open(child) else {
-        return Watched::Unwatchable;
-    };
-    loop {
-        let Some(timeout) = millis_until(until) else {
-            return Watched::Deadline;
-        };
-        let mut entry = libc::pollfd {
-            fd: pidfd.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: `poll` reads and writes exactly the one `pollfd` the pointer names, which is a
-        // live local, and the count passed is one.
-        let ready = unsafe { libc::poll(&raw mut entry, 1, timeout) };
-        if ready > 0 {
-            return Watched::Exited;
-        }
-        if ready < 0 && io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-            return Watched::Unwatchable;
-        }
-    }
+pub(super) fn open(child: &Child) -> Option<OwnedFd> {
+    pidfd::open(child.id())
 }
 
-/// Opens a process descriptor for the child, or `None` when the kernel refuses one.
-fn open(child: &Child) -> Option<OwnedFd> {
-    let pid = libc::pid_t::try_from(child.id()).ok()?;
-    // SAFETY: `pidfd_open` takes a process identifier and a flags word by value and returns a new
-    // descriptor or -1; it reads and writes no memory of this process.
-    let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
-    let fd = libc::c_int::try_from(raw).ok().filter(|fd| *fd >= 0)?;
-    // SAFETY: the kernel has just returned this descriptor, close-on-exec, and nothing else owns
-    // it.
-    Some(unsafe { OwnedFd::from_raw_fd(fd) })
-}
-
-/// Milliseconds until `until`, rounded up so the wait never ends before it; `None` once it
-/// has passed.
-fn millis_until(until: Instant) -> Option<libc::c_int> {
-    let left = until.checked_duration_since(Instant::now())?;
-    if left.is_zero() {
-        return None;
+/// Waits until the child behind `descriptor` exits or `until` passes.
+pub(super) fn watch(descriptor: Option<&OwnedFd>, until: Instant) -> Watched {
+    match descriptor {
+        Some(descriptor) if pidfd::exited(descriptor, until) => Watched::Exited,
+        Some(_) => Watched::Deadline,
+        None => Watched::Unwatchable,
     }
-    let millis = left.as_micros().div_ceil(1_000);
-    Some(libc::c_int::try_from(millis).unwrap_or(libc::c_int::MAX))
 }

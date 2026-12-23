@@ -7,7 +7,8 @@
 //! request kind adds one more of them.
 //!
 //! Every kind reserves its identity against the operation ledger first. That is what stops a
-//! host replaying an identity this session has already spent, whichever kind of work it names.
+//! host naming work this session spent recently a second time, whichever kind of work it names;
+//! the ledger forgets the oldest identities rather than ever refusing a fresh one.
 
 use crate::HostMessage;
 

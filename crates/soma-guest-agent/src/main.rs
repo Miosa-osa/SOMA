@@ -34,6 +34,8 @@ mod executor;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod filesystem;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod held;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod hotplug;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod identity;
@@ -50,9 +52,13 @@ mod network_repair;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod pid1;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod pidfd;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod power;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod priority;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod processes;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod pty;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use soma_guest::{
     ControlError, ControlFailureClass, ControlIo, GuestCommand, GuestControl, GuestRequest,
-    TerminalStatus,
+    PtyRequest, TerminalStatus,
 };
 
 use crate::executor::{self, ExecutorFault, OutputSink, SinkFault};
@@ -163,7 +163,9 @@ pub fn serve<I: ControlIo>(
             Ok(request) => request,
             Err(error) if error.class() == ControlFailureClass::Io => match reconnect() {
                 Ok(connected) => {
-                    terminal = Terminal::new();
+                    // The caller that held the terminal is gone and its successor cannot name
+                    // the session, so it is ended as a close would end it, jobs included.
+                    let _ = terminal.perform(&PtyRequest::Close);
                     control = connected;
                     continue;
                 }

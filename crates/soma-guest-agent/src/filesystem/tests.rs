@@ -8,6 +8,7 @@ mod directory;
 mod failures;
 mod mode;
 mod presence;
+mod special;
 mod stat_rename;
 
 use std::fs;

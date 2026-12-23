@@ -1,15 +1,17 @@
 //! Bounded direct command execution: argv `execve` in the environment, directory, and account
 //! the command names, its own process group, one bounded poll loop over both pipes with exact
-//! accounting, absolute deadline, and complete descendant reaping.
+//! accounting, absolute deadline, and a bounded reap of everything the command leaves behind.
+//!
+//! A command is over when its own process exits. Output is read until both pipes close or, when
+//! something else still holds them, for a short drain after that exit; the status reported is
+//! the process's own.
 //!
 //! No output is queued and no reader thread exists, so a hostile process that writes without
 //! end cannot grow the agent beyond one fixed buffer plus one admitted chunk.
 
 use std::io::Write as _;
-use std::iter;
-use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
-use std::process::{Child, Command, ExitStatus, Stdio};
-use std::thread;
+use std::os::unix::process::CommandExt as _;
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use soma_guest::{GuestCommand, TerminalStatus};
@@ -18,12 +20,14 @@ use crate::descendants;
 use crate::environment::{InvalidInvocation, Invocation};
 use crate::output::{Ending, OutputBudget, terminal_status};
 use crate::pid1;
+use crate::processes;
 use crate::survivors;
 use crate::timings::{self, Step};
 
 mod exit;
 mod pipes;
 mod rlimit;
+mod wait;
 
 /// Time the killed process group is given to die while its pipes are drained.
 pub const KILL_GRACE: Duration = Duration::from_millis(500);
@@ -32,29 +36,33 @@ pub const KILL_GRACE: Duration = Duration::from_millis(500);
 /// The terminal report must reach the host within [`crate::lifecycle::DELIVERY_GRACE`] of the
 /// deadline, or the session is lost with the Instance. A process the command moved out of its
 /// group (`setsid`, `timeout`, a daemon) can keep the command's pipe open after the group is
-/// killed; the reap's sweep ends it, but a drain of the whole [`KILL_GRACE`] first would spend
-/// the delivery allowance. So after a deadline the drain is a fraction of it.
+/// killed, and a drain of the whole [`KILL_GRACE`] would spend the delivery allowance. So after a
+/// deadline the drain is a fraction of it, and no drain of any kind runs later than this long
+/// past the deadline.
 pub const TIMEOUT_DRAIN: Duration = Duration::from_millis(100);
+/// How long the pipes are drained after the command's own process has exited.
+///
+/// What that process wrote is already in the pipes, and reading it out is not bounded by this:
+/// it is delivered in full, up to the output allowance and the command's deadline, however slow
+/// the sink. The wait is for whoever else still holds the pipes: a daemon the command started on
+/// purpose keeps them open for as long as it lives, and waiting for it turned a command that had
+/// exited zero into one that timed out.
+pub const EXIT_DRAIN: Duration = Duration::from_millis(100);
+/// Longest the reap that ends a command waits for what it killed to leave the process table.
+///
+/// Together with [`TIMEOUT_DRAIN`] this is the most a command can cost after its deadline, and
+/// it leaves half of the delivery grace for the report itself. A killed process that takes
+/// longer (a large address space, a thread stuck in the kernel) is left to the next reap.
+pub const REAP_BUDGET: Duration = Duration::from_millis(150);
 /// Resident bytes one command may cost the agent beyond its fixed stacks and the sink.
 ///
 /// The bounded loop owns one `MAX_CHUNK_BYTES` read buffer and hands the sink one borrowed
 /// prefix of that same buffer, so nothing scales with the volume a child produces.
 pub const RESIDENT_OUTPUT_BYTES: usize = crate::output::MAX_CHUNK_BYTES;
 
-/// First wait between reapability checks after the child's pipes reached their end, on the one
-/// path that still polls: a kernel that will not give the agent a process descriptor (see
-/// [`exit`]).
-///
-/// A child that closed its pipes is already inside its own exit and becomes reapable within
-/// microseconds, so the first check must not cost more than that; the flat ceiling below would
-/// otherwise dominate every short command whenever the parent lost that race.
-const FIRST_WAIT_POLL: Duration = Duration::from_micros(50);
 /// Minimum open-file descriptor limit raised for executed commands so workloads such as
 /// `dockerd`, package bundlers, and headless browsers do not hit Linux's default 1024 ceiling.
 pub const MIN_NOFILE_LIMIT: libc::rlim_t = 65_536;
-
-/// Longest wait between reapability checks, for a child that outlives its own pipes.
-const WAIT_POLL: Duration = Duration::from_millis(5);
 
 /// Destination for admitted output chunks.
 ///
@@ -112,6 +120,8 @@ pub fn execute(
     sink: &mut impl OutputSink,
 ) -> Result<Completion, ExecutorFault> {
     let invocation = Invocation::from_command(command).map_err(ExecutorFault::Invocation)?;
+    // Read before the spawn, so everything the command starts is at or after it.
+    let since = processes::ticks_since_boot();
     let deadline = Instant::now() + Duration::from_millis(u64::from(command.timeout_millis()));
     let mut child = match timings::measure(Step::Spawn, || spawn(&invocation, command.stdin())) {
         Ok(child) => child,
@@ -130,37 +140,47 @@ pub fn execute(
         let _ = child.wait();
         return Err(ExecutorFault::ProcessGroup);
     }
+    let descriptor = exit::open(&child);
     let mut budget = OutputBudget::new(command.output_bytes());
     let streamed = timings::measure(Step::Stream, || {
         pipes::stream(
-            child.stdout.take(),
-            child.stderr.take(),
+            (child.stdout.take(), child.stderr.take()),
             &mut budget,
             sink,
             deadline,
             process_group,
+            descriptor.as_ref(),
         )
     });
-    let ending = timings::measure(Step::Wait, || {
-        wait_for_child(&mut child, streamed.kill_by, process_group)
+    let waited = timings::measure(Step::Wait, || {
+        wait::for_child(
+            &mut child,
+            descriptor.as_ref(),
+            streamed.kill_by,
+            process_group,
+        )
     });
+    // A command that closed its output and then ran past its deadline timed out like any other;
+    // the kill that ended it is the agent's own and says nothing about the command.
+    let timed_out = streamed.timed_out || waited.overran;
     timings::measure(Step::Reap, || {
+        let until = Instant::now() + REAP_BUDGET;
         descendants::kill_group(process_group);
-        descendants::reap_group(process_group);
-        pid1::reap_orphans();
-        // On a normal exit (non-timeout, non-output-limit, non-sink-failure), reap only the
-        // command's process group so intentionally detached daemons (`setsid`/`nohup`, e.g.
-        // `dockerd`, dev servers, headless Chrome) survive exec teardown. Shutdown and
-        // pre-capture sweeps still call `descendants::sweep_strays` directly.
-        if streamed.timed_out || streamed.limit_hit || streamed.sink_failed {
-            survivors::sweep_strays_sparing(survivors::SURVIVORS_FILE);
+        descendants::reap_group(process_group, until);
+        // A normal exit takes only the command's process group, so intentionally detached
+        // daemons (`setsid`/`nohup`, e.g. `dockerd`, dev servers, headless Chrome) survive it.
+        // A command that ran over or was cut off also loses what it moved out of its group,
+        // and nothing else in the guest does (see `crate::survivors`).
+        if timed_out || streamed.limit_hit || streamed.sink_failed {
+            survivors::sweep_command_strays(survivors::SURVIVORS_FILE, since, until);
         }
+        pid1::reap_orphans();
     });
     if streamed.sink_failed {
         return Err(ExecutorFault::Sink);
     }
     Ok(Completion {
-        status: terminal_status(streamed.limit_hit, streamed.timed_out, ending),
+        status: terminal_status(streamed.limit_hit, timed_out, waited.ending),
         process_group,
         stdout_bytes: streamed.stdout_bytes,
         stderr_bytes: streamed.stderr_bytes,
@@ -208,64 +228,6 @@ fn spawn(invocation: &Invocation, stdin: &[u8]) -> Result<Child, i32> {
         let _ = pipe.write_all(stdin);
     }
     Ok(child)
-}
-
-/// The waits between reapability checks, in the order the loop takes them.
-///
-/// The sequence starts at [`FIRST_WAIT_POLL`], doubles, and saturates at [`WAIT_POLL`]; it is
-/// endless, so the loop's absolute deadline is what ends the wait.
-fn waits() -> impl Iterator<Item = Duration> {
-    iter::successors(Some(FIRST_WAIT_POLL), |poll| {
-        Some(poll.saturating_mul(2).min(WAIT_POLL))
-    })
-}
-
-/// Waits for the child's exit until `until`, then kills its group and collects it.
-///
-/// A child whose pipes closed has usually exited already, and then one reapability check is all
-/// the wait costs. Otherwise the exit is seen on a process descriptor the moment it happens; only
-/// a kernel that refuses one sends the wait back to the bounded sleep schedule.
-fn wait_for_child(child: &mut Child, until: Instant, process_group: i32) -> Ending {
-    match child.try_wait() {
-        Ok(Some(status)) => return ending(status),
-        Ok(None) => {}
-        Err(_) => return Ending::Unknown,
-    }
-    match exit::watch(child, until) {
-        exit::Watched::Exited => child.wait().map_or(Ending::Unknown, ending),
-        exit::Watched::Deadline => {
-            descendants::kill_group(process_group);
-            child.wait().map_or(Ending::Unknown, ending)
-        }
-        exit::Watched::Unwatchable => poll_for_child(child, until, process_group),
-    }
-}
-
-fn poll_for_child(child: &mut Child, until: Instant, process_group: i32) -> Ending {
-    let mut waits = waits();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return ending(status),
-            Ok(None) if Instant::now() < until => {
-                thread::sleep(waits.next().unwrap_or(WAIT_POLL));
-            }
-            Ok(None) => {
-                descendants::kill_group(process_group);
-                return child.wait().map_or(Ending::Unknown, ending);
-            }
-            Err(_) => return Ending::Unknown,
-        }
-    }
-}
-
-fn ending(status: ExitStatus) -> Ending {
-    if let Some(code) = status.code() {
-        return Ending::Exited(code);
-    }
-    status
-        .signal()
-        .and_then(|signal| u8::try_from(signal).ok())
-        .map_or(Ending::Unknown, Ending::Signaled)
 }
 
 #[cfg(test)]

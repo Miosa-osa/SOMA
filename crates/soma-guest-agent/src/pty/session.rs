@@ -6,24 +6,42 @@
 //!
 //! The master is nonblocking, so the wait is a `poll` the caller sized rather than a read that
 //! could sit past every deadline the session has.
+//!
+//! The shell is signalled and collected through a process descriptor, and it is registered with
+//! [`crate::held`] so that only this session collects it. The agent reaps as init at the end of
+//! every command; a shell that had exited while its jobs kept the terminal open would be
+//! collected there, its number would pass to whoever was started next, and the jobs, which are
+//! found by that number, could no longer be told from strangers when the session is closed.
 
 #![allow(unsafe_code)]
 
 use std::fs::File;
 use std::io::{ErrorKind, Read as _, Write as _};
-use std::os::fd::{AsRawFd as _, RawFd};
-use std::process::Child;
+use std::os::fd::{AsRawFd as _, OwnedFd, RawFd};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use soma_guest::{MAX_PTY_CHUNK_BYTES, PtyFailure, PtyOutcome, PtySize};
 
-use crate::descendants;
+use crate::{held, pid1, pidfd, processes};
 
 use super::device;
+
+/// Longest a close spends ending the jobs of the session, and longest a drop waits for the
+/// killed shell to be reapable. Both sit far inside the budget the host gives a terminal request.
+const TEARDOWN_BUDGET: Duration = Duration::from_millis(500);
+const TEARDOWN_POLL: Duration = Duration::from_millis(1);
 
 /// One open pseudo-terminal and the shell running on it.
 pub(super) struct Session {
     master: File,
-    child: Child,
+    /// The shell's identifier, which is also the session's. It is only ever used to recognise
+    /// members of the session, and only while `shell` shows the shell has not been reaped.
+    sid: i32,
+    shell: OwnedFd,
+    /// Keeps the init-wide reap away from the shell, so the number above stays the session's
+    /// until this session collects the shell itself. Released after that, as the last field.
+    _held: held::Hold,
 }
 
 impl Session {
@@ -34,12 +52,22 @@ impl Session {
     /// has the slave open, and a caller draining output would wait for a flag that never came.
     pub(super) fn open(size: PtySize) -> Result<Self, ()> {
         let pair = device::open(size).map_err(|_| ())?;
-        let child = device::spawn(&pair.slave).map_err(|_| ())?;
+        let mut child = device::spawn(&pair.slave).map_err(|_| ())?;
         drop(pair.slave);
+        // The child was spawned a moment ago and nothing has reaped it, so the descriptor names
+        // it. A shell that cannot be held this way is not kept at all.
+        let held = i32::try_from(child.id()).ok().zip(pidfd::open(child.id()));
+        let Some((session, shell)) = held else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(());
+        };
         set_nonblocking(pair.master.as_raw_fd());
         Ok(Self {
             master: pair.master,
-            child,
+            sid: session,
+            shell,
+            _held: held::hold(session),
         })
     }
 
@@ -73,7 +101,7 @@ impl Session {
         }
         let mut buffer = vec![0_u8; MAX_PTY_CHUNK_BYTES];
         match self.master.read(&mut buffer) {
-            Ok(0) => self.ended(),
+            Ok(0) => ended(),
             Ok(count) => {
                 buffer.truncate(count);
                 PtyOutcome::Output {
@@ -91,7 +119,7 @@ impl Session {
             }
             // Every other error on a master end means the last process holding the slave is
             // gone, which the kernel reports as `EIO` rather than as an end of file.
-            Err(_) => self.ended(),
+            Err(_) => ended(),
         }
     }
 
@@ -105,27 +133,66 @@ impl Session {
 
     /// Ends the session and everything running under it.
     ///
-    /// The shell is a session leader, so its process group holds every job started in the
-    /// terminal, and killing the group is what stops the ones the shell itself would not.
-    pub(super) fn end(mut self) {
-        let group = i32::try_from(self.child.id()).unwrap_or(0);
-        if group > 1 {
-            descendants::kill_group(group);
-            descendants::reap_group(group);
+    /// An interactive shell puts every job in a process group of its own, so killing the shell's
+    /// group reaches the shell and nothing else. What the jobs share is the session, so every
+    /// process in it is killed, and the table is read again until none is left, because a job
+    /// can fork between the reading and the signal.
+    ///
+    /// Members are found by the session's number, which is the shell's. That number is the
+    /// shell's for exactly as long as the shell is unreaped, and the session holds the shell
+    /// unreaped, exited or not, so the jobs of a shell that left before them are still found.
+    /// The one wait that overrides the hold is the sweep before a shutdown or a capture, which
+    /// kills every process in the guest; after it the signal below reaches nothing and the
+    /// search ends before it starts, which is right, because the number may be a stranger's.
+    pub(super) fn end(self) {
+        let until = Instant::now() + TEARDOWN_BUDGET;
+        while pidfd::signal(&self.shell, libc::SIGKILL) {
+            let members: Vec<i32> = processes::table()
+                .into_iter()
+                .filter(|process| process.session == self.sid && !process.zombie)
+                .map(|process| process.pid)
+                .collect();
+            for pid in &members {
+                kill(*pid);
+            }
+            if members.is_empty() || Instant::now() >= until {
+                break;
+            }
+            thread::sleep(TEARDOWN_POLL);
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        // Dropping the session reaps the shell; as init, the jobs are orphans to collect too.
+        drop(self);
+        pid1::reap_orphans();
     }
+}
 
-    /// Reaps the shell and reports the one end of this stream.
-    fn ended(&mut self) -> PtyOutcome {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        PtyOutcome::Output {
-            bytes: Box::default(),
-            end: true,
-        }
+/// Reports the one end of a stream.
+///
+/// The terminal reaches its end once no process holds the slave, so there is nothing left to
+/// stop here; the slot forgets the session on this answer, and that drop collects the shell.
+fn ended() -> PtyOutcome {
+    PtyOutcome::Output {
+        bytes: Box::default(),
+        end: true,
     }
+}
+
+/// A session that goes away for any reason takes its shell with it and leaves no zombie.
+///
+/// Closing the master hangs the terminal up, which is what tells the jobs; only a close asked
+/// for by the caller kills them (see [`Session::end`]), so a suspended Instance keeps the
+/// processes a caller left running in its terminal.
+impl Drop for Session {
+    fn drop(&mut self) {
+        pidfd::signal(&self.shell, libc::SIGKILL);
+        pidfd::reap(&self.shell, Instant::now() + TEARDOWN_BUDGET);
+    }
+}
+
+fn kill(pid: i32) {
+    // SAFETY: `kill` with a positive identifier has no memory preconditions; the identifier is
+    // a member of this session read from `/proc` while the session's leader was unreaped.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
 }
 
 /// Waits for the terminal to have something to say, for at most the caller's bounded wait.

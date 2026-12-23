@@ -10,6 +10,8 @@ use soma_guest::{PtyFailure, PtyOutcome, PtyRequest, PtySize};
 
 use super::{Terminal, device};
 
+mod jobs;
+
 /// Longest any case here waits for a shell to say something before it gives up.
 ///
 /// It is a failure ceiling and not a latency target: a shell answers a typed line in

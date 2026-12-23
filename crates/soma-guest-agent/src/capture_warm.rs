@@ -154,7 +154,7 @@ fn run_one(executable: &str, arguments: &[String], budget: Duration) -> bool {
         }
     };
     descendants::kill_group(group);
-    descendants::reap_group(group);
+    descendants::reap_group(group, Instant::now() + descendants::SWEEP_BUDGET);
     succeeded
 }
 

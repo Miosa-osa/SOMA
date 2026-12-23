@@ -6,10 +6,8 @@ use std::time::{Duration, Instant};
 
 use soma_guest::{GuestCommand, TerminalStatus};
 
-use super::{
-    Completion, ExecutorFault, FIRST_WAIT_POLL, KILL_GRACE, OutputSink, SinkFault, WAIT_POLL,
-    execute, waits,
-};
+use super::wait::{FIRST_WAIT_POLL, WAIT_POLL, waits};
+use super::{Completion, ExecutorFault, KILL_GRACE, OutputSink, SinkFault, execute};
 
 mod context;
 mod hostile;
