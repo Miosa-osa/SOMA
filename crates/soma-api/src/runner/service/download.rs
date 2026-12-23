@@ -3,7 +3,8 @@
 //! The file is stat'ed first, so a missing path or a directory is refused before any byte is
 //! sent and the answer can state its length. The bytes then move one transfer at a time, each on
 //! a facade lease of its own, so a slow reader holds no lease while it reads: what it holds is
-//! the sandbox, which is not reaped while the download runs. A file that shrinks while it is read
+//! the sandbox, which is not reaped for being idle while the download runs. A reader that takes
+//! nothing for [`STREAM_STALL_TIMEOUT`] ends the download. A file that shrinks while it is read
 //! ends the body short, and the transport aborts it instead of ending it, so a client never
 //! takes part of a file for the whole of it; a file that grows is sent at the length it had.
 
@@ -26,6 +27,7 @@ use crate::runner::{
         plan::required,
     },
     ids::SandboxId,
+    limits::STREAM_STALL_TIMEOUT,
     sandboxes::Sandboxes,
 };
 
@@ -118,8 +120,9 @@ struct Reader {
 impl Reader {
     /// Sends the file's bytes; `true` only when every one of them was sent.
     async fn send(&self, sender: &tokio::sync::mpsc::Sender<Bytes>) -> bool {
-        // Held for the whole body, so the sandbox outlives the slowest reader.
-        let Ok(_held) = self.sandboxes.hold(&self.id, &self.tenant_id) else {
+        // Held for the whole body, so the sandbox is not reaped for being idle under a reader
+        // that is still reading.
+        let Ok(_held) = self.sandboxes.hold(&self.id, self.tenant_id.as_str()) else {
             return false;
         };
         let mut offset = 0_u64;
@@ -149,7 +152,13 @@ impl Reader {
                 return false;
             }
             offset = offset.saturating_add(bytes.len() as u64);
-            if sender.send(Bytes::from(bytes)).await.is_err() {
+            // A reader that stopped taking bytes is gone as far as the sandbox is concerned:
+            // waiting on it for ever would hold the sandbox for ever.
+            if sender
+                .send_timeout(Bytes::from(bytes), STREAM_STALL_TIMEOUT)
+                .await
+                .is_err()
+            {
                 return false;
             }
         }

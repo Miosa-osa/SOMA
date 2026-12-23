@@ -55,12 +55,12 @@ impl LineReader {
             // a stream that ends on it would leave the table empty or stale for every key.
             let event = match FeedEvent::parse(line) {
                 Ok(event) => event,
-                // A revoke that cannot be read fails closed: the key it named may still be
-                // admitted, so the table resyncs from a full snapshot.
-                Err(error) if kind_of(line).as_deref() == Some("key_revoke") => {
+                // An event that takes access away fails closed when it cannot be read: what it
+                // named may still be admitted, so the table resyncs from a full snapshot.
+                Err(error) if narrows(kind_of(line).as_deref(), table) => {
                     return Err(resync(
                         table,
-                        &format!("a malformed key_revoke: {error}: {line}"),
+                        &format!("a malformed event: {error}: {line}"),
                     ));
                 }
                 // Anything else that cannot be read only fails to add access; skip it.
@@ -75,10 +75,10 @@ impl LineReader {
                 Err(regressed @ FeedViolation::SequenceRegressed { .. }) => {
                     return Err(invalid(&format!("{regressed:?}")));
                 }
-                Err(violation) if matches!(event, FeedEvent::KeyRevoke { .. }) => {
+                Err(violation) if narrows(kind_of(line).as_deref(), table) => {
                     return Err(resync(
                         table,
-                        &format!("a refused key_revoke: {violation:?}: {line}"),
+                        &format!("a refused event: {violation:?}: {line}"),
                     ));
                 }
                 Err(violation) => {
@@ -93,6 +93,22 @@ impl LineReader {
             return Err(invalid("a feed line exceeded the line limit"));
         }
         Ok(applied)
+    }
+}
+
+/// Whether losing an event of this kind would leave the live table admitting what the control
+/// plane has withdrawn.
+///
+/// A revoke always would. A tenant policy carries the tenant's suspension and its limits, and a
+/// key upsert can narrow a key's projects or its rate, so losing either as a delta leaves the old
+/// record in force. Inside a snapshot the same loss only leaves the key or tenant out of the
+/// table being built, which refuses it, so there the event is skipped: a resync would meet the
+/// same line again and never end.
+fn narrows(kind: Option<&str>, table: &KeyTable) -> bool {
+    match kind {
+        Some("key_revoke") => true,
+        Some("tenant_policy" | "key_upsert") => !table.in_snapshot(),
+        _ => false,
     }
 }
 
@@ -118,10 +134,7 @@ async fn follow(client: &Client, table: &KeyTable) -> io::Result<usize> {
     let mut sender = client.connect().await?;
     let path = format!("{FEED_PATH}?after={}", table.last_seq());
     let request = client.request(http::Method::GET, &path, None, Bytes::new())?;
-    let response = sender
-        .send_request(request)
-        .await
-        .map_err(io::Error::other)?;
+    let response = Client::send(&mut sender, request).await?;
     if response.status() != http::StatusCode::OK {
         return Err(invalid(&format!(
             "the control plane answered {}",

@@ -1,15 +1,44 @@
-//! The checkpoint and volume half of the production facade.
+//! The checkpoint, suspension and volume half of the production facade.
 
-use super::LocalFacade;
+use super::{LocalFacade, lifecycle};
 use crate::facade::{
-    OwnedVolume, SandboxStorage, VolumeBinding, VolumeBody, VolumeFailure, VolumeOperation,
-    VolumeReport,
+    LifecycleOutcome, OwnedVolume, SandboxStorage, VolumeBinding, VolumeBody, VolumeFailure,
+    VolumeOperation, VolumeReport,
 };
 use crate::owners::Owners;
 
 impl SandboxStorage for LocalFacade {
     fn owners(&self) -> Option<&Owners> {
         Some(&self.owners)
+    }
+
+    fn suspend(
+        &mut self,
+        request: &soma_local::SuspendRequest,
+    ) -> Result<soma_local::Suspended, soma_local::SuspensionFailure> {
+        self.runtime.suspend_machine(request)
+    }
+
+    fn resume_suspension(
+        &mut self,
+        request: &soma_local::ResumeRequest,
+    ) -> Result<LifecycleOutcome, soma_local::SuspensionFailure> {
+        let outcome = self.runtime.resume_suspension(request)?;
+        Ok(lifecycle(outcome.receipt()))
+    }
+
+    fn suspension_tenant(
+        &mut self,
+        suspension_id: &str,
+    ) -> Result<String, soma_local::SuspensionFailure> {
+        self.runtime.suspension_tenant(suspension_id)
+    }
+
+    fn discard_suspension(
+        &mut self,
+        suspension_id: &str,
+    ) -> Result<(), soma_local::SuspensionFailure> {
+        self.runtime.destroy_suspension(suspension_id)
     }
 
     fn checkpoint(

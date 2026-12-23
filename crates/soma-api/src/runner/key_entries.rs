@@ -35,3 +35,24 @@ impl Entries {
         }
     }
 }
+
+impl super::KeyTable {
+    /// Whether a snapshot is being built: an event the feed loses now is left out of the table
+    /// that replaces the live one, instead of leaving an older record in force.
+    #[must_use]
+    pub fn in_snapshot(&self) -> bool {
+        self.read().staging.is_some()
+    }
+
+    /// The cap `tenant_id`'s policy puts on a sandbox's life: `None` until the feed has
+    /// published the policy, `Some(None)` for a tenant with no cap.
+    #[must_use]
+    pub fn max_lifetime(&self, tenant_id: &str) -> Option<Option<std::time::Duration>> {
+        let policy = self.read().live.tenants.get(tenant_id)?.policy;
+        Some(
+            policy
+                .max_lifetime_seconds
+                .map(std::time::Duration::from_secs),
+        )
+    }
+}

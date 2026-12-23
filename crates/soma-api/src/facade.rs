@@ -9,7 +9,6 @@ use crate::tunnel::GuestStream;
 mod outcomes;
 mod storage;
 
-use outcomes::unsupported_suspension;
 pub use outcomes::{
     CommandOutcome, FileOutcome, LifecycleOutcome, SandboxSnapshot, TerminalOutcome,
 };
@@ -154,6 +153,21 @@ pub trait SandboxFacade: SandboxStorage {
     /// Returns the facade's typed managed failure.
     fn list(&mut self) -> Result<MachineListing, ManagedFailure>;
 
+    /// Whether this service's durable state still holds `instance_id`, running or stopped.
+    ///
+    /// The default reads the whole listing; a facade that can read one record overrides it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the facade's typed managed failure when that cannot be read.
+    fn holds(&mut self, instance_id: &InstanceId) -> Result<bool, ManagedFailure> {
+        let (entries, unreadable) = self.list()?.into_parts();
+        Ok(entries.iter().any(|held| held.instance_id() == instance_id)
+            || unreadable
+                .iter()
+                .any(|held| held.instance_id() == instance_id))
+    }
+
     /// Counts this service's durable records and names the ones that reached a terminal phase.
     ///
     /// # Errors
@@ -176,47 +190,9 @@ pub trait SandboxFacade: SandboxStorage {
     /// Returns the facade's typed managed failure.
     fn stop(&mut self, request: StopMachineRequest) -> Result<LifecycleOutcome, ManagedFailure>;
 
-    /// Reads one running sandbox into a sealed Suspension and ends it (ADR 0034).
-    ///
-    /// The default refuses as unsupported, which leaves the sandbox running.
-    ///
-    /// # Errors
-    ///
-    /// Returns the typed suspension failure.
-    fn suspend(
-        &mut self,
-        _request: &soma_local::SuspendRequest,
-    ) -> Result<soma_local::Suspended, soma_local::SuspensionFailure> {
-        Err(unsupported_suspension())
-    }
-
-    /// Resumes a Suspension as a new sandbox, then destroys the Suspension.
-    ///
-    /// # Errors
-    ///
-    /// Returns the typed suspension failure; the Suspension is kept when nothing resumed.
-    fn resume_suspension(
-        &mut self,
-        _request: &soma_local::ResumeRequest,
-    ) -> Result<LifecycleOutcome, soma_local::SuspensionFailure> {
-        Err(unsupported_suspension())
-    }
-
     /// What this host has left for sandboxes, or `None` for a facade with no host to read.
     fn capacity(&mut self) -> Option<soma_local::capacity::HostCapacity> {
         None
-    }
-
-    /// Discards a Suspension without resuming it.
-    ///
-    /// # Errors
-    ///
-    /// Returns the typed suspension failure.
-    fn discard_suspension(
-        &mut self,
-        _suspension_id: &str,
-    ) -> Result<(), soma_local::SuspensionFailure> {
-        Err(unsupported_suspension())
     }
 
     /// Force-destroys one managed sandbox.

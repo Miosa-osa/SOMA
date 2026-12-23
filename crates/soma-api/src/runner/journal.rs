@@ -1,30 +1,33 @@
 use std::{
-    fs::{File, OpenOptions},
-    io::{self, BufWriter, Write},
+    fs::OpenOptions,
+    io,
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
         mpsc,
     },
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
 
-use crate::runner::clock::rfc3339_millis;
-
-/// How many queued entries one buffered write covers at most.
-const MAX_WRITE_BATCH: usize = 4_096;
-/// How often the writer syncs what it has written. The sync is the writer's own business and
-/// never sits between a request and its response (contract C4).
-const SYNC_INTERVAL: Duration = Duration::from_secs(1);
-const WRITE_RETRY: Duration = Duration::from_secs(1);
-const WRITE_BUFFER_BYTES: usize = 256 * 1024;
+/// The most entries that may wait for the writer.
+///
+/// The queue only grows while the disk refuses writes, and an entry is a few hundred bytes, so
+/// this is tens of megabytes: enough for minutes of a full disk at a busy runner's rate, and a
+/// bound on what such a disk can cost this process in memory. Past it an entry is dropped and
+/// counted, which loses that line of usage instead of the process and every line with it.
+///
+/// The bound is a count kept beside an unbounded channel, not the capacity of a bounded one: a
+/// bounded channel sets aside every slot when it is made, which would cost the whole bound for
+/// the life of the process instead of only while the disk refuses writes.
+const MAX_QUEUED_ENTRIES: usize = 1 << 18;
 
 mod preparation;
 mod refusal;
+mod writer;
 
 pub use preparation::LaunchPreparation;
 pub use refusal::RefusalKind;
@@ -98,8 +101,8 @@ pub(crate) struct OffsetOnly {
 /// and nothing has to be recovered from the previous file before serving. Earlier epochs stay
 /// on disk until the shipper has delivered them.
 ///
-/// Entries are queued without blocking and written by one thread into a buffer that is
-/// flushed per batch and synced on an interval.
+/// Entries are queued without blocking and written by one thread, one write per batch, synced
+/// on an interval.
 #[derive(Clone)]
 pub struct Journal {
     sender: mpsc::Sender<Entry>,
@@ -113,6 +116,10 @@ struct Shared {
     epoch: String,
     /// The highest offset handed to the operating system.
     written: AtomicU64,
+    /// Entries queued and not yet taken by the writer.
+    queued: AtomicUsize,
+    /// Entries dropped because the queue was full, since the writer last reported them.
+    dropped: AtomicU64,
     appended: tokio::sync::Notify,
 }
 
@@ -138,21 +145,34 @@ impl Journal {
             runner: runner.to_owned(),
             epoch,
             written: AtomicU64::new(0),
+            queued: AtomicUsize::new(0),
+            dropped: AtomicU64::new(0),
             appended: tokio::sync::Notify::new(),
         });
         let (sender, receiver) = mpsc::channel();
         let writer = Arc::clone(&shared);
         thread::Builder::new()
             .name("soma-runner-journal".to_owned())
-            .spawn(move || write_loop(&writer, file, &receiver))?;
+            .spawn(move || writer::write_loop(&writer, file, &receiver))?;
         Ok(Self { sender, shared })
     }
 
     /// Queues one entry. It never blocks the caller.
     pub fn record(&self, entry: Entry) {
-        // The writer thread only stops when every sender is gone, so a send cannot fail while
-        // this handle exists.
-        let _queued = self.sender.send(entry);
+        // A place in the queue is taken before the entry is sent and given back by the writer as
+        // it takes the entry, so the count never reads lower than what the channel holds.
+        let queued = &self.shared.queued;
+        if queued.fetch_add(1, Ordering::AcqRel) >= MAX_QUEUED_ENTRIES {
+            queued.fetch_sub(1, Ordering::AcqRel);
+            self.shared.dropped.fetch_add(1, Ordering::AcqRel);
+            return;
+        }
+        // The writer thread only stops when every sender is gone, so this does not fail while
+        // the handle exists; if it ever did, the entry is counted as dropped like any other.
+        if self.sender.send(entry).is_err() {
+            queued.fetch_sub(1, Ordering::AcqRel);
+            self.shared.dropped.fetch_add(1, Ordering::AcqRel);
+        }
     }
 
     /// The highest offset of this epoch that the operating system has.
@@ -197,65 +217,6 @@ fn boot_epoch() -> String {
         .as_millis();
     let random = uuid::Uuid::new_v4().simple().to_string();
     format!("{millis:013}-{}", &random[..8])
-}
-
-fn write_loop(shared: &Shared, file: File, receiver: &mpsc::Receiver<Entry>) {
-    let mut out = BufWriter::with_capacity(WRITE_BUFFER_BYTES, file);
-    let mut offset = 0_u64;
-    let mut last_sync = Instant::now();
-    let mut unsynced = false;
-    loop {
-        let first = match receiver.recv_timeout(SYNC_INTERVAL) {
-            Ok(entry) => Some(entry),
-            Err(mpsc::RecvTimeoutError::Timeout) => None,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-        };
-        let mut batch: Vec<Entry> = first.into_iter().collect();
-        while !batch.is_empty() && batch.len() < MAX_WRITE_BATCH {
-            match receiver.try_recv() {
-                Ok(entry) => batch.push(entry),
-                Err(_) => break,
-            }
-        }
-        if !batch.is_empty() {
-            let bytes = encode(shared, &batch, offset);
-            // A journal that cannot be written is retried rather than dropped: these lines are
-            // what usage and billing are built from, and the disk coming back is the common case.
-            while let Err(error) = out.write_all(&bytes).and_then(|()| out.flush()) {
-                eprintln!("soma-api: runner journal write failed, retrying: {error}");
-                thread::sleep(WRITE_RETRY);
-            }
-            offset += batch.len() as u64;
-            unsynced = true;
-            shared.written.store(offset, Ordering::Release);
-            shared.appended.notify_one();
-        }
-        if unsynced && last_sync.elapsed() >= SYNC_INTERVAL {
-            if let Err(error) = out.get_ref().sync_data() {
-                eprintln!("soma-api: runner journal sync failed: {error}");
-            }
-            last_sync = Instant::now();
-            unsynced = false;
-        }
-    }
-    let _flushed = out.flush().and_then(|()| out.get_ref().sync_data());
-}
-
-fn encode(shared: &Shared, batch: &[Entry], after: u64) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(batch.len() * 320);
-    for (index, entry) in (1_u64..).zip(batch) {
-        let line = Line {
-            runner: &shared.runner,
-            boot_epoch: &shared.epoch,
-            offset: after + index,
-            ts: rfc3339_millis(SystemTime::now()),
-            entry,
-        };
-        // Every field is a plain string, number, or null, which always encodes.
-        let _encoded = serde_json::to_writer(&mut bytes, &line);
-        bytes.push(b'\n');
-    }
-    bytes
 }
 
 pub(crate) fn corrupt(message: &str) -> io::Error {

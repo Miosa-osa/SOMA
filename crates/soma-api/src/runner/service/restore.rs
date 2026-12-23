@@ -10,7 +10,7 @@ use crate::{
         idle::Lifetime,
         keys::Principal,
         public_wire::PlatformError,
-        sandboxes::{Owner, Reservation, Unavailable},
+        sandboxes::{Owner, Reach, Reservation, Unavailable},
     },
 };
 
@@ -44,14 +44,20 @@ impl Runner {
         let Ok(_permit) = self.admission.try_acquire() else {
             return RunnerResponse::runtime_busy();
         };
-        timing.wait = match self.wait_for_launch(&id, tenant).await {
+        timing.wait = match self.wait_for_launch(&id, principal).await {
             Ok(waited) => waited,
             Err(response) => return *response,
         };
         let mut reservation = None;
-        let held = match self.sandboxes.hold(&id, tenant) {
+        let held = match self.sandboxes.hold(&id, principal) {
             Ok(held) => Some(held),
             Err(Unavailable::NotFound) => {
+                // Not held is two things: a sandbox this runner lost its record of, which the
+                // tenant label below may still vouch for, and one it records outside this key's
+                // scope, which is not there for this key and must not read as one that is.
+                if self.sandboxes.reach(&id, principal) == Reach::Outside {
+                    return not_found();
+                }
                 let probe = instance.clone();
                 match self
                     .backend
@@ -72,12 +78,15 @@ impl Runner {
                     created: Instant::now(),
                     slot: principal.tenant.counter(),
                 };
-                let lifetime = Lifetime::from_seconds(
+                // The same lifetime a create that names no timeout gets: the tenant's default
+                // as a deadline, under the tenant's cap.
+                let lifetime = Lifetime::for_create(
                     principal
                         .tenant
                         .policy
                         .default_timeout_seconds
                         .unwrap_or(self.config.launch.default_timeout_seconds),
+                    None,
                     principal.tenant.policy.max_lifetime_seconds,
                 );
                 if !self

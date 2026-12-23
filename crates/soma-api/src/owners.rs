@@ -23,6 +23,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+mod exclusion;
+pub use exclusion::{Identity, launching, releasing};
+
 /// The directory, inside the service's own one under the state root, the records live in.
 pub const DIRECTORY: &str = "owners";
 

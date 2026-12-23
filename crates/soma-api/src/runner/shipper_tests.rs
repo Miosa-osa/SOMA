@@ -102,3 +102,30 @@ fn an_earlier_epoch_with_unacknowledged_lines_ships_first() {
         vec![2]
     );
 }
+
+/// A write that failed part way and was made again once left a fragment in front of a whole
+/// line. The line behind it ships, and so does everything after.
+#[test]
+fn a_line_behind_a_torn_fragment_still_ships() {
+    use crate::runner::journal_reader::Reader;
+    let path = scratch("torn").join("journal.ndjson");
+    let line = |offset: u64| format!(r#"{{"runner":"r","boot_epoch":"e","offset":{offset}}}"#);
+    std::fs::write(
+        &path,
+        format!(
+            "{}\n{}{}\nnot a line\n{}\n",
+            line(1),
+            &line(2)[..17],
+            line(2),
+            line(3)
+        ),
+    )
+    .expect("written");
+
+    let mut reader = Reader::after(&path, 1).expect("positions past the first line");
+    let shipped = reader.batch(10, u64::MAX).expect("reads");
+
+    let offsets: Vec<u64> = shipped.iter().map(|line| line.offset).collect();
+    assert_eq!(offsets, [2, 3]);
+    assert_eq!(shipped[0].bytes, format!("{}\n", line(2)).into_bytes());
+}

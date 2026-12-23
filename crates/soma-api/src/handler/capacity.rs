@@ -4,11 +4,12 @@ use serde::Serialize;
 use soma::SandboxPhase;
 use soma_local::capacity::HostCapacity;
 
-use super::support::success;
+use super::support::{platform_only, success};
 use crate::envelope::ApiError;
 use crate::facade::SandboxFacade;
 use crate::failure::managed_error;
 use crate::http::response::Response;
+use crate::tenant::TenantId;
 
 /// The memory sizes the report says how many more of would fit.
 const FIT_SIZES_MIB: [u64; 5] = [512, 1024, 2048, 4096, 8192];
@@ -34,7 +35,10 @@ struct Fit {
 pub(super) fn report<F: SandboxFacade + ?Sized>(
     facade: &mut F,
     operation: &'static str,
+    tenant: &TenantId,
 ) -> Result<Response, ApiError> {
+    // The report counts every tenant's sandboxes and names those no tenant owns.
+    platform_only(tenant, "only the platform reads this host's capacity")?;
     let host = facade.capacity().ok_or_else(|| {
         ApiError::new(
             501,

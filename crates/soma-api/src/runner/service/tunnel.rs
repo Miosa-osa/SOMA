@@ -72,14 +72,14 @@ impl Runner {
         }
         // A guest with no machine behind it has nothing listening, so a sandbox whose create
         // answered before it was up is waited for here rather than dialled into.
-        let waited = match self.wait_for_launch(&id, &principal.key.tenant_id).await {
+        let waited = match self.wait_for_launch(&id, principal).await {
             Ok(waited) => waited,
             Err(response) => return *response,
         };
         timing.wait = waited;
         // Held while the guest is dialled; the tunnel itself keeps its sandbox alive by
         // reporting traffic, so the sandbox's own lifetime still ends it.
-        let _held = match self.sandboxes.hold(&id, &principal.key.tenant_id) {
+        let _held = match self.sandboxes.hold(&id, principal) {
             Ok(held) => held,
             Err(Unavailable::Busy) => {
                 return RunnerResponse::platform(&PlatformError::exec_busy());

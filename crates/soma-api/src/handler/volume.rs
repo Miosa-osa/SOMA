@@ -83,6 +83,25 @@ pub(super) fn detach_for_stop<F: SandboxFacade + ?Sized>(
     }))
 }
 
+/// Releases the volume a destroyed sandbox was running with, which nobody else will: its owner is
+/// forgotten once its record is.
+///
+/// The sandbox is gone whatever the host answers, so a detach that fails is logged and the destroy
+/// still answers what happened. The volume's owner can detach or destroy it by name afterwards.
+pub(super) fn detach_for_destroy<F: SandboxFacade + ?Sized>(
+    facade: &mut F,
+    instance: &soma::InstanceId,
+    operation: &soma::OperationId,
+) {
+    if let Err(error) = detach_for_stop(facade, instance, operation) {
+        eprintln!(
+            "soma-api: the volume of destroyed sandbox {} was not detached: {}",
+            instance.as_str(),
+            error.body().code
+        );
+    }
+}
+
 /// One identity a stop's detach is derived under: 32 hexadecimal characters for an operation and
 /// 64 for a fingerprint, both stable across a replay of the same stop.
 fn derived(label: &str, seed: &str) -> String {

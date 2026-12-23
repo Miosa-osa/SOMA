@@ -26,7 +26,7 @@ use crate::{
     report::{
         CommandReport, InspectionReport, OutputBytes, SandboxReport, VolumeReady, command_status,
     },
-    resources::{ResourcesBody, ResourcesReport, nothing_applied, remember, replayed},
+    resources::{ResourcesBody, ResourcesReport, nothing_applied, once, resize_refusal},
     route::{FilesystemOperation, Route, TerminalOperation, resolve},
     tenant::{TENANT_HEADER, identify},
     terminal::{TerminalBody, TerminalReport},
@@ -117,16 +117,7 @@ fn dispatch<F: SandboxFacade + ?Sized>(
                 Some(&outcome.receipt),
             ))
         }
-        Route::DestroySandbox(instance_id) => {
-            let request = control_body(body)?.into_destroy(instance_id)?;
-            let outcome = facade.destroy(request).map_err(|f| managed_error(&f))?;
-            Ok(lifecycle(
-                operation,
-                "destroyed",
-                &outcome.instance_id,
-                &outcome.receipt,
-            ))
-        }
+        Route::DestroySandbox(instance_id) => destroy(facade, operation, &instance_id, body),
         // A tunnel is a connection, not a request and a response: the server hands it to the
         // tunnel pump before a handler runs, so reaching this arm means the caller used a
         // framing that cannot carry one.
@@ -138,13 +129,13 @@ fn dispatch<F: SandboxFacade + ?Sized>(
         )),
         Route::Resources(instance_id, change) => resources(facade, &instance_id, change, body),
         Route::Prewarm(_) | Route::Version => Err(ApiError::not_found()),
-        Route::SuspendSandbox(id) => suspension::suspend(facade, &id, tenant.as_str(), body),
-        Route::ResumeSuspension(id) => suspension::resume(facade, &id, body),
-        Route::DestroySuspension(id) => suspension::destroy(facade, &id),
-        Route::PrunePrepared => prepared::prune(facade, operation, body),
+        Route::SuspendSandbox(id) => suspension::suspend(facade, &id, tenant, body),
+        Route::ResumeSuspension(id) => suspension::resume(facade, &id, body, tenant),
+        Route::DestroySuspension(id) => suspension::destroy(facade, &id, tenant),
+        Route::PrunePrepared => prepared::prune(facade, operation, body, tenant),
         Route::ListPrepared => prepared::catalog(operation, tenant),
         Route::PublishPrepared => prepared::publish(operation, body, tenant),
-        Route::Capacity => capacity::report(facade, operation),
+        Route::Capacity => capacity::report(facade, operation, tenant),
         Route::Autosize(id, change) => crate::autosize::serve(facade, &id, change, body),
         Route::RunCommand(instance_id) => {
             let request = parse::<RunCommandBody>(body)?.into_facade(instance_id)?;
@@ -190,43 +181,27 @@ fn resources<F: SandboxFacade + ?Sized>(
     } else {
         (soma_local::ResizeRequest::default(), None)
     };
-    if let Some(id) = &operation_id
-        && let Some((status, stored)) = replayed(instance_id, id)
-    {
-        return Ok(Response::new(status, stored));
-    }
-    let outcome = facade
-        .resize(instance_id, request)
-        .map_err(|failure| match failure {
-            soma_local::ResizeFailure::NotFound => ApiError::new(
-                404,
-                "machine_not_found",
-                "sandbox is not running on this host",
+    let mut apply = || {
+        let outcome = facade
+            .resize(instance_id, request)
+            .map_err(resize_refusal)?;
+        let report = ResourcesReport::new(instance_id, operation_id.as_deref(), &outcome);
+        if change && nothing_applied(&outcome) {
+            let error = ApiError::new(
+                409,
+                "resize_not_applied",
+                "nothing was applied; the report says why for each dimension",
                 false,
-            ),
-            soma_local::ResizeFailure::Unavailable => ApiError::new(
-                503,
-                "resize_unavailable",
-                "the sandbox could not be reached to resize it",
-                true,
-            ),
-        })?;
-    let report = ResourcesReport::new(instance_id, operation_id.as_deref(), &outcome);
-    let response = if change && nothing_applied(&outcome) {
-        let error = ApiError::new(
-            409,
-            "resize_not_applied",
-            "nothing was applied; the report says why for each dimension",
-            false,
-        );
-        Response::new(409, failure_body_with_result(operation, error, &report))
-    } else {
-        success(200, operation, &report, None)
+            );
+            let body = failure_body_with_result(operation, error, &report);
+            return Ok(Response::new(409, body));
+        }
+        Ok(success(200, operation, &report, None))
     };
-    if let Some(id) = &operation_id {
-        remember(instance_id, id, response.status, &response.body);
+    match &operation_id {
+        Some(id) => once(instance_id, id, request, apply),
+        None => apply(),
     }
-    Ok(response)
 }
 
 /// Serves one filesystem operation, or reports the backend that cannot hold a machine for it.
@@ -280,4 +255,24 @@ fn terminal<F: SandboxFacade + ?Sized>(
     })?;
     let report = TerminalReport::new(outcome.instance_id, outcome.operation, &outcome.answer);
     Ok(success(200, "sandbox.terminal", &report, None))
+}
+
+/// Destroys a sandbox, then forgets its sizing policy and detaches the volume it ran with.
+fn destroy<F: SandboxFacade + ?Sized>(
+    facade: &mut F,
+    operation: &'static str,
+    instance_id: &soma::InstanceId,
+    body: &[u8],
+) -> Result<Response, ApiError> {
+    let request = control_body(body)?.into_destroy(instance_id.clone())?;
+    let destroy = request.operation_id().clone();
+    let outcome = facade.destroy(request).map_err(|f| managed_error(&f))?;
+    crate::autosize::forget(instance_id);
+    volume::detach_for_destroy(facade, instance_id, &destroy);
+    Ok(lifecycle(
+        operation,
+        "destroyed",
+        &outcome.instance_id,
+        &outcome.receipt,
+    ))
 }

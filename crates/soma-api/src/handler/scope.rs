@@ -21,7 +21,7 @@ use crate::{
 };
 
 /// The existing sandbox a route acts on, if it acts on one.
-const fn addressed(route: &Route) -> Option<&InstanceId> {
+pub(crate) const fn addressed(route: &Route) -> Option<&InstanceId> {
     match route {
         Route::GetSandbox(id)
         | Route::StopSandbox(id)
@@ -58,6 +58,27 @@ pub(crate) fn admit<F: SandboxFacade + ?Sized>(
     })
 }
 
+/// Refuses the sandbox a volume request names when another tenant owns it.
+///
+/// The volume's own owner is what authorizes the request, so a sandbox whose record was released
+/// after it ended, and that no tenant owns any more, does not strand the volume it left.
+pub(super) fn not_anothers<F: SandboxFacade + ?Sized>(
+    facade: &F,
+    sandbox: &str,
+    tenant: &TenantId,
+) -> Result<(), ApiError> {
+    let Some(owners) = facade.owners() else {
+        return Ok(());
+    };
+    match owners
+        .access(Resource::Sandbox, sandbox, tenant.as_str())
+        .map_err(|_| unavailable())?
+    {
+        Access::Other if !tenant.is_platform() => Err(absent(Resource::Sandbox)),
+        Access::Owner | Access::Other | Access::Unclaimed => Ok(()),
+    }
+}
+
 /// Refuses an identity another tenant owns, as if it did not exist.
 pub(super) fn require<F: SandboxFacade + ?Sized>(
     facade: &F,
@@ -85,32 +106,67 @@ pub(super) fn require<F: SandboxFacade + ?Sized>(
 /// were recorded, so it is not handed to the first tenant that names it.
 pub(super) fn reserve<F: SandboxFacade + ?Sized>(
     facade: &mut F,
-    identity: &str,
+    identity: &InstanceId,
     tenant: &TenantId,
 ) -> Result<bool, ApiError> {
     let Some(owners) = facade.owners() else {
         return Ok(false);
     };
     let access = owners
-        .access(Resource::Sandbox, identity, tenant.as_str())
+        .access(Resource::Sandbox, identity.as_str(), tenant.as_str())
         .map_err(|_| unavailable())?;
     match access {
         Access::Owner => Ok(false),
         Access::Other | Access::Unclaimed if tenant.is_platform() => Ok(false),
         Access::Other => Err(absent(Resource::Sandbox)),
         Access::Unclaimed => {
-            let listing = facade.list().map_err(|failure| managed_error(&failure))?;
-            let (sandboxes, unreadable) = listing.into_parts();
-            let held = sandboxes
-                .iter()
-                .map(soma::SandboxEntry::instance_id)
-                .chain(unreadable.iter().map(soma::UnreadableRecord::instance_id))
-                .any(|held| held.as_str() == identity);
-            if held {
+            if facade
+                .holds(identity)
+                .map_err(|failure| managed_error(&failure))?
+            {
                 return Err(absent(Resource::Sandbox));
             }
-            claim(facade, Resource::Sandbox, identity, tenant)
+            claim(facade, Resource::Sandbox, identity.as_str(), tenant)
         }
+    }
+}
+
+/// Takes the identity a launch is about to use for `tenant`, as [`claim`] does.
+///
+/// An identity no tenant owns whose sandbox is already here is refused as one in use before any
+/// owner is written, so naming a runner's sandbox never makes the caller its owner, not even for
+/// as long as the launch takes to be refused.
+pub(super) fn claim_launch<F: SandboxFacade + ?Sized>(
+    facade: &mut F,
+    identity: &InstanceId,
+    tenant: &TenantId,
+) -> Result<bool, ApiError> {
+    if !tenant.is_platform()
+        && let Some(owners) = facade.owners()
+        && owners
+            .access(Resource::Sandbox, identity.as_str(), tenant.as_str())
+            .map_err(|_| unavailable())?
+            == Access::Unclaimed
+        && facade
+            .holds(identity)
+            .map_err(|failure| managed_error(&failure))?
+    {
+        return Err(taken());
+    }
+    claim(facade, Resource::Sandbox, identity.as_str(), tenant)
+}
+
+/// Gives back the identity a failed launch took, unless the launch left a sandbox behind it.
+///
+/// What a launch that could not finish its cleanup left is still the tenant's to destroy or retry;
+/// without an owner only the platform could reach it.
+pub(super) fn release_launch<F: SandboxFacade + ?Sized>(
+    facade: &mut F,
+    identity: &InstanceId,
+    tenant: &TenantId,
+) {
+    if tenant.is_platform() || matches!(facade.holds(identity), Ok(false)) {
+        release(facade, Resource::Sandbox, identity.as_str());
     }
 }
 
@@ -165,9 +221,7 @@ pub(super) fn claim<F: SandboxFacade + ?Sized>(
         Claim::New => Ok(true),
         Claim::Kept => Ok(false),
         Claim::Refused => Err(match resource {
-            Resource::Sandbox => managed_error(&ManagedFailure::State(
-                ManagedStateError::MachineAlreadyExists,
-            )),
+            Resource::Sandbox => taken(),
             Resource::Volume => VolumeFailure::Refused(FailureCode::VolumeBusy as u16).refusal(),
         }),
     }
@@ -214,6 +268,12 @@ pub(super) fn list<F: SandboxFacade + ?Sized>(
     Ok(super::success(200, operation, &report, None))
 }
 
+fn taken() -> ApiError {
+    managed_error(&ManagedFailure::State(
+        ManagedStateError::MachineAlreadyExists,
+    ))
+}
+
 fn absent(resource: Resource) -> ApiError {
     match resource {
         Resource::Sandbox => {
@@ -223,7 +283,7 @@ fn absent(resource: Resource) -> ApiError {
     }
 }
 
-fn unavailable() -> ApiError {
+pub(super) fn unavailable() -> ApiError {
     ApiError::new(
         503,
         "ownership_unavailable",

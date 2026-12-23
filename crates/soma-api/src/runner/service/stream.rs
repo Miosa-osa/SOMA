@@ -20,6 +20,7 @@ use crate::runner::{
     backend::{Backend, Busy},
     journal::{EntryKind, Journal},
     keys::Principal,
+    limits::STREAM_STALL_TIMEOUT,
     public_wire::PlatformError,
     sandboxes::Sandboxes,
 };
@@ -69,7 +70,7 @@ impl Runner {
                 return refused_sandbox(*response, EntryKind::Exec, principal);
             }
         };
-        let waited = match self.wait_for_launch(&id, &principal.key.tenant_id).await {
+        let waited = match self.wait_for_launch(&id, principal).await {
             Ok(waited) => waited,
             Err(response) => {
                 let status = response.status;
@@ -125,6 +126,7 @@ impl Run {
         request: soma::ExecuteMachineRequest,
     ) -> (u16, Option<i32>) {
         let events = self.sender.clone();
+        let runtime = tokio::runtime::Handle::current();
         let call = self.backend.call(move |facade| {
             let (mut stdout, mut stderr) = (Utf8Splitter::default(), Utf8Splitter::default());
             let mut reader_gone = false;
@@ -134,8 +136,11 @@ impl Run {
                 }
                 let data = crate::runner::public_wire::encode(&Text { text: &text });
                 // The command runs on a blocking thread, so waiting for a slow reader here is
-                // backpressure on the guest exchange, bounded by the command's own deadline.
-                reader_gone = events.blocking_send(frame(name, &data)).is_err();
+                // backpressure on the guest exchange. A reader that takes nothing for the stall
+                // limit is gone: the command runs on to its own end and its output is dropped,
+                // instead of this thread, its lease and the sandbox waiting on the reader.
+                let sent = events.send_timeout(frame(name, &data), STREAM_STALL_TIMEOUT);
+                reader_gone = runtime.block_on(sent).is_err();
             };
             let result = facade.execute_streaming(request, &mut |channel, bytes| match channel {
                 soma::OutputChannel::Stdout => send("stdout", stdout.push(bytes)),
@@ -151,9 +156,9 @@ impl Run {
             tokio::select! {
                 outcome = &mut call => break outcome,
                 _tick = keepalive.tick() => {
-                    // A reader that went away does not stop the command; its paperwork is
-                    // still owed.
-                    let _sent = self.sender.send(Bytes::from_static(b": running\n\n")).await;
+                    // A reader that went away or stopped reading does not stop the command, and
+                    // must not stop this loop from seeing it end: its paperwork is still owed.
+                    let _sent = self.sender.try_send(Bytes::from_static(b": running\n\n"));
                 }
             }
         };
@@ -182,13 +187,19 @@ impl Run {
 
     async fn error(&self, error: &PlatformError) -> (u16, Option<i32>) {
         let body = error.body();
-        let _sent = self.sender.send(frame("error", &body)).await;
+        self.last(frame("error", &body)).await;
         (error.status, None)
     }
 
     async fn event<T: Serialize>(&self, name: &str, data: &T) {
         let data = crate::runner::public_wire::encode(data);
-        let _sent = self.sender.send(frame(name, &data)).await;
+        self.last(frame(name, &data)).await;
+    }
+
+    /// Sends the stream's closing event, without waiting on a reader that has stopped reading:
+    /// the command's journal entry is written after this returns.
+    async fn last(&self, event: Bytes) {
+        let _sent = self.sender.send_timeout(event, STREAM_STALL_TIMEOUT).await;
     }
 }
 

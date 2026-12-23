@@ -19,6 +19,7 @@ impl SandboxFacade for FakeFacade {
         self.calls.push(Call::Resize(request));
         match (&self.mode, &self.resize_outcome) {
             (Mode::NotFound, _) => Err(soma_api::ResizeFailure::NotFound),
+            _ if self.stopped => Err(soma_api::ResizeFailure::NotFound),
             (_, Some(outcome)) => Ok(outcome.clone()),
             (_, None) => Err(soma_api::ResizeFailure::Unavailable),
         }
@@ -40,6 +41,10 @@ impl SandboxFacade for FakeFacade {
         request: LaunchMachineRequest,
     ) -> Result<LifecycleOutcome, ManagedFailure> {
         self.launched_volume = request.volume().cloned();
+        if self.swept_while_launching {
+            soma_api::retention::TerminalRecords::release(self, request.instance_id())
+                .expect("the sweep reads the record");
+        }
         self.lifecycle(Call::Launch)
     }
 
@@ -120,7 +125,7 @@ impl SandboxFacade for FakeFacade {
         &mut self,
         _instance_id: &soma::InstanceId,
     ) -> Result<soma::MachineRelease, ManagedFailure> {
-        unreachable!("only the record sweep releases records, and no route runs it")
+        Ok(soma::MachineRelease::Released)
     }
 
     fn stop(&mut self, _request: StopMachineRequest) -> Result<LifecycleOutcome, ManagedFailure> {
@@ -138,6 +143,34 @@ impl SandboxFacade for FakeFacade {
 impl SandboxStorage for FakeFacade {
     fn owners(&self) -> Option<&soma_api::owners::Owners> {
         Some(&self.owners)
+    }
+
+    fn suspension_tenant(
+        &mut self,
+        _suspension_id: &str,
+    ) -> Result<String, soma_local::SuspensionFailure> {
+        self.suspended_for
+            .map(str::to_owned)
+            .ok_or(soma_local::SuspensionFailure::Unknown)
+    }
+
+    fn resume_suspension(
+        &mut self,
+        request: &soma_local::ResumeRequest,
+    ) -> Result<LifecycleOutcome, soma_local::SuspensionFailure> {
+        self.suspended_for = None;
+        Ok(LifecycleOutcome {
+            instance_id: request.instance_id.clone(),
+            receipt: receipt(),
+        })
+    }
+
+    fn discard_suspension(
+        &mut self,
+        _suspension_id: &str,
+    ) -> Result<(), soma_local::SuspensionFailure> {
+        self.suspended_for = None;
+        Ok(())
     }
 
     fn volume_binding(

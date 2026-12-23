@@ -7,7 +7,9 @@
 //! caller reads the reason from the same place it reads a success.
 
 use serde::{Deserialize, Serialize};
-use soma_local::{CpuResize, DimensionState, MemoryResize, ResizeOutcome, ResizeRequest};
+use soma_local::{
+    CpuResize, DimensionState, MemoryResize, ResizeFailure, ResizeOutcome, ResizeRequest,
+};
 
 use crate::envelope::ApiError;
 
@@ -176,43 +178,27 @@ pub fn nothing_applied(outcome: &ResizeOutcome) -> bool {
     !outcome.applied_live() && (refused(outcome.cpu.state) || refused(outcome.memory.state))
 }
 
-/// Sandboxes whose last answered operation is remembered.
-const REPLAY_CAPACITY: usize = 8_192;
-
-/// The last answered operation per sandbox: its id, status and body.
-type Remembered = std::collections::HashMap<String, (String, u16, Vec<u8>)>;
-
-fn replays() -> &'static std::sync::Mutex<Remembered> {
-    static REPLAYS: std::sync::OnceLock<std::sync::Mutex<Remembered>> = std::sync::OnceLock::new();
-    REPLAYS.get_or_init(|| std::sync::Mutex::new(Remembered::new()))
-}
-
-/// The stored answer when `operation_id` is the last one answered for `instance`.
-#[must_use]
-pub fn replayed(instance: &soma::InstanceId, operation_id: &str) -> Option<(u16, Vec<u8>)> {
-    let table = replays()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    table
-        .get(instance.as_str())
-        .filter(|(id, _, _)| id == operation_id)
-        .map(|(_, status, body)| (*status, body.clone()))
-}
-
-/// Remembers the answer to `operation_id` for `instance`, replacing its previous one.
+/// The refusal of a sandbox whose size could be neither read nor changed.
 ///
-/// Only the latest attempt per sandbox is kept: a caller replays the attempt it is unsure about,
-/// not an old one. When the table is full it is emptied rather than grown, which at worst makes a
-/// replay apply again, and an apply to the same target is `unchanged`.
-pub fn remember(instance: &soma::InstanceId, operation_id: &str, status: u16, body: &[u8]) {
-    let mut table = replays()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if table.len() >= REPLAY_CAPACITY && !table.contains_key(instance.as_str()) {
-        table.clear();
+/// One that cannot be reached is not one that is gone: a caller that reads an absence ends the
+/// sandbox, so only a confirmed absence is a `404`.
+#[must_use]
+pub const fn resize_refusal(failure: ResizeFailure) -> ApiError {
+    match failure {
+        ResizeFailure::NotFound => ApiError::new(
+            404,
+            "machine_not_found",
+            "sandbox is not running on this host",
+            false,
+        ),
+        ResizeFailure::Unavailable => ApiError::new(
+            503,
+            "resize_unavailable",
+            "the sandbox could not be reached to resize it",
+            true,
+        ),
     }
-    table.insert(
-        instance.as_str().to_owned(),
-        (operation_id.to_owned(), status, body.to_vec()),
-    );
 }
+
+mod replay;
+pub use replay::once;

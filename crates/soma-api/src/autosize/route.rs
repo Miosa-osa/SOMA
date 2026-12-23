@@ -8,6 +8,7 @@ use super::{Policy, set, view};
 use crate::envelope::{ApiError, Envelope, render};
 use crate::facade::SandboxFacade;
 use crate::http::response::Response;
+use crate::resources::resize_refusal;
 
 /// What a `PUT` asks for: a range to keep the sandbox within, or `enabled: false` to stop.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -29,8 +30,9 @@ pub struct AutosizeBody {
 ///
 /// # Errors
 ///
-/// Returns a `400` for a range that is empty or names zero, and a `404` for a sandbox this host
-/// does not hold.
+/// Returns a `400` for a range that is empty or names zero, a `404` for a sandbox this host does
+/// not hold, a retryable `503` for one that could not be reached, and a `501` for a range on one
+/// whose backend cannot resize it.
 pub fn serve<F: SandboxFacade + ?Sized>(
     facade: &mut F,
     instance: &InstanceId,
@@ -39,19 +41,21 @@ pub fn serve<F: SandboxFacade + ?Sized>(
 ) -> Result<Response, ApiError> {
     let current = facade
         .resize(instance, soma_local::ResizeRequest::default())
-        .map_err(|_| {
-            ApiError::new(
-                404,
-                "machine_not_found",
-                "sandbox is not running on this host",
-                false,
-            )
-        })?;
+        .map_err(resize_refusal)?;
     if change {
         let body: AutosizeBody = serde_json::from_slice(body)
             .map_err(|_| ApiError::invalid("the request body is not a valid autosize document"))?;
         if body.enabled == Some(false) {
             set(instance, None);
+        } else if current.cpu.reason.is_some() && current.memory.reason.is_some() {
+            // Nothing was asked of either dimension, so a reason on both is a machine that can
+            // never be resized, and a range for it would be accepted and then never applied.
+            return Err(ApiError::new(
+                501,
+                "unsupported_backend",
+                "this sandbox's size cannot change while it runs",
+                false,
+            ));
         } else {
             // A range left out defaults to the whole of what the machine can do: from what it
             // booted with (memory) or one processor, up to its ceiling and its booted processors.

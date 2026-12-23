@@ -11,6 +11,7 @@ use crate::{
     runner::{
         keys::Principal,
         public_wire::{self, PlatformError},
+        sandboxes::Reach,
     },
     wire::operation_id,
 };
@@ -73,12 +74,12 @@ impl Runner {
             Ok(id) => id,
             Err(response) => return *response,
         };
-        let waited = match self.wait_for_launch(&id, &principal.key.tenant_id).await {
+        let waited = match self.wait_for_launch(&id, principal).await {
             Ok(waited) => waited,
             Err(response) => return *response,
         };
         timing.wait = waited;
-        let _held = match self.sandboxes.hold(&id, &principal.key.tenant_id) {
+        let held = match self.sandboxes.hold(&id, principal) {
             Ok(held) => held,
             Err(refused) => return unavailable(&refused),
         };
@@ -111,6 +112,7 @@ impl Runner {
                 if let Ok(state_digest) = GenerationId::new(receipt.state_digest.clone()) {
                     self.checkpoints.insert(RetainedCheckpoint {
                         tenant_id: principal.key.tenant_id.clone(),
+                        project_id: held.owner.project_id.clone(),
                         sandbox_id: id.clone(),
                         instance_id,
                         checkpoint_id: receipt.checkpoint_id.clone(),
@@ -202,7 +204,8 @@ impl Runner {
         body: &[u8],
     ) -> Result<(InstanceId, GenerationId), Box<RunnerResponse>> {
         if let Some(entry) = self.checkpoints.get(checkpoint_id.as_str()) {
-            if entry.tenant_id != principal.key.tenant_id {
+            // Another tenant's, or another project's: the same answer as one that is not there.
+            if !entry.answers_to(&principal.key) {
                 return Err(Box::new(checkpoint_not_found()));
             }
             if let Some(expected_sandbox) = raw_sandbox_id
@@ -232,6 +235,11 @@ impl Runner {
         let Some(instance_id) = id.instance_id() else {
             return Err(Box::new(checkpoint_not_found()));
         };
+        // The tenant label below knows nothing of projects, so the registry is asked first: a
+        // sandbox it records outside this key's scope is not there for this key.
+        if self.sandboxes.reach(&id, principal) == Reach::Outside {
+            return Err(Box::new(checkpoint_not_found()));
+        }
         let Ok(owner) =
             MachineName::parse(format!("{TENANT_LABEL_PREFIX}{}", principal.key.tenant_id))
         else {

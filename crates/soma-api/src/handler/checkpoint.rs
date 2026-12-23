@@ -133,6 +133,7 @@ fn try_restore<F: SandboxFacade + ?Sized>(
         return Err(super::MissingCapability::DurableMachineHosting.error());
     }
     let body: RestoreBody = super::parse(body)?;
+    let _launching = crate::owners::launching(&instance);
     let image = soma::OciImage::parse(body.image)
         .map_err(|_| ApiError::invalid("the image reference is not a valid OCI reference"))?;
     let mut request =
@@ -181,8 +182,8 @@ pub(super) fn fork<F: SandboxFacade + ?Sized>(
     let image = soma::OciImage::parse(body.image)
         .map_err(|_| ApiError::invalid("the image reference is not a valid OCI reference"))?;
     let destination = body.instance_id.clone();
-    let sandbox = crate::owners::Resource::Sandbox;
-    let claimed = super::scope::claim(facade, sandbox, destination.as_str(), tenant)?;
+    let _launching = crate::owners::launching(&destination);
+    let claimed = super::scope::claim_launch(facade, &destination, tenant)?;
     let request =
         soma::LaunchMachineRequest::new(body.operation_id, body.instance_id, image, body.shape)
             .with_name(body.name);
@@ -190,7 +191,7 @@ pub(super) fn fork<F: SandboxFacade + ?Sized>(
         .fork(request, source, &body.checkpoint_id)
         .map_err(|failure| {
             if claimed {
-                super::scope::release(facade, sandbox, destination.as_str());
+                super::scope::release_launch(facade, &destination, tenant);
             }
             super::managed_error(&failure)
         })?;

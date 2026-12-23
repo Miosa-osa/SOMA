@@ -1,8 +1,11 @@
-//! Checkpoints and durable data volumes: the storage half of the facade the handlers drive.
+//! Checkpoints, suspensions and durable data volumes: the storage half of the facade the handlers drive.
 
-use super::{OwnedVolume, VolumeBinding, VolumeBody, VolumeFailure, VolumeOperation, VolumeReport};
+use super::{
+    LifecycleOutcome, OwnedVolume, VolumeBinding, VolumeBody, VolumeFailure, VolumeOperation,
+    VolumeReport, outcomes::unsupported_suspension,
+};
 
-/// Checkpoint publication and the host daemon's durable data volumes.
+/// Checkpoint publication, sealed Suspensions and the host daemon's durable data volumes.
 ///
 /// Every [`super::SandboxFacade`] is one of these. A backend with no host control socket keeps
 /// the defaults, which report the missing capability rather than an invented answer.
@@ -12,6 +15,56 @@ pub trait SandboxStorage {
     /// The default keeps none, and every tenant is then answered alike.
     fn owners(&self) -> Option<&crate::owners::Owners> {
         None
+    }
+
+    /// Reads one running sandbox into a sealed Suspension and ends it (ADR 0034).
+    ///
+    /// The default refuses as unsupported, which leaves the sandbox running.
+    ///
+    /// # Errors
+    ///
+    /// Returns the typed suspension failure.
+    fn suspend(
+        &mut self,
+        _request: &soma_local::SuspendRequest,
+    ) -> Result<soma_local::Suspended, soma_local::SuspensionFailure> {
+        Err(unsupported_suspension())
+    }
+
+    /// Resumes a Suspension as a new sandbox, then destroys the Suspension.
+    ///
+    /// # Errors
+    ///
+    /// Returns the typed suspension failure; the Suspension is kept when nothing resumed.
+    fn resume_suspension(
+        &mut self,
+        _request: &soma_local::ResumeRequest,
+    ) -> Result<LifecycleOutcome, soma_local::SuspensionFailure> {
+        Err(unsupported_suspension())
+    }
+
+    /// The tenant a Suspension was sealed for.
+    ///
+    /// # Errors
+    ///
+    /// Returns the typed suspension failure; `Unknown` when none of that identity is held.
+    fn suspension_tenant(
+        &mut self,
+        _suspension_id: &str,
+    ) -> Result<String, soma_local::SuspensionFailure> {
+        Err(unsupported_suspension())
+    }
+
+    /// Discards a Suspension without resuming it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the typed suspension failure.
+    fn discard_suspension(
+        &mut self,
+        _suspension_id: &str,
+    ) -> Result<(), soma_local::SuspensionFailure> {
+        Err(unsupported_suspension())
     }
 
     /// Captures a running sandbox for the supplied operation identity.

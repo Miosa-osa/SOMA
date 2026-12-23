@@ -105,7 +105,8 @@ impl Request {
     /// # Errors
     ///
     /// Returns a 400 refusal for a malformed request, a 411 refusal when a body is sent without
-    /// a length, and a 413 refusal when any declared bound is exceeded.
+    /// a length, a 413 refusal when any declared bound is exceeded, and a 408 refusal when the
+    /// stream's time to send it passed.
     pub fn read_from(reader: &mut impl BufRead) -> Result<Self, ApiError> {
         let mut request = Self::read_head_from(reader)?;
         request.read_body_from(reader)?;
@@ -228,9 +229,12 @@ fn read_body(reader: &mut impl BufRead, headers: &[(String, String)]) -> Result<
         ));
     }
     let mut body = vec![0_u8; length];
-    reader
-        .read_exact(&mut body)
-        .map_err(|_| ApiError::invalid("the request body was shorter than its content-length"))?;
+    reader.read_exact(&mut body).map_err(|error| {
+        if timed_out(&error) {
+            return too_slow();
+        }
+        ApiError::invalid("the request body was shorter than its content-length")
+    })?;
     Ok(body)
 }
 
@@ -239,7 +243,14 @@ fn read_line(reader: &mut impl BufRead, limit: usize) -> Result<String, ApiError
     let mut raw = Vec::new();
     let mut byte = [0_u8; 1];
     loop {
-        if reader.read(&mut byte).map_err(|_| unreadable())? == 0 {
+        let read = reader.read(&mut byte).map_err(|error| {
+            if timed_out(&error) {
+                too_slow()
+            } else {
+                unreadable()
+            }
+        })?;
+        if read == 0 {
             return Err(unreadable());
         }
         if byte[0] == b'\n' {
@@ -259,6 +270,24 @@ fn read_line(reader: &mut impl BufRead, limit: usize) -> Result<String, ApiError
         }
         raw.push(byte[0]);
     }
+}
+
+/// Whether a read failed because the time allowed for the request passed. A socket reports its
+/// timeout as either kind, depending on the platform.
+fn timed_out(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+    )
+}
+
+const fn too_slow() -> ApiError {
+    ApiError::new(
+        408,
+        "request_timeout",
+        "the request did not arrive in the time the service allows",
+        true,
+    )
 }
 
 fn unreadable() -> ApiError {

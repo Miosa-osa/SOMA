@@ -22,6 +22,7 @@ pub mod ids;
 pub mod journal;
 pub mod journal_reader;
 pub mod keys;
+pub mod ledger;
 pub mod limits;
 pub mod owner;
 pub mod peers;
@@ -115,7 +116,7 @@ async fn start(config: Arc<RunnerConfig>, opener: FacadeOpener) -> io::Result<St
         None => None,
     };
     let runner = Arc::new(runner);
-    runner.recover_sandboxes().await;
+    runner.recover_before_serving().await;
     let (tcp, address, quic) = public_bind::bind_pair(config.listen, |address| {
         quic::bind_quic(address, &certificates)
     })
@@ -157,14 +158,16 @@ impl Started {
             ));
         }
         let per_ip = limits::PerIp::new(self.config.max_connections_per_ip);
+        // One cap for both listeners: a connection counts the same whichever it arrived on.
+        let connections = Arc::new(tokio::sync::Semaphore::new(self.config.max_connections));
         let tcp = transport::serve_tcp(
             self.tcp,
             Arc::clone(&self.tls),
             Arc::clone(&self.runner),
-            self.config.max_connections,
+            Arc::clone(&connections),
             Arc::clone(&per_ip),
         );
-        let quic = quic::serve_quic(self.quic, Arc::clone(&self.runner), per_ip);
+        let quic = quic::serve_quic(self.quic, Arc::clone(&self.runner), connections, per_ip);
         tokio::join!(tcp, quic);
     }
 }

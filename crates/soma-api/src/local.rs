@@ -1,7 +1,7 @@
 use soma::{
     DestroyMachineRequest, ExecuteMachineRequest, ExecutionReceipt, FileMachineRequest,
-    InspectMachineRequest, LaunchMachineRequest, MachineListing, ManagedFailure, PtyMachineRequest,
-    StopMachineRequest,
+    InspectMachineRequest, LaunchMachineRequest, MachineListing, ManagedFailure, ManagedStateError,
+    PtyMachineRequest, StopMachineRequest,
 };
 use soma_local::{LocalFailure, LocalRuntime, LocalRuntimeConfig};
 
@@ -155,6 +155,24 @@ impl SandboxFacade for LocalFacade {
         self.runtime.list_machines_reporting_unreadable()
     }
 
+    /// Reads the one record, so a create does not pay for a listing of the whole host.
+    ///
+    /// A record of a destroyed sandbox or a failed launch holds no sandbox, and a new create may
+    /// replace it, so it reads as not held.
+    fn holds(&mut self, instance_id: &soma::InstanceId) -> Result<bool, ManagedFailure> {
+        let operation = soma::OperationId::new(uuid::Uuid::new_v4().simple().to_string())
+            .map_err(|_| ManagedFailure::State(ManagedStateError::OperationConflict))?;
+        let read = self
+            .runtime
+            .inspect_machine(InspectMachineRequest::new(operation, instance_id.clone()));
+        match read {
+            Err(ManagedFailure::State(ManagedStateError::MachineNotFound)) => Ok(false),
+            Err(failure @ ManagedFailure::StateStore(_)) => Err(failure),
+            // Any other refusal is about a sandbox whose record is there.
+            Ok(_) | Err(_) => Ok(true),
+        }
+    }
+
     fn terminal_census(&mut self) -> Result<soma::TerminalCensus, ManagedFailure> {
         self.runtime.terminal_census()
     }
@@ -171,30 +189,8 @@ impl SandboxFacade for LocalFacade {
         Ok(lifecycle(outcome.receipt()))
     }
 
-    fn suspend(
-        &mut self,
-        request: &soma_local::SuspendRequest,
-    ) -> Result<soma_local::Suspended, soma_local::SuspensionFailure> {
-        self.runtime.suspend_machine(request)
-    }
-
-    fn resume_suspension(
-        &mut self,
-        request: &soma_local::ResumeRequest,
-    ) -> Result<LifecycleOutcome, soma_local::SuspensionFailure> {
-        let outcome = self.runtime.resume_suspension(request)?;
-        Ok(lifecycle(outcome.receipt()))
-    }
-
     fn capacity(&mut self) -> Option<soma_local::capacity::HostCapacity> {
         Some(self.runtime.capacity())
-    }
-
-    fn discard_suspension(
-        &mut self,
-        suspension_id: &str,
-    ) -> Result<(), soma_local::SuspensionFailure> {
-        self.runtime.destroy_suspension(suspension_id)
     }
 
     fn destroy(

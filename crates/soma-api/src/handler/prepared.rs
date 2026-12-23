@@ -12,7 +12,9 @@ use soma_local::{CatalogError, InstanceHolds, PreparedSummary, PruneError, Prune
 
 pub(super) use publish::publish;
 
-use super::{ApiError, Response, failure_body_with_result, optional_body, success};
+use super::{
+    ApiError, Response, failure_body_with_result, optional_body, success, support::platform_only,
+};
 use crate::{facade::SandboxFacade, failure::managed_error, tenant::TenantId};
 
 #[derive(Serialize)]
@@ -25,14 +27,7 @@ struct PreparedList {
 ///
 /// Only the platform places work by it, so no tenant reads which Generations a host holds.
 pub(super) fn catalog(operation: &'static str, tenant: &TenantId) -> Result<Response, ApiError> {
-    if !tenant.is_platform() {
-        return Err(ApiError::new(
-            403,
-            "platform_only",
-            "only the platform reads the prepared store",
-            false,
-        ));
-    }
+    platform_only(tenant, "only the platform reads the prepared store")?;
     match soma_local::prepared_catalog() {
         Ok(entries) => Ok(success(
             200,
@@ -60,12 +55,15 @@ pub(super) fn catalog(operation: &'static str, tenant: &TenantId) -> Result<Resp
 
 /// Plans a prune and, when the body says `apply`, performs it.
 ///
-/// An absent body is a dry run with nothing kept beyond what this host pins itself.
+/// An absent body is a dry run with nothing kept beyond what this host pins itself. What a prune
+/// releases is every tenant's, so only the platform may ask.
 pub(super) fn prune<F: SandboxFacade + ?Sized>(
     facade: &mut F,
     operation: &'static str,
     body: &[u8],
+    tenant: &TenantId,
 ) -> Result<Response, ApiError> {
+    platform_only(tenant, "only the platform prunes the prepared store")?;
     let request = optional_body::<PruneRequest>(body)?;
     let mut instances = || {
         facade

@@ -232,7 +232,7 @@ pub async fn serve_private(
                 TokioIo::new(IdleIo::new(stream, &activity)),
                 &activity,
                 runner,
-                true,
+                None,
             )
             .await;
         });

@@ -93,13 +93,14 @@ enum Known {
         tenant_id: String,
         soma: bool,
         suspended: bool,
+        #[serde(default, deserialize_with = "lenient_count")]
         max_concurrent_share: Option<u32>,
         // Required by contract C3; a control plane that leaves it out gets the runner's own
         // default rather than a refused policy.
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient_count")]
         default_timeout_s: Option<u64>,
         /// C7: the tenant's cap on a sandbox's life; absent or null is no cap.
-        #[serde(default)]
+        #[serde(default, deserialize_with = "lenient_count")]
         max_lifetime_s: Option<u64>,
     },
     SnapshotEnd {
@@ -125,6 +126,41 @@ fn lenient_rate<'de, D: serde::Deserializer<'de>>(
         reason = "clamped to 1..=u32::MAX and whole just above"
     )]
     Ok(Some(rounded as u32))
+}
+
+/// A policy limit as any JSON number: `10.0` means 10, and a fraction rounds down, to the
+/// stricter limit. A policy must not be dropped over how a number was written, because the same
+/// line carries the tenant's suspension. A negative or non-finite number is still refused.
+fn lenient_count<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: TryFrom<u64>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Number {
+        Whole(u64),
+        Fraction(f64),
+    }
+    let whole = match Option::<Number>::deserialize(deserializer)? {
+        None => return Ok(None),
+        Some(Number::Whole(whole)) => whole,
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss,
+            reason = "checked to lie in 0..=u64::MAX; the cast saturates at the top"
+        )]
+        Some(Number::Fraction(number)) if (0.0..=u64::MAX as f64).contains(&number) => {
+            number.floor() as u64
+        }
+        Some(Number::Fraction(_)) => {
+            return Err(serde::de::Error::custom("a limit is not a count"));
+        }
+    };
+    T::try_from(whole)
+        .map(Some)
+        .map_err(|_| serde::de::Error::custom("a limit is out of range"))
 }
 
 /// Just the sequence number, for a line that is otherwise unusable.

@@ -61,13 +61,20 @@ impl<F: SandboxFacade + ?Sized> TerminalRecords for F {
     }
 
     fn release(&mut self, instance_id: &InstanceId) -> Result<MachineRelease, ManagedFailure> {
+        // A launch that is taking the identity again needs both what the record says and its
+        // owner, so the record is left for the next sweep to judge.
+        let Some(_releasing) = crate::owners::releasing(instance_id) else {
+            return Ok(MachineRelease::Kept);
+        };
         let released = SandboxFacade::release(self, instance_id)?;
         // A released identity reads as never created, so the tenant that owned it holds it no
-        // longer either.
-        if released != MachineRelease::Kept
-            && let Some(owners) = self.owners()
-        {
-            let _ignored = owners.forget(crate::owners::Resource::Sandbox, instance_id.as_str());
+        // longer either, and neither is its size kept.
+        if released != MachineRelease::Kept {
+            if let Some(owners) = self.owners() {
+                let _ignored =
+                    owners.forget(crate::owners::Resource::Sandbox, instance_id.as_str());
+            }
+            crate::autosize::forget(instance_id);
         }
         Ok(released)
     }

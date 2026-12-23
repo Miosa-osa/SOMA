@@ -9,7 +9,8 @@ use std::{
     net::{TcpListener, TcpStream},
     num::NonZeroUsize,
     sync::{
-        Arc, Mutex,
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
         mpsc::{Receiver, channel},
     },
     thread,
@@ -17,26 +18,35 @@ use std::{
 };
 
 use soma_api::{ApiError, CreateAdmission, serve};
-use support::{FakeFacade, Mode, anonymous, identified};
+use support::{FIXTURE_INSTANCE_ID, FakeFacade, Mode, anonymous, identified};
+
+/// The pool size the service shares out, and what one sandbox may have in flight in it.
+const WORKERS: usize = 8;
+const SANDBOX_SHARE: usize = 4;
 
 /// Starts the real accept loop on a loopback port with a create limit of one.
 ///
-/// The first facade the service opens waits until `release` is signalled, so the create that
-/// opened it holds the only admission place for as long as the test wants it held. Every later
-/// facade opens at once.
-fn service_with_one_create_place(release: Receiver<()>) -> String {
+/// Each of the first `waiting` facades the service opens waits for one signal on `release`, so the
+/// request that opened it holds its admission place for as long as the test wants it held. Every
+/// later facade opens at once.
+fn service_with_one_create_place(waiting: usize, release: Receiver<()>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind a loopback port");
     let address = listener.local_addr().expect("bound address").to_string();
-    let release = Arc::new(Mutex::new(Some(release)));
+    let waiting = AtomicUsize::new(waiting);
+    let release = Mutex::new(release);
     let open_facade = move || {
-        // Taken before waiting, so the lock is not held while this facade waits.
-        let first = release.lock().expect("release lock").take();
-        if let Some(release) = first {
-            let _ignored = release.recv();
+        let waits = waiting
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok();
+        // Only the facades that wait take this lock, so it holds up no other one.
+        if waits {
+            let _ignored = release.lock().expect("release lock").recv();
         }
         Ok::<_, ApiError>(FakeFacade::new(Mode::Succeed))
     };
-    let admission = CreateAdmission::new(NonZeroUsize::MIN);
+    let admission = CreateAdmission::new(NonZeroUsize::MIN).with_workers(WORKERS);
     thread::spawn(move || serve(&listener, open_facade, &admission));
     address
 }
@@ -70,7 +80,7 @@ fn create() -> String {
 #[test]
 fn a_create_over_the_limit_is_refused_at_once_and_other_routes_still_serve() {
     let (release, held) = channel();
-    let address = service_with_one_create_place(held);
+    let address = service_with_one_create_place(1, held);
 
     // The first create takes the only place and waits inside the service.
     let first = {
@@ -90,6 +100,12 @@ fn a_create_over_the_limit_is_refused_at_once_and_other_routes_still_serve() {
     // Refused without waiting for a facade, which would take the pool's one-second timeout.
     assert!(waited < Duration::from_millis(500), "waited {waited:?}");
 
+    // A restore starts a machine too, and is refused by its own name.
+    let restore = format!("/v1/sandboxes/{FIXTURE_INSTANCE_ID}/restore");
+    let restore = exchange(&address, &identified("POST", &restore, "{}"));
+    assert_eq!(status(&restore), 503, "{restore}");
+    assert!(restore.contains("sandbox.restore"), "{restore}");
+
     // A route that is not a create is not counted against the limit.
     let listed = exchange(&address, &identified("GET", "/v1/sandboxes", ""));
     assert_eq!(status(&listed), 200, "{listed}");
@@ -105,4 +121,40 @@ fn a_create_over_the_limit_is_refused_at_once_and_other_routes_still_serve() {
     // The finished create gave its place back.
     let next = exchange(&address, &create());
     assert_eq!(status(&next), 201, "{next}");
+}
+
+#[test]
+fn a_sandbox_with_its_share_of_requests_waiting_refuses_the_next_but_can_still_be_stopped() {
+    let (release, held) = channel();
+    let address = service_with_one_create_place(SANDBOX_SHARE, held);
+    let path = format!("/v1/sandboxes/{FIXTURE_INSTANCE_ID}");
+    let command = identified(
+        "POST",
+        &format!("{path}/commands"),
+        r#"{"executable":"/bin/true"}"#,
+    );
+
+    let waiting: Vec<_> = (0..SANDBOX_SHARE)
+        .map(|_| {
+            let (address, command) = (address.clone(), command.clone());
+            thread::spawn(move || exchange(&address, &command))
+        })
+        .collect();
+    thread::sleep(Duration::from_millis(100));
+
+    let refused = exchange(&address, &command);
+    assert_eq!(status(&refused), 429, "{refused}");
+    assert!(refused.contains(r#""code":"sandbox_busy""#), "{refused}");
+    let destroyed = exchange(&address, &identified("DELETE", &path, ""));
+    assert_eq!(status(&destroyed), 200, "{destroyed}");
+
+    for _ in 0..SANDBOX_SHARE {
+        release.send(()).expect("release one waiting command");
+    }
+    for command in waiting {
+        let served = command.join().expect("a waiting command completed");
+        assert_eq!(status(&served), 200, "a share is not refused: {served}");
+    }
+    let next = exchange(&address, &command);
+    assert_eq!(status(&next), 200, "the place was given back: {next}");
 }

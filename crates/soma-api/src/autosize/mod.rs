@@ -71,6 +71,14 @@ pub fn set(instance: &InstanceId, policy: Option<Policy>) {
     saved::save();
 }
 
+/// Drops what is held for a sandbox that is gone for good: destroyed, or its record released.
+pub fn forget(instance: &InstanceId) {
+    let held = sandboxes().remove(instance.as_str()).is_some();
+    if held {
+        saved::save();
+    }
+}
+
 /// [`set`] without saving, for restoring what was saved.
 fn set_quiet(instance: &InstanceId, policy: Option<Policy>) {
     let mut all = sandboxes();
@@ -155,10 +163,14 @@ pub fn spawn(
 pub fn tick<F: SandboxFacade + ?Sized>(facade: &mut F, instance: &InstanceId) {
     let current = match facade.resize(instance, soma_local::ResizeRequest::default()) {
         Ok(current) => current,
-        // The sandbox is gone: it was destroyed, stopped, or suspended, so its sizing ends with it.
+        // A stopped sandbox keeps the range its owner set, so its next start is sized as before.
+        // Only one whose record is gone too is forgotten.
         Err(soma_local::ResizeFailure::NotFound) => {
-            sandboxes().remove(instance.as_str());
-            saved::save();
+            if matches!(facade.holds(instance), Ok(false)) {
+                forget(instance);
+            } else {
+                idle(instance);
+            }
             return;
         }
         Err(soma_local::ResizeFailure::Unavailable) => {
@@ -258,6 +270,16 @@ fn record(instance: &InstanceId, sample: &Sample, outcome: &soma_local::ResizeOu
         .reason
         .clone()
         .or_else(|| outcome.cpu.reason.clone());
+}
+
+/// Notes that the sandbox is not running, and drops readings its next machine would not continue.
+fn idle(instance: &InstanceId) {
+    if let Some(entry) = sandboxes().get_mut(instance.as_str()) {
+        entry.ticks = None;
+        entry.last = None;
+        entry.calm = decide::Calm::default();
+        entry.problem = Some("the sandbox is not running".to_owned());
+    }
 }
 
 fn note(instance: &InstanceId, problem: Option<String>) {

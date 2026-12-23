@@ -140,6 +140,17 @@ fn destroying_a_sandbox_reports_the_destroyed_state() {
 }
 
 #[test]
+fn destroying_a_sandbox_with_a_volume_releases_the_volume() {
+    let mut facade = FakeFacade::new(Mode::Succeed).with_owned_volume(&"5".repeat(32), "attached");
+    let path = format!("/v1/sandboxes/{FIXTURE_INSTANCE_ID}");
+
+    let (status, _) = call(&mut facade, &identified("DELETE", &path, ""));
+
+    assert_eq!(status, 200);
+    assert_eq!(facade.volume_operations, vec!["volume.detach"]);
+}
+
+#[test]
 fn a_state_conflict_answers_conflict_with_the_facade_conflict_code() {
     let mut facade = FakeFacade::new(Mode::Conflict);
     let request = identified(

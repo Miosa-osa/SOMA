@@ -256,8 +256,8 @@ impl Runner {
         timing: &mut Timing,
     ) -> Result<(SandboxId, soma::InstanceId, Held<'a>), Box<RunnerResponse>> {
         let id = self.addressed(raw_id)?;
-        timing.wait = self.wait_for_launch(&id, &principal.key.tenant_id).await?;
-        let held = match self.sandboxes.hold(&id, &principal.key.tenant_id) {
+        timing.wait = self.wait_for_launch(&id, principal).await?;
+        let held = match self.sandboxes.hold(&id, principal) {
             Ok(held) => held,
             Err(Unavailable::Busy) => {
                 return Err(Box::new(RunnerResponse::platform(

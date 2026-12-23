@@ -7,21 +7,30 @@ use serde::Serialize;
 
 use super::{
     ApiError, Request, Response, Route, TENANT_HEADER, failure_body_with_result, identify, parse,
-    refuse, resolve, success,
+    refuse, resolve, success, support::platform_only,
 };
 
 /// Serves a prewarm request without a sandbox facade.
 ///
 /// Identity is established first, as in [`crate::handler::handle`]. The connection calls this before it opens a
 /// facade, so a burst that holds every facade cannot also block a change to what is prepared.
+/// Any identified caller reads the set; only the platform replaces it, because it is every
+/// tenant's warm pool.
 #[must_use]
 pub fn handle_prewarm(request: &Request) -> Response {
-    if let Err(error) = identify(request.header(TENANT_HEADER)) {
-        return refuse("request", error);
-    }
+    let tenant = match identify(request.header(TENANT_HEADER)) {
+        Ok(tenant) => tenant,
+        Err(error) => return refuse("request", error),
+    };
     match resolve(request) {
         Ok(Route::Prewarm(write)) => {
             let operation = Route::Prewarm(write).operation();
+            if write
+                && let Err(error) =
+                    platform_only(&tenant, "only the platform changes what this host prewarms")
+            {
+                return refuse(operation, error);
+            }
             prewarm_response(operation, write, &request.body)
         }
         Ok(_) => refuse("request", ApiError::not_found()),

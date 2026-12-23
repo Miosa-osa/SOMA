@@ -39,7 +39,7 @@ impl Runner {
             Ok(id) => id,
             Err(response) => return *response,
         };
-        let waited = match self.wait_for_launch(&id, &principal.key.tenant_id).await {
+        let waited = match self.wait_for_launch(&id, principal).await {
             Ok(waited) => waited,
             Err(response) => return *response,
         };
@@ -51,7 +51,7 @@ impl Runner {
             ));
         };
         let idle = (seconds > 0).then(|| std::time::Duration::from_secs(seconds));
-        match self.sandboxes.extend(&id, &principal.key.tenant_id, idle) {
+        match self.sandboxes.extend(&id, principal, idle) {
             Ok(deadline) => {
                 let now = Instant::now();
                 let expires_at = deadline.map(|deadline| {

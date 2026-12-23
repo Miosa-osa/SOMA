@@ -4,6 +4,9 @@ mod addressing;
 mod checkpoint;
 mod command;
 mod create;
+mod detached;
+#[cfg(test)]
+mod detached_tests;
 mod download;
 #[cfg(test)]
 mod early_tests;
@@ -30,6 +33,7 @@ mod fork;
 mod forward;
 #[cfg(test)]
 mod idle_tests;
+mod intake;
 mod journal;
 #[cfg(test)]
 mod lifecycle_routes_tests;
@@ -39,7 +43,10 @@ mod outcome;
 mod outcome_tests;
 mod params;
 mod pause;
+#[cfg(test)]
+mod project_scope_tests;
 mod ready;
+mod recovery;
 mod relay;
 mod response;
 mod restore;
@@ -69,6 +76,7 @@ use crate::runner::{
     config::RunnerConfig,
     journal::Journal,
     keys::{KeyTable, Refusal},
+    ledger::Ledger,
     peers::Peers,
     public_wire::{self, PlatformError},
     rate_limit::RateLimiter,
@@ -78,6 +86,7 @@ use crate::runner::{
 use crate::tunnel::TunnelTable;
 
 pub use exchange::{RunnerRequest, RunnerResponse};
+pub use intake::{BodyRoom, Unkept};
 pub use tunnel::TunnelHandoff;
 
 use checkpoint::CheckpointIndex;
@@ -107,11 +116,12 @@ pub struct Runner {
     keys: Arc<KeyTable>,
     sandboxes: Arc<Sandboxes>,
     checkpoints: CheckpointIndex,
-    windows: Windows,
+    windows: Arc<Windows>,
     limiter: RateLimiter,
     backend: Backend,
     journal: Journal,
     admission: tokio::sync::Semaphore,
+    bodies: Arc<intake::Budget>,
     image: OciImage,
     peers: Option<Peers>,
     tunnels: Arc<TunnelTable>,
@@ -127,12 +137,22 @@ impl Runner {
         let image = OciImage::parse(config.launch.image.clone())
             .expect("the configuration validated the launch image");
         let tunnels = TunnelTable::new(config.tunnel.policy());
+        // A runner whose ledger cannot be opened still serves; it only forgets lifetimes when
+        // it restarts, and says so here.
+        let sandboxes = match Ledger::open(journal.directory()) {
+            Ok(ledger) => Sandboxes::persisted(ledger),
+            Err(error) => {
+                eprintln!("soma-api: runner keeps no sandbox lifetimes across a restart: {error}");
+                Sandboxes::new()
+            }
+        };
         Self {
             admission: tokio::sync::Semaphore::new(config.admission()),
+            bodies: intake::Budget::new(),
             keys: Arc::new(KeyTable::new()),
-            sandboxes: Arc::new(Sandboxes::new()),
+            sandboxes: Arc::new(sandboxes),
             checkpoints: CheckpointIndex::default(),
-            windows: Windows::default(),
+            windows: Arc::default(),
             limiter: RateLimiter::new(),
             config,
             backend,

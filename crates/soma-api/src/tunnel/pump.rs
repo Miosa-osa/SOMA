@@ -19,6 +19,8 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 const CHUNK: usize = 16 * 1024;
 /// How often a blocking pump wakes to notice an idle tunnel.
 const POLL: Duration = Duration::from_secs(1);
+/// How long an ended tunnel waits for each end to accept its close.
+const CLOSE_GRACE: Duration = Duration::from_secs(5);
 /// How often traffic is reported as sandbox activity.
 const TOUCH_EVERY: Duration = Duration::from_secs(15);
 
@@ -27,9 +29,13 @@ const TOUCH_EVERY: Duration = Duration::from_secs(15);
 // ---------------------------------------------------------------------------------------------
 
 /// Pumps bytes between `client` and `guest` until both directions end or `idle` passes with no
-/// bytes moving in either.
+/// bytes moving in either. An end that stops accepting bytes moves none, so it idles out too.
 pub fn pump_blocking(client: &TcpStream, guest: &UnixStream, idle: Duration) {
-    if client.set_read_timeout(Some(POLL)).is_err() || guest.set_read_timeout(Some(POLL)).is_err() {
+    if client.set_read_timeout(Some(POLL)).is_err()
+        || client.set_write_timeout(Some(POLL)).is_err()
+        || guest.set_read_timeout(Some(POLL)).is_err()
+        || guest.set_write_timeout(Some(POLL)).is_err()
+    {
         return;
     }
     let (Ok(mut client_read), Ok(mut guest_write)) = (client.try_clone(), guest.try_clone()) else {
@@ -73,20 +79,12 @@ fn copy_blocking(
         match from.read(&mut buffer) {
             Ok(0) => return,
             Ok(read) => {
-                if to.write_all(&buffer[..read]).is_err() {
+                if !write_blocking(to, &buffer[..read], clock, stop, idle) {
                     stop.store(true, Ordering::Release);
                     return;
                 }
-                clock.mark();
             }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::WouldBlock
-                        | io::ErrorKind::TimedOut
-                        | io::ErrorKind::Interrupted
-                ) =>
-            {
+            Err(error) if woke(&error) => {
                 if clock.idle_for() >= idle {
                     stop.store(true, Ordering::Release);
                     return;
@@ -98,6 +96,41 @@ fn copy_blocking(
             }
         }
     }
+}
+
+/// Writes all of `bytes`, or answers false when the end failed, the pump stopped, or the tunnel idled
+/// out while the end accepted nothing.
+fn write_blocking(
+    to: &mut impl Write,
+    mut bytes: &[u8],
+    clock: &Clock,
+    stop: &AtomicBool,
+    idle: Duration,
+) -> bool {
+    while !bytes.is_empty() {
+        match to.write(bytes) {
+            Ok(0) => return false,
+            Ok(written) => {
+                bytes = &bytes[written..];
+                clock.mark();
+            }
+            Err(error) if woke(&error) => {
+                if stop.load(Ordering::Acquire) || clock.idle_for() >= idle {
+                    return false;
+                }
+            }
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+/// Whether a call ended only because its poll interval passed, with the connection still good.
+fn woke(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+    )
 }
 
 /// Milliseconds since the pump started at which bytes last moved.
@@ -164,9 +197,10 @@ where
         }
     }
     // Both ends are closed in order, so the client sees a clean end (a TLS `close_notify`
-    // among them) rather than a connection that vanished.
-    let _ignored = client_write.shutdown().await;
-    let _ignored = guest_write.shutdown().await;
+    // among them) rather than a connection that vanished. One that accepts nothing is not waited
+    // for: it would keep the tunnel's place for as long as it liked.
+    let _ignored = tokio::time::timeout(CLOSE_GRACE, client_write.shutdown()).await;
+    let _ignored = tokio::time::timeout(CLOSE_GRACE, guest_write.shutdown()).await;
 }
 
 async fn copy_async<R, W>(from: &mut R, to: &mut W, clock: &Clock, touch: &impl Fn())

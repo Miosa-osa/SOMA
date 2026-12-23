@@ -34,7 +34,7 @@ fn ready_counted(
     let id = SandboxId::mint('3');
     sandboxes.reserve(
         id.clone(),
-        owner(tenant, now, slot),
+        &owner(tenant, now, slot),
         Lifetime::from_seconds(60, None),
     );
     sandboxes.confirm(&id);
@@ -83,7 +83,7 @@ fn a_creating_sandbox_is_not_yet_addressable() {
     let id = SandboxId::mint('3');
     sandboxes.reserve(
         id.clone(),
-        owner("t-1", Instant::now(), &slot),
+        &owner("t-1", Instant::now(), &slot),
         Lifetime::from_seconds(60, None),
     );
 
@@ -165,4 +165,134 @@ fn expired_or_suspended_ready_sandboxes_are_claimed_once() {
             })
             .is_empty()
     );
+}
+
+/// A call that holds a sandbox keeps it from ending for being idle, and from nothing else.
+#[test]
+fn a_held_sandbox_still_ends_at_its_hard_deadline_and_on_suspension() {
+    let sandboxes = Sandboxes::new();
+    let now = Instant::now();
+    let id = SandboxId::mint('3');
+    sandboxes.reserve(
+        id.clone(),
+        &owner("t-1", now, &Arc::new(AtomicI64::new(1))),
+        Lifetime::from_seconds(10, Some(60)),
+    );
+    sandboxes.confirm(&id);
+    let held = sandboxes.hold(&id, "t-1").expect("held");
+
+    let capped = sandboxes.claim_expired(now + Duration::from_secs(1_000), |_| None);
+    assert_eq!(capped.len(), 1, "past its cap, a reader does not keep it");
+    sandboxes.release(&id);
+    assert!(
+        sandboxes
+            .claim_expired(now + Duration::from_secs(30), |_| None)
+            .is_empty(),
+        "past its idle timeout only, the reader does"
+    );
+    let suspended = sandboxes.claim_expired(now, |_| Some(ExpireReason::Suspended));
+    assert_eq!(suspended.len(), 1, "a suspended tenant's sandbox ends");
+    drop(held);
+}
+
+/// A restart must not forget when a sandbox was due to end, or who created it.
+#[test]
+fn a_recovered_sandbox_keeps_the_lifetime_and_owner_it_was_created_with() {
+    use crate::runner::ledger::Ledger;
+    let directory = crate::runner::journal::tests::scratch("ledger");
+    let slot = Arc::new(AtomicI64::new(0));
+    let now = Instant::now();
+    let id = SandboxId::mint('3');
+    let before = Sandboxes::persisted(Ledger::open(&directory).expect("ledger"));
+    let mut creator = owner("t-1", now, &slot);
+    creator.project_id = Some("project-a".to_owned());
+    // No idle timeout, and a cap an hour away.
+    before.reserve(id.clone(), &creator, Lifetime::from_seconds(0, Some(3_600)));
+    before.confirm(&id);
+    drop(before);
+
+    let after = Sandboxes::persisted(Ledger::open(&directory).expect("ledger"));
+    // What recovery knows without the ledger: the tenant label and a default idle timeout.
+    let mut labelled = owner("t-1", Instant::now(), &slot);
+    labelled.key_id = None;
+    after.recover(id.clone(), labelled, Lifetime::from_seconds(300, None));
+
+    let recovered = after.hold(&id, "t-1").expect("adopted").owner.clone();
+    assert_eq!(recovered.key_id.as_deref(), Some("k-1"));
+    assert_eq!(recovered.project_id.as_deref(), Some("project-a"));
+    let later = |seconds| Instant::now() + Duration::from_secs(seconds);
+    assert!(
+        after.claim_expired(later(3_000), |_| None).is_empty(),
+        "the idle timeout the create turned off stays off"
+    );
+    assert_eq!(
+        after.claim_expired(later(3_700), |_| None).len(),
+        1,
+        "and the cap it was given still ends it"
+    );
+}
+
+/// A sandbox recovered with no entry owes its tenant's cap until the cap is known, however many
+/// restarts happen first.
+#[test]
+fn an_unrecorded_sandbox_still_owes_its_cap_after_a_second_restart() {
+    use crate::runner::ledger::Ledger;
+    let directory = crate::runner::journal::tests::scratch("ledger-owed");
+    let slot = Arc::new(AtomicI64::new(0));
+    let id = SandboxId::mint('3');
+    let open = || Sandboxes::persisted(Ledger::open(&directory).expect("ledger"));
+    let adopt = |sandboxes: &Sandboxes| {
+        let mut labelled = owner("t-1", Instant::now(), &slot);
+        labelled.key_id = None;
+        sandboxes.recover(id.clone(), labelled, Lifetime::from_seconds(0, None));
+    };
+
+    // The first start after the upgrade finds no entry, and ends before the feed says anything.
+    let first = open();
+    adopt(&first);
+    first.cap_unrecorded(|_| None);
+    drop(first);
+
+    let second = open();
+    adopt(&second);
+    second.prune_ledger();
+    let later = |seconds| Instant::now() + Duration::from_secs(seconds);
+    assert!(second.claim_expired(later(7_200), |_| None).is_empty());
+    second.cap_unrecorded(|_| Some(Some(Duration::from_secs(3_600))));
+    assert_eq!(
+        second.claim_expired(later(3_700), |_| None).len(),
+        1,
+        "the cap is applied by whichever start learns it"
+    );
+    drop(second);
+
+    // And once applied it is an ordinary deadline in the entry, owed by nobody.
+    let third = open();
+    adopt(&third);
+    third.cap_unrecorded(|_| Some(None));
+    assert_eq!(third.claim_expired(later(3_700), |_| None).len(), 1);
+}
+
+/// An entry is written with its record, so a prune running beside a create removes neither.
+#[test]
+fn a_prune_keeps_the_entry_of_every_sandbox_the_registry_holds() {
+    use crate::runner::ledger::Ledger;
+    let directory = crate::runner::journal::tests::scratch("ledger-prune");
+    let sandboxes = Arc::new(Sandboxes::persisted(
+        Ledger::open(&directory).expect("ledger"),
+    ));
+    let pruning = {
+        let sandboxes = Arc::clone(&sandboxes);
+        std::thread::spawn(move || {
+            for _ in 0..200 {
+                sandboxes.prune_ledger();
+            }
+        })
+    };
+    let ids: Vec<_> = (0..200)
+        .map(|_| ready(&sandboxes, "t-1", Instant::now()))
+        .collect();
+    pruning.join().expect("prune");
+    let ledger = Ledger::open(&directory).expect("ledger");
+    assert!(ids.iter().all(|id| ledger.load(id).is_some()));
 }

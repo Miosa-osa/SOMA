@@ -26,6 +26,13 @@ pub const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// A request body must arrive within this once its headers have.
 pub const BODY_READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a streamed answer waits for its reader to take the next piece.
+///
+/// The producer of a download or a command's events holds its sandbox, and a command's also a
+/// facade lease and a blocking thread, for as long as it waits. A reader that takes nothing for
+/// this long is treated as gone. One piece is at most a 4 MiB transfer, so this is a floor of
+/// about 35 KiB/s on a download, not a limit on how long a download may take.
+pub const STREAM_STALL_TIMEOUT: Duration = Duration::from_secs(120);
 /// The largest HTTP/1.1 read buffer, which bounds the request line and headers.
 pub const MAX_HTTP1_BUFFER_BYTES: usize = 64 * 1024;
 /// The largest decoded header block on HTTP/2 and HTTP/3.
@@ -59,6 +66,32 @@ pub struct PerIp {
 pub struct IpSlot {
     owner: Arc<PerIp>,
     ip: IpAddr,
+}
+
+/// One connection's place under both connection caps: the listener-wide one and its client
+/// address's. It is given back when the last holder drops it, so a connection that becomes a
+/// tunnel keeps its place until the tunnel ends.
+#[derive(Debug)]
+pub struct Place {
+    _connection: tokio::sync::OwnedSemaphorePermit,
+    _address: IpSlot,
+}
+
+impl Place {
+    /// Takes a place for one connection from `ip`, or `None` when either cap is reached.
+    #[must_use]
+    pub fn take(
+        connections: &Arc<tokio::sync::Semaphore>,
+        per_ip: &Arc<PerIp>,
+        ip: IpAddr,
+    ) -> Option<Arc<Self>> {
+        let connection = Arc::clone(connections).try_acquire_owned().ok()?;
+        let address = per_ip.admit(ip)?;
+        Some(Arc::new(Self {
+            _connection: connection,
+            _address: address,
+        }))
+    }
 }
 
 impl PerIp {

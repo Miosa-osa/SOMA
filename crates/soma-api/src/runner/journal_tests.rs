@@ -158,3 +158,33 @@ fn the_acknowledgement_survives_a_restart() {
         41
     );
 }
+
+/// The queue's bound is a count, so it costs nothing until entries wait, and an entry past it is
+/// dropped and counted instead of queued.
+#[test]
+fn an_entry_past_the_queue_bound_is_dropped_and_the_queue_recovers() {
+    use std::sync::atomic::Ordering;
+    let directory = scratch("bound");
+    let journal = Journal::open(&directory, "miosa-host-03").expect("opens");
+    // As a disk that refuses writes leaves it: every place taken.
+    journal
+        .shared
+        .queued
+        .store(super::MAX_QUEUED_ENTRIES, Ordering::Release);
+    journal.record(entry(201));
+    assert_eq!(
+        journal.shared.queued.load(Ordering::Acquire),
+        super::MAX_QUEUED_ENTRIES,
+        "a dropped entry takes no place"
+    );
+    assert_eq!(journal.written_offset(), 0);
+
+    journal.shared.queued.store(0, Ordering::Release);
+    journal.record(entry(201));
+    wait_for(&journal, 1);
+    assert_eq!(
+        journal.shared.queued.load(Ordering::Acquire),
+        0,
+        "the writer gives a place back as it takes the entry"
+    );
+}

@@ -115,7 +115,7 @@ impl Runner {
             params.idle_timeout_seconds,
             principal.tenant.policy.max_lifetime_seconds,
         );
-        self.sandboxes.reserve(id.clone(), owner, lifetime);
+        self.sandboxes.reserve(id.clone(), &owner, lifetime);
         // What the create named is remembered from here, so a window can be opened the moment the
         // sandbox is up and the answer can say what the sandbox was given.
         if let Some(egress) = params.egress {

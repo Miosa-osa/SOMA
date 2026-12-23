@@ -8,8 +8,9 @@
 //!
 //! A create over the bound is refused at once with `503 runtime_busy` and `Retry-After: 0`,
 //! before any facade or machine is touched, so a caller with other runners retries there instead
-//! of queueing here. Every other route is unaffected: an exec on an existing sandbox is never
-//! refused because of creates.
+//! of queueing here. A restore and a resume from a suspension start a machine too, so they are
+//! counted as creates. Every other route is unaffected: an exec on an existing sandbox is never
+//! refused because of creates. What bounds those is [`TurnAdmission`].
 
 use std::{
     num::NonZeroUsize,
@@ -20,6 +21,9 @@ use std::{
 };
 
 use crate::envelope::ApiError;
+
+mod turns;
+pub use turns::{TurnAdmission, TurnPermit};
 
 /// The environment variable that sets the bound.
 ///
@@ -37,6 +41,7 @@ const FALLBACK_LIMIT: NonZeroUsize = NonZeroUsize::new(128).expect("a positive c
 #[derive(Clone, Debug)]
 pub struct CreateAdmission {
     inner: Arc<Inner>,
+    turns: TurnAdmission,
 }
 
 #[derive(Debug)]
@@ -59,7 +64,21 @@ impl CreateAdmission {
                 limit: limit.get(),
                 in_flight: AtomicUsize::new(0),
             }),
+            turns: TurnAdmission::default(),
         }
+    }
+
+    /// Shares a pool of `workers` facades out between sandboxes and tenants.
+    #[must_use]
+    pub fn with_workers(mut self, workers: usize) -> Self {
+        self.turns = TurnAdmission::for_workers(workers);
+        self
+    }
+
+    /// The bound on requests that wait for one sandbox's turn.
+    #[must_use]
+    pub const fn turns(&self) -> &TurnAdmission {
+        &self.turns
     }
 
     /// The bound named by `configured`, the value of [`CREATE_ADMISSION_ENV`] if it is set.

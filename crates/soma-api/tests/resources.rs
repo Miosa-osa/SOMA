@@ -245,6 +245,13 @@ fn an_operation_id_is_echoed_and_a_replay_is_answered_without_applying_again() {
         "a replay must not reach the facade"
     );
 
+    // The same id asking for something else is neither answered with the old report nor applied.
+    let other = format!(r#"{{"cpu_count":1,"operation_id":"{first}"}}"#);
+    let (status, body) = call(&mut replay, &identified("PATCH", &path(), &other));
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"]["code"], "state_conflict");
+    assert!(replay.calls.is_empty());
+
     // A new attempt is applied and becomes the one remembered.
     let (status, body) = call(&mut replay, &patch(second));
     assert_eq!(status, 200, "{body}");

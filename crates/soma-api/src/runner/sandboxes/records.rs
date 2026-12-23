@@ -81,6 +81,21 @@ pub(super) struct Record {
     pub(super) in_flight: u32,
     /// Whether this sandbox is currently paused in-place via KVM pause/resume.
     pub(super) paused: bool,
+    /// Recovered with no ledger entry, so its tenant's lifetime cap is still to be applied.
+    pub(super) uncapped: bool,
+}
+
+impl Record {
+    pub(super) const fn new(owner: Owner, clock: Clock, phase: Phase) -> Self {
+        Self {
+            owner,
+            clock,
+            phase,
+            in_flight: 0,
+            paused: false,
+            uncapped: false,
+        }
+    }
 }
 
 impl Sandboxes {
@@ -94,6 +109,7 @@ impl Sandboxes {
         {
             let failed = matches!(record.phase, Phase::Failed { .. });
             record.phase = Phase::Destroyed { at };
+            self.forget(id);
             if !failed {
                 record.owner.give_back_slot();
             }
@@ -102,6 +118,11 @@ impl Sandboxes {
 
     /// Claims every ready sandbox whose tenant `reap_reason` names, or whose lifetime has run
     /// out, for the reaper to destroy (contract C7), with the reason it is ending.
+    ///
+    /// A call that holds a sandbox keeps it from ending for being idle, and from nothing else: a
+    /// tenant that may no longer hold sandboxes, and a deadline no activity can move, end it
+    /// under whatever is still reading from it. Otherwise a reader that stopped reading without
+    /// closing its connection would keep a sandbox past every limit its tenant has.
     pub fn claim_expired(
         &self,
         now: Instant,
@@ -110,11 +131,14 @@ impl Sandboxes {
         let mut records = self.lock();
         let mut expired = Vec::new();
         for (id, record) in records.iter_mut() {
-            if !matches!(record.phase, Phase::Ready) || record.in_flight > 0 {
+            if !matches!(record.phase, Phase::Ready) {
                 continue;
             }
-            let reason = reap_reason(&record.owner.tenant_id)
-                .or_else(|| record.clock.expired(now).then_some(ExpireReason::Timeout));
+            let held = record.in_flight > 0;
+            let reason = reap_reason(&record.owner.tenant_id).or_else(|| {
+                let ended = record.clock.hard_expired(now) || (!held && record.clock.expired(now));
+                ended.then_some(ExpireReason::Timeout)
+            });
             if let Some(reason) = reason {
                 record.phase = Phase::Busy;
                 expired.push((id.clone(), record.owner.clone(), reason));

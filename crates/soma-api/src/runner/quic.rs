@@ -6,12 +6,13 @@ use crate::runner::{
     body::{self, StreamedBody},
     limits::{
         BODY_READ_TIMEOUT, IDLE_TIMEOUT, MAX_HEADER_BYTES, MAX_STREAMS_PER_CONNECTION, PerIp,
-        QUIC_CONNECTION_WINDOW_BYTES, QUIC_STREAM_WINDOW_BYTES,
+        Place, QUIC_CONNECTION_WINDOW_BYTES, QUIC_STREAM_WINDOW_BYTES, TLS_HANDSHAKE_TIMEOUT,
     },
-    service::{Runner, RunnerRequest, RunnerResponse},
+    service::{BodyRoom, Runner, RunnerRequest, RunnerResponse},
     tls::CertificateStore,
     transport::{
         apply_headers, authorization, journaled::cut_short, payload_too_large, request_timeout,
+        unkept,
     },
 };
 
@@ -39,16 +40,38 @@ pub fn bind_quic(
 }
 
 /// Serves HTTP/3 until the endpoint closes.
-pub async fn serve_quic(endpoint: quinn::Endpoint, runner: Arc<Runner>, per_ip: Arc<PerIp>) {
+///
+/// A connection takes its place under the same two caps as a TCP one, from the same counters,
+/// but only once its client's address is proven. A first packet is one datagram whose source
+/// anyone can write, so the cap per address does not bind it: counted on arrival, packets from
+/// made-up addresses would hold every place the listener has until their handshakes timed out,
+/// and with them every place a TCP connection needs. Such a packet is answered with a retry,
+/// which costs this process nothing it keeps, and the place is taken when the client comes back
+/// from the address it claimed.
+pub async fn serve_quic(
+    endpoint: quinn::Endpoint,
+    runner: Arc<Runner>,
+    connections: Arc<tokio::sync::Semaphore>,
+    per_ip: Arc<PerIp>,
+) {
     while let Some(incoming) = endpoint.accept().await {
-        let Some(slot) = per_ip.admit(incoming.remote_address().ip()) else {
+        if !incoming.remote_address_validated() {
+            // An unvalidated packet may always be answered with a retry; one that could not be
+            // is refused as it is dropped.
+            let _retried = incoming.retry();
+            continue;
+        }
+        let Some(place) = Place::take(&connections, &per_ip, incoming.remote_address().ip()) else {
             incoming.refuse();
             continue;
         };
         let runner = Arc::clone(&runner);
         tokio::spawn(async move {
-            let _slot = slot;
-            let Ok(connection) = incoming.await else {
+            let _place = place;
+            // The handshake is bounded as a TCP connection's is, so a client that proved its
+            // address and then went quiet does not keep its place for the idle timeout.
+            let Ok(Ok(connection)) = tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, incoming).await
+            else {
                 return;
             };
             let Ok(mut connection) = h3::server::builder()
@@ -82,16 +105,35 @@ async fn serve_h3_request(
         authorization.as_deref(),
     );
     // An upload is handed on as it arrives; every other body is read whole first.
+    let mut room = None;
     let read = if let Some(limit) = runner.streamed_limit(method, path, key) {
         let (sender, streamed) = StreamedBody::channel();
         tokio::spawn(body::pump_h3(incoming, sender, limit));
         Some(Ok((Bytes::new(), Some(streamed))))
     } else {
         let limit = runner.body_limit(method, path, key);
-        match tokio::time::timeout(BODY_READ_TIMEOUT, read_body(&mut incoming, limit)).await {
-            Ok(Ok(body)) => Some(body.map(|body| (body, None))),
-            Ok(Err(error)) => return Err(error),
-            Err(_) => None,
+        let declared = request
+            .headers()
+            .get(http::header::CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok()?.parse::<usize>().ok());
+        if limit == 0 || declared == Some(0) {
+            // Answered from its headers: a request the runner refuses whatever its body says,
+            // or one that has no body. Nothing is read and nothing is held.
+            Some(Ok((Bytes::new(), None)))
+        } else if declared.is_some_and(|declared| declared > limit) {
+            Some(Err(payload_too_large()))
+        } else {
+            // Room is taken as the body arrives, not for what the headers declare.
+            let mut held = runner.body_room(key);
+            let read = read_body(&mut incoming, limit, &mut held);
+            match tokio::time::timeout(BODY_READ_TIMEOUT, read).await {
+                Ok(Ok(body)) => {
+                    room = Some(held);
+                    Some(body.map(|body| (body, None)))
+                }
+                Ok(Err(error)) => return Err(error),
+                Err(_) => None,
+            }
         }
     };
     let content_type = request
@@ -121,6 +163,8 @@ async fn serve_h3_request(
         Some(Err(refused)) => refused,
         None => request_timeout(),
     };
+    // The body's room in the budget is held for as long as the request held the body.
+    drop(room);
     let mut head = http::Response::new(());
     *head.status_mut() = http::StatusCode::from_u16(response.status)
         .unwrap_or(http::StatusCode::INTERNAL_SERVER_ERROR);
@@ -155,19 +199,20 @@ async fn serve_h3_request(
     sent
 }
 
-/// Reads a request body up to the cap; an oversized body is answered, not read to the end.
+/// Reads a request body up to the cap, charging `room` for each piece as it arrives; a body that
+/// is too long, or that there is no room for, is answered, not read to the end.
 async fn read_body(
     stream: &mut h3::server::RequestStream<h3_quinn::RecvStream, Bytes>,
     limit: usize,
+    room: &mut BodyRoom,
 ) -> Result<Result<Bytes, RunnerResponse>, h3::error::StreamError> {
     let mut body = BytesMut::new();
     while let Some(mut chunk) = stream.recv_data().await? {
-        if body.len() + chunk.remaining() > limit {
-            return Ok(Err(payload_too_large()));
-        }
         while chunk.has_remaining() {
             let piece = chunk.chunk();
-            body.extend_from_slice(piece);
+            if let Err(why) = room.keep(&mut body, piece, limit) {
+                return Ok(Err(unkept(why)));
+            }
             let read = piece.len();
             chunk.advance(read);
         }

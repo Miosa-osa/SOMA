@@ -1,13 +1,41 @@
-//! A lease forwards checkpoint and volume calls to the facade it holds.
+//! A lease forwards checkpoint, suspension and volume calls to the facade it holds.
 
 use std::ops::DerefMut as _;
 
 use super::FacadeLease;
-use crate::facade::{SandboxFacade, SandboxStorage};
+use crate::facade::{LifecycleOutcome, SandboxFacade, SandboxStorage};
 
 impl<F: SandboxFacade> SandboxStorage for FacadeLease<F> {
     fn owners(&self) -> Option<&crate::owners::Owners> {
         (**self).owners()
+    }
+
+    fn suspend(
+        &mut self,
+        request: &soma_local::SuspendRequest,
+    ) -> Result<soma_local::Suspended, soma_local::SuspensionFailure> {
+        self.deref_mut().suspend(request)
+    }
+
+    fn resume_suspension(
+        &mut self,
+        request: &soma_local::ResumeRequest,
+    ) -> Result<LifecycleOutcome, soma_local::SuspensionFailure> {
+        self.deref_mut().resume_suspension(request)
+    }
+
+    fn suspension_tenant(
+        &mut self,
+        suspension_id: &str,
+    ) -> Result<String, soma_local::SuspensionFailure> {
+        self.deref_mut().suspension_tenant(suspension_id)
+    }
+
+    fn discard_suspension(
+        &mut self,
+        suspension_id: &str,
+    ) -> Result<(), soma_local::SuspensionFailure> {
+        self.deref_mut().discard_suspension(suspension_id)
     }
 
     fn checkpoint(

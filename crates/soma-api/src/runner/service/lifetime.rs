@@ -1,11 +1,14 @@
-use std::time::{Duration, Instant};
+use std::{
+    future::Future,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-use soma::{DestroyMachineRequest, ManagedFailure, ManagedStateError, SandboxPhase};
+use soma::{DestroyMachineRequest, ManagedFailure, ManagedStateError};
 
 use crate::{
     runner::{
         backend::CallTiming,
-        idle::Lifetime,
         ids::SandboxId,
         journal::{Entry, EntryKind},
         keys::Principal,
@@ -16,7 +19,7 @@ use crate::{
 };
 
 use super::{
-    Runner, RunnerResponse, TENANT_LABEL_PREFIX, Timing, entry, failure_code, millis, outcome,
+    Runner, RunnerResponse, Timing, detached, entry, failure_code, millis, outcome,
     refused_sandbox, with_journal,
 };
 
@@ -45,7 +48,7 @@ impl Runner {
         // A destroy of a sandbox whose create answered before it was up waits for the launch:
         // destroying a machine that is still being built is a race the launch would win, and a
         // launch that failed is answered as the create would have answered it.
-        let waited = match self.wait_for_launch(&id, &principal.key.tenant_id).await {
+        let waited = match self.wait_for_launch(&id, principal).await {
             Ok(waited) => waited,
             Err(response) => {
                 let status = response.status;
@@ -53,7 +56,7 @@ impl Runner {
             }
         };
         timing.wait = waited;
-        let owner = match self.sandboxes.begin_destroy(&id, &principal.key.tenant_id) {
+        let owner = match self.sandboxes.begin_destroy(&id, principal) {
             Ok(owner) => owner,
             Err(Unavailable::Destroyed(_, lifetime)) => {
                 // A repeated destroy answers as the first one did, and is not paperwork again.
@@ -73,76 +76,100 @@ impl Runner {
                 return with_journal(response, journal(status, None, None));
             }
         };
-        let result = self.release(&id).await;
+        // The destroy runs to its end even if this request is dropped while it runs, so the
+        // sandbox is never left claimed by a destroy nobody is waiting for (see [`detached`]).
+        let began = Instant::now();
+        let mut unread = entry(
+            EntryKind::Destroy,
+            principal,
+            owner.project_id.clone(),
+            Some(&id),
+            0,
+        );
+        let (paperwork, created) = (self.journal.clone(), owner.created);
+        let orphaned = move |release: Release| {
+            let (status, lifetime) = release.outcome.journaled(created);
+            unread.status = status;
+            unread.lifetime_ms = lifetime.map(millis);
+            unread.ms = millis(began.elapsed());
+            paperwork.record(unread);
+        };
+        let Some(result) = detached::finish(self.release(&id), orphaned).await else {
+            self.sandboxes.release(&id);
+            let error = PlatformError::destroy_outcome_unknown("destroy_lost");
+            return with_journal(
+                RunnerResponse::platform(&error),
+                journal(503, Some(&owner), None),
+            );
+        };
         if let Some(call) = result.timing {
             timing.call = call;
         }
-        match result.outcome {
-            Released::Gone(at) => {
-                let lifetime = at.saturating_duration_since(owner.created);
-                with_journal(
-                    RunnerResponse::new(200, destroyed_body(&id, lifetime)),
-                    journal(200, Some(&owner), Some(lifetime)),
-                )
+        let (status, lifetime) = result.outcome.journaled(owner.created);
+        let response = match result.outcome {
+            Released::Gone(_) => {
+                RunnerResponse::new(200, destroyed_body(&id, lifetime.unwrap_or_default()))
             }
             Released::Failed(code) => {
-                let error = PlatformError::destroy_outcome_unknown(code);
-                with_journal(
-                    RunnerResponse::platform(&error),
-                    journal(503, Some(&owner), None),
-                )
+                RunnerResponse::platform(&PlatformError::destroy_outcome_unknown(code))
             }
-            Released::Busy => with_journal(
-                RunnerResponse::runtime_busy(),
-                journal(429, Some(&owner), None),
-            ),
-        }
+            Released::Busy => RunnerResponse::runtime_busy(),
+        };
+        with_journal(response, journal(status, Some(&owner), lifetime))
     }
 
     /// Destroys one sandbox the caller has already claimed with `begin_destroy` or the reaper.
-    async fn release(&self, id: &SandboxId) -> Release {
-        let Some(instance_id) = id.instance_id() else {
-            self.sandboxes.release(id);
-            return Release {
-                outcome: Released::Failed("invalid_instance_id"),
+    ///
+    /// The future owns everything it needs, so it can outlive the request that asked for it.
+    fn release(&self, id: &SandboxId) -> impl Future<Output = Release> + Send + 'static {
+        let (backend, sandboxes, windows, id) = (
+            self.backend.clone(),
+            Arc::clone(&self.sandboxes),
+            Arc::clone(&self.windows),
+            id.clone(),
+        );
+        async move {
+            let failed = |code| Release {
+                outcome: Released::Failed(code),
                 timing: None,
             };
-        };
-        let Ok(operation) = operation_id(None) else {
-            self.sandboxes.release(id);
-            return Release {
-                outcome: Released::Failed("operation_id_rejected"),
-                timing: None,
+            let Some(instance_id) = id.instance_id() else {
+                sandboxes.release(&id);
+                return failed("invalid_instance_id");
             };
-        };
-        let request = DestroyMachineRequest::new(operation, instance_id);
-        match self
-            .backend
-            .call(move |facade| facade.destroy(request))
-            .await
-        {
-            // A sandbox the state store does not know is already gone, which is what was asked.
-            Ok((Ok(_) | Err(ManagedFailure::State(ManagedStateError::MachineNotFound)), call)) => {
-                let at = Instant::now();
-                self.sandboxes.destroyed(id, at);
-                self.windows.forget(id);
-                Release {
-                    outcome: Released::Gone(at),
-                    timing: Some(call),
+            let Ok(operation) = operation_id(None) else {
+                sandboxes.release(&id);
+                return failed("operation_id_rejected");
+            };
+            let request = DestroyMachineRequest::new(operation, instance_id);
+            match backend.call(move |facade| facade.destroy(request)).await {
+                // A sandbox the state store does not know is already gone, which is what was
+                // asked.
+                Ok((
+                    Ok(_) | Err(ManagedFailure::State(ManagedStateError::MachineNotFound)),
+                    call,
+                )) => {
+                    let at = Instant::now();
+                    sandboxes.destroyed(&id, at);
+                    windows.forget(&id);
+                    Release {
+                        outcome: Released::Gone(at),
+                        timing: Some(call),
+                    }
                 }
-            }
-            Ok((Err(failure), call)) => {
-                self.sandboxes.release(id);
-                Release {
-                    outcome: Released::Failed(failure_code(&failure)),
-                    timing: Some(call),
+                Ok((Err(failure), call)) => {
+                    sandboxes.release(&id);
+                    Release {
+                        outcome: Released::Failed(failure_code(&failure)),
+                        timing: Some(call),
+                    }
                 }
-            }
-            Err(_busy) => {
-                self.sandboxes.release(id);
-                Release {
-                    outcome: Released::Busy,
-                    timing: None,
+                Err(_busy) => {
+                    sandboxes.release(&id);
+                    Release {
+                        outcome: Released::Busy,
+                        timing: None,
+                    }
                 }
             }
         }
@@ -162,6 +189,8 @@ impl Runner {
         // A window that has run out is closed here, whether or not its caller is still around.
         self.close_expired_windows().await;
         let keys = &self.keys;
+        self.sandboxes
+            .cap_unrecorded(|tenant| keys.max_lifetime(tenant));
         let claimed = self
             .sandboxes
             .claim_expired(now, |tenant| keys.reap_reason(tenant));
@@ -188,73 +217,6 @@ impl Runner {
             }
         }
     }
-
-    /// Re-adopts the sandboxes the state store still holds, so a restarted runner keeps serving
-    /// them to the tenants that created them.
-    ///
-    /// Ownership comes from the tenant label the runner writes at create. A sandbox without one
-    /// was not created here and stays unreachable through the runner. The original creation time
-    /// is not in the listing, so a recovered sandbox gets a fresh default lifetime.
-    pub async fn recover_sandboxes(&self) {
-        let entries = match self.backend.call(|facade| facade.list()).await {
-            Ok((Ok(listing), _)) => {
-                if !listing.unreadable().is_empty() {
-                    eprintln!(
-                        "soma-api: runner recovery skipped {} unreadable record(s): {}",
-                        listing.unreadable().len(),
-                        super::unreadable_ids(listing.unreadable())
-                    );
-                }
-                listing.into_parts().0
-            }
-            Ok((Err(failure), _)) => {
-                eprintln!(
-                    "soma-api: runner could not list sandboxes to recover their owners: {}",
-                    failure_code(&failure)
-                );
-                return;
-            }
-            Err(_busy) => {
-                eprintln!("soma-api: runner could not lease a facade to recover sandbox owners");
-                return;
-            }
-        };
-        // The tenant's own default and cap are not known before the feed arrives, so a
-        // recovered sandbox gets this runner's default idle timeout.
-        let lifetime = Lifetime::from_seconds(self.config.launch.default_timeout_seconds, None);
-        let mut recovered = 0_usize;
-        let mut adopted = Vec::new();
-        for entry in entries {
-            if !matches!(
-                entry.phase(),
-                SandboxPhase::Active | SandboxPhase::Executing
-            ) {
-                continue;
-            }
-            let (Some(id), Some(tenant)) = (
-                SandboxId::from_instance_id(entry.instance_id()),
-                entry
-                    .name()
-                    .and_then(|name| name.as_str().strip_prefix(TENANT_LABEL_PREFIX)),
-            ) else {
-                continue;
-            };
-            let owner = Owner {
-                tenant_id: tenant.to_owned(),
-                key_id: None,
-                project_id: None,
-                created: Instant::now(),
-                slot: self.keys.counter(tenant),
-            };
-            self.sandboxes.recover(id.clone(), owner, lifetime);
-            adopted.push(id);
-            recovered += 1;
-        }
-        // A restart loses every window's timer, so each adopted sandbox is told to deny: a window
-        // that was open is closed, and one that holds none answers that it has nothing to change.
-        self.close_recovered_windows(&adopted).await;
-        eprintln!("soma-api: runner recovered {recovered} sandboxes");
-    }
 }
 
 struct Release {
@@ -267,6 +229,18 @@ enum Released {
     Gone(Instant),
     Failed(&'static str),
     Busy,
+}
+
+impl Released {
+    /// The status the journal records for this outcome, and the sandbox's lifetime when it
+    /// ended, given when it was created.
+    fn journaled(&self, created: Instant) -> (u16, Option<Duration>) {
+        match self {
+            Self::Gone(at) => (200, Some(at.saturating_duration_since(created))),
+            Self::Failed(_) => (503, None),
+            Self::Busy => (429, None),
+        }
+    }
 }
 
 fn destroyed_body(id: &SandboxId, lifetime: Duration) -> Vec<u8> {

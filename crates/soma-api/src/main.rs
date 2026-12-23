@@ -95,6 +95,7 @@ fn run() -> i32 {
         eprintln!("soma-api: {CREATE_ADMISSION_ENV} must be a positive integer");
         return 78;
     };
+    let admission = admission.with_workers(options.workers);
     // The public runner is configured before anything is opened, so a broken configuration
     // stops the service before it holds a single facade or sterile host.
     let runner_config = match options.runner_config.as_deref().map(RunnerConfig::load) {
@@ -174,7 +175,6 @@ fn run() -> i32 {
     0
 }
 
-/// Starts the automatic sizing controller on facades leased from the request pool.
 /// Names every sandbox a tenant cannot reach because no owner record names it.
 fn report_ownerless(pool: &FacadePool<LocalFacade>) {
     let Some(mut facade) = pool.acquire_timeout(POOL_WAIT_TIMEOUT) else {
@@ -195,6 +195,7 @@ fn report_ownerless(pool: &FacadePool<LocalFacade>) {
     }
 }
 
+/// Starts the automatic sizing controller on facades leased from the request pool.
 fn start_autosize(pool: FacadePool<LocalFacade>) {
     let started = soma_api::autosize::spawn(move || {
         pool.acquire_timeout(POOL_WAIT_TIMEOUT)

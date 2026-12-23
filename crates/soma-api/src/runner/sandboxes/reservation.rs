@@ -77,6 +77,7 @@ impl Sandboxes {
                 record.owner.created.elapsed().as_millis(),
             );
             record.owner.give_back_slot();
+            self.forget(id);
         }
     }
 }

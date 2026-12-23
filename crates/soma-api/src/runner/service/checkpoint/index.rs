@@ -5,7 +5,7 @@ use std::{collections::HashMap, sync::Mutex};
 use soma::{GenerationId, InstanceId, MachineShape, OciImage, OperationId};
 use soma_local::CheckpointFailure;
 
-use crate::runner::{ids::SandboxId, public_wire::PlatformError};
+use crate::runner::{ids::SandboxId, principal::KeyRecord, public_wire::PlatformError};
 
 use super::super::RunnerResponse;
 
@@ -14,6 +14,8 @@ use super::super::RunnerResponse;
 #[derive(Clone, Debug)]
 pub(in crate::runner::service) struct RetainedCheckpoint {
     pub(in crate::runner::service) tenant_id: String,
+    /// The project of the sandbox it was captured from, which outlives that sandbox's record.
+    pub(in crate::runner::service) project_id: Option<String>,
     pub(in crate::runner::service) sandbox_id: SandboxId,
     pub(in crate::runner::service) instance_id: InstanceId,
     pub(in crate::runner::service) checkpoint_id: OperationId,
@@ -25,6 +27,13 @@ pub(in crate::runner::service) struct RetainedCheckpoint {
 #[derive(Debug, Default)]
 pub(in crate::runner::service) struct CheckpointIndex {
     entries: Mutex<HashMap<String, RetainedCheckpoint>>,
+}
+
+impl RetainedCheckpoint {
+    /// Whether the key may use this checkpoint: its own tenant's, from a project in its scope.
+    pub(in crate::runner::service) fn answers_to(&self, key: &KeyRecord) -> bool {
+        self.tenant_id == key.tenant_id && key.projects.allows(self.project_id.as_deref())
+    }
 }
 
 impl CheckpointIndex {

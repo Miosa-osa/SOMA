@@ -237,8 +237,13 @@ async fn only_an_admitted_json_write_may_carry_a_large_body() {
     );
     assert_eq!(
         runner.body_limit(&http::Method::POST, &write, Some("Bearer msk_unknown")),
-        super::MAX_BODY_BYTES,
-        "an unadmitted key never gets the larger allowance"
+        0,
+        "an unadmitted request is refused from its headers, with no body read"
+    );
+    assert_eq!(
+        runner.body_limit(&http::Method::POST, "/api/v1/nowhere", Some(&bearer)),
+        0,
+        "and so is a route that does not exist"
     );
     assert_eq!(
         runner.body_limit(&http::Method::POST, &on(id.as_str(), "exec"), Some(&bearer)),

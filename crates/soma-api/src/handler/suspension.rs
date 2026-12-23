@@ -5,12 +5,17 @@ use serde::{Deserialize, Serialize};
 use soma::{InstanceId, OciImage, OperationId};
 use soma_local::{ResumeRequest, SuspendRequest, SuspensionFailure};
 
-use super::support::{optional_body, success};
+use super::{
+    scope,
+    support::{optional_body, success},
+};
 use crate::capability::MissingCapability;
 use crate::envelope::ApiError;
 use crate::facade::SandboxFacade;
 use crate::failure::managed_error;
 use crate::http::response::Response;
+use crate::owners::{Resource, launching};
+use crate::tenant::{TenantId, identify};
 use crate::wire::operation_id;
 
 /// How long a Suspension is kept when the caller does not say: seven days.
@@ -72,20 +77,29 @@ fn image(reference: Option<String>) -> Result<Option<OciImage>, ApiError> {
 pub(super) fn suspend<F: SandboxFacade + ?Sized>(
     facade: &mut F,
     instance_id: &InstanceId,
-    tenant: &str,
+    tenant: &TenantId,
     body: &[u8],
 ) -> Result<Response, ApiError> {
     let body = optional_body::<SuspendBody>(body)?;
+    // A suspension belongs to the sandbox's owner, also when the platform takes it.
+    let owner = match facade.owners() {
+        Some(owners) => owners
+            .owner(Resource::Sandbox, instance_id.as_str())
+            .map_err(|_| scope::unavailable())?,
+        None => None,
+    };
     let request = SuspendRequest {
         operation_id: operation_id(body.operation_id)?,
         instance_id: instance_id.clone(),
-        tenant: tenant.to_owned(),
+        tenant: owner.unwrap_or_else(|| tenant.as_str().to_owned()),
         image: image(body.image)?,
         retention_secs: body.retention_secs.unwrap_or(DEFAULT_RETENTION_SECS),
     };
     // A capture holds no plugged memory, so a sandbox that grew is first given back to its boot
     // size; the guest gives back only what it is not using, and what it keeps makes the suspension
-    // refuse with the sandbox still running. Its automatic sizing stops either way.
+    // refuse with the sandbox still running. Its automatic sizing stops for the capture, and is
+    // given back when the sandbox was not suspended after all.
+    let sizing = crate::autosize::view(instance_id).policy;
     crate::autosize::set(instance_id, None);
     if let Ok(current) = facade.resize(instance_id, soma_local::ResizeRequest::default())
         && current.memory.plugged_mb > 0
@@ -96,9 +110,12 @@ pub(super) fn suspend<F: SandboxFacade + ?Sized>(
         };
         let _ignored = facade.resize(instance_id, shrink);
     }
-    let suspended = facade
-        .suspend(&request)
-        .map_err(|failure| refusal(&failure))?;
+    let suspended = facade.suspend(&request).map_err(|failure| {
+        if sizing.is_some() && matches!(failure, SuspensionFailure::Managed(_)) {
+            crate::autosize::set(instance_id, sizing);
+        }
+        refusal(&failure)
+    })?;
     Ok(success(
         200,
         "sandbox.suspend",
@@ -113,15 +130,35 @@ pub(super) fn suspend<F: SandboxFacade + ?Sized>(
     ))
 }
 
+/// Answers whose Suspension this is, or refuses one another tenant owns as if it did not exist.
+fn admit<F: SandboxFacade + ?Sized>(
+    facade: &mut F,
+    suspension_id: &str,
+    tenant: &TenantId,
+) -> Result<TenantId, ApiError> {
+    let owner = facade
+        .suspension_tenant(suspension_id)
+        .map_err(|failure| refusal(&failure))?;
+    if owner == tenant.as_str() {
+        Ok(tenant.clone())
+    } else if tenant.is_platform() {
+        identify(Some(&owner))
+    } else {
+        Err(refusal(&SuspensionFailure::Unknown))
+    }
+}
+
 pub(super) fn resume<F: SandboxFacade + ?Sized>(
     facade: &mut F,
     suspension_id: &str,
     body: &[u8],
+    tenant: &TenantId,
 ) -> Result<Response, ApiError> {
     let body = optional_body::<ResumeBody>(body)?;
     if !facade.hosts_addressable_sandboxes() {
         return Err(MissingCapability::DurableMachineHosting.error());
     }
+    let owner = admit(facade, suspension_id, tenant)?;
     let instance_id = match body.instance_id {
         Some(instance_id) => instance_id,
         None => InstanceId::new(uuid::Uuid::new_v4().simple().to_string()).map_err(|_| {
@@ -134,9 +171,14 @@ pub(super) fn resume<F: SandboxFacade + ?Sized>(
         suspension_id: suspension_id.to_owned(),
         image: image(body.image)?,
     };
-    let outcome = facade
-        .resume_suspension(&request)
-        .map_err(|failure| refusal(&failure))?;
+    let _launching = launching(&request.instance_id);
+    let claimed = scope::claim_launch(facade, &request.instance_id, &owner)?;
+    let outcome = facade.resume_suspension(&request).map_err(|failure| {
+        if claimed {
+            scope::release_launch(facade, &request.instance_id, &owner);
+        }
+        refusal(&failure)
+    })?;
     Ok(success(
         201,
         "suspension.resume",
@@ -152,7 +194,12 @@ pub(super) fn resume<F: SandboxFacade + ?Sized>(
 pub(super) fn destroy<F: SandboxFacade + ?Sized>(
     facade: &mut F,
     suspension_id: &str,
+    tenant: &TenantId,
 ) -> Result<Response, ApiError> {
+    // The platform may discard one too damaged to say whose it is.
+    if !tenant.is_platform() {
+        admit(facade, suspension_id, tenant)?;
+    }
     facade
         .discard_suspension(suspension_id)
         .map_err(|failure| refusal(&failure))?;

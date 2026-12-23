@@ -8,7 +8,7 @@ use soma_local::{PublishPreparedError, PublishPreparedOutcome, PublishPreparedRe
 
 use crate::{
     envelope::{ApiError, failure_body_with_result},
-    handler::support::{parse, success},
+    handler::support::{parse, platform_only, success},
     http::response::Response,
     tenant::TenantId,
 };
@@ -41,14 +41,7 @@ pub(crate) fn publish_with<F>(
 where
     F: FnOnce(&PublishPreparedRequest) -> Result<PublishPreparedOutcome, PublishPreparedError>,
 {
-    if !tenant.is_platform() {
-        return Err(ApiError::new(
-            403,
-            "platform_only",
-            "only the platform publishes prepared Generations",
-            false,
-        ));
-    }
+    platform_only(tenant, "only the platform publishes prepared Generations")?;
     let request = parse::<PublishPreparedRequest>(body)?;
     Ok(match publisher(&request) {
         Ok(outcome) => {

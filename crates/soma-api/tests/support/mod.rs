@@ -94,6 +94,12 @@ pub struct FakeFacade {
     pub owned: Option<soma_api::volumes::OwnedVolume>,
     /// Every volume operation the routes asked for, by name.
     pub volume_operations: Vec<&'static str>,
+    /// Whether the sandbox has no running machine to resize.
+    pub stopped: bool,
+    /// The tenant of the one suspension this facade holds.
+    pub suspended_for: Option<&'static str>,
+    /// Runs the record sweep's release of the launching identity in the middle of its launch.
+    pub swept_while_launching: bool,
     /// Which tenant owns each sandbox and volume, as the routes recorded it.
     pub owners: soma_api::owners::Owners,
 }
@@ -118,6 +124,9 @@ impl FakeFacade {
             launched_volume: None,
             owned: None,
             volume_operations: Vec::new(),
+            stopped: false,
+            suspended_for: None,
+            swept_while_launching: false,
             owners: soma_api::owners::Owners::in_memory(),
         }
     }

@@ -237,3 +237,33 @@ fn an_unappliable_revoke_forces_a_full_resync() {
         );
     }
 }
+
+/// A tenant policy is what suspends a tenant, so one the runner cannot use must not be dropped
+/// with the old policy left in force.
+#[test]
+fn a_policy_delta_is_never_lost_with_the_old_policy_left_in_force() {
+    let policy = |share: &str| {
+        format!(
+            r#"{{"seq":50,"kind":"tenant_policy","tenant_id":"{TENANT}","soma":true,"suspended":true,"max_concurrent_share":{share}}}"#
+        ) + "\n"
+    };
+
+    let table = crate::runner::keys::tests::enabled_table();
+    LineReader::default()
+        .push(policy("10.0").as_bytes(), &table, Instant::now())
+        .expect("a share written as a float is still a share");
+    assert!(
+        table.admit(Some(&format!("Bearer {TOKEN}"))).is_err(),
+        "the suspension the line carried is in force"
+    );
+
+    let table = crate::runner::keys::tests::enabled_table();
+    let unread = LineReader::default().push(policy(r#""ten""#).as_bytes(), &table, Instant::now());
+    assert!(unread.is_err(), "an unreadable policy ends the stream");
+    assert!(table.resync_required(), "and refuses creates");
+    assert_eq!(
+        table.last_seq(),
+        0,
+        "until a full snapshot replaces the table"
+    );
+}

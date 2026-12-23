@@ -15,59 +15,9 @@ use crate::runner::{
     public_wire::PlatformError,
 };
 
-use super::{
-    MAX_BODY_BYTES, Runner, RunnerRequest, RunnerResponse, Timing,
-    forward::unavailable,
-    outcome,
-    routing::{Route, route},
-};
+use super::{Runner, RunnerRequest, RunnerResponse, Timing, forward::unavailable, outcome};
 
 impl Runner {
-    /// The most body bytes the transport reads for this request before handing it on.
-    ///
-    /// Every route takes the loopback service's bound, except a JSON file write from a caller
-    /// whose key is admitted: that one carries a file of up to the route's own bound as base64.
-    /// The key is checked before the larger allowance is granted, because the body is read
-    /// before the request is authenticated, and a bound anyone could claim would let anyone make
-    /// this process buffer it.
-    #[must_use]
-    pub fn body_limit(
-        &self,
-        method: &http::Method,
-        path: &str,
-        authorization: Option<&str>,
-    ) -> usize {
-        match route(method, path) {
-            Route::Files(_, FileCall::Write) if self.keys.admit(authorization).is_ok() => {
-                files::MAX_JSON_WRITE_BODY_BYTES
-            }
-            _ => MAX_BODY_BYTES,
-        }
-    }
-
-    /// The most bytes a body handed on as it arrives may carry, or `None` for a request whose
-    /// body is read whole first.
-    ///
-    /// Only an upload from an admitted key is streamed, for the reason [`Self::body_limit`]
-    /// gives: an unadmitted one is read under the ordinary bound and refused unauthorized.
-    #[must_use]
-    pub fn streamed_limit(
-        &self,
-        method: &http::Method,
-        path: &str,
-        authorization: Option<&str>,
-    ) -> Option<u64> {
-        match route(method, path) {
-            Route::Files(_, FileCall::Upload) if self.keys.admit(authorization).is_ok() => {
-                Some(files::MAX_UPLOAD_BODY_BYTES)
-            }
-            Route::Files(_, FileCall::RawUpload) if self.keys.admit(authorization).is_ok() => {
-                Some(files::MAX_UPLOAD_FILE_BYTES)
-            }
-            _ => None,
-        }
-    }
-
     pub(super) async fn files(
         &self,
         principal: &Principal,
@@ -80,13 +30,13 @@ impl Runner {
             Ok(id) => id,
             Err(response) => return *response,
         };
-        let waited = match self.wait_for_launch(&id, &principal.key.tenant_id).await {
+        let waited = match self.wait_for_launch(&id, principal).await {
             Ok(waited) => waited,
             Err(response) => return *response,
         };
         timing.wait = waited;
         // Held for the whole call, so a sandbox is never reaped under a write in progress.
-        let _held = match self.sandboxes.hold(&id, &principal.key.tenant_id) {
+        let _held = match self.sandboxes.hold(&id, principal) {
             Ok(held) => held,
             Err(refused) => return unavailable(&refused),
         };

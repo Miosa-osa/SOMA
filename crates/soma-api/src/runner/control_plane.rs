@@ -25,6 +25,14 @@ pub const RUNNER_PROTOCOL_HEADER: &str = "soma-runner-protocol";
 /// How often an idle runner-to-runner link proves it is alive, and how long it may take.
 const PEER_KEEPALIVE: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// The longest a connect may take, from the first SYN to the end of the HTTP handshake.
+///
+/// A peer that accepts and then says nothing would otherwise hold the caller for as long as the
+/// kernel keeps the socket, which is the whole life of a feed or shipper task.
+pub const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// The longest the control plane may take to answer one request with its response head.
+pub const RESPONSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// The runner's mTLS client to the control plane's private endpoints.
 ///
 /// Both the key feed and the journal shipper use it. Each opens its own HTTP/1.1 connection and
@@ -101,21 +109,46 @@ impl Client {
     ///
     /// Returns the connect, TLS, or HTTP handshake failure.
     pub async fn connect(&self) -> io::Result<SendRequest<Full<Bytes>>> {
+        within(CONNECT_TIMEOUT, "connecting", async {
+            let tls = self.tls().await?;
+            let (sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+                .await
+                .map_err(io::Error::other)?;
+            tokio::spawn(async move {
+                // The connection ends when either side closes it; the request handle then
+                // reports the failure to whichever task was using it, and that task reconnects.
+                let _ended = connection.await;
+            });
+            Ok(sender)
+        })
+        .await
+    }
+
+    /// One TCP connection to the control plane with TLS established on it.
+    async fn tls(&self) -> io::Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>> {
         let tcp = tokio::net::TcpStream::connect((self.host.as_str(), self.port)).await?;
         tcp.set_nodelay(true)?;
-        let tls = self
-            .connector
-            .connect(self.server_name.clone(), tcp)
-            .await?;
-        let (sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
-            .await
-            .map_err(io::Error::other)?;
-        tokio::spawn(async move {
-            // The connection ends when either side closes it; the request handle then reports
-            // the failure to whichever task was using it, and that task reconnects.
-            let _ended = connection.await;
-        });
-        Ok(sender)
+        self.connector.connect(self.server_name.clone(), tcp).await
+    }
+
+    /// Sends one request and waits for its response head, for no longer than
+    /// [`RESPONSE_TIMEOUT`].
+    ///
+    /// The body is the caller's to read under its own bound. A link that accepted the request
+    /// and never answers is an error here, so the caller's reconnect loop runs instead of
+    /// waiting on it for ever.
+    ///
+    /// # Errors
+    ///
+    /// Returns the send failure, or a timed-out error when no response head arrived in time.
+    pub async fn send(
+        sender: &mut SendRequest<Full<Bytes>>,
+        request: http::Request<Full<Bytes>>,
+    ) -> io::Result<http::Response<hyper::body::Incoming>> {
+        within(RESPONSE_TIMEOUT, "waiting for a response", async {
+            sender.send_request(request).await.map_err(io::Error::other)
+        })
+        .await
     }
 
     /// Opens one mTLS HTTP/2 connection, multiplexed by every request that clones its handle.
@@ -124,12 +157,7 @@ impl Client {
     ///
     /// Returns the connect, TLS, or HTTP/2 handshake failure.
     pub async fn connect_h2(&self) -> io::Result<http2::SendRequest<Full<Bytes>>> {
-        let tcp = tokio::net::TcpStream::connect((self.host.as_str(), self.port)).await?;
-        tcp.set_nodelay(true)?;
-        let tls = self
-            .connector
-            .connect(self.server_name.clone(), tcp)
-            .await?;
+        let tls = self.tls().await?;
         let (sender, connection) = http2::Builder::new(TokioExecutor::new())
             .timer(TokioTimer::new())
             .keep_alive_interval(Some(PEER_KEEPALIVE))
@@ -167,6 +195,23 @@ impl Client {
             .body(Full::new(body))
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
     }
+}
+
+/// Runs `work` for at most `limit`; running out is a timed-out error naming what was waited for.
+pub(crate) async fn within<T>(
+    limit: std::time::Duration,
+    what: &str,
+    work: impl Future<Output = io::Result<T>>,
+) -> io::Result<T> {
+    tokio::time::timeout(limit, work).await.unwrap_or_else(|_| {
+        Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!(
+                "the control plane was silent for {}s while {what}",
+                limit.as_secs()
+            ),
+        ))
+    })
 }
 
 fn pem_error(error: &rustls_pki_types::pem::Error) -> io::Error {

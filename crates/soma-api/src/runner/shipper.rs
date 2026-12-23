@@ -6,7 +6,7 @@ use hyper::client::conn::http1::SendRequest;
 use serde::Deserialize;
 
 use crate::runner::{
-    control_plane::Client,
+    control_plane::{Client, RESPONSE_TIMEOUT, within},
     journal::Journal,
     journal_reader::{AckFile, Reader, ShippedLine, epoch_files},
 };
@@ -218,16 +218,14 @@ impl Shipper {
             Some(sender) if !sender.is_closed() => sender,
             _ => self.sender.insert(self.client.connect().await?),
         };
-        let response = sender
-            .send_request(request)
-            .await
-            .map_err(io::Error::other)?;
+        let response = Client::send(sender, request).await?;
         let status = response.status();
-        let bytes = http_body_util::Limited::new(response.into_body(), MAX_ACK_BYTES)
-            .collect()
-            .await
-            .map_err(io::Error::other)?
-            .to_bytes();
+        let acknowledgement = http_body_util::Limited::new(response.into_body(), MAX_ACK_BYTES);
+        let bytes = within(RESPONSE_TIMEOUT, "reading an acknowledgement", async {
+            acknowledgement.collect().await.map_err(io::Error::other)
+        })
+        .await?
+        .to_bytes();
         if status != http::StatusCode::OK {
             return Err(io::Error::other(format!(
                 "the control plane answered {status}"

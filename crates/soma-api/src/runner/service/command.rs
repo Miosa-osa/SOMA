@@ -1,24 +1,27 @@
-use std::time::Instant;
+use std::{sync::Arc, time::Instant};
 
 use soma::{CommandContext, DirectCommand, ExecuteMachineRequest, ExecutionLimits, ManagedFailure};
 
 use crate::{
-    facade::CommandOutcome,
     failure::managed_error,
     runner::{
-        backend::{Busy, CallTiming},
         ids::SandboxId,
         journal::{Entry, EntryKind},
         keys::Principal,
-        public_wire::{self, PlatformError},
+        public_wire::PlatformError,
         sandboxes::Owner,
     },
     wire::operation_id,
 };
 
+mod answer;
+
+use answer::executed_answer;
+pub(super) use answer::{Ran, ran};
+
 use super::{
-    Runner, RunnerResponse, Timing, entry, exec_contract, outcome, params::ExecParams,
-    refused_sandbox, shell, with_journal,
+    Runner, RunnerResponse, Timing, detached, entry, exec_contract, millis, outcome,
+    params::ExecParams, refused_sandbox, shell, with_journal,
 };
 
 /// A command that passed every check and now holds its sandbox's lifecycle slot.
@@ -44,7 +47,7 @@ impl Runner {
         };
         // A sandbox whose create answered before it was up is waited for here, before the command
         // is built: the command may not be admitted against a machine that does not exist yet.
-        let waited = match self.wait_for_launch(&id, &principal.key.tenant_id).await {
+        let waited = match self.wait_for_launch(&id, principal).await {
             Ok(waited) => waited,
             Err(response) => {
                 let status = response.status;
@@ -60,15 +63,36 @@ impl Runner {
             Err(response) => return *response,
         };
         let started = Instant::now();
-        let outcome = self
-            .backend
-            .call(move |facade| facade.execute(request))
-            .await;
-        self.sandboxes.release(&id);
-        if let Ok((_, call)) = &outcome {
-            timing.call = *call;
+        let (backend, sandboxes, slot) = (
+            self.backend.clone(),
+            Arc::clone(&self.sandboxes),
+            id.clone(),
+        );
+        // The command and the release of its slot run to their end even if this request is
+        // dropped while the command runs (see [`detached`]).
+        let work = async move {
+            let outcome = backend.call(move |facade| facade.execute(request)).await;
+            sandboxes.release(&slot);
+            let call = outcome.as_ref().ok().map(|(_, call)| *call);
+            let (response, exit_code) = executed_answer(outcome, started);
+            (response, exit_code, call)
+        };
+        let journal = self.journal.clone();
+        let mut unread = command_entry(principal, &id, Some(&owner), 0, None);
+        let orphaned = move |(response, exit_code, _): (RunnerResponse, Option<i32>, _)| {
+            unread.status = response.status;
+            unread.exit_code = exit_code;
+            unread.ms = millis(started.elapsed());
+            journal.record(unread);
+        };
+        let Some((response, exit_code, call)) = detached::finish(work, orphaned).await else {
+            self.sandboxes.release(&id);
+            let entry = command_entry(principal, &id, Some(&owner), 429, None);
+            return with_journal(RunnerResponse::runtime_busy(), Some(entry));
+        };
+        if let Some(call) = call {
+            timing.call = call;
         }
-        let (response, exit_code) = executed_answer(outcome, started);
         let status = response.status;
         with_journal(
             response,
@@ -104,7 +128,7 @@ impl Runner {
             .map_err(|error| refuse(RunnerResponse::platform(&error), None))?;
         let owner = self
             .sandboxes
-            .begin_command(id, &principal.key.tenant_id)
+            .begin_command(id, principal)
             .map_err(|unavailable| refuse(outcome::command_refusal(&unavailable), None))?;
         let request = match execute_request(id, &params, self.config.shell_free_exec) {
             Ok(request) => request,
@@ -138,72 +162,6 @@ pub(super) fn command_entry(
     );
     entry.exit_code = exit_code;
     entry
-}
-
-/// What one command produced, in the terms the exec endpoint answers it in.
-pub(super) enum Ran {
-    /// The command ended: its exit code, and the output it produced.
-    Exited {
-        exit_code: i32,
-        stdout: String,
-        stderr: String,
-    },
-    /// The command produced no result, and this is the answer the exec endpoint gives.
-    Failed(PlatformError),
-}
-
-/// Reads one finished facade command call.
-///
-/// This is the whole of the rule that turns a command's outcome into an answer: a command that
-/// ended has an exit code, a command that produced no result is answered by what stopped it, and
-/// a command the engine named is answered by [`outcome::failure_error`]. Every door onto a
-/// command reads it here, so `exec` and a create-and-run can never disagree about one.
-pub(super) fn ran(outcome: Result<CommandOutcome, ManagedFailure>) -> Ran {
-    match outcome {
-        Ok(executed) => match outcome::exit_code(executed.status) {
-            Some(exit_code) => Ran::Exited {
-                exit_code,
-                stdout: String::from_utf8_lossy(&executed.stdout).into_owned(),
-                stderr: String::from_utf8_lossy(&executed.stderr).into_owned(),
-            },
-            // The fast lane only ever answered a command that ended; anything else decoded as an
-            // invalid receipt and was answered as an unavailable agent.
-            None => Ran::Failed(PlatformError::agent_unavailable()),
-        },
-        Err(failure) => Ran::Failed(outcome::failure_error(&failure)),
-    }
-}
-
-/// The answer to one finished command, and its exit code when it exited.
-fn executed_answer(
-    outcome: Result<(Result<CommandOutcome, ManagedFailure>, CallTiming), Busy>,
-    started: Instant,
-) -> (RunnerResponse, Option<i32>) {
-    let outcome = match outcome {
-        Ok((command, _)) => command,
-        Err(Busy) => return (RunnerResponse::runtime_busy(), None),
-    };
-    match ran(outcome) {
-        Ran::Exited {
-            exit_code,
-            stdout,
-            stderr,
-        } => {
-            let body = public_wire::encode(&public_wire::Executed {
-                data: public_wire::ExecutedData {
-                    exit_code,
-                    stderr: &stderr,
-                    stdout: &stdout,
-                },
-            });
-            let response = RunnerResponse::new(200, body).header(
-                "x-miosa-soma-server-tti-us",
-                started.elapsed().as_micros().to_string(),
-            );
-            (response, Some(exit_code))
-        }
-        Ran::Failed(error) => (RunnerResponse::platform(&error), None),
-    }
 }
 
 /// One command's argv, chosen by [`shell::plan`] and admitted by the machine's exec contract.

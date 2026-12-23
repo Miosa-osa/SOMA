@@ -2,8 +2,8 @@
 //!
 //! The controller's list is memory, so an upgrade or a crash used to end every sandbox's sizing
 //! and forget every range a user set. With a file named by [`remember_in`], every range is written
-//! as it changes (a turn-off removes it), and read back when soma-api starts. A saved sandbox that
-//! no longer runs is dropped at its first reading, like any other.
+//! as it changes (a turn-off removes it), and read back when soma-api starts. A saved sandbox this
+//! host no longer holds is dropped at its first reading, like any other.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

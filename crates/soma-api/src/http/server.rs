@@ -1,39 +1,52 @@
 use std::{
-    io::{BufReader, Write},
+    io::BufReader,
     net::{TcpListener, TcpStream},
+    num::NonZeroUsize,
     sync::Arc,
     thread,
     time::Duration,
 };
 
+mod tunnelled;
+
+use tunnelled::serve_tunnel;
+
 use crate::{
-    admission::{CreateAdmission, CreatePermit},
+    admission::{CreateAdmission, CreatePermit, TurnPermit},
     envelope::{ApiError, failure_body},
     facade::SandboxFacade,
     handler::{handle, handle_prewarm},
-    http::{request::Request, response::Response},
+    http::{incoming::Incoming, request::Request, response::Response},
     route::{Route, TransferRoute, resolve},
     tenant::{TENANT_HEADER, identify},
-    tunnel::{self, Refusal, TunnelPolicy, TunnelTable},
-    version::{self, API_VERSION, API_VERSION_HEADER},
+    tunnel::{TunnelPolicy, TunnelTable},
+    version,
 };
 
-/// How long one connection may take to send its request or accept its response.
+/// How long one connection may take in all to send a request's head, and again to send its body,
+/// and how long it may accept nothing of its response.
 ///
 /// A client that opens a socket and then stalls must not hold a thread and, more importantly,
 /// must not hold an open runtime against the durable state store.
 pub const CONNECTION_TIMEOUT: Duration = Duration::from_secs(60);
 /// One connection cannot monopolize a worker forever, even when every request is valid.
 const MAX_REQUESTS_PER_CONNECTION: usize = 16;
+/// Connections served at once beside the tunnels, which have a limit of their own. It is well above
+/// the largest facade pool, so it refuses only callers that hold connections without using them.
+const MAX_REQUEST_CONNECTIONS: usize = 4_096;
+/// How long the accept loop waits after a failed accept: a process out of descriptors or memory
+/// stays so until connections end, and asking again at once would only spin.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 
-/// Accepts connections until the listener fails, serving each on its own thread.
+/// Accepts connections until the listener is shut down, serving each on its own thread.
 ///
-/// Creates are bounded by `admission`; every other route is bounded only by the facade pool.
+/// Machine starts are bounded by `admission`, as are the requests waiting for one sandbox or made
+/// by one tenant; every other route is bounded only by the facade pool.
 ///
 /// A thread per connection is the right shape here: every operation this service performs is a
 /// blocking call into the local runtime, so an asynchronous runtime would spend its time on
-/// blocking-pool handoffs and buy nothing. The connection count is bounded in practice by the
-/// number of sandboxes a host can run at all.
+/// blocking-pool handoffs and buy nothing. A connection over the bound is refused at once with
+/// `503 connection_limit`.
 ///
 /// # Errors
 ///
@@ -77,18 +90,54 @@ where
     F: SandboxFacade + 'static,
 {
     let open_facade = Arc::new(open_facade);
+    let limit = MAX_REQUEST_CONNECTIONS.saturating_add(tunnels.policy().total);
+    let connections = CreateAdmission::new(NonZeroUsize::new(limit).unwrap_or(NonZeroUsize::MIN));
     for stream in listener.incoming() {
-        let stream = stream?;
+        let stream = match stream {
+            Ok(stream) => stream,
+            // The listener itself was shut down, so no later accept can succeed.
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => return Err(error),
+            // Anything else is about one connection, or about what this process holds just now. It
+            // must not end the service every running sandbox is reached through.
+            Err(error) => {
+                eprintln!("soma-api: a connection could not be accepted: {error}");
+                thread::sleep(ACCEPT_BACKOFF);
+                continue;
+            }
+        };
+        let Some(connection) = connections.try_admit() else {
+            refuse_connection(&stream);
+            continue;
+        };
         let open_facade = Arc::clone(&open_facade);
         let admission = admission.clone();
         let tunnels = Arc::clone(tunnels);
         // The join handle is dropped on purpose. A connection that outlives the accept loop has
         // nothing left to report to it, and joining here would serialize the whole service.
-        drop(thread::spawn(move || {
+        let spawned = thread::Builder::new().spawn(move || {
+            let _connection = connection;
             serve_connection(&stream, open_facade.as_ref(), &admission, &tunnels, &build);
-        }));
+        });
+        if let Err(error) = spawned {
+            eprintln!("soma-api: a connection could not be given a thread: {error}");
+        }
     }
     Ok(())
+}
+
+/// Tells a connection over the bound so. The answer fits an empty socket buffer, so the accept loop
+/// does not wait for the client to read it.
+fn refuse_connection(stream: &TcpStream) {
+    let error = ApiError::new(
+        503,
+        "connection_limit",
+        "the service holds as many connections as it allows",
+        true,
+    );
+    if stream.set_nonblocking(true).is_ok() {
+        let response = Response::new(error.status(), failure_body("request", error));
+        let _ignored = response.write_to(&mut &*stream);
+    }
 }
 
 /// Serves a bounded sequence of framed requests on one connection.
@@ -105,18 +154,18 @@ fn serve_connection<M, F>(
     M: Fn() -> Result<F, ApiError>,
     F: SandboxFacade,
 {
-    if stream.set_read_timeout(Some(CONNECTION_TIMEOUT)).is_err()
-        || stream.set_write_timeout(Some(CONNECTION_TIMEOUT)).is_err()
+    if stream.set_write_timeout(Some(CONNECTION_TIMEOUT)).is_err()
         || stream.set_nodelay(true).is_err()
     {
         return;
     }
-    let mut reader = BufReader::new(stream);
+    let mut reader = BufReader::new(Incoming::new(stream));
     for request_index in 0..MAX_REQUESTS_PER_CONNECTION {
         let refuse = |error: ApiError| {
             let response = Response::new(error.status(), failure_body("request", error));
             let _ignored = response.write_to(&mut &*stream);
         };
+        reader.get_ref().allow(Some(CONNECTION_TIMEOUT));
         let mut request = match Request::read_head_from(&mut reader) {
             Ok(request) => request,
             Err(error) => return refuse(error),
@@ -143,9 +192,11 @@ fn serve_connection<M, F>(
         if let Ok(Route::CheckpointTransfer(TransferRoute::Receive(import, artifact))) =
             resolve(&request)
         {
+            reader.get_ref().allow(None);
             crate::transfer::serve_receive(&mut reader, &request, &import, artifact);
             return;
         }
+        reader.get_ref().allow(Some(CONNECTION_TIMEOUT));
         if let Err(error) = request.read_body_from(&mut reader) {
             return refuse(error);
         }
@@ -190,93 +241,53 @@ fn serve_connection<M, F>(
     }
 }
 
-/// Holds a create's place for as long as the create is served, or refuses it at once.
-///
-/// Only an identified create is counted. Anything else, including a create the handler is about
-/// to refuse as unidentified, passes with no permit, so a caller learns it is unidentified before
-/// it learns anything about this runner's load.
-fn admit(request: &Request, admission: &CreateAdmission) -> Result<Option<CreatePermit>, Response> {
-    let is_create = identify(request.header(TENANT_HEADER)).is_ok()
-        && matches!(
-            resolve(request),
-            Ok(Route::CreateSandbox | Route::ForkSandbox(_))
-        );
-    if !is_create {
-        return Ok(None);
-    }
-    admission.try_admit().map(Some).ok_or_else(|| {
-        let busy = CreateAdmission::busy();
-        // Zero, because the refusal says nothing about when this runner frees up: the caller
-        // should go to another runner now rather than wait for this one.
-        Response::new(busy.status(), failure_body("sandbox.create", busy)).with_retry_after(0)
-    })
+/// The places one request holds for as long as it is served.
+#[derive(Default)]
+struct Permits {
+    _create: Option<CreatePermit>,
+    _turn: Option<TurnPermit>,
 }
 
-/// Answers a tunnel request: refuses it, or switches the connection to the guest's stream.
-fn serve_tunnel<M, F>(
-    reader: &BufReader<&TcpStream>,
-    request: &Request,
-    open_facade: &M,
-    tunnels: &Arc<TunnelTable>,
-    (instance_id, port): (&soma::InstanceId, u16),
-) where
-    M: Fn() -> Result<F, ApiError>,
-    F: SandboxFacade,
-{
-    let stream: &TcpStream = reader.get_ref();
-    let refuse = |error: ApiError| {
-        let response = Response::new(error.status(), failure_body("sandbox.tunnel", error));
-        let _ignored = response.write_to(&mut &*stream);
+/// Holds the places a request needs for as long as it is served, or refuses it at once.
+///
+/// Every route that starts a machine takes a create's place, and every route that waits for a
+/// sandbox's turn takes one of that sandbox's. Only an identified request is counted. Anything
+/// else, including a create the handler is about to refuse as unidentified, passes with no permit,
+/// so a caller learns it is unidentified before it learns anything about this runner's load.
+fn admit(request: &Request, admission: &CreateAdmission) -> Result<Permits, Response> {
+    let (Ok(tenant), Ok(route)) = (identify(request.header(TENANT_HEADER)), resolve(request))
+    else {
+        return Ok(Permits::default());
     };
-    let tenant = match identify(request.header(TENANT_HEADER)) {
-        Ok(tenant) => tenant,
-        Err(error) => return refuse(error),
-    };
-    if !tunnel::asks_for_upgrade(request.header("connection"), request.header("upgrade")) {
-        return refuse(ApiError::new(
-            426,
-            "upgrade_required",
-            "a tunnel needs `Connection: Upgrade` and `Upgrade: soma-tunnel`",
-            false,
-        ));
-    }
-    let slot = match tunnels.admit(instance_id.as_str(), port) {
-        Ok(slot) => slot,
-        Err(refused) => return refuse(Refusal::from(refused).api_error()),
-    };
-    // The guest is dialled before the 101, so a refusal reaches the caller as an HTTP status.
-    let guest = match open_facade() {
-        Ok(mut facade) => {
-            let route = Route::Tunnel(instance_id.clone(), port);
-            if let Err(error) = crate::handler::scope::admit(&facade, &route, &tenant) {
-                return refuse(error);
-            }
-            facade.tunnel(instance_id, port)
+    let operation = route.operation();
+    match &route {
+        Route::CreateSandbox
+        | Route::ForkSandbox(_)
+        | Route::RestoreSandbox(_)
+        | Route::ResumeSuspension(_) => {
+            let create = admission.try_admit().ok_or_else(|| {
+                let busy = CreateAdmission::busy();
+                // Zero, because the refusal says nothing about when this runner frees up: the
+                // caller should go to another runner now rather than wait for this one.
+                Response::new(busy.status(), failure_body(operation, busy)).with_retry_after(0)
+            })?;
+            Ok(Permits {
+                _create: Some(create),
+                _turn: None,
+            })
         }
-        Err(error) => return refuse(error),
-    };
-    let guest = match guest {
-        Ok(guest) => guest,
-        Err(failure) => return refuse(Refusal::from(failure).api_error()),
-    };
-    let answer = format!(
-        "HTTP/1.1 101 Switching Protocols\r\nconnection: Upgrade\r\nupgrade: {}\r\n\
-         {API_VERSION_HEADER}: {API_VERSION}\r\n\r\n",
-        tunnel::UPGRADE_TOKEN
-    );
-    let mut writer = stream;
-    if writer.write_all(answer.as_bytes()).is_err() {
-        return;
+        Route::RunCommand(instance)
+        | Route::Filesystem(instance, _)
+        | Route::Terminal(instance, _) => {
+            let turn = admission
+                .turns()
+                .try_admit(&tenant, instance)
+                .map_err(|busy| Response::new(busy.status(), failure_body(operation, busy)))?;
+            Ok(Permits {
+                _create: None,
+                _turn: Some(turn),
+            })
+        }
+        _ => Ok(Permits::default()),
     }
-    // Bytes the caller sent behind its request are the stream's first bytes.
-    let early = reader.buffer();
-    if !early.is_empty() && (&guest).write_all(early).is_err() {
-        return;
-    }
-    // A tunnel idles for as long as its user does; the connection timeouts no longer apply.
-    if stream.set_write_timeout(None).is_err() {
-        return;
-    }
-    tunnel::pump_blocking(stream, &guest, tunnels.policy().idle);
-    drop(slot);
 }

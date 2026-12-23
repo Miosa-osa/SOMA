@@ -5,6 +5,8 @@
 //! host control socket produces the missing capability, and this layer reports it as it came
 //! rather than inventing an answer.
 
+use soma::InstanceId;
+
 use crate::{
     envelope::ApiError,
     facade::SandboxFacade,
@@ -41,11 +43,15 @@ pub(super) fn serve<F: SandboxFacade + ?Sized>(
     }
     let instance = request.instance_id.as_str();
     // An attach comes before the create of the sandbox it names, so it takes that identity too.
+    // Every other operation is authorized by the volume's own owner below.
     let reserved = match operation {
         _ if instance.is_empty() => false,
-        VolumeOperation::Attach => scope::reserve(facade, instance, tenant)?,
+        VolumeOperation::Attach => {
+            let identity = InstanceId::new(instance).map_err(|_| malformed())?;
+            scope::reserve(facade, &identity, tenant)?
+        }
         _ => {
-            scope::require(facade, Resource::Sandbox, instance, tenant)?;
+            scope::not_anothers(facade, instance, tenant)?;
             false
         }
     };

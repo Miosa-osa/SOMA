@@ -9,6 +9,7 @@ use soma::ExecutionReceipt;
 
 use crate::envelope::{ApiError, Envelope, failure_body, render};
 use crate::http::response::Response;
+use crate::tenant::TenantId;
 use crate::wire::ControlBody;
 
 pub(super) fn success<T: Serialize>(
@@ -62,4 +63,13 @@ pub(super) fn optional_body<T: DeserializeOwned + Default>(body: &[u8]) -> Resul
         return Ok(T::default());
     }
     parse(body)
+}
+
+/// Refuses every caller but the platform a route that reads or changes the whole host.
+pub(super) fn platform_only(tenant: &TenantId, message: &'static str) -> Result<(), ApiError> {
+    if tenant.is_platform() {
+        Ok(())
+    } else {
+        Err(ApiError::new(403, "platform_only", message, false))
+    }
 }

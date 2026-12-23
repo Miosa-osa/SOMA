@@ -24,13 +24,14 @@ fn created() -> FakeFacade {
         None,
         SandboxLiveness::Live,
     );
-    let mut facade = FakeFacade::new(Mode::Succeed).holding(vec![entry]);
+    let mut facade = FakeFacade::new(Mode::Succeed);
     let create = format!(r#"{{"image":"node:22","instance_id":"{FIXTURE_INSTANCE_ID}"}}"#);
     let (status, _) = call(
         &mut facade,
         &as_tenant(OWNER, "POST", "/v1/sandboxes", &create),
     );
     assert_eq!(status, 201, "the owner creates the sandbox");
+    let mut facade = facade.holding(vec![entry]);
     facade.calls.clear();
     facade
 }

@@ -74,6 +74,47 @@ impl Clock {
         }
     }
 
+    /// A clock picked up again after a restart: the idle timeout starts over at `now`, and the
+    /// hard deadlines are the ones the sandbox was given, however close or far past they are.
+    #[must_use]
+    pub const fn resume(
+        idle: Option<Duration>,
+        now: Instant,
+        hard_deadline: Option<Instant>,
+        tenant_hard_deadline: Option<Instant>,
+    ) -> Self {
+        Self {
+            idle,
+            last_activity: now,
+            hard_deadline,
+            tenant_hard_deadline,
+        }
+    }
+
+    /// The idle timeout, the request's hard deadline and the tenant's, for keeping across a
+    /// restart.
+    #[must_use]
+    pub const fn limits(&self) -> (Option<Duration>, Option<Instant>, Option<Instant>) {
+        (self.idle, self.hard_deadline, self.tenant_hard_deadline)
+    }
+
+    /// Gives a sandbox that has no tenant deadline one, when its tenant's cap becomes known.
+    pub const fn cap(&mut self, tenant_hard_deadline: Instant) {
+        if self.tenant_hard_deadline.is_none() {
+            self.tenant_hard_deadline = Some(tenant_hard_deadline);
+        }
+    }
+
+    /// Whether a deadline no activity can move has passed: the sandbox ends whoever is still
+    /// using it.
+    #[must_use]
+    pub fn hard_expired(&self, now: Instant) -> bool {
+        [self.hard_deadline, self.tenant_hard_deadline]
+            .into_iter()
+            .flatten()
+            .any(|deadline| deadline <= now)
+    }
+
     /// Resets the idle timer: called for every authenticated call on the sandbox.
     /// Never extends the hard lifetime deadline.
     pub fn touch(&mut self, now: Instant) {

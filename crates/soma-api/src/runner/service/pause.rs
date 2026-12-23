@@ -66,12 +66,12 @@ impl Runner {
             Ok(id) => id,
             Err(response) => return *response,
         };
-        let waited = match self.wait_for_launch(&id, &principal.key.tenant_id).await {
+        let waited = match self.wait_for_launch(&id, principal).await {
             Ok(waited) => waited,
             Err(response) => return *response,
         };
         timing.wait = waited;
-        let _held = match self.sandboxes.hold(&id, &principal.key.tenant_id) {
+        let _held = match self.sandboxes.hold(&id, principal) {
             Ok(held) => held,
             Err(refused) => return unavailable(&refused),
         };
@@ -151,12 +151,12 @@ impl Runner {
             Ok(id) => id,
             Err(response) => return *response,
         };
-        let waited = match self.wait_for_launch(&id, &principal.key.tenant_id).await {
+        let waited = match self.wait_for_launch(&id, principal).await {
             Ok(waited) => waited,
             Err(response) => return *response,
         };
         timing.wait = waited;
-        let _held = match self.sandboxes.hold(&id, &principal.key.tenant_id) {
+        let _held = match self.sandboxes.hold(&id, principal) {
             Ok(held) => held,
             Err(refused) => return unavailable(&refused),
         };

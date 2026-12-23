@@ -8,6 +8,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::runner::principal::{Principal, Projects};
+
 /// Who a sandbox belongs to, as the runner recorded it at create.
 #[derive(Clone, Debug)]
 pub struct Owner {
@@ -37,10 +39,53 @@ impl Owner {
     }
 }
 
+/// Who is asking for a sandbox: a tenant, and the projects the asking key is scoped to.
+///
+/// A sandbox answers only to its own tenant, and within the tenant only to a key whose project
+/// scope covers the project the sandbox was created in. A sandbox created in no project is
+/// reachable by every key of its tenant: a scoped key may create one, and one recovered after a
+/// restart may have lost its project, so refusing them would strand sandboxes their own creator
+/// made.
+#[derive(Clone, Copy, Debug)]
+pub struct Caller<'a> {
+    tenant_id: &'a str,
+    projects: Option<&'a Projects>,
+}
+
+impl Caller<'_> {
+    /// Whether this caller may address the sandbox `owner` owns.
+    #[must_use]
+    pub fn owns(&self, owner: &Owner) -> bool {
+        owner.tenant_id == self.tenant_id
+            && self
+                .projects
+                .is_none_or(|projects| projects.allows(owner.project_id.as_deref()))
+    }
+}
+
+/// The runner itself asking on a tenant's behalf, with no key in hand: every project.
+impl<'a> From<&'a str> for Caller<'a> {
+    fn from(tenant_id: &'a str) -> Self {
+        Self {
+            tenant_id,
+            projects: None,
+        }
+    }
+}
+
+impl<'a> From<&'a Principal> for Caller<'a> {
+    fn from(principal: &'a Principal) -> Self {
+        Self {
+            tenant_id: &principal.key.tenant_id,
+            projects: Some(&principal.key.projects),
+        }
+    }
+}
+
 /// Why a lifecycle call on an existing sandbox cannot start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unavailable {
-    /// Not here, not this tenant's, or still being created: all answer 404 alike, so a caller
+    /// Not here, not this caller's, or still being created: all answer 404 alike, so a caller
     /// learns nothing about sandboxes it does not own.
     NotFound,
     Busy,

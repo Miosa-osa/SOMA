@@ -14,7 +14,7 @@ use std::io::{Read as _, Write as _};
 use crate::{
     envelope::{ApiError, failure_body},
     facade::SandboxFacade,
-    http::{request::Request, response::Response},
+    http::{incoming::Incoming, request::Request, response::Response},
     route::{TransferArtifact, TransferRoute},
     tenant::{TENANT_HEADER, identify},
 };
@@ -170,13 +170,13 @@ struct Received<'a> {
 /// Nothing is read before the caller is admitted, so a refused caller's body is never written
 /// anywhere; the connection closes after the answer.
 pub fn serve_receive(
-    reader: &mut BufReader<&TcpStream>,
+    reader: &mut BufReader<Incoming<'_>>,
     request: &Request,
     import: &soma::OperationId,
     artifact: TransferArtifact,
 ) {
     let operation = TransferRoute::Receive(import.clone(), artifact).operation();
-    let stream: &TcpStream = reader.get_ref();
+    let stream = reader.get_ref().stream();
     let outcome = platform_only(request)
         .and_then(|()| announced_length(request))
         .and_then(|length| receive(reader, import, artifact, length));
@@ -215,7 +215,7 @@ fn announced_length(request: &Request) -> Result<u64, ApiError> {
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn receive(
-    reader: &mut BufReader<&TcpStream>,
+    reader: &mut BufReader<Incoming<'_>>,
     import: &soma::OperationId,
     artifact: TransferArtifact,
     length: u64,
@@ -239,7 +239,7 @@ fn receive(
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 fn receive(
-    _reader: &mut BufReader<&TcpStream>,
+    _reader: &mut BufReader<Incoming<'_>>,
     _import: &soma::OperationId,
     _artifact: TransferArtifact,
     _length: u64,

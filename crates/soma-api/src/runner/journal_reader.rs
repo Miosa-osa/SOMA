@@ -39,6 +39,30 @@ pub struct ShippedLine {
     pub bytes: Vec<u8>,
 }
 
+/// How every journal line starts. A string value cannot hold it, because its quotes would be
+/// escaped there, so inside a line it can only be the start of another line.
+const LINE_START: &[u8] = b"{\"runner\":";
+
+/// The offset of one journal line, with `line` left holding exactly the line that carries it.
+///
+/// A writer that failed part way through a batch and wrote the batch again leaves a fragment of
+/// a line directly in front of a whole one, with no newline between them. The whole line is
+/// recovered from behind the fragment. `None` is a line with nothing readable in it, which the
+/// caller passes over: one bad line must not stop every later line, and every later epoch, from
+/// shipping.
+fn line_offset(line: &mut Vec<u8>) -> Option<u64> {
+    if let Ok(entry) = serde_json::from_slice::<OffsetOnly>(line) {
+        return Some(entry.offset);
+    }
+    let start = line
+        .windows(LINE_START.len())
+        .rposition(|window| window == LINE_START)
+        .filter(|start| *start > 0)?;
+    let entry = serde_json::from_slice::<OffsetOnly>(&line[start..]).ok()?;
+    line.drain(..start);
+    Some(entry.offset)
+}
+
 /// A sequential reader over the journal for the shipper.
 ///
 /// It keeps its byte position, so shipping does not rescan the file. Repositioning to an
@@ -79,9 +103,7 @@ impl Reader {
             if read == 0 || line.last() != Some(&b'\n') {
                 break;
             }
-            let entry: OffsetOnly = serde_json::from_slice(&line)
-                .map_err(|_| corrupt("a journal line carries no offset"))?;
-            if entry.offset > acked {
+            if line_offset(&mut line).is_some_and(|offset| offset > acked) {
                 break;
             }
             position += read as u64;
@@ -112,16 +134,18 @@ impl Reader {
             if read == 0 || bytes.last() != Some(&b'\n') {
                 break;
             }
-            let entry: OffsetOnly = serde_json::from_slice(&bytes)
-                .map_err(|_| corrupt("a journal line carries no offset"))?;
-            if entry.offset > durable {
-                break;
+            match line_offset(&mut bytes) {
+                Some(offset) if offset > durable => break,
+                Some(offset) => lines.push(ShippedLine {
+                    offset,
+                    position,
+                    bytes,
+                }),
+                None => eprintln!(
+                    "soma-api: runner shipper skipped an unreadable journal line at byte {position} of {}",
+                    self.path.display()
+                ),
             }
-            lines.push(ShippedLine {
-                offset: entry.offset,
-                position,
-                bytes,
-            });
             position += read as u64;
         }
         self.position = position;

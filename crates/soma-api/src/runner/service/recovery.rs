@@ -1,0 +1,110 @@
+//! Re-adopting, after a restart, the sandboxes the state store still holds.
+
+use std::time::{Duration, Instant};
+
+use soma::SandboxPhase;
+
+use crate::runner::{idle::Lifetime, ids::SandboxId, sandboxes::Owner};
+
+use super::{Runner, TENANT_LABEL_PREFIX, failure_code};
+
+/// How long a listing that failed is waited on before it is asked for again.
+const RETRY: Duration = Duration::from_secs(1);
+/// Listings tried before the runner starts serving without its sandboxes.
+const ATTEMPTS_BEFORE_SERVING: u32 = 10;
+
+impl Runner {
+    /// Recovers the sandboxes of the previous run before this one serves.
+    ///
+    /// A listing that fails is retried, because a runner that serves without its sandboxes
+    /// answers `404` for every one of them, counts none against its tenant and reaps none. If it
+    /// still fails after a bounded wait the runner starts serving anyway, and the returned task
+    /// keeps trying until one listing succeeds: a sandbox created in the meantime is left as it
+    /// is, and every sandbox of the earlier run is adopted the moment the store can be read.
+    pub async fn recover_before_serving(self: &std::sync::Arc<Self>) {
+        for _attempt in 0..ATTEMPTS_BEFORE_SERVING {
+            if self.recover_sandboxes().await {
+                return;
+            }
+            tokio::time::sleep(RETRY).await;
+        }
+        eprintln!("soma-api: runner is serving before its sandboxes were recovered; still trying");
+        let runner = std::sync::Arc::clone(self);
+        tokio::spawn(async move {
+            while !runner.recover_sandboxes().await {
+                tokio::time::sleep(RETRY).await;
+            }
+        });
+    }
+
+    /// Re-adopts the sandboxes the state store still holds, so a restarted runner keeps serving
+    /// them to the tenants that created them. Returns whether the store could be listed.
+    ///
+    /// Ownership comes from the tenant label the runner writes at create. A sandbox without one
+    /// was not created here and stays unreachable through the runner. When it was created, by
+    /// which key and project, and when it must end come from the runner's ledger
+    /// ([`crate::runner::ledger`]); a sandbox the ledger does not know gets this runner's default
+    /// idle timeout from now, and its tenant's lifetime cap once the feed has published it.
+    pub async fn recover_sandboxes(&self) -> bool {
+        let entries = match self.backend.call(|facade| facade.list()).await {
+            Ok((Ok(listing), _)) => {
+                if !listing.unreadable().is_empty() {
+                    eprintln!(
+                        "soma-api: runner recovery skipped {} unreadable record(s): {}",
+                        listing.unreadable().len(),
+                        super::unreadable_ids(listing.unreadable())
+                    );
+                }
+                listing.into_parts().0
+            }
+            Ok((Err(failure), _)) => {
+                eprintln!(
+                    "soma-api: runner could not list sandboxes to recover their owners: {}",
+                    failure_code(&failure)
+                );
+                return false;
+            }
+            Err(_busy) => {
+                eprintln!("soma-api: runner could not lease a facade to recover sandbox owners");
+                return false;
+            }
+        };
+        let lifetime = Lifetime::from_seconds(self.config.launch.default_timeout_seconds, None);
+        let mut adopted = Vec::new();
+        for entry in entries {
+            // A launch the restart interrupted is adopted too: nothing is left to finish it, so
+            // its owner may destroy it and the reaper ends it when its lifetime runs out, which
+            // is what rolls it back. A release in flight is the engine's own to finish: a second
+            // destroy under a new operation conflicts with it, so it is left alone.
+            if matches!(entry.phase(), SandboxPhase::Terminating) {
+                continue;
+            }
+            let (Some(id), Some(tenant)) = (
+                SandboxId::from_instance_id(entry.instance_id()),
+                entry
+                    .name()
+                    .and_then(|name| name.as_str().strip_prefix(TENANT_LABEL_PREFIX)),
+            ) else {
+                continue;
+            };
+            if self.sandboxes.holds(&id) {
+                continue;
+            }
+            let owner = Owner {
+                tenant_id: tenant.to_owned(),
+                key_id: None,
+                project_id: None,
+                created: Instant::now(),
+                slot: self.keys.counter(tenant),
+            };
+            self.sandboxes.recover(id.clone(), owner, lifetime);
+            adopted.push(id);
+        }
+        self.sandboxes.prune_ledger();
+        // A restart loses every window's timer, so each adopted sandbox is told to deny: a window
+        // that was open is closed, and one that holds none answers that it has nothing to change.
+        self.close_recovered_windows(&adopted).await;
+        eprintln!("soma-api: runner recovered {} sandboxes", adopted.len());
+        true
+    }
+}

@@ -29,7 +29,7 @@ fn tenant_policy(runner: &Runner, seq: u64, tenant: &str, extra: &str) {
         .expect("applies");
 }
 
-fn labelled(id: &SandboxId, tenant: &str) -> SandboxEntry {
+pub(super) fn labelled(id: &SandboxId, tenant: &str) -> SandboxEntry {
     SandboxEntry::new(
         id.instance_id().expect("instance"),
         SandboxPhase::Active,

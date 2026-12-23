@@ -5,7 +5,6 @@ use std::{
 };
 
 use bytes::Bytes;
-use http_body_util::{BodyExt, Limited};
 use hyper::body::Incoming;
 use hyper_util::{
     rt::{TokioExecutor, TokioIo, TokioTimer},
@@ -19,7 +18,7 @@ use crate::runner::{
         Activity, BODY_READ_TIMEOUT, HEADER_READ_TIMEOUT, HTTP2_INITIAL_CONNECTION_WINDOW_BYTES,
         HTTP2_INITIAL_STREAM_WINDOW_BYTES, HTTP2_MAX_FRAME_BYTES, HTTP2_MAX_SEND_BUF_BYTES,
         IDLE_CHECK, IDLE_TIMEOUT, IdleIo, MAX_HEADER_BYTES, MAX_HTTP1_BUFFER_BYTES,
-        MAX_STREAMS_PER_CONNECTION, PerIp, TLS_HANDSHAKE_TIMEOUT,
+        MAX_STREAMS_PER_CONNECTION, PerIp, Place, TLS_HANDSHAKE_TIMEOUT,
     },
     service::{Runner, RunnerRequest, RunnerResponse, TunnelHandoff},
     tls::CertificateStore,
@@ -29,7 +28,7 @@ use crate::tunnel;
 mod early;
 pub(crate) mod journaled;
 
-pub(crate) use early::{payload_too_large, request_timeout};
+pub(crate) use early::{payload_too_large, request_timeout, unkept};
 pub use journaled::JournaledBody;
 
 const CONTENT_TYPE: &str = "application/json; charset=utf-8";
@@ -39,7 +38,7 @@ pub async fn serve_tcp(
     listener: tokio::net::TcpListener,
     certificates: Arc<CertificateStore>,
     runner: Arc<Runner>,
-    max_connections: usize,
+    connections: Arc<tokio::sync::Semaphore>,
     per_ip: Arc<PerIp>,
 ) {
     let tls = match certificates.server_config(&[b"h2", b"http/1.1"], false) {
@@ -49,7 +48,6 @@ pub async fn serve_tcp(
             return;
         }
     };
-    let connections = Arc::new(tokio::sync::Semaphore::new(max_connections));
     loop {
         let (stream, peer) = match listener.accept().await {
             Ok(accepted) => accepted,
@@ -61,15 +59,11 @@ pub async fn serve_tcp(
                 continue;
             }
         };
-        let Ok(permit) = Arc::clone(&connections).try_acquire_owned() else {
-            continue;
-        };
-        let Some(slot) = per_ip.admit(peer.ip()) else {
+        let Some(place) = Place::take(&connections, &per_ip, peer.ip()) else {
             continue;
         };
         let (tls, runner) = (tls.clone(), Arc::clone(&runner));
         tokio::spawn(async move {
-            let _held = (permit, slot);
             if stream.set_nodelay(true).is_err() {
                 return;
             }
@@ -83,7 +77,7 @@ pub async fn serve_tcp(
                 TokioIo::new(IdleIo::new(stream, &activity)),
                 &activity,
                 runner,
-                false,
+                Some(place),
             )
             .await;
         });
@@ -95,15 +89,20 @@ pub async fn serve_tcp(
 /// An idle connection is shut down gracefully: requests in flight (a long command, say) still
 /// finish, and no new one is accepted.
 ///
-/// `forwarded` marks the private listener: its requests come from other runners and are never
-/// forwarded again.
-pub async fn serve_http<I>(io: I, activity: &Activity, runner: Arc<Runner>, forwarded: bool)
-where
+/// `place` is the connection's place under the public listener's caps. A connection without one
+/// is on the private listener: its requests come from other runners and are never forwarded
+/// again.
+pub async fn serve_http<I>(
+    io: I,
+    activity: &Activity,
+    runner: Arc<Runner>,
+    place: Option<Arc<Place>>,
+) where
     I: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
 {
     let service = hyper::service::service_fn(move |request: http::Request<Incoming>| {
-        let runner = Arc::clone(&runner);
-        async move { Ok::<_, Infallible>(respond(&runner, request, forwarded).await) }
+        let (runner, place) = (Arc::clone(&runner), place.clone());
+        async move { Ok::<_, Infallible>(respond(&runner, request, place).await) }
     });
     let mut builder = auto::Builder::new(TokioExecutor::new());
     builder
@@ -143,9 +142,10 @@ where
 async fn respond(
     runner: &Runner,
     mut request: http::Request<Incoming>,
-    forwarded: bool,
+    place: Option<Arc<Place>>,
 ) -> http::Response<JournaledBody> {
     let received = Instant::now();
+    let forwarded = place.is_none();
     // A tunnel is HTTP/1.1 only: HTTP/2 has no `Upgrade`, so such a request is answered `426`.
     let upgrade = request.version() == http::Version::HTTP_11
         && tunnel::asks_for_upgrade(
@@ -157,16 +157,32 @@ async fn respond(
     let authorization = authorization(&parts.headers);
     let (path, key) = (parts.uri.path(), authorization.as_deref());
     // An upload is handed on as it arrives; every other body is read whole first.
+    let mut room = None;
     let (body, streamed) = if let Some(limit) = runner.streamed_limit(&parts.method, path, key) {
         let (sender, streamed) = StreamedBody::channel();
         tokio::spawn(body::pump_hyper(body, sender, limit));
         (Bytes::new(), Some(streamed))
     } else {
-        let limited = Limited::new(body, runner.body_limit(&parts.method, path, key));
-        match tokio::time::timeout(BODY_READ_TIMEOUT, limited.collect()).await {
-            Ok(Ok(collected)) => (collected.to_bytes(), None),
-            Ok(Err(_)) => return encode_hyper(payload_too_large(), None),
-            Err(_) => return encode_hyper(request_timeout(), None),
+        let limit = runner.body_limit(&parts.method, path, key);
+        let declared = hyper::body::Body::size_hint(&body);
+        if limit == 0 || declared.upper() == Some(0) {
+            // Answered from its headers: a request the runner refuses whatever its body says,
+            // or one that has no body. Nothing is read and nothing is held.
+            (Bytes::new(), None)
+        } else if declared.lower() > limit as u64 {
+            return encode_hyper(payload_too_large(), None);
+        } else {
+            // Room is taken as the body arrives, not for what the headers declare.
+            let mut held = runner.body_room(key);
+            let read = early::read_whole(body, limit, &mut held);
+            match tokio::time::timeout(BODY_READ_TIMEOUT, read).await {
+                Ok(Ok(collected)) => {
+                    room = Some(held);
+                    (collected, None)
+                }
+                Ok(Err(refused)) => return encode_hyper(*refused, None),
+                Err(_) => return encode_hyper(request_timeout(), None),
+            }
         }
     };
     let content_type = header_text(&parts.headers, http::header::CONTENT_TYPE).map(str::to_owned);
@@ -184,8 +200,10 @@ async fn respond(
             streamed,
         })
         .await;
+    // The body's room in the budget is held for as long as the request held the body.
+    drop(room);
     if let (Some(handoff), Some(on_upgrade)) = (response.tunnel.take(), on_upgrade) {
-        return switch_protocols(handoff, on_upgrade);
+        return switch_protocols(handoff, on_upgrade, place);
     }
     encode_hyper(response, Some(runner.journal()))
 }
@@ -196,12 +214,16 @@ fn header_text(headers: &http::HeaderMap, name: http::HeaderName) -> Option<&str
 
 /// Answers `101` and pumps the guest connection over the upgraded one once hyper hands it over.
 ///
-/// The pump holds the tunnel's place in the table until it ends, whichever side ends it.
+/// The pump holds the tunnel's place in the table until it ends, whichever side ends it, and
+/// with it the connection's place under the listener's caps: hyper hands the connection over and
+/// its own task ends, but the connection is still open and still counts.
 fn switch_protocols(
     handoff: TunnelHandoff,
     on_upgrade: hyper::upgrade::OnUpgrade,
+    place: Option<Arc<Place>>,
 ) -> http::Response<JournaledBody> {
     tokio::spawn(async move {
+        let _place = place;
         let TunnelHandoff {
             guest,
             slot,

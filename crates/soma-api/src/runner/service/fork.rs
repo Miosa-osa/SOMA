@@ -9,7 +9,7 @@ use crate::{
         ids::SandboxId,
         keys::Principal,
         public_wire::PlatformError,
-        sandboxes::{Held, Owner, Reservation, Unavailable},
+        sandboxes::{Held, Owner, Reach, Reservation, Unavailable},
     },
     wire::operation_id,
 };
@@ -55,6 +55,13 @@ impl Runner {
             return RunnerResponse::runtime_busy();
         };
         let tenant = &principal.key.tenant_id;
+        // The tenant label checked below knows nothing of projects. A source this runner records
+        // outside the key's scope is not there for this key, whatever its label says.
+        let recorded = match self.sandboxes.reach(&id, principal) {
+            Reach::Outside => return not_found(),
+            Reach::Within(project) => project,
+            Reach::Unrecorded => None,
+        };
         let Ok(owner) = MachineName::parse(format!("{TENANT_LABEL_PREFIX}{tenant}")) else {
             return not_found();
         };
@@ -72,11 +79,24 @@ impl Runner {
             Ok(parsed) => parsed,
             Err(response) => return *response,
         };
+        // The checkpoint remembers its sandbox's project after the sandbox's record is gone.
+        let retained = self
+            .checkpoints
+            .get(checkpoint_id.as_str())
+            .filter(|entry| entry.instance_id == source);
+        if retained
+            .as_ref()
+            .is_some_and(|entry| !entry.answers_to(&principal.key))
+        {
+            return not_found();
+        }
+        // A fork holds its source's state, so it lives in its source's project.
+        let project = recorded.or_else(|| retained.and_then(|entry| entry.project_id));
         let destination = id.fork(tenant, &op_id);
         let Some(instance) = destination.instance_id() else {
             return RunnerResponse::runtime_busy();
         };
-        let (_held, reservation) = match self.reserve_fork(principal, &destination) {
+        let (_held, reservation) = match self.reserve_fork(principal, &destination, project) {
             Ok(ForkDestination::Existing(held)) => (Some(held), None),
             Ok(ForkDestination::New(reservation)) => (None, Some(reservation)),
             Err(response) => return *response,
@@ -162,9 +182,10 @@ impl Runner {
         &self,
         principal: &Principal,
         destination: &SandboxId,
+        project_id: Option<String>,
     ) -> Result<ForkDestination<'_>, Box<RunnerResponse>> {
         let tenant = &principal.key.tenant_id;
-        match self.sandboxes.hold(destination, tenant) {
+        match self.sandboxes.hold(destination, principal) {
             Ok(held) => return Ok(ForkDestination::Existing(held)),
             Err(Unavailable::NotFound) => {}
             Err(error) => return Err(Box::new(forward::unavailable(&error))),
@@ -175,7 +196,7 @@ impl Runner {
         let owner = Owner {
             tenant_id: tenant.clone(),
             key_id: Some(principal.key.key_id.clone()),
-            project_id: None,
+            project_id,
             created: Instant::now(),
             slot: principal.tenant.counter(),
         };

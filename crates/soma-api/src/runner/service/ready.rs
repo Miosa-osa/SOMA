@@ -14,7 +14,11 @@
 
 use std::time::{Duration, Instant};
 
-use crate::runner::{ids::SandboxId, sandboxes::Unavailable, starting::LaunchState};
+use crate::runner::{
+    ids::SandboxId,
+    sandboxes::{Caller, Unavailable},
+    starting::LaunchState,
+};
 
 use super::{Runner, RunnerResponse, outcome};
 
@@ -37,9 +41,9 @@ impl Runner {
     pub(super) async fn wait_for_launch(
         &self,
         id: &SandboxId,
-        tenant_id: &str,
+        caller: impl Into<Caller<'_>>,
     ) -> Result<Option<Duration>, Box<RunnerResponse>> {
-        let mut launch = match self.sandboxes.in_flight(id, tenant_id) {
+        let mut launch = match self.sandboxes.in_flight(id, caller) {
             Ok(Some(launch)) => launch,
             Err(Unavailable::LaunchFailed(failure)) => {
                 return Err(Box::new(outcome::launch_failed(failure)));

@@ -39,13 +39,13 @@ impl Runner {
         };
         // An id whose sandbox answered its create before it was up is waited for here, so the
         // loopback handler behind this route never sees a sandbox that does not exist yet.
-        let waited = match self.wait_for_launch(&id, &principal.key.tenant_id).await {
+        let waited = match self.wait_for_launch(&id, principal).await {
             Ok(waited) => waited,
             Err(response) => return *response,
         };
         timing.wait = waited;
         // Held for the whole call, so a long terminal read never sees its sandbox reaped.
-        let _held = match self.sandboxes.hold(&id, &principal.key.tenant_id) {
+        let _held = match self.sandboxes.hold(&id, principal) {
             Ok(held) => held,
             Err(refused) => return unavailable(&refused),
         };
@@ -79,7 +79,7 @@ impl Runner {
     pub(super) async fn list(&self, principal: &Principal, timing: &mut Timing) -> RunnerResponse {
         let owned: HashSet<String> = self
             .sandboxes
-            .owned_by(&principal.key.tenant_id)
+            .owned_by(principal)
             .iter()
             .filter_map(SandboxId::instance_id)
             .map(|instance| instance.as_str().to_owned())
