@@ -133,10 +133,12 @@ def _run(arguments: argparse.Namespace) -> int:
         )
         collected["transport"] = arguments.transport
         if arguments.transport == "mcp":
-            mcp_argv = (os.fspath(mcp), "--state-root", os.fspath(state_root))
+            # The server serves a container backend only when the operator who starts it names it.
+            allowed = ("--backend", "docker") if plan.backend == "docker" else ()
+            mcp_argv = (os.fspath(mcp), "--state-root", os.fspath(state_root), *allowed)
             with McpStdioSession(
                 mcp_argv,
-                display_argv=("$SOMA_MCP_BIN", "--state-root", "$STATE_ROOT"),
+                display_argv=("$SOMA_MCP_BIN", "--state-root", "$STATE_ROOT", *allowed),
                 environment=environment,
                 response_timeout_seconds=300.0,
             ) as client:

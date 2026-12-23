@@ -1,8 +1,8 @@
-//! What a failure to open the local runtime, or to launch on a backend that cannot host, reports.
+//! What this host reports of itself rather than of the guest.
 //!
-//! These are apart from the rest because none describes an operation that reached a sandbox. One
-//! is the runtime failing to open at all, one a capability the selected backend does not have,
-//! and one a shape the Generation cannot give, refused before any machine is built.
+//! None of these is an answer from a sandbox. They are the runtime failing to open, a capability
+//! the selected backend does not have, a shape the Generation cannot give, a command whose host
+//! process died, and a cleanup nobody could prove.
 
 use soma_local::LocalFailureKind;
 
@@ -83,5 +83,32 @@ pub(super) fn shape_misfit() -> (FailureBody, ProcessExit) {
             false,
         ),
         ProcessExit::InvalidInput,
+    )
+}
+
+/// A command whose process died under it, found by the operation that came next.
+///
+/// Recovering it released the sandbox, so sending the same request again can only find none, and
+/// no guest exit status was ever read, so this is not a command that exited nonzero.
+pub(super) const fn interrupted() -> (FailureBody, ProcessExit) {
+    (
+        FailureBody::new(
+            "guest_interrupted",
+            "guest execution was interrupted and its sandbox released",
+            false,
+        ),
+        ProcessExit::BackendFailure,
+    )
+}
+
+/// A sandbox that may still be there, whatever its cleanup failed on.
+pub(super) const fn cleanup_incomplete() -> (FailureBody, ProcessExit) {
+    (
+        FailureBody::new(
+            "cleanup_incomplete",
+            "sandbox cleanup could not be proven",
+            false,
+        ),
+        ProcessExit::CleanupUncertain,
     )
 }

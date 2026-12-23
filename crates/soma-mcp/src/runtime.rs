@@ -52,6 +52,7 @@ pub struct RuntimeFailure {
     kind: RuntimeFailureKind,
     receipt: Option<crate::ExecutionReceipt>,
     command: Option<FailureCommandEvidence>,
+    permanent: bool,
 }
 
 impl RuntimeFailure {
@@ -61,6 +62,7 @@ impl RuntimeFailure {
             kind,
             receipt: None,
             command: None,
+            permanent: false,
         }
     }
 
@@ -70,6 +72,7 @@ impl RuntimeFailure {
             kind,
             receipt: Some(receipt),
             command: None,
+            permanent: false,
         }
     }
 
@@ -89,7 +92,28 @@ impl RuntimeFailure {
                 stdout,
                 stderr,
             }),
+            permanent: false,
         }
+    }
+
+    /// Marks a failure that sending the identical call again cannot clear.
+    #[must_use]
+    pub const fn permanent(mut self) -> Self {
+        self.permanent = true;
+        self
+    }
+
+    /// Whether resubmitting the identical call, with no operator action in between, could succeed.
+    ///
+    /// `Unavailable` is not one of them. A backend capability this host does not have does not
+    /// appear because the caller asked a second time, and a client that reads `retryable` as
+    /// permission to keep asking would retry a permanently fatal condition forever.
+    pub(crate) const fn retryable(&self) -> bool {
+        !self.permanent
+            && matches!(
+                self.kind,
+                RuntimeFailureKind::Timeout | RuntimeFailureKind::Internal
+            )
     }
 
     #[must_use]

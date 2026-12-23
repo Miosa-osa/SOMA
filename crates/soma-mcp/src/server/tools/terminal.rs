@@ -12,7 +12,7 @@ use super::super::{
 impl<R: ToolRuntime> SomaMcpServer<R> {
     #[tool(
         name = "soma_terminal",
-        description = "Open, write, read, resize, or close the bounded terminal session inside one managed SOMA VM. Input and output are base64 so terminal control bytes remain exact. The session remains inside the VM between calls. macOS is development-only and unsupported backends fail closed.",
+        description = "Open, write, read, resize, or close the bounded terminal session inside one managed SOMA VM. Input and output are base64 so terminal control bytes remain exact. The session remains inside the VM between calls. macOS is development-only, a container backend serves only when the server's operator chose it, and unsupported backends fail closed.",
         annotations(
             title = "SOMA Terminal",
             read_only_hint = false,

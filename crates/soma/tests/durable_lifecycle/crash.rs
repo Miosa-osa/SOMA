@@ -177,6 +177,30 @@ fn a_destroyed_sandbox_reads_as_no_sandbox() {
     );
 }
 
+/// A stop recorded over a destroy would read as a sandbox that can be started again.
+#[test]
+fn a_stop_of_a_destroyed_sandbox_finds_none_and_leaves_the_destroy_recorded() {
+    let (backend, _) = TestBackend::new(Mode::Happy);
+    let mut engine = Engine::with_state_store(backend, soma::MemoryStateStore::new());
+    engine
+        .launch_machine(launch_request(operation('1'), instance()))
+        .expect("launch");
+    let destroy = soma::DestroyMachineRequest::new(operation('2'), instance());
+    let destroyed = engine.destroy_machine(destroy.clone()).expect("destroy");
+    assert_eq!(
+        engine
+            .stop_machine(StopMachineRequest::new(operation('3'), instance()))
+            .expect_err("no sandbox"),
+        ManagedFailure::State(ManagedStateError::MachineNotFound)
+    );
+    assert_eq!(
+        engine
+            .destroy_machine(destroy)
+            .expect("the destroy replays"),
+        destroyed
+    );
+}
+
 /// The platform reads a stopped sandbox's state to show it and to start it again, so a stopped
 /// sandbox reads as stopped rather than as a conflict.
 #[test]

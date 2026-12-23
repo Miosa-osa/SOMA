@@ -1,4 +1,5 @@
 mod admission;
+mod claim;
 mod mode;
 mod never_launched;
 mod receipt;
@@ -26,6 +27,9 @@ use self::{
 impl<B: Backend, S: StateStore> Engine<B, S> {
     /// Gracefully stops an exact managed Instance and retains an exact replay receipt.
     ///
+    /// A command the Instance is running finishes first, so this waits as long as that command's
+    /// own time limit allows. A caller that cannot wait destroys the Instance instead.
+    ///
     /// # Errors
     ///
     /// Returns typed state, store, or evidence-carrying cleanup failures.
@@ -43,6 +47,8 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
     }
 
     /// Force-destroys an exact managed Instance and retains an exact replay receipt.
+    ///
+    /// A command the Instance is running is ended rather than waited for.
     ///
     /// # Errors
     ///
@@ -88,6 +94,12 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         mode: TerminationMode,
         staging: Option<&Path>,
     ) -> Result<crate::ExecutionReceipt, ManagedFailure> {
+        if matches!(mode, TerminationMode::Forced) {
+            self.claim_for_destroy(&operation_id, instance_id)?;
+        }
+        // Held to the end, like a command holds it. A live command or termination finishes before
+        // this one reads the record, so a record found mid-operation was left by a dead process.
+        let _turn = self.take_turn(instance_id)?;
         let admission = match self.admit_termination(&operation_id, instance_id, mode)? {
             TerminationAdmission::Proceed(admission) => admission,
             TerminationAdmission::Replay(receipt) => return Ok(receipt),

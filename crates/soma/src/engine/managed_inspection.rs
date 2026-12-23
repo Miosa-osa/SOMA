@@ -1,3 +1,5 @@
+mod executing;
+
 use crate::{
     Backend, CleanupEvidence, MeasurementClass, Milestone, MilestoneKind, Observation,
     ObservationUnavailable, OperationKind, SandboxLiveness, StateStore, TerminalStatus,
@@ -29,12 +31,10 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         let stored = self
             .load_machine(&request.instance_id)?
             .ok_or(ManagedFailure::State(ManagedStateError::MachineNotFound))?;
-        let revision = stored.revision;
-        let active = match stored.machine.phase {
-            DurablePhase::Active { active } => active,
-            DurablePhase::Launching { .. }
-            | DurablePhase::Executing { .. }
-            | DurablePhase::Terminating { .. } => {
+        let (active, executing) = match stored.machine.phase {
+            DurablePhase::Active { active } => (active, false),
+            DurablePhase::Executing { active, .. } => (active, true),
+            DurablePhase::Launching { .. } | DurablePhase::Terminating { .. } => {
                 return Err(ManagedFailure::State(ManagedStateError::RecoveryRequired));
             }
             ended => return self.ended(&request, ended),
@@ -47,6 +47,9 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             ))?
             .clone();
         let fingerprint = crate::fingerprint::inspect(&workload, &request.instance_id);
+        if executing && let Some(answer) = self.while_executing(&request, &active, &fingerprint) {
+            return Ok(answer);
+        }
         let mut milestones = vec![Milestone::new(MilestoneKind::Accepted, 0)];
         let observation = match self.backend.inspect(crate::InspectionRequest::new(
             &request.operation_id,
@@ -104,7 +107,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         let current = self
             .load_machine(&request.instance_id)?
             .ok_or(ManagedFailure::State(ManagedStateError::MachineNotFound))?;
-        if current.revision != revision {
+        if !still_serves(&current.machine.phase, &active) {
             return Err(ManagedFailure::State(ManagedStateError::OperationConflict));
         }
         let receipt = inspection_receipt(
@@ -171,9 +174,25 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             crate::StateStoreFailureKind::Corrupt,
         ))?;
         let fingerprint = crate::fingerprint::inspect(workload, &request.instance_id);
-        let mut inspection = lost_machine(request, &active, fingerprint);
-        inspection.machine_lost = machine_lost;
-        Ok(inspection)
+        Ok(unasked_machine(
+            request,
+            &active,
+            fingerprint,
+            crate::MachineState::Stopped,
+            machine_lost,
+        ))
+    }
+}
+
+/// Whether the record still names the machine that was inspected, running a command or not.
+///
+/// A command that starts or ends during the inspection moves the record and not the machine.
+fn still_serves(phase: &DurablePhase, inspected: &ActiveMachine) -> bool {
+    match phase {
+        DurablePhase::Active { active } | DurablePhase::Executing { active, .. } => {
+            active.launch_receipt == inspected.launch_receipt
+        }
+        _ => false,
     }
 }
 
@@ -184,6 +203,17 @@ fn lost_machine(
     fingerprint: crate::RequestFingerprint,
 ) -> MachineInspection {
     let state = crate::MachineState::Stopped;
+    unasked_machine(request, active, fingerprint, state, true)
+}
+
+/// An inspection answered from the record, without asking the machine anything.
+fn unasked_machine(
+    request: &InspectMachineRequest,
+    active: &ActiveMachine,
+    fingerprint: crate::RequestFingerprint,
+    state: crate::MachineState,
+    machine_lost: bool,
+) -> MachineInspection {
     let milestones = vec![
         Milestone::new(MilestoneKind::Accepted, 0),
         Milestone::new(MilestoneKind::Inspected, 0),
@@ -199,7 +229,7 @@ fn lost_machine(
     MachineInspection {
         state,
         receipt,
-        machine_lost: true,
+        machine_lost,
     }
 }
 

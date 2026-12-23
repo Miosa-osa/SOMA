@@ -15,7 +15,7 @@ pub(super) fn runtime_failure_result(
         crate::result::FailureDescriptor::new(
             runtime_failure_code(failure),
             runtime_failure_message(failure),
-            runtime_failure_retryable(failure),
+            failure.retryable(),
         ),
         failure,
         max_output_bytes,
@@ -59,16 +59,4 @@ const fn runtime_failure_message(failure: &RuntimeFailure) -> &'static str {
         RuntimeFailureKind::CleanupIncomplete => "sandbox cleanup could not be proven",
         RuntimeFailureKind::Internal => "the runtime could not complete the operation",
     }
-}
-
-/// Whether resubmitting the identical call, with no operator action in between, could succeed.
-///
-/// `Unavailable` is not one of them. A backend capability this host does not have does not
-/// appear because the caller asked a second time, and a client that reads `retryable` as
-/// permission to keep asking would retry a permanently fatal condition forever.
-const fn runtime_failure_retryable(failure: &RuntimeFailure) -> bool {
-    matches!(
-        failure.kind(),
-        RuntimeFailureKind::Timeout | RuntimeFailureKind::Internal
-    )
 }

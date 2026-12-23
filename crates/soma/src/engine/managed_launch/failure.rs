@@ -49,6 +49,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             CleanupReason::Rollback,
             &mut milestones,
         );
+        let kind = cleanup.kind_or(kind);
         let receipt = launch_receipt(
             request,
             fingerprint.clone(),
@@ -81,10 +82,6 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 return store_operation_failure(&failure, receipt);
             }
         }
-        ManagedFailure::operation(operation_failure(
-            cleanup.failure_kind.unwrap_or(kind),
-            receipt,
-            None,
-        ))
+        ManagedFailure::operation(operation_failure(kind, receipt, None))
     }
 }

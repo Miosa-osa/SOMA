@@ -63,9 +63,9 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         );
         // A machine that is kept performed no cleanup, and its receipt says so rather than
         // claiming resources it still owns were released.
-        let (evidence, released, cleanup_kind) = match cleanup {
-            Some(cleanup) => (cleanup.evidence, cleanup.complete, cleanup.failure_kind),
-            None => (CleanupEvidence::not_owned(), false, None),
+        let (kind, evidence, released) = match cleanup {
+            Some(cleanup) => (cleanup.kind_or(kind), cleanup.evidence, cleanup.complete),
+            None => (kind, CleanupEvidence::not_owned(), false),
         };
         let receipt = execution_receipt(
             &request.operation_id,
@@ -80,11 +80,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         if let Err(failure) = self.settle_machine(request, admission, &receipt, released) {
             return store_operation_failure(&failure, receipt, output);
         }
-        ManagedFailure::operation(operation_failure(
-            cleanup_kind.unwrap_or(kind),
-            receipt,
-            output,
-        ))
+        ManagedFailure::operation(operation_failure(kind, receipt, output))
     }
 
     /// Moves the machine's durable phase to wherever this failure leaves it.
@@ -132,6 +128,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             CleanupReason::UncertainCommandTermination,
             &mut milestones,
         );
+        let kind = cleanup.kind_or(RunFailureKind::Interrupted);
         let receipt = execution_receipt(
             &operation_id,
             instance_id,
@@ -159,10 +156,6 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 return store_operation_failure(&failure, receipt, None);
             }
         }
-        ManagedFailure::operation(operation_failure(
-            cleanup.failure_kind.unwrap_or(RunFailureKind::Interrupted),
-            receipt,
-            None,
-        ))
+        ManagedFailure::operation(operation_failure(kind, receipt, None))
     }
 }

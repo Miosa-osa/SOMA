@@ -5,7 +5,7 @@ mod receipt;
 
 use crate::{
     Backend, BackendFailureKind, CleanupEvidence, CommandStatus, Milestone, MilestoneKind,
-    Observation, StateStore,
+    Observation, SandboxLiveness, StateStore,
 };
 
 use super::{
@@ -85,13 +85,14 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 } else {
                     RunFailureKind::ObservationMismatch
                 };
+                let disposition = self.refusal_disposition(&request, failure.kind());
                 return Err(self.fail_execution(
                     &request,
                     admission,
                     milestones,
                     kind,
                     None,
-                    refusal_disposition(failure.kind()),
+                    disposition,
                 ));
             }
         };
@@ -152,20 +153,35 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             output: validated.output,
         })
     }
-}
 
-/// What one backend failure leaves behind.
-///
-/// A workload the runtime refuses is a request it would not carry to the machine at all, so the
-/// machine was never addressed. Every other backend failure is either one the machine was in
-/// the middle of or one whose state nobody observed, and an unknown machine is released.
-const fn refusal_disposition(kind: BackendFailureKind) -> CommandDisposition {
-    match kind {
-        BackendFailureKind::WorkloadRejected
-        | BackendFailureKind::ShapeMisfit
-        | BackendFailureKind::GuestAgentOutdated
-        | BackendFailureKind::SandboxPaused => CommandDisposition::RefusedBeforeRun,
-        _ => CommandDisposition::Unobserved,
+    /// What one backend failure leaves behind.
+    ///
+    /// A workload the runtime refuses is a request it would not carry to the machine at all, so
+    /// the machine was never addressed. Every other backend failure is either one the machine was
+    /// in the middle of or one whose state nobody observed, and an unknown machine is released.
+    ///
+    /// `Unsupported` says two things. For a command that carries a context (environment, working
+    /// directory, user, standard input) it is a backend that cannot deliver one, decided before
+    /// the machine is addressed. A bare command is one every backend carries, so there, or when
+    /// the backend reports the machine gone, it means the machine can no longer be served.
+    fn refusal_disposition(
+        &mut self,
+        request: &ExecuteMachineRequest,
+        kind: BackendFailureKind,
+    ) -> CommandDisposition {
+        match kind {
+            BackendFailureKind::WorkloadRejected
+            | BackendFailureKind::ShapeMisfit
+            | BackendFailureKind::GuestAgentOutdated
+            | BackendFailureKind::SandboxPaused => CommandDisposition::RefusedBeforeRun,
+            BackendFailureKind::Unsupported
+                if !request.command.context().is_empty()
+                    && self.backend.liveness(&request.instance_id) != SandboxLiveness::Absent =>
+            {
+                CommandDisposition::RefusedBeforeRun
+            }
+            _ => CommandDisposition::Unobserved,
+        }
     }
 }
 

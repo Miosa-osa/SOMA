@@ -3,7 +3,10 @@
 //! They live apart from the tool bodies because the mapping is the whole of the decision: a
 //! caller reads only the kind, so anything collapsed here is information it can never recover.
 
-use soma::{BackendFailureKind, ManagedFailure, ManagedStateError, RunFailure, RunFailureKind};
+use soma::{
+    BackendFailureKind, FailurePhase, ManagedFailure, ManagedStateError, RunFailure,
+    RunFailureKind, StateStoreFailureKind,
+};
 
 use crate::{RuntimeFailure, RuntimeFailureKind};
 
@@ -14,7 +17,7 @@ pub(super) fn map_run_failure(failure: &RunFailure) -> RuntimeFailure {
     let Ok(receipt) = receipt(failure.receipt()) else {
         return RuntimeFailure::new(RuntimeFailureKind::Internal);
     };
-    if let (Some(output), Some(status)) = (
+    let mapped = if let (Some(output), Some(status)) = (
         failure.output(),
         terminal_status(*failure.receipt().terminal_status()),
     ) {
@@ -27,6 +30,41 @@ pub(super) fn map_run_failure(failure: &RunFailure) -> RuntimeFailure {
         )
     } else {
         RuntimeFailure::with_receipt(kind, receipt)
+    };
+    if clears_on_its_own(failure.kind()) {
+        mapped
+    } else {
+        mapped.permanent()
+    }
+}
+
+/// Whether what failed could be gone the next time the identical request is sent.
+///
+/// An interrupted command was recovered by releasing its sandbox, and evidence that broke the
+/// contract is a defect, so neither is changed by asking again.
+const fn clears_on_its_own(kind: RunFailureKind) -> bool {
+    match kind {
+        RunFailureKind::Interrupted | RunFailureKind::ObservationMismatch => false,
+        RunFailureKind::StateStore { kind } => store_clears_on_its_own(kind),
+        _ => true,
+    }
+}
+
+/// A contended lock and a store that is briefly unreachable clear. A record that is corrupt,
+/// malformed, from another version, or at capacity stays that way.
+const fn store_clears_on_its_own(kind: StateStoreFailureKind) -> bool {
+    matches!(
+        kind,
+        StateStoreFailureKind::Conflict | StateStoreFailureKind::Unavailable
+    )
+}
+
+pub(super) const fn map_store_failure(kind: StateStoreFailureKind) -> RuntimeFailure {
+    let failure = RuntimeFailure::new(RuntimeFailureKind::Internal);
+    if store_clears_on_its_own(kind) {
+        failure
+    } else {
+        failure.permanent()
     }
 }
 
@@ -41,12 +79,12 @@ pub(super) fn map_managed_failure(failure: &ManagedFailure) -> RuntimeFailure {
             | ManagedStateError::RecoveryRequired
             | ManagedStateError::ReplayCapacityReached => RuntimeFailureKind::Conflict,
         }),
-        ManagedFailure::StateStore(_) => RuntimeFailure::new(RuntimeFailureKind::Internal),
+        ManagedFailure::StateStore(kind) => map_store_failure(*kind),
         // An operation that mints no receipt reports the backend kind directly, through the same
         // table a receipt-carrying backend failure goes through.
         ManagedFailure::Backend(kind) => {
             RuntimeFailure::new(map_run_failure_kind(RunFailureKind::Backend {
-                phase: soma::FailurePhase::Command,
+                phase: FailurePhase::Command,
                 kind: *kind,
             }))
         }
@@ -64,6 +102,12 @@ pub(super) fn map_managed_failure(failure: &ManagedFailure) -> RuntimeFailure {
 
 const fn map_run_failure_kind(kind: RunFailureKind) -> RuntimeFailureKind {
     match kind {
+        // Whatever stopped a cleanup, a timeout included, it leaves a sandbox nobody proved gone.
+        RunFailureKind::Backend {
+            phase: FailurePhase::Cleanup,
+            ..
+        }
+        | RunFailureKind::CleanupIncomplete => RuntimeFailureKind::CleanupIncomplete,
         RunFailureKind::Backend { kind, .. } => match kind {
             BackendFailureKind::Unsupported => RuntimeFailureKind::Unsupported,
             BackendFailureKind::Unavailable | BackendFailureKind::CapacityExhausted => {
@@ -87,9 +131,12 @@ const fn map_run_failure_kind(kind: RunFailureKind) -> RuntimeFailureKind {
         // A program the guest could not start is a request the caller can fix, in the same way
         // a request the machine would not take is, so both read as a rejection.
         RunFailureKind::SpawnFailed { .. } => RuntimeFailureKind::Rejected,
-        RunFailureKind::CleanupIncomplete => RuntimeFailureKind::CleanupIncomplete,
         RunFailureKind::Interrupted
         | RunFailureKind::ObservationMismatch
         | RunFailureKind::StateStore { .. } => RuntimeFailureKind::Internal,
     }
 }
+
+#[cfg(test)]
+#[path = "failure_tests.rs"]
+mod tests;

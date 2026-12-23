@@ -12,7 +12,7 @@ use super::super::{
 impl<R: ToolRuntime> SomaMcpServer<R> {
     #[tool(
         name = "soma_destroy",
-        description = "Destroy a managed SOMA VM and require cleanup evidence. macOS is development-only and unsupported backends fail closed.",
+        description = "Destroy a managed SOMA VM and require cleanup evidence. macOS is development-only, a container backend serves only when the server's operator chose it, and unsupported backends fail closed.",
         annotations(
             title = "SOMA Destroy",
             read_only_hint = false,

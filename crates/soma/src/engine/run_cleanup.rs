@@ -36,12 +36,8 @@ impl<B: Backend, S> Engine<B, S> {
             reason,
             &mut context.milestones,
         );
-        if let Some(kind) = cleanup.failure_kind
-            && context.kind == RunFailureKind::CleanupIncomplete
-        {
-            context.kind = kind;
-        }
-        let failure_kind = context.kind;
+        let failure_kind = cleanup.kind_or(context.kind);
+        context.kind = failure_kind;
         let receipt = match launch {
             Some(launch) => failure_receipt_after_launch(context, launch, cleanup.evidence),
             None => failure_receipt(context, self.backend.kind(), cleanup.evidence),
@@ -96,6 +92,20 @@ impl<B: Backend, S> Engine<B, S> {
                     }),
                 }
             }
+        }
+    }
+}
+
+impl CleanupResult {
+    /// What an operation that failed with `kind` reports after this cleanup.
+    ///
+    /// A machine that may still be there outranks the failure that asked for its release: a caller
+    /// told only of the first would take the sandbox for gone.
+    pub(super) fn kind_or(&self, kind: RunFailureKind) -> RunFailureKind {
+        match self.failure_kind {
+            Some(cleanup) => cleanup,
+            None if self.complete => kind,
+            None => RunFailureKind::CleanupIncomplete,
         }
     }
 }

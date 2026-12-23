@@ -50,6 +50,30 @@ pub(super) fn machine_success(
     }
 }
 
+/// Reports a stop or a destroy as what its receipt says the sandbox ended as.
+///
+/// The two are not the operation's own name: a destroy that finds checkpoints published from the
+/// sandbox stops it and keeps them, and a stop of a suspended sandbox answers with the suspension.
+pub(super) fn ended_success(
+    command: &'static str,
+    instance_id: soma::InstanceId,
+    receipt: &ExecutionReceipt,
+) -> Execution {
+    match ended_state(*receipt.terminal_status()) {
+        Some(state) => machine_success(command, instance_id, state, receipt),
+        None => super::failure::software_failure(command, "invalid_terminal_status"),
+    }
+}
+
+const fn ended_state(terminal: TerminalStatus) -> Option<&'static str> {
+    match terminal {
+        TerminalStatus::Stopped => Some("stopped"),
+        TerminalStatus::Suspended => Some("suspended"),
+        TerminalStatus::Destroyed => Some("destroyed"),
+        _ => None,
+    }
+}
+
 pub(super) fn success(command: &'static str, result: ResultBody) -> Execution {
     Execution {
         response: Response::success(command, result),

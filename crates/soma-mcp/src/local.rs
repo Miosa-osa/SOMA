@@ -1,9 +1,7 @@
 use std::path::PathBuf;
 
 use soma::TerminalStatus;
-use soma_local::{
-    BackendSelection, LocalFailureKind, LocalRuntime, LocalRuntimeConfig, probe_backend,
-};
+use soma_local::{LocalFailureKind, LocalRuntime, LocalRuntimeConfig, probe_backend};
 
 use crate::{
     BackendTarget, CommandResult, CommandStatus, DoctorReport, DoctorStatus, ExecutionReceipt,
@@ -15,6 +13,7 @@ use crate::{
 pub struct LocalToolRuntime {
     runtime_path: Option<PathBuf>,
     state_root: Option<PathBuf>,
+    backend: Option<BackendTarget>,
 }
 
 impl LocalToolRuntime {
@@ -23,14 +22,28 @@ impl LocalToolRuntime {
         Self {
             runtime_path,
             state_root,
+            backend: None,
         }
+    }
+
+    /// Fixes the backend every call uses, as the person who starts the server chooses it.
+    ///
+    /// A call may then name this backend or leave the choice open, and any other name is refused.
+    /// Without this, a call may name any backend that gives a sandbox its own machine, but not
+    /// Docker: a container shares a kernel, and an agent does not get to trade that away.
+    #[must_use]
+    pub const fn with_backend(mut self, backend: BackendTarget) -> Self {
+        self.backend = Some(backend);
+        self
     }
 
     fn invoke_blocking(self, request: RuntimeRequest) -> Result<RuntimeResponse, RuntimeFailure> {
         if let RuntimeRequest::Doctor { backend } = request {
             return Ok(RuntimeResponse::Doctor(self.doctor(backend)));
         }
-        let backend = request_backend(&request);
+        let backend = self
+            .allowed(request_backend(&request))
+            .ok_or_else(|| RuntimeFailure::new(RuntimeFailureKind::Unsupported))?;
         // Every managed Machine tool names an Instance a later call must be able to reach, and
         // each call opens its own runtime, so the machine has to be held by a host rather than by
         // whichever call happened to create it. `soma_run` needs no host: it launches, runs, and
@@ -45,7 +58,16 @@ impl LocalToolRuntime {
     }
 
     fn doctor(&self, backend: BackendTarget) -> DoctorReport {
-        match probe_backend(selection(backend), self.runtime_path.clone()) {
+        let Some(allowed) = self.allowed(backend) else {
+            return DoctorReport {
+                backend,
+                status: DoctorStatus::Unsupported,
+                supported_target: false,
+                runtime_ready: false,
+                production_ready: false,
+            };
+        };
+        match probe_backend(selection(allowed), self.runtime_path.clone()) {
             Ok(probe) => DoctorReport {
                 backend,
                 status: DoctorStatus::ProbePassed,
@@ -77,9 +99,11 @@ impl ToolRuntime for LocalToolRuntime {
     }
 }
 
+mod backend;
 mod failure;
 
-use self::failure::{map_managed_failure, map_run_failure};
+use self::backend::{request_backend, selection};
+use self::failure::{map_managed_failure, map_run_failure, map_store_failure};
 
 fn invoke_runtime(
     runtime: &mut LocalRuntime,
@@ -168,10 +192,7 @@ fn invoke_runtime(
             let instance = request.instance_id().clone();
             runtime
                 .stop_machine(request.into_facade())
-                .map(|outcome| {
-                    machine_result(instance, MachineState::Stopped, outcome.receipt())
-                        .map(RuntimeResponse::Stop)
-                })
+                .map(|outcome| ended_result(instance, outcome.receipt()).map(RuntimeResponse::Stop))
                 .map_err(|failure| map_managed_failure(&failure))?
         }
         RuntimeRequest::Destroy(request) => {
@@ -179,8 +200,7 @@ fn invoke_runtime(
             runtime
                 .destroy_machine(request.into_facade())
                 .map(|outcome| {
-                    machine_result(instance, MachineState::Destroyed, outcome.receipt())
-                        .map(RuntimeResponse::Destroy)
+                    ended_result(instance, outcome.receipt()).map(RuntimeResponse::Destroy)
                 })
                 .map_err(|failure| map_managed_failure(&failure))?
         }
@@ -209,6 +229,21 @@ fn machine_result(
     evidence: &soma::ExecutionReceipt,
 ) -> Result<MachineResult, RuntimeFailure> {
     Ok(MachineResult::new(instance, state, receipt(evidence)?))
+}
+
+/// A stop or a destroy, reported as what its receipt says the sandbox ended as.
+///
+/// A destroy that finds checkpoints published from the sandbox stops it and keeps them.
+fn ended_result(
+    instance: soma::InstanceId,
+    evidence: &soma::ExecutionReceipt,
+) -> Result<MachineResult, RuntimeFailure> {
+    let state = match evidence.terminal_status() {
+        TerminalStatus::Destroyed => MachineState::Destroyed,
+        TerminalStatus::Stopped | TerminalStatus::Suspended => MachineState::Stopped,
+        _ => return Err(RuntimeFailure::new(RuntimeFailureKind::Internal)),
+    };
+    machine_result(instance, state, evidence)
 }
 
 pub(super) fn receipt(
@@ -241,34 +276,11 @@ const fn machine_state(state: soma::MachineState) -> MachineState {
     }
 }
 
-const fn request_backend(request: &RuntimeRequest) -> BackendTarget {
-    match request {
-        RuntimeRequest::Doctor { backend } | RuntimeRequest::List { backend } => *backend,
-        RuntimeRequest::Run(request) => request.backend(),
-        RuntimeRequest::Launch(request) => request.backend(),
-        RuntimeRequest::Exec(request) => request.backend(),
-        RuntimeRequest::File(request) => request.backend(),
-        RuntimeRequest::Terminal(request) => request.backend(),
-        RuntimeRequest::Inspect(request) => request.backend(),
-        RuntimeRequest::Stop(request) => request.backend(),
-        RuntimeRequest::Destroy(request) => request.backend(),
-    }
-}
-
-const fn selection(target: BackendTarget) -> BackendSelection {
-    match target {
-        BackendTarget::Auto | BackendTarget::Local => BackendSelection::Auto,
-        BackendTarget::Kvm => BackendSelection::Kvm,
-        BackendTarget::Macos => BackendSelection::Macos,
-        BackendTarget::Docker => BackendSelection::Docker,
-    }
-}
-
 const fn map_local_failure(failure: soma_local::LocalFailure) -> RuntimeFailure {
     RuntimeFailure::new(match failure.kind() {
         LocalFailureKind::InvalidConfiguration => RuntimeFailureKind::Rejected,
         LocalFailureKind::UnsupportedTarget => RuntimeFailureKind::Unsupported,
         LocalFailureKind::BackendUnavailable => RuntimeFailureKind::Unavailable,
-        LocalFailureKind::StateStore(_) => RuntimeFailureKind::Internal,
+        LocalFailureKind::StateStore(kind) => return map_store_failure(kind),
     })
 }

@@ -14,7 +14,7 @@ fn json(output: &Output) -> Value {
 }
 
 #[test]
-fn version_reports_the_alpha_contract_without_claiming_kvm_readiness() {
+fn version_reports_the_alpha_contract_and_names_the_lifecycles_this_binary_carries() {
     let output = soma(&["--format", "json", "version"]);
 
     assert_eq!(output.status.code(), Some(0));
@@ -24,7 +24,12 @@ fn version_reports_the_alpha_contract_without_claiming_kvm_readiness() {
     assert_eq!(response["command"], "version");
     assert_eq!(response["result"]["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(response["result"]["production_ready"], false);
-    assert_eq!(response["result"]["native_kvm_lifecycle"], "unavailable");
+    let kvm = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        "compiled"
+    } else {
+        "unavailable"
+    };
+    assert_eq!(response["result"]["native_kvm_lifecycle"], kvm);
     assert!(response["receipt"].is_null());
 }
 

@@ -12,7 +12,7 @@ use super::super::{
 impl<R: ToolRuntime> SomaMcpServer<R> {
     #[tool(
         name = "soma_run",
-        description = "Run one bounded direct argv command in a fresh SOMA VM and clean it up. macOS is development-only and unsupported backends fail closed.",
+        description = "Run one bounded direct argv command in a fresh SOMA VM and clean it up. macOS is development-only, a container backend serves only when the server's operator chose it, and unsupported backends fail closed.",
         annotations(
             title = "SOMA Run",
             read_only_hint = false,

@@ -160,18 +160,8 @@ pub(super) fn failure_details(kind: RunFailureKind) -> (FailureBody, ProcessExit
             ),
             ProcessExit::NotFound,
         ),
-        RunFailureKind::Interrupted => (
-            FailureBody::new("guest_interrupted", "guest execution was interrupted", true),
-            ProcessExit::GuestNonzero,
-        ),
-        RunFailureKind::CleanupIncomplete => (
-            FailureBody::new(
-                "cleanup_incomplete",
-                "sandbox cleanup could not be proven",
-                false,
-            ),
-            ProcessExit::CleanupUncertain,
-        ),
+        RunFailureKind::Interrupted => local::interrupted(),
+        RunFailureKind::CleanupIncomplete => local::cleanup_incomplete(),
         RunFailureKind::ObservationMismatch => (
             FailureBody::new(
                 "evidence_mismatch",
@@ -186,9 +176,14 @@ pub(super) fn failure_details(kind: RunFailureKind) -> (FailureBody, ProcessExit
 }
 
 pub(super) fn backend_failure_details(
-    _phase: FailurePhase,
+    phase: FailurePhase,
     kind: BackendFailureKind,
 ) -> (FailureBody, ProcessExit) {
+    // Whatever stopped a cleanup, a timeout included, what it leaves is a sandbox nobody proved
+    // gone. The guest's command has nothing to do with it.
+    if matches!(phase, FailurePhase::Cleanup) {
+        return local::cleanup_incomplete();
+    }
     match kind {
         BackendFailureKind::Unsupported => (
             FailureBody::new(
@@ -242,7 +237,7 @@ pub(super) fn backend_failure_details(
         ),
         BackendFailureKind::Timeout => failure_details(RunFailureKind::TimedOut),
         BackendFailureKind::OutputLimit => failure_details(RunFailureKind::OutputLimitExceeded),
-        BackendFailureKind::CleanupFailure => failure_details(RunFailureKind::CleanupIncomplete),
+        BackendFailureKind::CleanupFailure => local::cleanup_incomplete(),
         BackendFailureKind::IsolationFailure | BackendFailureKind::GuestFailure => (
             FailureBody::new("backend_failure", "sandbox backend operation failed", true),
             ProcessExit::BackendFailure,

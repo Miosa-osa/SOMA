@@ -1,6 +1,7 @@
 mod doctor;
 mod failure;
 mod operation;
+mod resize;
 mod success;
 
 use crate::{
@@ -69,7 +70,10 @@ fn version() -> Execution {
                 target_os = "macos",
                 target_arch = "aarch64"
             ))),
-            native_kvm_lifecycle: CapabilityState::Unavailable,
+            native_kvm_lifecycle: capability(cfg!(all(
+                target_os = "linux",
+                target_arch = "x86_64"
+            ))),
         }),
     )
 }

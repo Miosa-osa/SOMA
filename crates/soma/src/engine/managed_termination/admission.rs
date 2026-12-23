@@ -43,26 +43,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         let revision = stored.revision;
         match stored.machine.phase {
             DurablePhase::Active { active } => {
-                ensure_backend(&active, self.backend.kind())?;
-                let workload = active.workload().ok_or(ManagedFailure::StateStore(
-                    crate::StateStoreFailureKind::Corrupt,
-                ))?;
-                let fingerprint = mode.fingerprint(workload, instance_id);
-                let terminating = durable_with_phase(
-                    instance_id,
-                    DurablePhase::Terminating {
-                        active: active.clone(),
-                        operation: mode.operation(),
-                        operation_id: operation_id.clone(),
-                        request_fingerprint: fingerprint.clone(),
-                    },
-                );
-                let revision = self.replace_machine(revision, &terminating)?;
-                Ok(TerminationAdmission::Proceed(TerminationContext {
-                    revision,
-                    active: *active,
-                    fingerprint,
-                }))
+                self.begin_termination(revision, operation_id, instance_id, mode, active)
             }
             DurablePhase::Terminating {
                 active,
@@ -105,14 +86,31 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             } if existing_operation == *operation_id => {
                 Err(ManagedFailure::State(ManagedStateError::OperationConflict))
             }
-            // A stop of a stopped Instance is answered with the stop that stopped it (SOMA#220).
+            // A destroyed Instance is gone, which is also what inspecting it answers. Recording a
+            // stop over the destroy would make it read as one that can be started again.
             DurablePhase::Terminal {
-                operation: crate::OperationKind::Stop,
-                receipt,
+                operation: crate::OperationKind::Destroy,
                 ..
             } if matches!(mode, TerminationMode::Graceful) => {
+                Err(ManagedFailure::State(ManagedStateError::MachineNotFound))
+            }
+            // A stop of an Instance a stop or a suspension already ended is answered with the
+            // operation that ended it (SOMA#220), and the record keeps saying which one it was. A
+            // suspension that failed left nothing to resume, so it is not that answer: its machine
+            // is recorded as stopped below.
+            DurablePhase::Terminal {
+                operation: crate::OperationKind::Stop | crate::OperationKind::Suspend,
+                receipt,
+                ..
+            } if matches!(mode, TerminationMode::Graceful)
+                && matches!(
+                    receipt.terminal_status(),
+                    crate::TerminalStatus::Stopped | crate::TerminalStatus::Suspended
+                ) =>
+            {
                 Ok(TerminationAdmission::Replay(*receipt))
             }
+            // This caller holds the Instance turn, so the process that ran the command is gone.
             DurablePhase::Executing {
                 active,
                 operation_id,
@@ -136,10 +134,52 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             DurablePhase::Terminal { .. } | DurablePhase::Recovery { .. } => {
                 Err(ManagedFailure::State(ManagedStateError::MachineStopped))
             }
+            // This caller holds the Instance turn, so the termination that wrote this record died
+            // before it finished. Its cleanup is run again under the new operation; refusing it
+            // left the Instance unreachable to every caller without the original identity.
+            DurablePhase::Terminating {
+                active,
+                operation,
+                operation_id: existing_operation,
+                ..
+            } if existing_operation != *operation_id && mode.may_finish(operation) => {
+                self.begin_termination(revision, operation_id, instance_id, mode, active)
+            }
             DurablePhase::Terminating { .. } => {
                 Err(ManagedFailure::State(ManagedStateError::OperationConflict))
             }
         }
+    }
+
+    /// Records that this operation is ending the machine, before anything is released.
+    pub(super) fn begin_termination(
+        &mut self,
+        revision: crate::StateRevision,
+        operation_id: &crate::OperationId,
+        instance_id: &crate::InstanceId,
+        mode: TerminationMode,
+        active: Box<ActiveMachine>,
+    ) -> Result<TerminationAdmission, ManagedFailure> {
+        ensure_backend(&active, self.backend.kind())?;
+        let workload = active.workload().ok_or(ManagedFailure::StateStore(
+            crate::StateStoreFailureKind::Corrupt,
+        ))?;
+        let fingerprint = mode.fingerprint(workload, instance_id);
+        let terminating = durable_with_phase(
+            instance_id,
+            DurablePhase::Terminating {
+                active: active.clone(),
+                operation: mode.operation(),
+                operation_id: operation_id.clone(),
+                request_fingerprint: fingerprint.clone(),
+            },
+        );
+        let revision = self.replace_machine(revision, &terminating)?;
+        Ok(TerminationAdmission::Proceed(TerminationContext {
+            revision,
+            active: *active,
+            fingerprint,
+        }))
     }
 }
 

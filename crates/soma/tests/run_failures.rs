@@ -72,6 +72,18 @@ fn failed_launch_rolls_back_the_preassigned_instance() {
     );
 }
 
+/// A half-built machine that is still there must not read as a launch that never happened.
+#[test]
+fn a_rollback_that_left_something_behind_is_what_a_failed_launch_reports() {
+    let (backend, _) = TestBackend::new(Mode::RollbackIncomplete);
+
+    let failure = Engine::new(backend)
+        .run(run_request())
+        .expect_err("launch fails");
+
+    assert_eq!(failure.kind(), RunFailureKind::CleanupIncomplete);
+}
+
 #[test]
 fn mismatched_backend_identity_evidence_is_rejected_and_cleaned() {
     let (backend, calls) = TestBackend::new(Mode::CommandIdentityMismatch);

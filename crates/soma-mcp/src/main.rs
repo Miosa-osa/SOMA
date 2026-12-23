@@ -16,6 +16,31 @@ struct Arguments {
     /// Explicit durable state root shared with the soma CLI.
     #[arg(long, value_name = "PATH")]
     state_root: Option<PathBuf>,
+
+    /// The only backend tool calls may use. Docker is refused unless it is named here.
+    #[arg(long, value_enum, value_name = "BACKEND")]
+    backend: Option<Backend>,
+}
+
+/// The backends an operator can fix for the whole server.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Backend {
+    /// One KVM virtual machine per sandbox.
+    Kvm,
+    /// One Apple virtual machine per sandbox, for development.
+    Macos,
+    /// One container per sandbox on a shared kernel, for development.
+    Docker,
+}
+
+impl From<Backend> for soma_mcp::BackendTarget {
+    fn from(backend: Backend) -> Self {
+        match backend {
+            Backend::Kvm => Self::Kvm,
+            Backend::Macos => Self::Macos,
+            Backend::Docker => Self::Docker,
+        }
+    }
 }
 
 /// The hidden first argument that turns this executable into a machine host.
@@ -47,7 +72,10 @@ async fn main() {
         ))));
     }
     let arguments = Arguments::parse();
-    let runtime = soma_mcp::LocalToolRuntime::new(arguments.runtime, arguments.state_root);
+    let mut runtime = soma_mcp::LocalToolRuntime::new(arguments.runtime, arguments.state_root);
+    if let Some(backend) = arguments.backend {
+        runtime = runtime.with_backend(backend.into());
+    }
     let server = soma_mcp::SomaMcpServer::new(runtime);
     let result = server.serve(soma_mcp::bounded_stdio()).await;
     match result {

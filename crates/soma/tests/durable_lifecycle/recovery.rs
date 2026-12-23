@@ -1,4 +1,7 @@
-use soma::{Engine, ManagedFailure, ManagedStateError, StopMachineRequest};
+use soma::{
+    DestroyMachineRequest, Engine, ManagedFailure, ManagedStateError, StopMachineRequest,
+    TerminalStatus,
+};
 
 use crate::{
     fixtures::{FailingCasStore, execute_request, instance, launch_request, operation},
@@ -93,6 +96,49 @@ fn interrupted_stop_resumes_cleanup_and_then_replays_exactly() {
         *calls.lock().expect("call log poisoned"),
         ["resolve", "launch", "cleanup", "cleanup"]
     );
+}
+
+/// The caller that began a termination is gone, and nobody else knows its operation id.
+#[test]
+fn an_interrupted_termination_is_finished_by_another_operation() {
+    for (interrupted_destroy, digit) in [(false, '6'), (true, '7')] {
+        let (backend, calls) = TestBackend::new(Mode::Happy);
+        let store = FailingCasStore::new([3]);
+        let instance = instance();
+        let mut first = Engine::with_state_store(backend.clone(), store.clone());
+        first
+            .launch_machine(launch_request(operation('1'), instance.clone()))
+            .expect("launch");
+        let stop = StopMachineRequest::new(operation('5'), instance.clone());
+        let destroy = DestroyMachineRequest::new(operation('5'), instance.clone());
+        if interrupted_destroy {
+            assert!(first.destroy_machine(destroy).is_err());
+        } else {
+            assert!(first.stop_machine(stop).is_err());
+        }
+        drop(first);
+
+        let mut restarted = Engine::with_state_store(backend, store);
+        if interrupted_destroy {
+            assert_eq!(
+                restarted
+                    .stop_machine(StopMachineRequest::new(operation('8'), instance.clone()))
+                    .expect_err("a sandbox being destroyed never becomes a stopped one"),
+                ManagedFailure::State(ManagedStateError::OperationConflict)
+            );
+        }
+        let destroyed = restarted
+            .destroy_machine(DestroyMachineRequest::new(operation(digit), instance))
+            .expect("the cleanup is run again and finished");
+        assert_eq!(
+            destroyed.receipt().terminal_status(),
+            &TerminalStatus::Destroyed
+        );
+        assert_eq!(
+            *calls.lock().expect("call log poisoned"),
+            ["resolve", "launch", "cleanup", "cleanup"]
+        );
+    }
 }
 
 #[test]

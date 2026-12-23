@@ -26,6 +26,8 @@ pub enum Mode {
     WorkloadRejected,
     /// The guest's agent cannot decode the command, so it was refused with nothing sent.
     GuestAgentOutdated,
+    /// The backend cannot deliver the command at all, so the machine was never addressed.
+    Unsupported,
     /// The guest agent could not start the program, so no process ever ran.
     SpawnFailed,
     Timeout,
@@ -36,6 +38,8 @@ pub enum Mode {
     CleanupFailure,
     /// The first cleanup fails part way; every later one succeeds.
     CleanupFailsOnce,
+    /// The launch fails, and its rollback answers without having released everything.
+    RollbackIncomplete,
     FailureTimeRegression,
     CleanupFailureTimeRegression,
     BinaryOutput,

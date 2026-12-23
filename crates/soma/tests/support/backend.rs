@@ -115,7 +115,7 @@ impl Backend for TestBackend {
         request: soma::LaunchRequest<'_, Self::PreparedWorkload>,
     ) -> Result<LaunchObservation, BackendFailure> {
         self.record("launch");
-        if self.mode == Mode::LaunchFailure {
+        if matches!(self.mode, Mode::LaunchFailure | Mode::RollbackIncomplete) {
             return Err(BackendFailure::new(
                 BackendFailureKind::IsolationFailure,
                 25,
@@ -162,17 +162,14 @@ impl Backend for TestBackend {
                 occurred_at,
             ));
         }
-        if mode == Mode::WorkloadRejected {
-            return Err(BackendFailure::new(
-                BackendFailureKind::WorkloadRejected,
-                55,
-            ));
-        }
-        if mode == Mode::GuestAgentOutdated {
-            return Err(BackendFailure::new(
-                BackendFailureKind::GuestAgentOutdated,
-                55,
-            ));
+        let refusal = match mode {
+            Mode::WorkloadRejected => Some(BackendFailureKind::WorkloadRejected),
+            Mode::GuestAgentOutdated => Some(BackendFailureKind::GuestAgentOutdated),
+            Mode::Unsupported => Some(BackendFailureKind::Unsupported),
+            _ => None,
+        };
+        if let Some(kind) = refusal {
+            return Err(BackendFailure::new(kind, 55));
         }
         let status = match mode {
             Mode::Timeout => CommandStatus::TimedOut,
@@ -263,10 +260,15 @@ impl Backend for TestBackend {
             | CleanupReason::UncertainCommandTermination
             | CleanupReason::Suspended => CleanupMethod::Forced,
         };
+        let evidence = if self.mode == Mode::RollbackIncomplete {
+            CleanupEvidence::incomplete_owned_machine()
+        } else {
+            CleanupEvidence::complete_owned_machine()
+        };
         Ok(CleanupObservation::new(
             request.operation_id().clone(),
             request.instance_id().clone(),
-            CleanupEvidence::complete_owned_machine().with_method(method),
+            evidence.with_method(method),
             CleanupTimes::new(70, 80),
         ))
     }

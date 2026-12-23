@@ -12,7 +12,7 @@ use super::super::{
 impl<R: ToolRuntime> SomaMcpServer<R> {
     #[tool(
         name = "soma_inspect",
-        description = "Inspect bounded managed SOMA state and its latest receipt. macOS is development-only and unsupported backends fail closed.",
+        description = "Inspect bounded managed SOMA state and its latest receipt. macOS is development-only, a container backend serves only when the server's operator chose it, and unsupported backends fail closed.",
         annotations(
             title = "SOMA Inspect",
             read_only_hint = true,

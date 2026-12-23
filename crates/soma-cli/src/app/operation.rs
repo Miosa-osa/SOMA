@@ -5,17 +5,15 @@ use soma_local::{LocalRuntime, LocalRuntimeConfig, MachineHosting};
 use crate::{
     cli::BackendSelection,
     exit::ProcessExit,
-    model::{
-        FileReport, InspectionReport, PtyReport, ResizeReport, Response, ResultBody,
-        SandboxListReport,
-    },
+    model::{FileReport, InspectionReport, PtyReport, Response, ResultBody, SandboxListReport},
     request::PreparedOperation,
 };
 
 use super::{
     Execution,
     failure::{listing_failure, local_failure, managed_failure, not_hosted, run_failure},
-    success::{command_success, machine_success},
+    resize::resize,
+    success::{command_success, ended_success, machine_success},
 };
 
 pub(super) fn invoke(
@@ -92,7 +90,7 @@ fn dispatch(
             instance_id,
             request,
         } => match runtime.stop_machine(request) {
-            Ok(outcome) => machine_success(command, instance_id, "stopped", outcome.receipt()),
+            Ok(outcome) => ended_success(command, instance_id, outcome.receipt()),
             Err(failure) => managed_failure(command, instance_id, &failure),
         },
         PreparedOperation::File {
@@ -127,7 +125,7 @@ fn dispatch(
             instance_id,
             request,
         } => match runtime.destroy_machine(request) {
-            Ok(outcome) => machine_success(command, instance_id, "destroyed", outcome.receipt()),
+            Ok(outcome) => ended_success(command, instance_id, outcome.receipt()),
             Err(failure) => managed_failure(command, instance_id, &failure),
         },
     }
@@ -217,69 +215,4 @@ fn inspection_success(
         ),
         exit: ProcessExit::Success,
     }
-}
-
-/// Changes a hosted sandbox's CPU and memory and reports what each dimension ended as.
-///
-/// A resize that changed nothing because every dimension was refused is a conflict, not a
-/// success, so a script never reads a zero exit as "the sandbox now has what I asked for".
-fn resize(
-    runtime: &LocalRuntime,
-    command: &'static str,
-    instance_id: soma::InstanceId,
-    request: soma_local::ResizeRequest,
-) -> Execution {
-    match runtime.resize_machine(&instance_id, request) {
-        Ok(outcome) => {
-            let refused = request != soma_local::ResizeRequest::default()
-                && !outcome.applied_live()
-                && !unchanged(&outcome);
-            let body = ResultBody::Resize(ResizeReport::new(instance_id, outcome));
-            if refused {
-                return Execution {
-                    response: Response::failure_with_result(
-                        command,
-                        body,
-                        crate::model::FailureBody::new(
-                            "resize_not_applied",
-                            "the sandbox could not apply the change live",
-                            false,
-                        ),
-                    ),
-                    exit: ProcessExit::Conflict,
-                };
-            }
-            Execution {
-                response: Response::success(command, body),
-                exit: ProcessExit::Success,
-            }
-        }
-        Err(failure) => {
-            let (code, message, exit) = match failure {
-                soma_local::ResizeFailure::NotFound => (
-                    "machine_not_found",
-                    "no hosted sandbox with this identity is reachable",
-                    ProcessExit::NotFound,
-                ),
-                soma_local::ResizeFailure::Unavailable => (
-                    "resize_unavailable",
-                    "the process holding the sandbox did not answer",
-                    ProcessExit::BackendFailure,
-                ),
-            };
-            Execution {
-                response: Response::failure(
-                    command,
-                    crate::model::FailureBody::new(code, message, false),
-                ),
-                exit,
-            }
-        }
-    }
-}
-
-/// Whether every dimension that was asked about already had what it was asked for.
-fn unchanged(outcome: &soma_local::ResizeOutcome) -> bool {
-    use soma_local::DimensionState::Unchanged;
-    outcome.cpu.state == Unchanged && outcome.memory.state == Unchanged
 }

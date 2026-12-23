@@ -22,7 +22,7 @@ struct ListInput {
 impl<R: ToolRuntime> SomaMcpServer<R> {
     #[tool(
         name = "soma_list",
-        description = "List every managed SOMA sandbox that has not been destroyed. Durable lifecycle phase and currently observed backend liveness are reported separately so stale state is never presented as a live VM. macOS is development-only and unsupported backends fail closed.",
+        description = "List every managed SOMA sandbox that has not been destroyed. Durable lifecycle phase and currently observed backend liveness are reported separately so stale state is never presented as a live VM. macOS is development-only, a container backend serves only when the server's operator chose it, and unsupported backends fail closed.",
         annotations(
             title = "SOMA List",
             read_only_hint = true,

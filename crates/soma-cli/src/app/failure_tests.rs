@@ -111,6 +111,32 @@ fn a_launch_this_process_cannot_host_is_refused_rather_than_reported_ready() {
     assert_eq!(execution.exit, ProcessExit::CapabilityUnavailable);
 }
 
+#[test]
+fn a_failed_cleanup_is_never_reported_as_the_guest_running_out_of_time() {
+    for kind in [
+        BackendFailureKind::Timeout,
+        BackendFailureKind::Unavailable,
+        BackendFailureKind::IsolationFailure,
+    ] {
+        let (body, exit) = failure_details(RunFailureKind::Backend {
+            phase: FailurePhase::Cleanup,
+            kind,
+        });
+        assert_eq!(body.code, "cleanup_incomplete");
+        assert!(!body.retryable);
+        assert_eq!(exit, ProcessExit::CleanupUncertain);
+    }
+}
+
+/// The recovery that finds an interrupted command destroys the sandbox it ran in.
+#[test]
+fn an_interrupted_command_is_neither_retryable_nor_a_guest_exit() {
+    let (body, exit) = failure_details(RunFailureKind::Interrupted);
+
+    assert!(!body.retryable);
+    assert_ne!(exit, ProcessExit::GuestNonzero);
+}
+
 /// Every backend addresses its machine by Instance identity from a process that need not be the
 /// one that launched it: KVM through a host process on a socket named by the Instance, Docker and
 /// Apple `container` through a runtime service holding a machine named after the Instance. This

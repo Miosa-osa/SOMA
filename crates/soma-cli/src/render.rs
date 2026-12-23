@@ -78,7 +78,11 @@ fn render_human(
                 "macos-development-lifecycle: {}",
                 capability(report.macos_development_lifecycle)
             )?;
-            writeln!(stdout, "native-kvm-lifecycle: unavailable")?;
+            writeln!(
+                stdout,
+                "native-kvm-lifecycle: {}",
+                capability(report.native_kvm_lifecycle)
+            )?;
             writeln!(stdout, "production-ready: no")
         }
         Some(ResultBody::Doctor(report)) => {

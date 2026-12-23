@@ -17,6 +17,21 @@ impl TerminationMode {
         }
     }
 
+    /// Whether this termination may finish one that `interrupted` began and never completed.
+    ///
+    /// A destroy finishes any of them. A stop finishes a stop or a suspension, but never a destroy:
+    /// that would record a sandbox its caller gave up as one that can be started again. A
+    /// suspension finishes none, because the machine it would read may already be gone.
+    pub(super) const fn may_finish(self, interrupted: OperationKind) -> bool {
+        match self {
+            Self::Forced => true,
+            Self::Graceful => {
+                matches!(interrupted, OperationKind::Stop | OperationKind::Suspend)
+            }
+            Self::Suspend => false,
+        }
+    }
+
     pub(super) const fn cleanup_reason(self) -> CleanupReason {
         match self {
             Self::Graceful => CleanupReason::GracefulStop,

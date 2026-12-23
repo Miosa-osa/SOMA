@@ -12,64 +12,71 @@ use soma::{
     ExecutionLimits, ExecutionRequest, FileObservation, FileRequest, InspectionObservation,
     InspectionRequest, InstanceId, LaunchMachineRequest, LaunchObservation, LaunchRequest,
     MachineShape, ManagedFailure, ManagedStateError, OciImage, OperationId, PtyObservation,
-    PtyRequest, ResolutionObservation, ResolutionRequest, SandboxLiveness, SuspendMachineRequest,
-    SuspendObservation, SuspendRequest, TerminalStatus,
+    PtyRequest, ResolutionObservation, ResolutionRequest, SandboxLiveness, StopMachineRequest,
+    SuspendMachineRequest, SuspendObservation, SuspendRequest, TerminalStatus,
 };
 use support::{Mode, TestBackend};
 
-/// The test backend, answering a suspension as a capturing backend would.
-struct Capturing(TestBackend, Vec<String>);
+/// The test backend, answering a suspension as a capturing backend would, or losing the machine
+/// after the guest acknowledged when `fails` is set.
+struct Capturing {
+    inner: TestBackend,
+    fails: bool,
+}
 
 impl Backend for Capturing {
     type PreparedWorkload = ();
 
     fn kind(&self) -> BackendKind {
-        self.0.kind()
+        self.inner.kind()
     }
     fn resolve(
         &mut self,
         request: ResolutionRequest<'_>,
     ) -> Result<ResolutionObservation<()>, BackendFailure> {
-        self.0.resolve(request)
+        self.inner.resolve(request)
     }
     fn launch(
         &mut self,
         request: LaunchRequest<'_, ()>,
     ) -> Result<LaunchObservation, BackendFailure> {
-        self.0.launch(request)
+        self.inner.launch(request)
     }
     fn execute(
         &mut self,
         request: ExecutionRequest<'_>,
     ) -> Result<CommandObservation, BackendFailure> {
-        self.0.execute(request)
+        self.inner.execute(request)
     }
     fn file(&mut self, request: FileRequest<'_>) -> Result<FileObservation, BackendFailure> {
-        self.0.file(request)
+        self.inner.file(request)
     }
     fn pty(&mut self, request: PtyRequest<'_>) -> Result<PtyObservation, BackendFailure> {
-        self.0.pty(request)
+        self.inner.pty(request)
     }
     fn liveness(&mut self, instance_id: &InstanceId) -> SandboxLiveness {
-        self.0.liveness(instance_id)
+        self.inner.liveness(instance_id)
     }
     fn inspect(
         &mut self,
         request: InspectionRequest<'_>,
     ) -> Result<InspectionObservation, BackendFailure> {
-        self.0.inspect(request)
+        self.inner.inspect(request)
     }
     fn cleanup(
         &mut self,
         request: CleanupRequest<'_>,
     ) -> Result<CleanupObservation, BackendFailure> {
-        self.0.cleanup(request)
+        self.inner.cleanup(request)
     }
     fn suspend(
         &mut self,
         request: SuspendRequest<'_>,
     ) -> Result<SuspendObservation, BackendFailure> {
-        self.1.push(request.staging().display().to_string());
+        assert_eq!(request.staging(), Path::new("/staging"));
+        if self.fails {
+            return Err(BackendFailure::new(BackendFailureKind::Unavailable, 0));
+        }
         Ok(SuspendObservation::Suspended)
     }
 }
@@ -137,7 +144,10 @@ fn a_backend_that_cannot_capture_refuses_and_the_instance_keeps_running() {
 #[test]
 fn a_suspended_instance_ends_with_a_replayable_suspended_receipt() {
     let (backend, calls) = TestBackend::new(Mode::Happy);
-    let mut engine = Engine::new(Capturing(backend, Vec::new()));
+    let mut engine = Engine::new(Capturing {
+        inner: backend,
+        fails: false,
+    });
     let instance = launch(&mut engine);
 
     let first = engine
@@ -165,6 +175,34 @@ fn a_suspended_instance_ends_with_a_replayable_suspended_receipt() {
         ManagedFailure::State(ManagedStateError::MachineStopped)
     );
     // Captured once, then cleaned up once; the replay touched nothing.
+    assert_eq!(
+        *calls.lock().expect("call log poisoned"),
+        ["resolve", "launch", "cleanup"]
+    );
+}
+
+/// A failed suspension has nothing to resume, so a stop must not answer with its failed receipt.
+#[test]
+fn an_instance_whose_suspension_failed_can_still_be_stopped() {
+    let (backend, calls) = TestBackend::new(Mode::Happy);
+    let mut engine = Engine::new(Capturing {
+        inner: backend,
+        fails: true,
+    });
+    let instance = launch(&mut engine);
+
+    let failed = engine
+        .suspend_machine(&suspend(&instance, '5'))
+        .expect("the cleanup completes");
+    assert_eq!(failed.receipt().terminal_status(), &TerminalStatus::Failed);
+
+    let stopped = engine
+        .stop_machine(StopMachineRequest::new(operation('6'), instance))
+        .expect("stop");
+    assert_eq!(
+        stopped.receipt().terminal_status(),
+        &TerminalStatus::Stopped
+    );
     assert_eq!(
         *calls.lock().expect("call log poisoned"),
         ["resolve", "launch", "cleanup"]

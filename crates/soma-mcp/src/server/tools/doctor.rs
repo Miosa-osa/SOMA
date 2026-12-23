@@ -9,7 +9,7 @@ use super::super::{SomaMcpServer, failure::runtime_failure_result};
 impl<R: ToolRuntime> SomaMcpServer<R> {
     #[tool(
         name = "soma_doctor",
-        description = "Probe SOMA without claiming production readiness. macOS is development-only and unsupported backends fail closed.",
+        description = "Probe SOMA without claiming production readiness. macOS is development-only, a container backend serves only when the server's operator chose it, and unsupported backends fail closed.",
         annotations(
             title = "SOMA Doctor",
             read_only_hint = true,
