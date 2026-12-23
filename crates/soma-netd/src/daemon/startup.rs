@@ -1,14 +1,39 @@
 //! What a starting broker does with what the previous one left behind.
 //!
-//! A previous process leaves two things the kernel keeps: a prepared pool no ledger record owns,
-//! and the ruleset of any bundle whose egress window it had opened. Both are settled here, and a
-//! failure to settle either is reported and never stops the broker from serving.
+//! A previous process leaves three things the kernel keeps: a prepared pool no ledger record
+//! owns, the ruleset of any bundle whose egress window it had opened, and the translations of
+//! published ports whose host endpoints it had reserved. All are settled here, and a failure to
+//! settle any is reported and never stops the broker from serving.
+//! The ledger's released records are also pruned here, at start and then for as long as the
+//! broker serves.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use crate::{
-    Broker,
+    Broker, BundleNames, Error, PortReservation, Step, link,
+    namespace::NetNamespace,
+    nft,
     reconcile::{MAX_REAP_PER_START, ReapPlan, reap_plan},
-    recover::restore_base_rulesets,
+    recover::{rebind_publications, restore_base_rulesets},
 };
+
+use super::{Slot, State};
+
+/// How long a released record is kept, so a peer that lost its reply can still replay the
+/// release and be answered from it.
+///
+/// This is not a limit on how late a replay may come: a release replayed after its record was
+/// pruned is answered by `teardown` from a live inspection of the kernel, which is the
+/// condition `prune` required before it removed the record.
+const RELEASE_RETENTION: Duration = Duration::from_secs(3600);
+/// How often released records past their retention are removed.
+const PRUNE_INTERVAL: Duration = Duration::from_secs(300);
+/// Descriptors a broker at its lease limit needs: a TAP and a namespace for each of 16,384
+/// bundles, their reservations, and its connections.
+const DESCRIPTORS_WANTED: libc::rlim_t = 65_536;
 
 /// Decides which unassigned bundles to reap, before this process builds any of its own.
 ///
@@ -73,4 +98,100 @@ pub(super) fn reap(broker: &Broker, plan: ReapPlan) {
             report.failed.join(",")
         );
     }
+}
+
+/// Binds again the host endpoint of every published port a previous process left translating.
+///
+/// Without this the endpoint has no owner, and a later claim could reserve the same port and
+/// install a second translation behind the first.
+pub(super) fn rebind(broker: &Broker) -> BTreeMap<Slot, Vec<PortReservation>> {
+    match rebind_publications(broker) {
+        Ok(rebound) => {
+            if !rebound.failed.is_empty() {
+                eprintln!(
+                    "soma-netd: WARN: start could not reserve the published host ports of [{}]; their translations stay in the kernel without an owner until those bundles are released",
+                    rebound.failed.join(",")
+                );
+            }
+            rebound.held
+        }
+        Err(error) => {
+            eprintln!(
+                "soma-netd: WARN: start could not read the ledger to reserve published ports: {error}"
+            );
+            BTreeMap::new()
+        }
+    }
+}
+
+/// Whether an accept failed because the process or the host ran out of descriptors or memory.
+pub(super) const fn exhausted(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Kernel {
+            step: Step::Socket,
+            errno: libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM,
+        }
+    )
+}
+
+/// Raises the soft descriptor limit to the hard one.
+///
+/// Every assignment holds descriptors for as long as its Machine runs, so the usual soft limit
+/// of 1024 is reached after a few hundred sandboxes.
+pub(super) fn raise_descriptor_limit() {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes one `rlimit` through a valid, exclusive pointer to `limit`.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
+    if read == 0 && limit.rlim_cur < limit.rlim_max {
+        let raised = libc::rlimit {
+            rlim_cur: limit.rlim_max,
+            rlim_max: limit.rlim_max,
+        };
+        // SAFETY: `setrlimit` only reads the fully initialised `raised`, which lives across
+        // the call.
+        if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const raised) } == 0 {
+            limit = raised;
+        }
+    }
+    if read != 0 || limit.rlim_cur < DESCRIPTORS_WANTED {
+        eprintln!(
+            "soma-netd: WARN: the descriptor limit is {} and could not be raised to {DESCRIPTORS_WANTED}; claims will be refused when it is reached",
+            limit.rlim_cur
+        );
+    }
+}
+
+/// Removes released ledger records past their retention, now and then every interval, until
+/// the daemon stops.
+pub(super) fn prune_loop(state: &State) {
+    loop {
+        match prune(&state.broker) {
+            Ok(0) => {}
+            Ok(removed) => eprintln!("soma-netd: pruned {removed} released ledger record(s)"),
+            Err(error) => eprintln!("soma-netd: WARN: the ledger could not be pruned: {error}"),
+        }
+        if !state.pause(PRUNE_INTERVAL) {
+            return;
+        }
+    }
+}
+
+/// Prunes released records no kernel object still carries the name of.
+fn prune(broker: &Broker) -> Result<usize, Error> {
+    let pins: BTreeSet<String> = NetNamespace::list(broker.namespace_dir())?
+        .into_iter()
+        .collect();
+    let links: BTreeSet<String> = link::list_links()?.into_iter().collect();
+    let tables: BTreeSet<String> = nft::list_tables()?.into_iter().collect();
+    broker.ledger().prune_released(RELEASE_RETENTION, &|short| {
+        let names = BundleNames::new(short);
+        pins.contains(short)
+            || links.contains(&names.host_veth)
+            || tables.contains(&names.host_table)
+            || tables.contains(&names.publication_table)
+    })
 }

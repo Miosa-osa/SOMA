@@ -91,7 +91,7 @@ pub fn reconcile_with(
     let links = link::list_links()?;
     let tables = nft::list_tables()?;
     let mut report = ReconcileReport::default();
-    let mut owned_short = Vec::new();
+    let mut owned_short = BTreeSet::new();
     for entry in broker.ledger().entries()? {
         let record = entry.record;
         let short = record.bundle.short_hex();
@@ -123,7 +123,7 @@ pub fn reconcile_with(
         report
             .entries
             .push((record.bundle, record.generation, disposition));
-        owned_short.push(short);
+        owned_short.insert(short);
     }
     report.unowned_namespaces = pins
         .into_iter()
@@ -132,23 +132,15 @@ pub fn reconcile_with(
     report.unowned_links = links
         .into_iter()
         .filter(|name| name.strip_prefix("sv").is_some_and(|rest| rest.len() == 8))
-        .filter(|name| {
-            !owned_short
-                .iter()
-                .any(|short| format!("sv{short}") == *name)
-        })
+        .filter(|name| !owned_short.contains(&name[2..]))
         .collect();
     report.unowned_tables = tables
         .into_iter()
         .filter(|name| {
-            name.starts_with("soma_") || name.starts_with("somah_") || name.starts_with("somap_")
-        })
-        .filter(|name| {
-            !owned_short.iter().any(|short| {
-                *name == format!("soma_{short}")
-                    || *name == format!("somah_{short}")
-                    || *name == format!("somap_{short}")
-            })
+            let short = ["somah_", "somap_", "soma_"]
+                .iter()
+                .find_map(|prefix| name.strip_prefix(prefix));
+            short.is_some_and(|short| !owned_short.contains(short))
         })
         .collect();
     Ok(report)

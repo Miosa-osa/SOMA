@@ -61,10 +61,11 @@ struct Sample {
     packets_out: u64,
 }
 
-/// Writes the snapshot every interval, for the life of the process.
-pub(crate) fn run(broker: &Broker, config: &Config) {
-    loop {
-        std::thread::sleep(config.interval);
+/// Writes the snapshot every interval, until `pause` says the daemon is stopping.
+///
+/// `pause` waits out one interval and answers whether to carry on.
+pub(crate) fn run(broker: &Broker, config: &Config, pause: &dyn Fn(Duration) -> bool) {
+    while pause(config.interval) {
         if let Err(error) = write(&config.path, &render(&collect(broker), now_millis())) {
             eprintln!(
                 "soma-netd: usage snapshot {} not written: {error}",
@@ -75,14 +76,12 @@ pub(crate) fn run(broker: &Broker, config: &Config) {
 }
 
 fn collect(broker: &Broker) -> Vec<Sample> {
-    let Ok(entries) = broker.ledger().entries() else {
+    let Ok(records) = broker.ledger().unreleased() else {
         return Vec::new();
     };
-    entries
+    records
         .into_iter()
-        .filter(|entry| !entry.released)
-        .filter_map(|entry| {
-            let record = entry.record;
+        .filter_map(|record| {
             let short = record.bundle.short_hex();
             let names = BundleNames::new(&short);
             let namespace = NetNamespace::open(&broker.namespace_dir().join(&short)).ok()?;

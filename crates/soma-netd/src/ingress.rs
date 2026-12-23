@@ -57,7 +57,8 @@ impl PortReservation {
 pub fn reserve(publications: &[PortPublication]) -> Result<Vec<PortReservation>, Error> {
     let mut held = Vec::with_capacity(publications.len());
     for publication in publications {
-        held.push(reserve_one(publication)?);
+        let requested = publication.host_port().requested().map_or(0, u16::from);
+        held.push(reserve_at(publication, requested)?);
     }
     Ok(held)
 }
@@ -80,13 +81,21 @@ pub fn attach_proxy(_reservation: &PortReservation) -> Result<(), Error> {
 /// IPv4-only guest lease of this profile slice. Admission already refuses such a publication,
 /// so this is the second, local refusal rather than the first.
 pub fn publish(reservation: &PortReservation, guest: Ipv4Addr) -> Result<PublishedPort, Error> {
-    let publication = reservation.publication();
+    mapping(reservation.publication(), reservation.host_port(), guest)
+}
+
+/// The mapping of one publication whose host port is already known.
+pub(crate) fn mapping(
+    publication: &PortPublication,
+    host_port: u16,
+    guest: Ipv4Addr,
+) -> Result<PublishedPort, Error> {
     let IpAddr::V4(address) = publication.bind().address() else {
         return Err(Error::Unimplemented("ingress forwarding for an IPv6 bind"));
     };
     Ok(PublishedPort::new(
         (!address.is_unspecified()).then_some(address),
-        reservation.host_port(),
+        host_port,
         guest,
         publication.guest_port().get(),
         publication.protocol(),
@@ -108,10 +117,16 @@ pub fn publish_all(
         .collect()
 }
 
+/// Reserves one publication on `port`; zero lets the kernel choose.
+///
+/// A restarted broker calls this with the port the previous process resolved, so the endpoint
+/// a live translation uses is owned again.
 #[cfg(target_os = "linux")]
-fn reserve_one(publication: &PortPublication) -> Result<PortReservation, Error> {
-    let requested = publication.host_port().requested().map_or(0, u16::from);
-    let address = SocketAddr::new(publication.bind().address(), requested);
+pub(crate) fn reserve_at(
+    publication: &PortPublication,
+    port: u16,
+) -> Result<PortReservation, Error> {
+    let address = SocketAddr::new(publication.bind().address(), port);
     let v6_only = publication.bind().v6_only();
     let (socket, host_port) = socket::bind_exclusive(
         address,
@@ -126,7 +141,7 @@ fn reserve_one(publication: &PortPublication) -> Result<PortReservation, Error> 
 }
 
 #[cfg(not(target_os = "linux"))]
-fn reserve_one(_publication: &PortPublication) -> Result<PortReservation, Error> {
+fn reserve_at(_publication: &PortPublication, _port: u16) -> Result<PortReservation, Error> {
     Err(Error::Unimplemented("ingress reservation outside Linux"))
 }
 

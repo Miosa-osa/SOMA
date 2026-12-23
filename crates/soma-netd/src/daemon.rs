@@ -27,8 +27,12 @@
 //! assignment up or to move it in and out, and every kernel operation runs outside them.
 //! Reconciliation takes the exclusive side of the lifecycle gate, so it never observes a claim
 //! half-built.
+//! An assignment taken out of the map for kernel work is marked busy, so a release of the same
+//! slot waits for that work instead of tearing the bundle down underneath it.
 //! A pool of prepared bundles is kept topped up by background workers, so a claim takes a
 //! bundle that is already built instead of building one on the request path.
+//! A failure of one connection never stops the accept loop, and a failure of the listener
+//! itself stops every background thread, so [`serve`] returns and a supervisor can restart it.
 //! The library is the deliverable and the daemon is the smallest honest composition of it.
 
 #![allow(unsafe_code)]
@@ -47,21 +51,24 @@ use std::{
     path::Path,
     sync::{
         Condvar, Mutex, MutexGuard, RwLock,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
+mod activation;
 mod claim;
 mod connect;
+mod custody;
 mod delivery;
 mod egress;
 mod instance_lock;
 mod pacing;
+mod pool;
 mod startup;
 mod teardown;
 
-use claim::{claim, fresh_id};
+use claim::claim;
 use connect::connect;
 use delivery::deliver;
 use instance_lock::InstanceLock;
@@ -70,8 +77,8 @@ use teardown::release_request;
 
 use crate::{
     Accepted, Assigned, Broker, BundleId, Capability, CleanupGeneration, ControlAuthority,
-    ControlListener, Error, InstanceId, MAX_FRAME, OperationId, PeerIdentity, Reply, Request, Step,
-    SterileBundle, activate, error_code, release,
+    ControlListener, Error, InstanceId, MAX_FRAME, OperationId, PeerIdentity, PortReservation,
+    Reply, Request, Step, SterileBundle, error_code,
 };
 
 /// Connections served at once; one more is closed so a flood cannot exhaust threads.
@@ -81,11 +88,9 @@ const MAX_CONNECTIONS: usize = 1024;
 const PREPARE_WORKERS: usize = 4;
 /// Teardowns allowed to run at once.
 const MAX_TEARDOWNS: usize = 8;
-/// Pool depth under which a worker builds even while the request path is busy, because a
-/// claim that finds the pool empty builds a bundle inline and that is slower than contention.
-const LOW_WATER: usize = 8;
-/// How long a worker backs off after a failed preparation before it tries again.
-const PREPARE_BACKOFF: Duration = Duration::from_secs(1);
+/// How long the accept loop waits when the process or the host is out of descriptors or
+/// buffers, before it tries again.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
 
 /// One assignment and the authenticated peer identity that claimed it.
 struct Owned {
@@ -105,6 +110,8 @@ struct Maps {
     operations: BTreeMap<(InstanceId, OperationId), Slot>,
     /// Claims being built, so two concurrent copies of one claim cannot take two bundles.
     pending: BTreeSet<(InstanceId, OperationId)>,
+    /// Slots a request holds out of `assigned` while it does kernel work on them.
+    busy: BTreeSet<Slot>,
 }
 
 struct State {
@@ -124,6 +131,10 @@ struct State {
     traffic: Traffic,
     /// Bounds the teardowns running at once.
     teardowns: Permits,
+    /// Host endpoints bound again at start for assignments a previous process published.
+    recovered: Mutex<BTreeMap<Slot, Vec<PortReservation>>>,
+    /// Set when the listener failed, so every background thread ends and `serve` returns.
+    stopping: AtomicBool,
 }
 
 impl State {
@@ -153,6 +164,7 @@ impl State {
         let operation = (record.instance, record.operation);
         let mut maps = self.maps();
         maps.pending.remove(&operation);
+        maps.busy.remove(&slot);
         maps.operations.insert(operation, slot);
         maps.assigned.insert(slot, owned);
         drop(maps);
@@ -165,14 +177,6 @@ impl State {
         self.settled.notify_all();
     }
 
-    /// Takes the assignment out of the live map, keeping its operation identity reserved.
-    ///
-    /// The identity stays reserved until the kernel objects are actually gone, so a replayed
-    /// claim can never be answered with a second lease while the first one still exists.
-    fn disown(&self, slot: Slot) -> Option<Owned> {
-        self.maps().assigned.remove(&slot)
-    }
-
     /// Frees the operation identity of an assignment whose release completed.
     fn forget(&self, operation: (InstanceId, OperationId)) {
         self.maps().operations.remove(&operation);
@@ -180,12 +184,23 @@ impl State {
 
     /// Makes the lease index and zone of a verified release available to the next bundle.
     ///
-    /// Only the first completed release of an assignment of this generation may recycle: a
-    /// replayed release finds the index possibly held by a newer bundle.
+    /// Only the first completed release of an assignment may recycle: a replayed release finds
+    /// the index possibly held by a newer bundle. The generation that recorded the assignment
+    /// does not matter, because every unreleased record was reserved at start.
     fn recycle(&self, record: &crate::AssignmentRecord) {
-        if record.generation == self.broker.generation() {
-            self.broker.recycle(record.lease_index, record.zone);
+        self.broker.recycle(record.lease_index, record.zone);
+    }
+
+    /// Waits `total`, or until the daemon is stopping; answers whether to carry on.
+    fn pause(&self, total: Duration) -> bool {
+        let deadline = Instant::now() + total;
+        while !self.stopping.load(Ordering::Acquire) {
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                return true;
+            };
+            std::thread::sleep(left.min(Duration::from_millis(500)));
         }
+        false
     }
 }
 
@@ -195,46 +210,14 @@ fn operation_of(assigned: &Assigned) -> (InstanceId, OperationId) {
     (record.instance, record.operation)
 }
 
-/// Keeps the pool at its target by building bundles outside every lock.
-fn prepare_worker(state: &State) {
-    loop {
-        {
-            let mut pool = state.pool();
-            loop {
-                let held = pool.len() + state.building.load(Ordering::Acquire);
-                if held < state.target {
-                    state.building.fetch_add(1, Ordering::AcqRel);
-                    break;
-                }
-                pool = state
-                    .refill
-                    .wait(pool)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-            }
-        }
-        if state.pool().len() >= LOW_WATER.min(state.target) {
-            state.traffic.wait_quiet(Duration::from_secs(5));
-        }
-        let built = fresh_id().and_then(|id| state.broker.prepare(id));
-        state.building.fetch_sub(1, Ordering::AcqRel);
-        match built {
-            Ok(bundle) => {
-                state.pool().push_back(bundle);
-                state.refill.notify_all();
-            }
-            // A full lease pool or a failing kernel call is retried rather than spun on.
-            Err(_) => std::thread::sleep(PREPARE_BACKOFF),
-        }
-    }
-}
-
 /// Prepares `prepared` bundles and serves requests until the listener fails.
 ///
 /// `prepared` is also the pool target the background workers hold the pool at.
 ///
 /// # Errors
 ///
-/// Returns the first preparation or listener failure.
+/// Returns the first preparation or listener failure. A listener failure is returned once the
+/// requests already being served have been answered.
 pub fn serve(
     broker: Broker,
     socket: &Path,
@@ -252,26 +235,36 @@ pub fn serve(
         gate: RwLock::new(()),
         traffic: Traffic::new(),
         teardowns: Permits::new(MAX_TEARDOWNS),
+        recovered: Mutex::new(BTreeMap::new()),
+        stopping: AtomicBool::new(false),
     };
     // One broker per state root. A second process would see the first one's live pool as unowned
     // and reap it, and would unlink the first one's control socket.
     let _only_broker = InstanceLock::acquire(state_root(&state.broker)?)?;
     let plan = startup::plan_reap(&state.broker);
     startup::restore_bases(&state.broker);
+    *state
+        .recovered
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = startup::rebind(&state.broker);
+    startup::raise_descriptor_limit();
     let listener = ControlListener::bind(socket, authority)?;
     let live = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         scope.spawn(|| startup::reap(&state.broker, plan));
+        scope.spawn(|| startup::prune_loop(&state));
         for _ in 0..PREPARE_WORKERS {
-            scope.spawn(|| prepare_worker(&state));
+            scope.spawn(|| pool::prepare_worker(&state));
         }
         if let Some(config) = crate::snapshot::Config::from_env() {
-            let broker = &state.broker;
-            scope.spawn(move || crate::snapshot::run(broker, &config));
+            let state = &state;
+            scope.spawn(move || {
+                crate::snapshot::run(&state.broker, &config, &|interval| state.pause(interval));
+            });
         }
         loop {
-            match listener.accept()? {
-                Accepted::Authorized(connection, peer) => {
+            match listener.accept() {
+                Ok(Accepted::Authorized(connection, peer)) => {
                     if live.fetch_add(1, Ordering::AcqRel) >= MAX_CONNECTIONS {
                         live.fetch_sub(1, Ordering::AcqRel);
                         continue;
@@ -282,7 +275,20 @@ pub fn serve(
                         live.fetch_sub(1, Ordering::AcqRel);
                     });
                 }
-                Accepted::Rejected(_) => {}
+                Ok(Accepted::Rejected(_)) => {}
+                // Out of descriptors or buffers: the listener is intact and the connections
+                // already served will give some back, so this is waited out.
+                Err(error) if startup::exhausted(&error) => std::thread::sleep(ACCEPT_BACKOFF),
+                Err(error) => {
+                    // The scope joins every thread, so each of them has to be told to end or
+                    // this would be a live process that answers nobody.
+                    eprintln!("soma-netd: the control listener failed, stopping: {error}");
+                    state.stopping.store(true, Ordering::Release);
+                    // Taken and dropped so a worker between its check and its wait is woken.
+                    drop(state.pool());
+                    state.refill.notify_all();
+                    break Err(error);
+                }
             }
         }
     })
@@ -315,7 +321,9 @@ fn serve_connection(
             Ok(_) => Reply::Failed(error_code(&Error::Unauthorized("peer capability"))),
             Err(error) => Reply::Failed(error_code(&error)),
         };
-        if deliver(connection.as_fd(), &reply.encode()).is_err() {
+        if deliver(connection.as_fd(), &reply.encode()).is_err()
+            || state.stopping.load(Ordering::Acquire)
+        {
             return;
         }
     }
@@ -383,35 +391,7 @@ fn handle_lifecycle(
             bundle,
             generation,
             receipt,
-        } => {
-            let _busy = state.traffic.enter();
-            let Some(mut owned) = state.disown((bundle, generation)) else {
-                return Reply::Failed(error_code(&Error::NotAssigned));
-            };
-            if owned.peer != peer.uid() {
-                state.own(owned);
-                return Reply::Failed(error_code(&Error::Unauthorized("assignment owner")));
-            }
-            if owned.assigned.activated_by(&receipt) {
-                state.own(owned);
-                return Reply::Activated;
-            }
-            match activate(&mut owned.assigned, &receipt) {
-                Ok(_) => {
-                    state.own(owned);
-                    Reply::Activated
-                }
-                Err(error) => {
-                    let operation = operation_of(&owned.assigned);
-                    let record = owned.assigned.record().clone();
-                    if release(&state.broker, owned.assigned).complete {
-                        state.forget(operation);
-                        state.recycle(&record);
-                    }
-                    Reply::Failed(error_code(&error))
-                }
-            }
-        }
+        } => activation::activate_request(state, peer, (bundle, generation), &receipt),
         Request::Release { bundle, generation } => {
             release_request(state, peer, (bundle, generation))
         }

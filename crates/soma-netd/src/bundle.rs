@@ -259,7 +259,7 @@ impl Broker {
         }
         // The host endpoints are taken before any ruleset changes, so a port already owned by
         // something else fails the assignment while the sandbox is still denied.
-        let reservations = ingress::reserve(intent.publications())?;
+        let reservations = self.reserve_recorded((bundle.id, bundle.generation), intent)?;
         let published = ingress::publish_all(&reservations, bundle.leases.guest.guest())?;
         let ruleset = SandboxRuleset {
             names: &bundle.names,

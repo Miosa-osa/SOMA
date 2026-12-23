@@ -109,47 +109,70 @@ impl ControlListener {
 
     /// Reverifies ownership and mode, then accepts and authenticates one connection.
     ///
+    /// A failure that belongs to one connection never ends the listener: an interrupted or
+    /// aborted accept is retried, and a connection whose peer cannot be identified or bounded is
+    /// closed and the next one is taken.
+    ///
     /// # Errors
     ///
-    /// Returns [`Error::Unauthorized`] on ownership or permission drift, or the first kernel
-    /// failure.
+    /// Returns [`Error::Unauthorized`] on ownership or permission drift, or the kernel failure
+    /// of the listening socket itself, with its `errno`, so the caller can tell descriptor
+    /// exhaustion from a dead listener.
     pub fn accept(&self) -> Result<Accepted, Error> {
         let directory = self
             .path
             .parent()
             .ok_or(Error::InvalidState("socket directory"))?;
-        require(
-            Node::Directory,
-            &c_path(directory.as_os_str())?,
-            &self.authority,
-        )?;
-        require(
-            Node::Socket,
-            &c_path(self.path.as_os_str())?,
-            &self.authority,
-        )?;
-        // SAFETY: `accept4` only reads the listener descriptor; null address arguments are
-        // permitted.
-        let raw = unsafe {
-            libc::accept4(
-                self.listener.as_raw_fd(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                libc::SOCK_CLOEXEC,
-            )
-        };
-        if raw < 0 {
-            return Err(Error::kernel(Step::Socket));
-        }
-        // SAFETY: `raw` is a freshly accepted descriptor owned by nothing else.
-        let connection = unsafe { OwnedFd::from_raw_fd(raw) };
-        let peer = peer_identity(&connection)?;
-        bound_receive(&connection, IDLE_TIMEOUT)?;
-        if self.authority.admits(&peer) {
-            Ok(Accepted::Authorized(connection, peer))
-        } else {
-            drop(connection);
-            Ok(Accepted::Rejected(peer))
+        loop {
+            require(
+                Node::Directory,
+                &c_path(directory.as_os_str())?,
+                &self.authority,
+            )?;
+            require(
+                Node::Socket,
+                &c_path(self.path.as_os_str())?,
+                &self.authority,
+            )?;
+            // SAFETY: `accept4` only reads the listener descriptor; null address arguments are
+            // permitted.
+            let raw = unsafe {
+                libc::accept4(
+                    self.listener.as_raw_fd(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    libc::SOCK_CLOEXEC,
+                )
+            };
+            if raw < 0 {
+                let error = Error::kernel(Step::Socket);
+                if matches!(
+                    error,
+                    Error::Kernel {
+                        errno: libc::EINTR | libc::ECONNABORTED,
+                        ..
+                    }
+                ) {
+                    continue;
+                }
+                return Err(error);
+            }
+            // SAFETY: `raw` is a freshly accepted descriptor owned by nothing else.
+            let connection = unsafe { OwnedFd::from_raw_fd(raw) };
+            // A peer that cannot be identified is never served, and neither is one whose
+            // connection cannot carry the receive deadline; closing it is the whole refusal.
+            let Ok(peer) = peer_identity(&connection) else {
+                continue;
+            };
+            if bound_receive(&connection, IDLE_TIMEOUT).is_err() {
+                continue;
+            }
+            return if self.authority.admits(&peer) {
+                Ok(Accepted::Authorized(connection, peer))
+            } else {
+                drop(connection);
+                Ok(Accepted::Rejected(peer))
+            };
         }
     }
 }

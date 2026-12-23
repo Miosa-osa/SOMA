@@ -78,15 +78,20 @@ impl PublishedPort {
 
     /// Renders the match that selects packets arriving for this host endpoint.
     ///
-    /// The wildcard bind deliberately omits any address match rather than naming `0.0.0.0`,
-    /// which as a destination would match nothing.
+    /// The wildcard bind names no address, because `0.0.0.0` as a destination would match
+    /// nothing, but it is still a bind on this host: it selects only packets whose destination
+    /// is one of the host's own addresses. Matching on the port alone would translate every
+    /// IPv4 packet with that destination port, including the host's and other sandboxes'
+    /// connections to unrelated remote services.
     #[must_use]
     pub fn host_match(&self) -> String {
         let transport = self.transport();
         let port = self.host_port;
         match self.bind {
             Some(address) => format!("ip daddr {address} {transport} dport {port}"),
-            None => format!("meta nfproto ipv4 {transport} dport {port}"),
+            None => {
+                format!("meta nfproto ipv4 fib daddr type local {transport} dport {port}")
+            }
         }
     }
 
@@ -141,9 +146,12 @@ mod tests {
     const GUEST: Ipv4Addr = Ipv4Addr::new(10, 200, 0, 2);
 
     #[test]
-    fn a_wildcard_bind_matches_on_family_rather_than_on_the_unspecified_address() {
+    fn a_wildcard_bind_matches_only_destinations_that_are_local_to_the_host() {
         let wildcard = PublishedPort::new(None, 8080, GUEST, 80, TransportProtocol::Tcp);
-        assert_eq!(wildcard.host_match(), "meta nfproto ipv4 tcp dport 8080");
+        assert_eq!(
+            wildcard.host_match(),
+            "meta nfproto ipv4 fib daddr type local tcp dport 8080"
+        );
         assert!(!wildcard.binds_loopback());
         assert_eq!(wildcard.describe(), "*:8080 -> 10.200.0.2:80 tcp");
     }

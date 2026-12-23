@@ -79,8 +79,11 @@ impl Allocator {
 }
 
 impl super::Broker {
-    /// Reserves what every bundle the ledger still names as assigned in this generation holds,
-    /// and answers how many it reserved.
+    /// Reserves what every bundle the ledger still names as assigned holds, whatever cleanup
+    /// generation recorded it, and answers how many it reserved.
+    ///
+    /// Addresses, routes and zones are derived from the lease index alone, so a bundle of an
+    /// earlier generation holds them in the kernel exactly as one of this generation does.
     ///
     /// # Errors
     ///
@@ -88,11 +91,9 @@ impl super::Broker {
     pub fn reserve_assigned(&self) -> Result<usize, Error> {
         let mut leases = BTreeSet::new();
         let mut zones = BTreeSet::new();
-        for entry in self.ledger.entries()? {
-            if !entry.released && entry.record.generation == self.generation {
-                leases.insert(entry.record.lease_index);
-                zones.insert(entry.record.zone.get());
-            }
+        for record in self.ledger.unreleased()? {
+            leases.insert(record.lease_index);
+            zones.insert(record.zone.get());
         }
         self.allocator
             .lock()

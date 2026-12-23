@@ -107,6 +107,39 @@ mod tests {
     }
 
     #[test]
+    fn no_translation_matches_a_destination_that_is_not_the_hosts_own() {
+        let names = BundleNames::new("deadbeef");
+        let guest = Ipv4Addr::new(10, 200, 0, 2);
+        let published = [
+            PublishedPort::new(None, 443, guest, 8443, TransportProtocol::Tcp),
+            PublishedPort::new(None, 53, guest, 53, TransportProtocol::Udp),
+            PublishedPort::new(
+                Some(Ipv4Addr::LOCALHOST),
+                40_000,
+                guest,
+                80,
+                TransportProtocol::Tcp,
+            ),
+        ];
+        let text = PublicationRuleset {
+            names: &names,
+            published: &published,
+        }
+        .render();
+        let translations: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("dnat ip to"))
+            .collect();
+        assert_eq!(translations.len(), 6, "{text}");
+        for rule in translations {
+            assert!(
+                rule.contains("fib daddr type local") || rule.contains("ip daddr 127.0.0.1"),
+                "a translation that names no host destination hijacks foreign traffic: {rule}"
+            );
+        }
+    }
+
+    #[test]
     fn an_empty_publication_set_still_renders_only_empty_chains() {
         let names = BundleNames::new("deadbeef");
         let text = PublicationRuleset {

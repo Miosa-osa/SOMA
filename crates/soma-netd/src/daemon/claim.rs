@@ -15,8 +15,8 @@ use std::{
 };
 
 use crate::{
-    Assigned, BundleId, Error, InstanceId, NetworkIntent, OperationId, PeerIdentity, Reply, Step,
-    bundle::AssignFailure, error_code, release, release_sterile, send_tap,
+    Assigned, Broker, BundleId, Error, InstanceId, NetworkIntent, OperationId, PeerIdentity, Reply,
+    Step, bundle::AssignFailure, error_code, release, release_sterile, send_tap,
 };
 
 use std::time::{Duration, Instant};
@@ -63,7 +63,7 @@ pub(super) fn claim(
     let abandon = |state: &State| state.abandon(identity);
     let bundle = match state.take_bundle() {
         Some(bundle) => bundle,
-        None => match fresh_id().and_then(|id| state.broker.prepare(id)) {
+        None => match fresh_id(&state.broker).and_then(|id| state.broker.prepare(id)) {
             Ok(bundle) => bundle,
             Err(error) => {
                 eprintln!("soma-netd: claim refused: no bundle could be prepared: {error}");
@@ -84,7 +84,7 @@ pub(super) fn claim(
                     bundle.id().short_hex()
                 );
                 let record = (bundle.leases().guest.index(), bundle.zone());
-                if release_sterile(&state.broker, *bundle, Vec::new()).complete {
+                if release_sterile(&state.broker, *bundle, Vec::new()).recyclable {
                     state.broker.recycle(record.0, record.1);
                 }
                 abandon(state);
@@ -102,7 +102,7 @@ pub(super) fn claim(
         Err(error) => {
             eprintln!("soma-netd: claim refused: the frame path could not be delivered: {error}");
             let record = assigned.record().clone();
-            if release(&state.broker, assigned).complete {
+            if release(&state.broker, assigned).recyclable {
                 state.recycle(&record);
             }
             abandon(state);
@@ -173,10 +173,22 @@ fn launch_bytes(assigned: &Assigned) -> [u8; 35] {
     out
 }
 
-pub(super) fn fresh_id() -> Result<BundleId, Error> {
-    let mut bytes = [0; 16];
-    File::open("/dev/urandom")
-        .and_then(|mut file| file.read_exact(&mut bytes))
-        .map_err(|error| Error::io(Step::OpenTun, &error))?;
-    BundleId::new(bytes)
+/// A random bundle identity whose short name nothing this broker knows already carries.
+///
+/// Kernel objects are named by the first four bytes alone. An identity that shared them with
+/// a pinned bundle or with any ledger record would let a replayed release of the older bundle
+/// name the newer one's objects, so such an identity is drawn again.
+pub(super) fn fresh_id(broker: &Broker) -> Result<BundleId, Error> {
+    for _ in 0..8 {
+        let mut bytes = [0; 16];
+        File::open("/dev/urandom")
+            .and_then(|mut file| file.read_exact(&mut bytes))
+            .map_err(|error| Error::io(Step::OpenTun, &error))?;
+        let id = BundleId::new(bytes)?;
+        let short = id.short_hex();
+        if !broker.namespace_dir().join(&short).exists() && !broker.ledger().names_short(&short)? {
+            return Ok(id);
+        }
+    }
+    Err(Error::InvalidState("bundle identity"))
 }

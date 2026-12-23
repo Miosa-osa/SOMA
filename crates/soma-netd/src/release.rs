@@ -13,12 +13,19 @@
 //! steps still run, so one wedged tool can never leave the namespace, the veth, and the host
 //! ruleset behind. An incomplete release writes no ledger release record, so reconciliation
 //! still owns the remains and a replayed release retries exactly the steps that failed.
+//!
+//! The ledger record is the last step and counts like the others: a release whose record could
+//! not be written is not complete, and its replay writes it. Exactly one release of an
+//! assignment writes that record, and only that one is `recyclable`, so a lease index and a
+//! conntrack zone are handed to the next bundle once and never by a replay.
 
 use std::{os::fd::OwnedFd, path::Path};
 
 use crate::{
     Assigned, AssignmentRecord, Broker, BundleId, BundleNames, CleanupGeneration, ConntrackZone,
-    Error, PortReservation, SterileBundle, link,
+    Error, PortReservation, SterileBundle,
+    ledger::ReleaseOutcome,
+    link,
     namespace::{NetNamespace, Unpinned},
     netlink, nft, sysctl,
 };
@@ -59,10 +66,16 @@ pub struct ReleaseEvidence {
     pub namespace: StepResult,
     /// The host ruleset.
     pub host_ruleset: StepResult,
-    /// Whether the ledger recorded the release.
+    /// Whether the ledger holds a release record for the bundle after this release.
     pub ledger: bool,
-    /// Whether the final live inspection found no owned resource and every step succeeded.
+    /// Whether the final live inspection found no owned resource and every step succeeded,
+    /// the ledger record included when the bundle had an assignment.
     pub complete: bool,
+    /// Whether this release is the one that ended the bundle's ownership: it is complete, and
+    /// it wrote the release record itself or the ledger never held an assignment to release.
+    /// Only such a release may recycle the lease index and the zone; a replay of a release
+    /// already recorded finds them possibly held by a newer bundle.
+    pub recyclable: bool,
     /// The first step failure, if any; the later steps ran regardless.
     pub failure: Option<Error>,
     /// What the bundle carried, when it was read before teardown. Absent for a bundle that
@@ -81,7 +94,7 @@ pub fn release(broker: &Broker, assigned: Assigned) -> ReleaseEvidence {
     // Read first: teardown removes the veth the counters live on. A failed read costs the
     // report, never the release.
     let usage = crate::usage::read(&bundle.namespace, &bundle.names.sandbox_veth).ok();
-    let mut evidence = release_sterile(broker, bundle, reservations);
+    let mut evidence = release_bundle(broker, bundle, reservations, true);
     evidence.usage = usage;
     evidence
 }
@@ -92,6 +105,16 @@ pub fn release_sterile(
     broker: &Broker,
     bundle: SterileBundle,
     reservations: Vec<PortReservation>,
+) -> ReleaseEvidence {
+    // A sterile bundle normally has no assignment; one whose assignment failed half way may.
+    release_bundle(broker, bundle, reservations, false)
+}
+
+fn release_bundle(
+    broker: &Broker,
+    bundle: SterileBundle,
+    reservations: Vec<PortReservation>,
+    assigned: bool,
 ) -> ReleaseEvidence {
     let SterileBundle {
         id,
@@ -105,9 +128,7 @@ pub fn release_sterile(
     let path = namespace.path().to_path_buf();
     drop(namespace);
     let mut evidence = teardown(&names, zone, &path, Some(tap), reservations);
-    if evidence.complete {
-        evidence.ledger = record(broker, id, generation);
-    }
+    record(broker, (id, generation), assigned, &mut evidence);
     evidence
 }
 
@@ -118,14 +139,51 @@ pub fn release_record(broker: &Broker, record_entry: &AssignmentRecord) -> Relea
     let names = BundleNames::new(&record_entry.bundle.short_hex());
     let path = broker.namespace_dir().join(record_entry.bundle.short_hex());
     let mut evidence = teardown(&names, record_entry.zone, &path, None, Vec::new());
-    if evidence.complete {
-        evidence.ledger = record(broker, record_entry.bundle, record_entry.generation);
-    }
+    record(
+        broker,
+        (record_entry.bundle, record_entry.generation),
+        true,
+        &mut evidence,
+    );
     evidence
 }
 
-fn record(broker: &Broker, id: BundleId, generation: CleanupGeneration) -> bool {
-    broker.ledger().record_release(id, generation).is_ok()
+/// Writes the release record of a complete teardown and settles what that makes of it.
+///
+/// `assigned` says the caller released a bundle the ledger must name. For such a bundle a
+/// missing assignment is not this release's to recycle, and for a sterile one it is the
+/// ordinary case.
+fn record(
+    broker: &Broker,
+    slot: (BundleId, CleanupGeneration),
+    assigned: bool,
+    evidence: &mut ReleaseEvidence,
+) {
+    if !evidence.complete {
+        return;
+    }
+    match broker.ledger().record_release(slot.0, slot.1) {
+        Ok(ReleaseOutcome::Recorded) => {
+            evidence.ledger = true;
+            evidence.recyclable = true;
+        }
+        Ok(ReleaseOutcome::AlreadyPresent) => evidence.ledger = true,
+        Err(Error::NotAssigned) => evidence.recyclable = !assigned,
+        Err(error) => {
+            // The kernel is clean but the record is not durable, so the assignment still
+            // looks live to a restart. The release is not complete and its replay writes it.
+            evidence.complete = false;
+            evidence.failure = Some(error);
+        }
+    }
+}
+
+/// Whether no kernel object and no pin carries these names.
+pub(crate) fn nothing_remains(names: &BundleNames, pin: &Path) -> Result<bool, Error> {
+    Ok(!pin.exists()
+        && !link::list_links()?.contains(&names.host_veth)
+        && !nft::table_exists(&names.host_table)?
+        && !nft::table_exists(&names.publication_table)?)
 }
 
 pub(crate) fn teardown(
@@ -176,11 +234,7 @@ pub(crate) fn teardown(
         Ok(removed(nft::delete_table(&names.host_table)?))
     });
     let inspected = step(&mut failure, || {
-        let clean = !pin.exists()
-            && !link::list_links()?.contains(&names.host_veth)
-            && !nft::table_exists(&names.host_table)?
-            && !nft::table_exists(&names.publication_table)?;
-        Ok(if clean {
+        Ok(if nothing_remains(names, pin)? {
             StepResult::Removed
         } else {
             StepResult::Failed
@@ -198,6 +252,7 @@ pub(crate) fn teardown(
         host_ruleset,
         ledger: false,
         complete: failure.is_none() && inspected == StepResult::Removed,
+        recyclable: false,
         failure,
         usage: None,
     }
