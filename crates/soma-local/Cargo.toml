@@ -37,6 +37,8 @@ soma-supervise = { path = "../soma-supervise", version = "=1.0.0-alpha.6" }
 soma-guest = { path = "../soma-guest", version = "=1.0.0-alpha.6" }
 
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dev-dependencies]
+# A test broker listens on the same `SOCK_SEQPACKET` socket the network broker does.
+rustix = { version = "=1.1.6", features = ["fs", "net", "process"] }
 tempfile = "=3.27.0"
 
 [lints]

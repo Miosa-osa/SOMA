@@ -25,6 +25,7 @@ pub(in crate::backend::kvm) struct Lease {
     activation: PendingActivation,
     /// Taken exactly once, by the machine that attaches it.
     tap: Option<std::fs::File>,
+    /// Whether the broker confirmed the release; until it has, every release asks again.
     released: bool,
     /// Where a background activation reports, so release and dials can wait for it.
     settled: std::sync::Arc<Settled>,
@@ -241,11 +242,14 @@ impl Lease {
         connection.connect_guest(self.instance, self.bundle, self.generation, port)
     }
 
+    /// Gives the bundle back, answering `Complete` only once the broker has confirmed it.
+    ///
+    /// A release that failed leaves the bundle claimed at the broker, so a later call, and the
+    /// drop, ask again instead of repeating an answer nobody gave.
     pub(super) fn release(&mut self) -> Released {
         if self.released {
             return Released::Complete;
         }
-        self.released = true;
         // A release must not race the activation of the same bundle: the broker would see the
         // bundle taken out of its map mid-activation and tear it down underneath it.
         let _settled = self.settled.wait(ACTIVATION_PATIENCE);
@@ -256,9 +260,14 @@ impl Lease {
             bundle: self.bundle,
             generation: self.generation,
         };
-        match self.call(&request) {
-            Ok((Reply::Released { complete: true }, _)) => Released::Complete,
-            _ => Released::Incomplete,
+        self.released = matches!(
+            self.call(&request),
+            Ok((Reply::Released { complete: true }, _))
+        );
+        if self.released {
+            Released::Complete
+        } else {
+            Released::Incomplete
         }
     }
 }

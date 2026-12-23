@@ -46,11 +46,8 @@ fn remove_leaf_under_removes_empty_target_and_other_finished_leaves() {
     std::fs::create_dir_all(&busy_dir).expect("busy leaf");
     std::fs::write(busy_dir.join("cgroup.procs"), "1\n").expect("busy proc");
 
-    remove_leaf_under(
-        root.path(),
-        &target,
-        Instant::now() + Duration::from_millis(50),
-    );
+    let deadline = Instant::now() + Duration::from_millis(50);
+    assert!(remove_leaf_under(root.path(), &target, deadline));
 
     assert!(
         !target_dir.exists(),
@@ -63,6 +60,10 @@ fn remove_leaf_under_removes_empty_target_and_other_finished_leaves() {
     assert!(
         busy_dir.exists(),
         "a busy leaf with a member must stay untouched"
+    );
+    assert!(
+        !remove_leaf_under(root.path(), &busy, Instant::now()),
+        "a leaf a process still runs in must not be reported vacated"
     );
 }
 
@@ -80,11 +81,8 @@ fn remove_leaf_under_retries_until_leaf_drains() {
         let _ = std::fs::remove_file(marker);
     });
 
-    remove_leaf_under(
-        root.path(),
-        &target,
-        Instant::now() + Duration::from_millis(250),
-    );
+    let deadline = Instant::now() + Duration::from_millis(250);
+    assert!(remove_leaf_under(root.path(), &target, deadline));
     drainer.join().expect("drainer");
 
     assert!(!target_dir.exists(), "leaf must be removed once it drains");
@@ -94,11 +92,8 @@ fn remove_leaf_under_retries_until_leaf_drains() {
 fn remove_leaf_under_is_a_clean_noop_when_absent() {
     let root = tempfile::tempdir().expect("temp root");
     let target = InstanceId::new("77777777777777777777777777777777").expect("target");
-    remove_leaf_under(
-        root.path(),
-        &target,
-        Instant::now() + Duration::from_millis(20),
-    );
+    let deadline = Instant::now() + Duration::from_millis(20);
+    assert!(remove_leaf_under(root.path(), &target, deadline));
 }
 
 /// The race the lock exists for, on a real cgroup2 root: many hosts creating and joining while

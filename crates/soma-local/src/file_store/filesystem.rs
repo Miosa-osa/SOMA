@@ -147,6 +147,13 @@ pub(super) fn sync_directory(directory: &Path) -> Result<(), StateStoreFailure> 
         .map_err(|_| unavailable())
 }
 
+/// Whether one call to [`sync_root`] or [`sync_record`] covers every writer on the root.
+///
+/// Only a filesystem-wide sync does. Elsewhere each call flushes the one file or directory it is
+/// given, so a writer must make its own call and may not be released by another writer's.
+pub(super) const ONE_SYNC_COVERS_EVERY_WRITER: bool =
+    cfg!(all(target_os = "linux", target_arch = "x86_64"));
+
 /// Commits every write already made on the filesystem `directory` lives on.
 ///
 /// One `syncfs` covers a record's bytes, the link that publishes it, and the

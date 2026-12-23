@@ -4,8 +4,8 @@ use soma::{
     ResolutionRequest, WorkloadIdentity,
 };
 
+use super::DockerBackend;
 use super::command::{CONTROL_TIMEOUT, command};
-use super::{DockerBackend, failure};
 
 /// The only OCI architecture this host can execute through Docker without emulation.
 ///
@@ -19,6 +19,7 @@ const HOST_OCI_ARCHITECTURE: Option<&str> = Some("arm64");
 const HOST_OCI_ARCHITECTURE: Option<&str> = None;
 
 pub(super) struct DockerPreparedWorkload {
+    /// The daemon's immutable identity of the image that was inspected, not the tag it came by.
     pub(super) image: String,
     pub(super) identity: WorkloadIdentity,
 }
@@ -46,41 +47,45 @@ impl DockerBackend {
         self.clocks.elapsed_ns(operation);
         let image = request.image().as_str().to_owned();
         let Some(architecture) = HOST_OCI_ARCHITECTURE else {
-            return Err(failure(operation, BackendFailureKind::Unsupported));
+            return Err(self.failure(operation, BackendFailureKind::Unsupported));
         };
         let platform = format!("linux/{architecture}");
-        let pull = command(&["pull", "--platform", &platform, &image], CONTROL_TIMEOUT);
-        if !pull.status.is_some_and(|status| status.success()) {
-            return Err(failure(operation, BackendFailureKind::Unavailable));
-        }
+        let pulled = command(&["pull", "--platform", &platform, &image], CONTROL_TIMEOUT);
+        // An image that cannot be pulled may still be here, under a tag no registry serves.
         let inspected = command(
             &["image", "inspect", "--format", "{{json .}}", &image],
             CONTROL_TIMEOUT,
         );
-        if !inspected.status.is_some_and(|status| status.success()) {
-            return Err(failure(operation, BackendFailureKind::WorkloadRejected));
+        if !inspected.succeeded() {
+            let kind = if pulled.succeeded() {
+                BackendFailureKind::WorkloadRejected
+            } else {
+                BackendFailureKind::Unavailable
+            };
+            return Err(self.failure(operation, kind));
         }
-        let record: ImageInspection = serde_json::from_slice(&inspected.stdout)
-            .map_err(|_| failure(operation, BackendFailureKind::WorkloadRejected))?;
+        let record: ImageInspection = serde_json::from_slice(&inspected.stdout.bytes)
+            .map_err(|_| self.failure(operation, BackendFailureKind::WorkloadRejected))?;
         if record.os != "linux" || record.architecture != architecture {
-            return Err(failure(operation, BackendFailureKind::WorkloadRejected));
+            return Err(self.failure(operation, BackendFailureKind::WorkloadRejected));
         }
+        // An image without one is refused: its ID names its configuration, not a manifest.
         let digest = record
             .repo_digests
             .iter()
             .find_map(|value| value.split_once('@').map(|(_, digest)| digest))
-            .unwrap_or(record.id.trim_start_matches("sha256:").trim());
+            .ok_or_else(|| self.failure(operation, BackendFailureKind::WorkloadRejected))?;
         let manifest = OciDigest::parse(digest.to_owned())
-            .map_err(|_| failure(operation, BackendFailureKind::WorkloadRejected))?;
+            .map_err(|_| self.failure(operation, BackendFailureKind::WorkloadRejected))?;
         let platform = OciPlatform::new(
             "linux",
             architecture,
             record.variant.filter(|value| !value.is_empty()),
         )
-        .map_err(|_| failure(operation, BackendFailureKind::WorkloadRejected))?;
+        .map_err(|_| self.failure(operation, BackendFailureKind::WorkloadRejected))?;
         let identity = WorkloadIdentity::new(manifest, platform, None);
         let prepared = DockerPreparedWorkload {
-            image,
+            image: record.id,
             identity: identity.clone(),
         };
         Ok(ResolutionObservation::new(

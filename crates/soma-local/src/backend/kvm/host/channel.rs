@@ -6,7 +6,7 @@
 
 use std::{
     fs,
-    io::{BufRead, Read as _, Write},
+    io::{BufRead, ErrorKind, Read as _, Write},
     os::unix::{
         fs::PermissionsExt as _,
         net::{UnixListener, UnixStream},
@@ -15,9 +15,9 @@ use std::{
 };
 
 use serde::{Serialize, de::DeserializeOwned};
-use soma::InstanceId;
+use soma::{BackendFailureKind, InstanceId};
 
-use super::wire::MAX_LINE_BYTES;
+use super::{HostFailure, wire::MAX_LINE_BYTES};
 
 /// Only the owning user may address a machine host.
 const PRIVATE: u32 = 0o700;
@@ -56,30 +56,39 @@ pub(super) fn prepare_directory(directory: &Path) -> Result<(), ()> {
 /// Binds the host's socket, refusing rather than replacing one something already answers on.
 pub(super) fn bind(socket: &Path) -> Result<UnixListener, ()> {
     if socket.exists() {
-        if UnixStream::connect(socket).is_ok() {
-            return Err(());
+        match UnixStream::connect(socket) {
+            // Nothing listens, so the file is the remains of a host that is gone.
+            Err(error) if error.kind() == ErrorKind::ConnectionRefused => {
+                fs::remove_file(socket).map_err(|_| ())?;
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            // A host answers, or this process could not find out whether one does.
+            Ok(_) | Err(_) => return Err(()),
         }
-        // Nothing answers, so the file is the remains of a host that is gone.
-        fs::remove_file(socket).map_err(|_| ())?;
     }
     let listener = UnixListener::bind(socket).map_err(|_| ())?;
     fs::set_permissions(socket, fs::Permissions::from_mode(PRIVATE)).map_err(|_| ())?;
     Ok(listener)
 }
 
-/// Connects to the host serving `instance`, clearing a socket nothing answers on.
+/// Connects to the host serving `instance`, clearing a socket nothing listens on.
 ///
-/// A failure here is always absence rather than a broken exchange: either no socket exists or
-/// no process is behind the one that does, and both mean nothing here serves this Instance.
-pub(super) fn connect(directory: &Path, instance: &InstanceId) -> Result<UnixStream, ()> {
+/// Only two answers prove that nothing here serves this Instance: there is no socket, or the
+/// kernel says no process listens on the one that exists. Any other failure is this process's own,
+/// such as a full descriptor table, and says nothing about the host: the name stays, because it is
+/// the only way to reach a machine that may well be running.
+pub(super) fn connect(directory: &Path, instance: &InstanceId) -> Result<UnixStream, HostFailure> {
     let socket = socket_path(directory, instance);
-    if let Ok(stream) = UnixStream::connect(&socket) {
-        return Ok(stream);
+    match UnixStream::connect(&socket) {
+        Ok(stream) => Ok(stream),
+        Err(error) if error.kind() == ErrorKind::NotFound => Err(HostFailure::Absent),
+        Err(error) if error.kind() == ErrorKind::ConnectionRefused => {
+            // Leaving it behind would make every later lookup report a host that is not there.
+            let _ignored = fs::remove_file(&socket);
+            Err(HostFailure::Absent)
+        }
+        Err(_) => Err(HostFailure::Refused(BackendFailureKind::Unavailable)),
     }
-    // A socket no process answers on names an Instance nothing is serving, and leaving it behind
-    // would make every later lookup report a host that is not there.
-    let _ignored = fs::remove_file(&socket);
-    Err(())
 }
 
 pub(super) fn write_line(writer: &mut impl Write, value: &impl Serialize) -> Result<(), ()> {

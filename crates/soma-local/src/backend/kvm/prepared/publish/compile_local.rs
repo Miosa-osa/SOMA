@@ -1,7 +1,8 @@
 //! Host-local OCI layout or rootfs tar compilation and KVM snapshot certification.
 
 use std::{
-    env, fs,
+    env,
+    fs::{self, File},
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -29,8 +30,14 @@ const CAPTURE_BIN_ENV: &str = "SOMA_CAPTURE_SNAPSHOT_BIN";
 
 static NEXT_COMPILE_STAGE: AtomicU64 = AtomicU64::new(0);
 
+/// Names tried before giving up on finding an unused staging directory.
+const MAX_STAGE_ATTEMPTS: u64 = 1024;
+
 struct CompileStage {
     path: PathBuf,
+    /// Held for as long as this compilation lives: the publisher reclaims any stage under
+    /// `.incoming` whose lock it can take.
+    _lease: File,
 }
 
 impl CompileStage {
@@ -44,21 +51,47 @@ impl CompileStage {
             })?;
             let _ = fs::set_permissions(&incoming, fs::Permissions::from_mode(0o700));
         }
+        // Creation and locking happen under the `.incoming` lock, which reclamation also takes,
+        // so no publisher ever sees this directory before it is held.
+        let _incoming_lock = File::open(&incoming)
+            .and_then(|lock| lock.lock().map(|()| lock))
+            .map_err(|_| stage_error(".incoming exclusive lock could not be acquired"))?;
+        let path = create_unused_stage(&incoming)?;
+        let lease = File::open(&path)
+            .ok()
+            .filter(|lease| lease.try_lock().is_ok())
+            .filter(|_| fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).is_ok());
+        let Some(lease) = lease else {
+            let _ = fs::remove_dir_all(&path);
+            return Err(stage_error(
+                "failed to lock and restrict the compilation staging directory",
+            ));
+        };
+        Ok(Self {
+            path,
+            _lease: lease,
+        })
+    }
+}
+
+/// Creates a stage under an unused name; a name left behind by a killed process is skipped.
+fn create_unused_stage(incoming: &Path) -> Result<PathBuf, PublishPreparedError> {
+    for _ in 0..MAX_STAGE_ATTEMPTS {
         let seq = NEXT_COMPILE_STAGE.fetch_add(1, Ordering::Relaxed);
         let path = incoming.join(format!("compile-{}-{seq}", std::process::id()));
-        fs::create_dir(&path).map_err(|_| {
-            PublishPreparedError::StoreUnavailable(
-                "failed to create private compilation staging directory".to_owned(),
-            )
-        })?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).map_err(|_| {
-            let _ = fs::remove_dir_all(&path);
-            PublishPreparedError::StoreUnavailable(
-                "failed to restrict permissions on compilation staging directory".to_owned(),
-            )
-        })?;
-        Ok(Self { path })
+        match fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => break,
+        }
     }
+    Err(stage_error(
+        "failed to create private compilation staging directory",
+    ))
+}
+
+fn stage_error(detail: &str) -> PublishPreparedError {
+    PublishPreparedError::StoreUnavailable(detail.to_owned())
 }
 
 impl Drop for CompileStage {

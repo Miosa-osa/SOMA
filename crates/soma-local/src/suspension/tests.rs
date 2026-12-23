@@ -1,0 +1,141 @@
+//! What a Suspension's holders may do at the same time, and what is left once they are gone.
+
+use std::{fs, path::Path};
+
+use soma::{BackendFailureKind, InstanceId, MachineShape, ManagedFailure, OciImage, OperationId};
+use soma_hostd::{
+    GenerationId, SuspensionId,
+    suspension::{Header, MemberRecord, Shape},
+};
+
+use super::{
+    ResumeRequest, SuspensionFailure,
+    custody::{Mark, Plaintext, write_durably},
+    store::{Kept, Suspensions, create_private, host_profile, now_unix},
+};
+
+/// Seals three small members as `byte`'s Suspension, the way a suspended Instance's are.
+fn sealed(root: &Path, byte: u8, expires_unix: u64) -> SuspensionId {
+    let suspensions = Suspensions::at(root);
+    let id = SuspensionId::new([byte; 16]).expect("identity");
+    let staging = suspensions.root.join("staging").join(id.hex());
+    let staged = Plaintext::create(&suspensions.gate(), staging).expect("staging");
+    for name in ["memory.raw", "overlay.raw", "state.somasnap"] {
+        fs::write(staged.path().join(name), b"member").expect("member");
+    }
+    let kept = Kept {
+        image: Some("alpine:latest".to_owned()),
+        shape: MachineShape::new(1, 128, 512).expect("shape"),
+    };
+    let kept_path = suspensions.kept_path(id);
+    create_private(kept_path.parent().expect("parent")).expect("kept directory");
+    write_durably(&kept_path, &serde_json::to_vec(&kept).expect("kept")).expect("kept record");
+    let header = Header {
+        id,
+        generation: GenerationId::new([7; 32]).expect("generation"),
+        host_profile: host_profile(),
+        tenant: "tenant".to_owned(),
+        shape: Shape {
+            vcpus: 1,
+            memory_mib: 128,
+            storage_mib: 512,
+        },
+        created_unix: expires_unix.saturating_sub(600),
+        expires_unix,
+        members: [MemberRecord {
+            bytes: 0,
+            sha256: [0; 32],
+        }; 3],
+    };
+    suspensions
+        .store()
+        .seal(staged.path(), header)
+        .expect("sealed");
+    id
+}
+
+fn resume(id: SuspensionId, attempt: char) -> ResumeRequest {
+    let identity = attempt.to_string().repeat(32);
+    ResumeRequest {
+        operation_id: OperationId::new(identity.clone()).expect("operation"),
+        instance_id: InstanceId::new(identity).expect("instance"),
+        suspension_id: id.hex(),
+        image: Some(OciImage::parse("alpine:latest").expect("image")),
+    }
+}
+
+fn is_conflict<T>(result: &Result<T, SuspensionFailure>) -> bool {
+    matches!(
+        result,
+        Err(SuspensionFailure::Managed(ManagedFailure::Backend(
+            BackendFailureKind::ResourceConflict
+        )))
+    )
+}
+
+#[test]
+fn one_resume_at_a_time_holds_a_suspension_and_an_interrupted_one_is_remembered() {
+    let root = tempfile::tempdir().expect("root");
+    let id = sealed(root.path(), 1, now_unix() + 600);
+    // Two facades of one state root, as two sessions or two processes have.
+    let (first, second) = (Suspensions::at(root.path()), Suspensions::at(root.path()));
+    let request = resume(id, 'a');
+
+    let mut claim = first.claim_for(&request).expect("the first resume");
+    let _opened = first.open(&claim, &request).expect("opened");
+    claim.write(&Mark::of(&request)).expect("marked");
+
+    assert!(is_conflict(&second.claim_for(&resume(id, 'b'))));
+    assert!(is_conflict(&second.destroy(&id.hex())));
+    assert!(second.interrupted().is_empty());
+
+    // The first resume dies here without saying whether its Instance runs.
+    drop(claim);
+    let mut left = second.interrupted();
+    let (claim, mark) = left.pop().expect("the interrupted resume");
+    assert!(mark.is_for(&request) && !mark.ran);
+    second.destroy_claimed(claim).expect("destroyed");
+    assert!(matches!(
+        second.claim_for(&request),
+        Err(SuspensionFailure::Unknown)
+    ));
+}
+
+#[test]
+fn a_sweep_removes_what_nobody_holds_and_leaves_what_is_in_use() {
+    let root = tempfile::tempdir().expect("root");
+    let live = sealed(root.path(), 1, now_unix() + 600);
+    let expired = sealed(root.path(), 2, 2);
+    let held = sealed(root.path(), 3, 2);
+    let spent = sealed(root.path(), 4, now_unix() + 600);
+    let suspensions = Suspensions::at(root.path());
+
+    let _claim = suspensions.claim(held).expect("held");
+    let mut ran = suspensions.claim(spent).expect("claim");
+    ran.write(&Mark::of(&resume(spent, 'c'))).expect("marked");
+    ran.mark_ran().expect("ran");
+    drop(ran);
+    let request = resume(live, 'd');
+    let claim = suspensions.claim_for(&request).expect("claim");
+    let _opened = suspensions.open(&claim, &request).expect("opened");
+    // A suspend and a resume that a crash cut short: plaintext nobody holds, and a partial seal.
+    let cut = "05".repeat(16);
+    let staging = suspensions.root.join("staging").join(&cut);
+    let abandoned = suspensions.root.join("open").join("abandoned");
+    let partial = suspensions.root.join(format!("{cut}.partial"));
+    for directory in [&staging, &abandoned, &partial] {
+        fs::create_dir_all(directory).expect("directory");
+        fs::write(directory.join("memory.raw"), b"guest memory").expect("member");
+    }
+
+    suspensions.sweep();
+
+    for gone in [&staging, &abandoned, &partial] {
+        assert!(!gone.exists(), "{}", gone.display());
+    }
+    assert!(!suspensions.holds(expired) && !suspensions.kept_path(expired).exists());
+    assert!(!suspensions.holds(spent));
+    assert!(suspensions.holds(live) && suspensions.holds(held));
+    let open = fs::read_dir(suspensions.root.join("open")).expect("open");
+    assert_eq!(open.count(), 1, "the plaintext a resume is using stays");
+}

@@ -7,7 +7,10 @@ mod launch;
 mod network;
 mod probe;
 mod process;
+mod resize;
 mod resolve;
+mod start;
+mod stop;
 
 use soma::{BackendFailure, BackendFailureKind, BackendKind};
 
@@ -17,9 +20,9 @@ pub(crate) use network::network_mode;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub(super) use probe::is_available;
 pub(super) use probe::probe;
+pub(crate) use resize::resize_container;
 
 pub(crate) struct DockerBackend {
-    already_cleaned: std::collections::BTreeSet<String>,
     clocks: OperationClocks,
 }
 
@@ -27,7 +30,6 @@ impl DockerBackend {
     pub(super) fn open() -> Result<Self, LocalFailure> {
         probe()?;
         Ok(Self {
-            already_cleaned: std::collections::BTreeSet::new(),
             clocks: OperationClocks::new(),
         })
     }
@@ -37,12 +39,19 @@ impl DockerBackend {
     }
 
     /// Refuses an operation this backend has no machine to perform against.
-    pub(super) fn unsupported(operation: &soma::OperationId) -> BackendFailure {
-        failure(operation, BackendFailureKind::Unsupported)
+    pub(super) fn unsupported(&mut self, operation: &soma::OperationId) -> BackendFailure {
+        self.failure(operation, BackendFailureKind::Unsupported)
     }
-}
 
-fn failure(operation: &soma::OperationId, kind: BackendFailureKind) -> BackendFailure {
-    let _ = operation;
-    BackendFailure::new(kind, 1)
+    /// A failure dated by the operation's own clock.
+    ///
+    /// The engine refuses a failure dated before the milestone it follows, and then reports
+    /// mismatched evidence in place of the reason.
+    fn failure(
+        &mut self,
+        operation: &soma::OperationId,
+        kind: BackendFailureKind,
+    ) -> BackendFailure {
+        BackendFailure::new(kind, self.clocks.elapsed_ns(operation))
+    }
 }

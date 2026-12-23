@@ -175,10 +175,10 @@ impl Backend for LocalBackend {
         #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
         let delivers_context = false;
         if !request.command().context().is_empty() && !delivers_context {
-            return Err(BackendFailure::new(BackendFailureKind::Unsupported, 0));
+            return Err(self.unsupported(request.operation_id()));
         }
         match self {
-            Self::Docker(backend) => Ok(backend.execute(request)),
+            Self::Docker(backend) => backend.execute(request),
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             Self::Macos(backend) => backend.execute(request),
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -209,7 +209,7 @@ impl Backend for LocalBackend {
         match self {
             // Neither of these holds a machine a later process can address, so a filesystem call
             // has nothing to reach and says so rather than answering about a machine that is gone.
-            Self::Docker(_) => Err(docker::DockerBackend::unsupported(request.operation_id())),
+            Self::Docker(backend) => Err(backend.unsupported(request.operation_id())),
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             Self::Macos(backend) => Err(backend.unsupported(request.operation_id())),
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -222,7 +222,7 @@ impl Backend for LocalBackend {
             // Neither of these reaches a guest session a later process can address, so a
             // terminal call has nothing to open and says so rather than answering about a
             // session that does not exist.
-            Self::Docker(_) => Err(docker::DockerBackend::unsupported(request.operation_id())),
+            Self::Docker(backend) => Err(backend.unsupported(request.operation_id())),
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             Self::Macos(backend) => Err(backend.unsupported(request.operation_id())),
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -231,13 +231,8 @@ impl Backend for LocalBackend {
     }
 
     fn liveness(&mut self, instance_id: &InstanceId) -> SandboxLiveness {
-        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-        let _ = instance_id;
         match self {
-            // Docker registers the container with a daemon this process does not own, and this
-            // backend has no probe for it that is cheaper or more certain than an inspection, so
-            // it makes no claim here.
-            Self::Docker(_) => SandboxLiveness::Unknown,
+            Self::Docker(_) => docker::DockerBackend::liveness(instance_id),
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             Self::Macos(_) => SandboxLiveness::Unknown,
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

@@ -12,8 +12,9 @@ use super::{
     barrier::SyncBarrier,
     failure::{capacity_exceeded, conflict, corrupt, unavailable},
     filesystem::{
-        reject_unsafe_existing_file, require_single_link, require_single_link_metadata,
-        set_create_file_mode, set_file_permissions, sync_record, sync_root,
+        ONE_SYNC_COVERS_EVERY_WRITER, reject_unsafe_existing_file, require_single_link,
+        require_single_link_metadata, set_create_file_mode, set_file_permissions, sync_record,
+        sync_root,
     },
     layout::{is_valid_temp_name, parse_revision_name, revision_path_from_directory},
 };
@@ -84,6 +85,19 @@ pub(super) fn read_record(path: &Path) -> Result<StateRecord, StateStoreFailure>
     StateRecord::from_bytes(bytes).map_err(|_| corrupt())
 }
 
+/// Returns once `sync` has made this writer's own write durable, sharing it with the writers that
+/// arrive together where one sync covers them all.
+fn settle(
+    barrier: &SyncBarrier,
+    sync: impl FnOnce() -> Result<(), StateStoreFailure>,
+) -> Result<(), StateStoreFailure> {
+    if ONE_SYNC_COVERS_EVERY_WRITER {
+        barrier.commit(sync)
+    } else {
+        sync()
+    }
+}
+
 pub(super) fn commit_revision(
     directory: &Path,
     revision: StateRevision,
@@ -95,7 +109,7 @@ pub(super) fn commit_revision(
     // The record's bytes must be durable before anything can publish them, so a
     // crash cannot leave a link pointing at a record that was never written.
     // Group commit puts one sync behind every writer that arrived with this one.
-    if let Err(failure) = barrier.commit(|| sync_record(directory, &temp)) {
+    if let Err(failure) = settle(barrier, || sync_record(directory, &temp)) {
         let _ = fs::remove_file(&temp);
         return Err(failure);
     }
@@ -119,7 +133,7 @@ pub(super) fn commit_revision(
     fs::remove_file(&temp).map_err(|_| unavailable())?;
     // The link is what publishes the record, so this write is not durable until
     // that link is. One sync per batch covers every writer that arrived with it.
-    barrier.commit(|| sync_root(directory))?;
+    settle(barrier, || sync_root(directory))?;
     require_single_link(&target)?;
     Ok(())
 }
@@ -179,10 +193,10 @@ pub(super) fn remove_revisions(
         for path in revisions.values().filter(|path| *path != current) {
             fs::remove_file(path).map_err(|_| unavailable())?;
         }
-        barrier.commit(|| sync_root(directory))?;
+        settle(barrier, || sync_root(directory))?;
     }
     fs::remove_file(current).map_err(|_| unavailable())?;
-    barrier.commit(|| sync_root(directory))
+    settle(barrier, || sync_root(directory))
 }
 
 pub(super) fn prune_superseded(

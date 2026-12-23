@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use soma::BackendKind;
 
-use super::command::COMMAND;
+use super::command::{COMMAND, CONTROL_OUTPUT_LIMIT};
 use super::process;
 use crate::backend::{BackendProbe, LocalFailure, LocalFailureKind};
 
@@ -16,9 +16,9 @@ pub(in crate::backend) fn is_available() -> bool {
             "{{.ServerVersion}}".to_owned(),
         ],
         Duration::from_secs(5),
-        128,
+        CONTROL_OUTPUT_LIMIT,
     )
-    .is_ok_and(|result| result.status.is_some_and(|status| status.success()))
+    .is_ok_and(|result| result.succeeded())
 }
 
 pub(in crate::backend) fn probe() -> Result<BackendProbe, LocalFailure> {
@@ -30,13 +30,15 @@ pub(in crate::backend) fn probe() -> Result<BackendProbe, LocalFailure> {
             "{{.Server.Version}}".to_owned(),
         ],
         Duration::from_secs(5),
-        128,
+        CONTROL_OUTPUT_LIMIT,
     )
     .map_err(|_| LocalFailure::new(LocalFailureKind::BackendUnavailable))?;
-    if !result.status.is_some_and(|status| status.success()) {
+    if !result.succeeded() {
         return Err(LocalFailure::new(LocalFailureKind::BackendUnavailable));
     }
-    let version = String::from_utf8_lossy(&result.stdout).trim().to_owned();
+    let version = String::from_utf8_lossy(&result.stdout.bytes)
+        .trim()
+        .to_owned();
     Ok(BackendProbe {
         backend: BackendKind::DockerContainer,
         runtime_version: format!("docker-{version}"),

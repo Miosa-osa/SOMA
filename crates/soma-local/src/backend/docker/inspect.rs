@@ -3,29 +3,25 @@ use soma::{
     InspectionRequest, MachineState,
 };
 
-use super::command::{CONTROL_TIMEOUT, command};
-use super::container::container_name;
+use super::DockerBackend;
+use super::container::{ContainerState, container_name, state};
 use super::network::effective_network;
-use super::{DockerBackend, failure};
 
 impl DockerBackend {
     pub(in crate::backend) fn inspect(
         &mut self,
         request: InspectionRequest<'_>,
     ) -> Result<InspectionObservation, BackendFailure> {
-        let name = container_name(request.instance_id().as_str());
-        let result = command(
-            &["inspect", "--format", "{{.State.Status}}", &name],
-            CONTROL_TIMEOUT,
-        );
-        let state = match String::from_utf8_lossy(&result.stdout).trim() {
-            "running" => MachineState::Ready,
-            "created" | "stopped" | "exited" => MachineState::Stopping,
-            _ => {
-                return Err(failure(
-                    request.operation_id(),
-                    BackendFailureKind::GuestFailure,
-                ));
+        let name = container_name(request.instance_id());
+        let state = match state(&name) {
+            ContainerState::Running => MachineState::Ready,
+            ContainerState::Paused => MachineState::Paused,
+            // The engine asks for liveness next, and reports a container that ended as stopped.
+            ContainerState::Changing
+            | ContainerState::Stopped
+            | ContainerState::Absent
+            | ContainerState::Unreachable => {
+                return Err(self.failure(request.operation_id(), BackendFailureKind::Unavailable));
             }
         };
         let mode = if request.shape().capabilities().network_policy().egress()

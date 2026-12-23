@@ -16,6 +16,9 @@ impl LocalRuntime {
         instance: &soma::InstanceId,
         request: crate::ResizeRequest,
     ) -> Result<crate::ResizeOutcome, crate::ResizeFailure> {
+        if self.backend_kind == soma::BackendKind::DockerContainer {
+            return crate::backend::resize_container(instance, request);
+        }
         let directory = self
             .host_directory
             .as_deref()

@@ -95,7 +95,7 @@ fn chunks_reach_the_sink_before_the_command_ends() {
         release.send(()).expect("release");
         handle.join().expect("client thread")
     });
-    let executed = client.ok().expect("completes");
+    let executed = client.expect("completes");
     assert_eq!(executed.stdout, b"first");
     assert_eq!(executed.stderr, b"warn");
     assert!(matches!(executed.status, CommandStatus::Exited { code: 3 }));

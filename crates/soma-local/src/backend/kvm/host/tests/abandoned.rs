@@ -13,10 +13,12 @@ use std::{
     net::Shutdown,
     os::{
         fd::OwnedFd,
-        unix::net::{UnixListener, UnixStream},
+        unix::net::{UnixDatagram, UnixListener, UnixStream},
     },
     process::{Child, Command, Stdio},
 };
+
+use soma::SandboxLiveness;
 
 use super::{ONE, channel, instance};
 
@@ -70,5 +72,26 @@ fn an_abandoned_socket_stays_silent_while_another_process_still_holds_it() {
     assert!(
         !socket.exists(),
         "a socket no process answers on must not survive the lookup that found it"
+    );
+}
+
+/// A connect that fails for the caller's own reason proves nothing about the host. A datagram
+/// socket stands in for it: it is held by a live process, and connecting a stream to it fails
+/// with an error that is neither "no such name" nor "nobody listens", as a full descriptor table
+/// does.
+#[test]
+fn a_connect_that_fails_for_another_reason_keeps_the_socket_and_claims_no_absence() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let socket = channel::socket_path(directory.path(), &instance(ONE));
+    let _held = UnixDatagram::bind(&socket).expect("a socket a process holds");
+
+    assert_eq!(
+        super::super::liveness(directory.path(), &instance(ONE)),
+        SandboxLiveness::Unknown
+    );
+    assert!(channel::bind(&socket).is_err());
+    assert!(
+        socket.exists(),
+        "the only way to reach a running machine must survive a failed lookup"
     );
 }

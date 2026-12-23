@@ -14,9 +14,17 @@ use soma::{
 };
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod custody;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod resume;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod store;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub(crate) use store::Suspensions;
+mod sweep;
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod tests;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) use {custody::Mark, store::Suspensions, sweep::begin as begin_sweeping};
 
 /// The file a resume directory names its Generation in, which the launch checks before it
 /// restores anything: members captured over one root must never run over another.

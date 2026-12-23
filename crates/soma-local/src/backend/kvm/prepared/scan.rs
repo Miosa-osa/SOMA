@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use super::cache::generations;
-use super::entry::{Claim, claims, read_bounded, read_entry};
+use super::entry::{Claim, claims, published_name, read_bounded, read_entry};
 use super::{INCOMING, MAX_REFERENCE_BYTES, PreparedError, PreparedGeneration, REFERENCE, STORE};
 
 /// Finds the Generation prepared for `reference` under `root`.
@@ -85,11 +85,18 @@ pub(in crate::backend::kvm) fn preload() -> Result<(), PreparedError> {
         if !reference_path.exists() {
             continue;
         }
-        let bytes =
-            read_bounded(&reference_path, MAX_REFERENCE_BYTES).ok_or(PreparedError::Damaged)?;
-        let reference = std::str::from_utf8(&bytes)
-            .map_err(|_| PreparedError::Damaged)?
-            .trim();
+        let reference = read_bounded(&reference_path, MAX_REFERENCE_BYTES)
+            .and_then(|bytes| String::from_utf8(bytes).ok());
+        let Some(reference) = reference else {
+            // The name says which one reference this entry can answer to, and a request for that
+            // reference is still refused, so its damage does not take the whole service down.
+            if let Some(name) = published_name(&path) {
+                eprintln!("soma: prepared entry {name} has an unreadable reference; not preloaded");
+                continue;
+            }
+            return Err(PreparedError::Damaged);
+        };
+        let reference = reference.trim();
         if reference.is_empty() {
             return Err(PreparedError::Damaged);
         }

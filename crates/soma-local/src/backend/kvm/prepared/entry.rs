@@ -14,7 +14,7 @@ use std::{
 use soma::GenerationId;
 use soma_generation::{
     CompilerProfile, admit_installed_generation, admit_verified_handoff, declared_policy_version,
-    installed_policy_version,
+    entry_name_for_reference, installed_policy_version, validate_prepared_reference,
 };
 
 use super::{
@@ -121,16 +121,29 @@ pub(super) enum Claim {
     Unreadable,
 }
 
+/// The entry's directory name, when it has the form publishers derive from a reference.
+pub(super) fn published_name(entry: &Path) -> Option<&str> {
+    let name = entry.file_name()?.to_str()?;
+    let key = name.strip_prefix("ref-")?;
+    let canonical = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+    (key.len() == 64 && key.bytes().all(canonical)).then_some(name)
+}
+
 pub(super) fn claims(entry: &Path, reference: &str) -> Claim {
     let path = entry.join(REFERENCE);
     if !path.exists() {
         return Claim::No;
     }
-    let Some(bytes) = read_bounded(&path, MAX_REFERENCE_BYTES) else {
-        return Claim::Unreadable;
-    };
-    let Ok(text) = String::from_utf8(bytes) else {
-        return Claim::Unreadable;
+    let text = read_bounded(&path, MAX_REFERENCE_BYTES).and_then(|b| String::from_utf8(b).ok());
+    let Some(text) = text else {
+        // Publishers name an entry after the reference it answers to, so a damaged entry under
+        // another reference's name is still decided, and its damage stays its own.
+        let published_as = validate_prepared_reference(reference)
+            .map(|reference| entry_name_for_reference(&reference));
+        return match (published_name(entry), published_as) {
+            (Some(name), Ok(expected)) if name != expected => Claim::No,
+            _ => Claim::Unreadable,
+        };
     };
     if text.trim() == reference {
         Claim::Yes

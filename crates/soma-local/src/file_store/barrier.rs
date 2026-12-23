@@ -14,7 +14,9 @@
 //! published; the first writer to arrive performs the sync for every writer
 //! that arrived with it, and the rest are released by that one call. On Linux
 //! the sync is `syncfs`, which commits everything already dirty on the
-//! filesystem, so a single call covers the whole batch.
+//! filesystem, so a single call covers the whole batch. A target without a
+//! filesystem-wide sync does not use the barrier: every writer there syncs its
+//! own files.
 //!
 //! The guarantee is the one the store already had, and it is why there is no
 //! loss window: `commit` returns only after a sync that provably covers the

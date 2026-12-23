@@ -84,6 +84,8 @@ pub(super) fn perform(
     }
     let published = root.join(format!("{}.{}", instance.as_str(), operation.as_str()));
     if let Some(receipt) = read_published(&published, instance, generation, operation)? {
+        // An earlier attempt may have published it and failed before the rename was durable.
+        seal::sync_published_dir(&published, &root)?;
         return Ok(receipt.receipt);
     }
     if paused {
@@ -257,9 +259,9 @@ impl Stage {
         let mut file = self.open(RECEIPT)?;
         file.write_all(&bytes)
             .map_err(|_| CheckpointFailure::Storage)?;
+        seal::sync_artifacts(&self.path)?;
         rename_new(&self.path, path)?;
-        seal::spawn_async_seal(path.to_path_buf(), root.to_path_buf());
-        Ok(())
+        sync_directory(root)
     }
 }
 

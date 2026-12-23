@@ -26,7 +26,7 @@ pub(super) fn open(
     instance: &InstanceId,
     within: Duration,
 ) -> Result<UnixStream, HostFailure> {
-    let stream = channel::connect(directory, instance).map_err(|()| HostFailure::Absent)?;
+    let stream = channel::connect(directory, instance)?;
     stream
         .set_read_timeout(Some(within))
         .and_then(|()| stream.set_write_timeout(Some(within)))

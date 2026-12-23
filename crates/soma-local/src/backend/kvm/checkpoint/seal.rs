@@ -1,15 +1,10 @@
-//! Durable `fsync` sealing for published checkpoints.
+//! Durable `fsync` sealing for checkpoints.
 //!
-//! Local checkpoint creation returns as soon as the staging directory is atomically renamed into
-//! place (immediately visible in page cache to any local `fork` or `restore`) and runs `sync_all`
-//! asynchronously in the background. Off-host export calls [`sync_published_dir`] synchronously
-//! before streaming artifacts off the host.
+//! A receipt promises a checkpoint its caller may rely on after releasing the Instance, so every
+//! artifact is synced before the rename that publishes it and the rename is synced before the
+//! receipt is answered. A sync that fails fails the checkpoint.
 
-use std::{
-    fs::File,
-    io::ErrorKind,
-    path::{Path, PathBuf},
-};
+use std::{fs::File, io::ErrorKind, path::Path};
 
 use crate::CheckpointFailure;
 
@@ -17,25 +12,20 @@ use super::{MEMORY, OVERLAY, RECEIPT, STATE, VOLUME, sync_directory};
 
 /// Syncs every present checkpoint artifact, the published directory, and the checkpoint root.
 pub(super) fn sync_published_dir(published: &Path, root: &Path) -> Result<(), CheckpointFailure> {
+    sync_artifacts(published)?;
+    sync_directory(root)
+}
+
+/// Syncs every artifact present in `directory` and the directory itself.
+pub(super) fn sync_artifacts(directory: &Path) -> Result<(), CheckpointFailure> {
     for name in [STATE, MEMORY, OVERLAY, VOLUME, RECEIPT] {
-        match File::open(published.join(name)) {
+        match File::open(directory.join(name)) {
             Ok(file) => file.sync_all().map_err(|_| CheckpointFailure::Storage)?,
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(_) => return Err(CheckpointFailure::Storage),
         }
     }
-    sync_directory(published)?;
-    sync_directory(root)
-}
-
-/// Spawns a detached thread to durably seal a newly published checkpoint without delaying the
-/// local checkpoint response.
-pub(super) fn spawn_async_seal(published: PathBuf, root: PathBuf) {
-    let _ = std::thread::Builder::new()
-        .name("soma-ckpt-seal".into())
-        .spawn(move || {
-            let _ = sync_published_dir(&published, &root);
-        });
+    sync_directory(directory)
 }
 
 #[cfg(test)]

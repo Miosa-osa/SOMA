@@ -1,30 +1,34 @@
-//! The host's Suspension store, on the KVM host: sealing, opening and destroying (ADR 0034).
+//! The host's Suspension store, on the KVM host: sealing and destroying (ADR 0034).
 
 use std::fs;
 use std::io::Read as _;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use soma::{ExecutionReceipt, LaunchMachineRequest, MachineShape, OciImage, WorkloadEvidence};
+use soma::{ExecutionReceipt, MachineShape, WorkloadEvidence};
 use soma_hostd::suspension::store::{Store, StoreError};
 use soma_hostd::suspension::{Header, MAX_RETENTION_SECS, MemberRecord, Shape};
 use soma_hostd::{GenerationId, HostProfileDigest, SuspensionId};
 
-use super::{RESUME_GENERATION_FILE, ResumeRequest, SuspendRequest, Suspended, SuspensionFailure};
+use super::{
+    SuspendRequest, Suspended, SuspensionFailure,
+    custody::{Claim, Plaintext, sync_directory, write_durably},
+};
 
 /// What the runtime keeps beside a sealed Suspension, which the header does not carry.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Kept {
-    image: Option<String>,
-    shape: MachineShape,
+pub(super) struct Kept {
+    pub(super) image: Option<String>,
+    pub(super) shape: MachineShape,
 }
 
 /// The suspension store of one state root.
 pub(crate) struct Suspensions {
-    root: PathBuf,
+    pub(super) root: PathBuf,
 }
 
 impl Suspensions {
@@ -34,40 +38,46 @@ impl Suspensions {
         }
     }
 
-    fn store(&self) -> Store {
+    pub(super) fn store(&self) -> Store {
         Store::new(&self.root, self.root.join("master.key"))
     }
 
-    fn kept_path(&self, id: SuspensionId) -> PathBuf {
+    pub(super) fn kept_path(&self, id: SuspensionId) -> PathBuf {
         self.root.join("kept").join(format!("{}.json", id.hex()))
     }
 
+    /// The lock under which plaintext directories are created and swept.
+    pub(super) fn gate(&self) -> PathBuf {
+        self.root.join("plaintext.lock")
+    }
+
+    pub(super) fn claim_path(&self, id: SuspensionId) -> PathBuf {
+        self.root.join("claims").join(id.hex())
+    }
+
+    /// Whether a sealed Suspension of this identity is here.
+    pub(super) fn holds(&self, id: SuspensionId) -> bool {
+        self.root.join(id.hex()).exists()
+    }
+
+    /// Takes `id` for this caller alone, or refuses while a resume or a discard holds it.
+    pub(super) fn claim(&self, id: SuspensionId) -> Result<Claim, SuspensionFailure> {
+        Claim::take(id, self.claim_path(id))
+    }
+
     /// Creates the staging directory for a new Suspension.
-    pub(crate) fn stage(&self) -> std::io::Result<(SuspensionId, PathBuf)> {
+    pub(crate) fn stage(&self) -> std::io::Result<(SuspensionId, Plaintext)> {
         let id = SuspensionId::new(random16()?)
             .map_err(|_| std::io::Error::other("zero suspension id"))?;
         let staging = self.root.join("staging").join(id.hex());
-        create_private(&staging)?;
-        Ok((id, staging))
+        Ok((id, Plaintext::create(&self.gate(), staging)?))
     }
 
     /// Seals the members staged for `id` from what the suspended Instance's receipt states.
     pub(crate) fn seal(
         &self,
         id: SuspensionId,
-        staging: &Path,
-        request: &SuspendRequest,
-        receipt: &ExecutionReceipt,
-    ) -> Result<Suspended, SuspensionFailure> {
-        let result = self.seal_members(id, staging, request, receipt);
-        let _ignored = fs::remove_dir_all(staging);
-        result
-    }
-
-    fn seal_members(
-        &self,
-        id: SuspensionId,
-        staging: &Path,
+        staging: &Plaintext,
         request: &SuspendRequest,
         receipt: &ExecutionReceipt,
     ) -> Result<Suspended, SuspensionFailure> {
@@ -105,12 +115,13 @@ impl Suspensions {
         let kept_path = self.kept_path(id);
         create_private(kept_path.parent().unwrap_or(&self.root))
             .map_err(|error| store_failure(&error.to_string()))?;
-        fs::write(
-            &kept_path,
-            serde_json::to_vec(&kept).map_err(|error| store_failure(&error.to_string()))?,
-        )
-        .map_err(|error| store_failure(&error.to_string()))?;
-        let sealed = self.store().seal(staging, header).map_err(|error| {
+        // Durable before the seal is, so a Suspension that survives a crash has its sidecar.
+        serde_json::to_vec(&kept)
+            .map_err(std::io::Error::from)
+            .and_then(|kept| write_durably(&kept_path, &kept))
+            .and_then(|()| sync_directory(&self.root))
+            .map_err(|error| store_failure(&error.to_string()))?;
+        let sealed = self.store().seal(staging.path(), header).map_err(|error| {
             let _ignored = fs::remove_file(&kept_path);
             store_failure(&describe(&error))
         })?;
@@ -122,92 +133,42 @@ impl Suspensions {
         })
     }
 
-    /// Decrypts a Suspension into a fresh directory, ready for a resume launch.
-    pub(crate) fn open(&self, request: &ResumeRequest) -> Result<Opened, SuspensionFailure> {
-        let id = parse_id(&request.suspension_id).ok_or(SuspensionFailure::Unknown)?;
-        let store = self.store();
-        let header = store.header(id).map_err(|error| match error {
+    /// Reads the header a Suspension was sealed under, which names its tenant.
+    pub(crate) fn header(&self, id: &str) -> Result<(SuspensionId, Header), SuspensionFailure> {
+        let id = parse_id(id).ok_or(SuspensionFailure::Unknown)?;
+        let header = self.store().header(id).map_err(|error| match error {
             StoreError::Missing => SuspensionFailure::Unknown,
             other => SuspensionFailure::Store(describe(&other)),
         })?;
-        if header.host_profile != host_profile() {
-            return Err(SuspensionFailure::OtherHost);
-        }
-        let kept: Kept = fs::read(self.kept_path(id))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .ok_or(SuspensionFailure::Unknown)?;
-        let image = match (&request.image, kept.image) {
-            (Some(image), _) => image.clone(),
-            (None, Some(reference)) => {
-                OciImage::parse(reference).map_err(|_| SuspensionFailure::NoImage)?
-            }
-            (None, None) => return Err(SuspensionFailure::NoImage),
-        };
-        let directory =
-            self.root
-                .join("open")
-                .join(format!("{}-{}", id.hex(), request.operation_id.as_str()));
-        let _ignored = fs::remove_dir_all(&directory);
-        create_private(&directory).map_err(|error| SuspensionFailure::Store(error.to_string()))?;
-        let opened = store
-            .open(id, now_unix(), &directory)
-            .map_err(|error| match error {
-                StoreError::Expired => SuspensionFailure::Expired,
-                StoreError::Missing => SuspensionFailure::Unknown,
-                other => SuspensionFailure::Store(describe(&other)),
-            })
-            .and_then(|header| {
-                fs::write(
-                    directory.join(RESUME_GENERATION_FILE),
-                    header.generation.hex(),
-                )
-                .map_err(|error| SuspensionFailure::Store(error.to_string()))
-            });
-        if let Err(failure) = opened {
-            let _ignored = fs::remove_dir_all(&directory);
-            if matches!(failure, SuspensionFailure::Expired) {
-                let _ignored = fs::remove_file(self.kept_path(id));
-            }
-            return Err(failure);
-        }
-        Ok(Opened {
-            id,
-            directory,
-            image,
-            shape: kept.shape,
-        })
+        Ok((id, header))
     }
 
-    /// Destroys a Suspension, after a resume ran it or when its owner discards it.
+    /// Destroys a Suspension its owner discards, unless a resume holds it.
     pub(crate) fn destroy(&self, suspension_id: &str) -> Result<(), SuspensionFailure> {
         let id = parse_id(suspension_id).ok_or(SuspensionFailure::Unknown)?;
-        self.store()
-            .destroy(id)
-            .map_err(|error| SuspensionFailure::Store(describe(&error)))?;
-        let _ignored = fs::remove_file(self.kept_path(id));
+        let destroyed = if self.holds(id) {
+            self.destroy_claimed(self.claim(id)?)
+        } else {
+            self.remove(id)
+        };
+        destroyed.map_err(SuspensionFailure::Store)
+    }
+
+    /// Destroys the Suspension this caller holds, and the claim on it last.
+    pub(crate) fn destroy_claimed(&self, claim: Claim) -> Result<(), String> {
+        self.remove(claim.id)?;
+        // Its identity is never used again, so nobody needs this name to agree on a holder.
+        let _ignored = fs::remove_file(&claim.path);
+        drop(claim);
         Ok(())
     }
-}
 
-/// A Suspension decrypted for one resume.
-pub(crate) struct Opened {
-    pub(crate) id: SuspensionId,
-    pub(crate) directory: PathBuf,
-    pub(crate) image: OciImage,
-    pub(crate) shape: MachineShape,
-}
-
-impl Opened {
-    /// The launch that resumes this Suspension as `request`'s new Instance.
-    pub(crate) fn launch(&self, request: &ResumeRequest) -> LaunchMachineRequest {
-        LaunchMachineRequest::new(
-            request.operation_id.clone(),
-            request.instance_id.clone(),
-            self.image.clone(),
-            self.shape.clone(),
-        )
-        .with_resume(self.directory.clone())
+    /// Removes the members, the key and then the sidecar, by which a sweep finds an unfinished
+    /// removal.
+    pub(super) fn remove(&self, id: SuspensionId) -> Result<(), String> {
+        self.store().destroy(id).map_err(|error| describe(&error))?;
+        let _ignored = fs::remove_file(self.kept_path(id));
+        Ok(())
     }
 }
 
@@ -216,25 +177,18 @@ fn receipt_generation(receipt: &ExecutionReceipt) -> Option<GenerationId> {
         return None;
     };
     let hex = identity.generation_id()?.as_str().strip_prefix("sha256:")?;
-    GenerationId::new(hex32(hex)?).ok()
+    GenerationId::new(hex_bytes(hex)?).ok()
 }
 
-fn parse_id(text: &str) -> Option<SuspensionId> {
-    if text.len() != 32 {
-        return None;
-    }
-    let mut bytes = [0_u8; 16];
-    for (index, slot) in bytes.iter_mut().enumerate() {
-        *slot = u8::from_str_radix(text.get(index * 2..index * 2 + 2)?, 16).ok()?;
-    }
-    SuspensionId::new(bytes).ok()
+pub(super) fn parse_id(text: &str) -> Option<SuspensionId> {
+    SuspensionId::new(hex_bytes(text)?).ok()
 }
 
-fn hex32(text: &str) -> Option<[u8; 32]> {
-    if text.len() != 64 {
+fn hex_bytes<const N: usize>(text: &str) -> Option<[u8; N]> {
+    if text.len() != N * 2 {
         return None;
     }
-    let mut bytes = [0_u8; 32];
+    let mut bytes = [0_u8; N];
     for (index, slot) in bytes.iter_mut().enumerate() {
         *slot = u8::from_str_radix(text.get(index * 2..index * 2 + 2)?, 16).ok()?;
     }
@@ -242,7 +196,7 @@ fn hex32(text: &str) -> Option<[u8; 32]> {
 }
 
 /// The processor this host restores on: a Suspension's vCPU state is only valid on the same one.
-fn host_profile() -> HostProfileDigest {
+pub(super) fn host_profile() -> HostProfileDigest {
     let mut hash = Sha256::new();
     hash.update(b"soma.suspension.host-profile.v1\0");
     let cpuinfo = fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
@@ -268,23 +222,18 @@ fn random16() -> std::io::Result<[u8; 16]> {
     Ok(bytes)
 }
 
-fn now_unix() -> u64 {
+pub(super) fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs())
 }
 
-fn create_private(directory: &Path) -> std::io::Result<()> {
+pub(super) fn create_private(directory: &Path) -> std::io::Result<()> {
     fs::create_dir_all(directory)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(directory, fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
+    fs::set_permissions(directory, fs::Permissions::from_mode(0o700))
 }
 
-fn describe(error: &StoreError) -> String {
+pub(super) fn describe(error: &StoreError) -> String {
     match error {
         StoreError::Io(error) => format!("io: {error}"),
         StoreError::Key(error) => format!("key: {error:?}"),

@@ -37,13 +37,22 @@ impl LocalRuntime {
         let state_root = config.state_root.clone();
         let state = FileStateStore::open(config.state_root)
             .map_err(|failure| LocalFailure::new(LocalFailureKind::StateStore(failure.kind())))?;
-        Ok(Self {
+        #[cfg_attr(
+            not(all(target_os = "linux", target_arch = "x86_64")),
+            allow(unused_mut)
+        )]
+        let mut runtime = Self {
             engine: Engine::with_state_store(backend, state),
             state_root,
             host_directory,
             configured_backend,
             backend_kind,
-        })
+        };
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if backend_kind == BackendKind::LinuxKvm {
+            suspension::recover(&mut runtime);
+        }
+        Ok(runtime)
     }
 
     #[must_use]

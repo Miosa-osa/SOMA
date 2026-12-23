@@ -242,13 +242,16 @@ impl KvmBackend {
         let outcome = match self.hosted_directory() {
             None => self.cleanup_resident(&instance, force),
             Some(directory) => {
-                match host::cleanup(&directory, &instance, matches!(force, Force::Immediately)) {
+                let forced = matches!(force, Force::Immediately);
+                match host::cleanup(&directory, &instance, forced) {
                     Ok(evidence) => Ok(evidence),
-                    // No host serves this Instance; reap any leftover live cgroup and release ownership.
-                    Err(HostFailure::Absent) => {
-                        host::remove_live_cgroup(&instance);
+                    // A process still in the live cgroup is a machine nobody can address; calling
+                    // it released would let a second one take its identity. A host on its way out is
+                    // given time to leave, and a forced cleanup ends one that does not.
+                    Err(HostFailure::Absent) if host::vacate(&directory, &instance, forced) => {
                         self.release_unowned(&instance)
                     }
+                    Err(HostFailure::Absent) => Err(BackendFailureKind::CleanupFailure),
                     Err(HostFailure::Refused(kind)) => Err(kind),
                 }
             }

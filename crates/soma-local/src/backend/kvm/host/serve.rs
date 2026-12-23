@@ -10,18 +10,15 @@
 //! same thing behind: no machine, no overlay head, no lease, and no socket.
 
 mod guest_end;
+mod idle;
 mod requests;
 
 use std::{
     io,
     os::fd::OwnedFd,
-    os::unix::net::{UnixListener, UnixStream},
-    path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
-    thread,
+    os::unix::net::UnixListener,
+    path::Path,
+    sync::{Arc, atomic::AtomicU64},
     time::{Duration, Instant},
 };
 
@@ -38,14 +35,6 @@ use super::{
     wire::{Answer, Call, LaunchWire, Ready},
 };
 
-/// How long a host whose machine nobody is addressing stays alive.
-///
-/// A client that died between launch and destroy would otherwise leave a machine running for as
-/// long as this host does, which is forever. The ceiling is generous enough that an idle agent
-/// session is not cut off, and finite enough that an abandoned machine is not a permanent leak.
-const IDLE_CEILING: Duration = Duration::from_mins(30);
-/// How often the idle check runs.
-const IDLE_TICK: Duration = Duration::from_secs(15);
 /// How long the host waits for a caller that has connected to state its request.
 const REQUEST_CEILING: Duration = Duration::from_secs(30);
 
@@ -140,7 +129,12 @@ fn answer_until_released(
     let instance = &request.instance_id;
     let activity = Arc::new(AtomicU64::new(0));
     let started = Instant::now();
-    watch_for_idleness(socket.to_path_buf(), Arc::clone(&activity), started);
+    idle::watch(
+        socket.to_path_buf(),
+        listener.try_clone().ok(),
+        Arc::clone(&activity),
+        started,
+    );
     let mut worker_pid = backend.worker_pid(instance);
     guest_end::watch(socket.to_path_buf(), worker_pid);
     for accepted in listener.incoming() {
@@ -151,8 +145,13 @@ fn answer_until_released(
             continue;
         };
         if matches!(call, Call::Shutdown) {
-            break;
+            // It may have waited behind a request that used the machine after it was sent.
+            if idle::expired(&activity, started) {
+                break;
+            }
+            continue;
         }
+        idle::stamp(&activity, started);
         if let Call::GuestEnded { reboot } = call {
             if !reboot {
                 let _ignored = std::fs::write(guest_end::shutdown_marker(socket), b"");
@@ -162,7 +161,7 @@ fn answer_until_released(
             if reboot && guest_end::relaunch(backend, request, prepared).is_ok() {
                 worker_pid = backend.worker_pid(instance);
                 guest_end::watch(socket.to_path_buf(), worker_pid);
-                activity.store(started.elapsed().as_secs(), Ordering::Relaxed);
+                idle::stamp(&activity, started);
                 continue;
             }
             let _ignored = std::fs::remove_file(socket);
@@ -173,7 +172,7 @@ fn answer_until_released(
             // The caller's connection becomes the tunnel, so it is handed over and the loop
             // moves on to the next request.
             super::tunnel::serve(backend, stream, (instance_id, *port), &activity, started);
-            activity.store(started.elapsed().as_secs(), Ordering::Relaxed);
+            idle::stamp(&activity, started);
             continue;
         }
         if let Call::ExecuteStreaming {
@@ -193,7 +192,7 @@ fn answer_until_released(
                 &context,
             );
             let _ignored = channel::write_line(&mut stream, &answer);
-            activity.store(started.elapsed().as_secs(), Ordering::Relaxed);
+            idle::stamp(&activity, started);
             continue;
         }
         if let Call::Cleanup {
@@ -225,7 +224,7 @@ fn answer_until_released(
             let _ignored = std::fs::write(guest_end::shutdown_marker(socket), b"");
         }
         let _ignored = channel::write_line(&mut stream, &answer);
-        activity.store(started.elapsed().as_secs(), Ordering::Relaxed);
+        idle::stamp(&activity, started);
     }
     // Nothing more is coming, so this host releases what it still holds rather than keeping a
     // machine alive that no process can reach.
@@ -233,31 +232,6 @@ fn answer_until_released(
     let _ignored = std::fs::remove_file(socket);
     held::finish_released();
     RELEASED
-}
-
-/// Ends a host whose machine nothing has addressed for [`IDLE_CEILING`].
-///
-/// The shutdown is asked for over the host's own socket rather than by reaching into the machine
-/// from another thread, so the release still happens on the one thread that owns it.
-fn watch_for_idleness(socket: PathBuf, activity: Arc<AtomicU64>, started: Instant) {
-    let _ignored = thread::Builder::new()
-        .name("soma-machine-idle".to_owned())
-        .spawn(move || {
-            loop {
-                thread::sleep(IDLE_TICK);
-                let idle_for = started
-                    .elapsed()
-                    .as_secs()
-                    .saturating_sub(activity.load(Ordering::Relaxed));
-                if idle_for < IDLE_CEILING.as_secs() {
-                    continue;
-                }
-                if let Ok(mut stream) = UnixStream::connect(&socket) {
-                    let _ignored = channel::write_line(&mut stream, &Call::Shutdown);
-                }
-                return;
-            }
-        });
 }
 
 /// Reports a launch that never produced a machine, on the one stream the client is reading.

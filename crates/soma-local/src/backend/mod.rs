@@ -17,6 +17,7 @@ use soma::BackendKind;
 use crate::{LocalFailure, LocalFailureKind};
 use selection::resolve_selection;
 
+pub(crate) use docker::resize_container;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use kvm::change_workspace;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

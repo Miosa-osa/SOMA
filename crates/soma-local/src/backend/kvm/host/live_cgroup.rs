@@ -37,6 +37,9 @@ use super::{
 const ATTEMPTS: usize = 5;
 /// The pause between attempts.
 const RETRY_PAUSE: Duration = Duration::from_millis(5);
+/// The longest pause between looks at a leaf that is slow to drain, so a long wait does not keep
+/// taking the lock every launch needs.
+const LONGEST_PAUSE: Duration = Duration::from_millis(50);
 /// How long teardown retries `rmdir` on a live leaf while the exiting host drains from the kernel.
 const REMOVE_WINDOW: Duration = Duration::from_millis(250);
 
@@ -85,11 +88,13 @@ impl Joined {
 /// caller of `cleanup` removes the leaf from outside after the host closes its socket, retrying
 /// briefly while the kernel drains the exiting process from `cgroup.procs`. Every `rmdir` runs
 /// under [`under_root_lock`] so it can never race with a concurrent [`join`].
-pub(in crate::backend::kvm) fn remove_leaf(instance: &InstanceId) {
-    let Some(root) = std::env::var_os(CGROUP_ROOT).map(PathBuf::from) else {
-        return;
-    };
-    remove_leaf_under(&root, instance, Instant::now() + REMOVE_WINDOW);
+///
+/// The host just answered its release, so a leaf it has not left yet is no failure: the next sweep
+/// takes it.
+pub(super) fn remove_leaf(instance: &InstanceId) {
+    if let Some(root) = std::env::var_os(CGROUP_ROOT).map(PathBuf::from) {
+        let _vacated = remove_leaf_under(&root, instance, Instant::now() + REMOVE_WINDOW);
+    }
 }
 
 /// Sweeps empty `soma-*-live` leaves under the configured `SOMA_LIVE_CGROUP_ROOT`, if set.
@@ -103,12 +108,11 @@ pub(in crate::backend::kvm) fn sweep_configured_root() {
     let _ = under_root_lock(&root, || sweep_finished_leaves(&root));
 }
 
-pub(in crate::backend::kvm) fn remove_leaf_under(
-    root: &Path,
-    instance: &InstanceId,
-    deadline: Instant,
-) {
+/// Removes the live leaf for `instance` and answers whether it is vacated: `false` means a process
+/// still runs in it at `deadline`.
+fn remove_leaf_under(root: &Path, instance: &InstanceId, deadline: Instant) -> bool {
     let leaf = root.join(leaf_name(instance));
+    let mut pause = RETRY_PAUSE;
     loop {
         let outcome = under_root_lock(root, || {
             let result = std::fs::remove_dir(&leaf);
@@ -116,10 +120,18 @@ pub(in crate::backend::kvm) fn remove_leaf_under(
             result
         });
         match outcome {
-            None | Some(Ok(())) => return,
-            Some(Err(err)) if err.kind() == io::ErrorKind::NotFound => return,
-            Some(Err(_)) if Instant::now() >= deadline => return,
-            Some(Err(_)) => thread::sleep(RETRY_PAUSE),
+            None | Some(Ok(())) => return true,
+            Some(Err(err)) if err.kind() == io::ErrorKind::NotFound => return true,
+            Some(Err(_)) if Instant::now() >= deadline => {
+                return match std::fs::read_to_string(leaf.join("cgroup.procs")) {
+                    Ok(members) => members.trim().is_empty(),
+                    Err(error) => error.kind() == io::ErrorKind::NotFound,
+                };
+            }
+            Some(Err(_)) => {
+                thread::sleep(pause.min(deadline.saturating_duration_since(Instant::now())));
+                pause = (pause * 2).min(LONGEST_PAUSE);
+            }
         }
     }
 }
@@ -185,6 +197,8 @@ fn join_under(root: &Path, instance: &InstanceId, pid: u32) -> Joined {
         Joined::Moved(Accounting::Unaccounted)
     }
 }
+
+pub(super) mod vacate;
 
 #[cfg(test)]
 mod tests;

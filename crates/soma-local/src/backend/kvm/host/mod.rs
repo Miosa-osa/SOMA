@@ -46,7 +46,7 @@ pub(crate) use bootstrap::host_machine;
 pub(in crate::backend) use client_launch::LaunchHandoff;
 pub(super) use client_launch::{HostedLaunch, launch};
 pub(super) use command::{execute, execute_streaming};
-pub(in crate::backend::kvm) use live_cgroup::{remove_leaf as remove_live_cgroup, under_root_lock};
+pub(in crate::backend::kvm) use live_cgroup::{under_root_lock, vacate::vacate};
 pub(crate) use sterile::{
     PrewarmPlan, TargetPlan, install_sets, prewarm as prewarm_machine_hosts, snapshot,
 };
@@ -87,11 +87,11 @@ pub(super) struct Executed {
 }
 
 /// Why an operation against a hosted Instance produced no answer.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) enum HostFailure {
     /// No host here serves this Instance.
     Absent,
-    /// A host answered with a refusal, or the exchange with it broke.
+    /// A host answered with a refusal, or the exchange with it broke or could not be started.
     Refused(BackendFailureKind),
 }
 
@@ -137,10 +137,12 @@ pub(super) fn pty(
     }
 }
 
+/// Whether a host serves this Instance; `Absent` only when that is proven.
 pub(super) fn liveness(directory: &Path, instance: &InstanceId) -> SandboxLiveness {
     match channel::connect(directory, instance) {
         Ok(_) => SandboxLiveness::Live,
-        Err(()) => SandboxLiveness::Absent,
+        Err(HostFailure::Absent) => SandboxLiveness::Absent,
+        Err(HostFailure::Refused(_)) => SandboxLiveness::Unknown,
     }
 }
 

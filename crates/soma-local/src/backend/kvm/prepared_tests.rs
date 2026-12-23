@@ -256,3 +256,19 @@ fn an_undecidable_claimant_fails_the_scan_rather_than_disappearing() {
 fn an_undescribable_path_counts_as_linked() {
     assert!(is_link(Path::new("/nonexistent/soma-prepared-probe")));
 }
+
+/// A damaged entry named for another reference is decided by its name, so only that reference is
+/// refused.
+#[test]
+fn a_damaged_published_entry_is_refused_only_for_its_own_reference() {
+    let root = scratch("damaged-published");
+    let own = soma_generation::validate_prepared_reference("node:20").expect("reference");
+    let bad = root.join(soma_generation::entry_name_for_reference(&own));
+    std::fs::create_dir_all(&bad).expect("create the entry");
+    std::fs::write(bad.join(REFERENCE), [0xff; 8]).expect("write a damaged reference");
+    let other = find(Some(&root), "node:22");
+    let claimed = find(Some(&root), "node:20");
+    std::fs::remove_dir_all(&root).ok();
+    assert_eq!(other.expect_err("nothing"), PreparedError::NotPrepared);
+    assert_eq!(claimed.expect_err("damaged"), PreparedError::Damaged);
+}

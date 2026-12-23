@@ -10,6 +10,17 @@ use super::{
 };
 
 impl LocalBackend {
+    /// Refuses an operation the backend cannot perform, dated by that operation's own clock.
+    pub(super) fn unsupported(&mut self, operation: &soma::OperationId) -> soma::BackendFailure {
+        match self {
+            Self::Docker(backend) => backend.unsupported(operation),
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            Self::Macos(backend) => backend.unsupported(operation),
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            Self::Kvm(_) => soma::BackendFailure::new(soma::BackendFailureKind::Unsupported, 0),
+        }
+    }
+
     /// Whether this backend can give a machine the network `policy` describes, decided the way
     /// its own launch decides it.
     pub(crate) fn serves_network(&self, policy: &soma::NetworkPolicy) -> bool {

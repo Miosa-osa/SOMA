@@ -1,9 +1,10 @@
 //! The broker's records of a published checkpoint's sealed memory and overlay, kept beside them.
 //!
 //! Every restore and fork otherwise re-reads the whole memory and the private head cloned from
-//! the saved overlay. Capture already wrote each of them, synced it, and read it back against the
-//! manifest's digest, so once the checkpoint is published the broker only records the stamp each
-//! sealed file has, with that digest. A restore hands the memory record to the worker as it is.
+//! the saved overlay. Capture already computed the manifest's digest of each as it wrote it (from
+//! the written buffers, or by reading a reflinked overlay back; see `soma_kvm`'s `attest` module
+//! for what that does not prove), so once the checkpoint is published the broker only records the
+//! stamp each sealed file has, with that digest. A restore hands the memory record to the worker as it is.
 //! For the overlay it clones the private head, checks the saved overlay still has its recorded
 //! stamp, and vouches for the new head at the head's own stamp, all before the head's descriptor
 //! leaves the broker. The worker skips a read only when the descriptor it maps still has exactly
