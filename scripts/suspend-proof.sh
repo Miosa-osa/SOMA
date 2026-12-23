@@ -77,7 +77,8 @@ for _ in $(seq 1 100); do
 done
 
 log "reading what the host has left"
-api capacity GET /v1/capacity
+# Only the platform reads the whole host.
+TENANT=soma-platform api capacity GET /v1/capacity
 check "capacity answered 200" "$STATUS" 200
 record capacity_fits_1024 "$(field 'd["result"]["fits"][1]["sandboxes"]')"
 

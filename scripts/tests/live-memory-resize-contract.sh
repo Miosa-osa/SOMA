@@ -85,7 +85,7 @@ expect_judge fail "" hostpid "$FIXTURE_WORK/resize-gone.json"
 expect_judge fail "" hostpid "$FIXTURE_WORK/launch.json"
 expect_judge fail "" memory "$FIXTURE_WORK/launch.json"
 
-printf 'MemTotal:  100 kB\nMemFree:   50 kB\n' | python3 "$JUDGE" meminfo MemTotal | grep -qx 100 \
+[[ "$(printf 'MemTotal:  100 kB\nMemFree:   50 kB\n' | python3 "$JUDGE" meminfo MemTotal)" == 100 ]] \
     || fail "meminfo did not read MemTotal"
 if printf 'MemFree: 50 kB\n' | python3 "$JUDGE" meminfo MemTotal >/dev/null; then
     fail "meminfo accepted a file with no MemTotal"
@@ -152,5 +152,21 @@ for args in "--plug-mib 3" "--plug-mib 0" "--plug-mib 100 --touch-mib 100" "--bo
     # shellcheck disable=SC2086
     if (main $args) >/dev/null 2>&1; then fail "arguments '$args' were accepted"; fi
 done
+
+# The prepare stage builds a machine the later stages can resize: at the vCPU count they launch,
+# with a ceiling that leaves room for the plug, and accepting the entry its own next stage captures.
+mkdir -p "$FIXTURE_WORK/repo/scripts"
+cat >"$FIXTURE_WORK/repo/scripts/prepare-generation.sh" <<'STUB'
+#!/usr/bin/env bash
+[[ "${SOMA_ALLOW_COLD_BOOT_ENTRY:-0}" == 1 ]] || exit 3
+mkdir -p "$2/ref-stub"
+: >"$2/ref-stub/candidate.somacan"
+printf 'vcpus=%s boot=%s ceiling=%s\n' "${SOMA_PREPARE_VCPUS:-1}" "$4" "${6:-none}" >"$2/built"
+STUB
+chmod +x "$FIXTURE_WORK/repo/scripts/prepare-generation.sh"
+STORE="$FIXTURE_WORK/prepared"
+( cd "$FIXTURE_WORK/repo" && stage_prepare_generation ) || fail "the prepare stage refused its own entry"
+[[ "$(cat "$STORE/built")" == "vcpus=$VCPUS boot=$BOOT_MIB ceiling=$(( BOOT_MIB + PLUG_MIB ))" ]] \
+    || fail "the prepare stage built a machine that cannot be resized: $(cat "$STORE/built")"
 
 printf 'live memory resize contract: ok\n'

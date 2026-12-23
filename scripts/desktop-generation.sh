@@ -8,7 +8,7 @@
 # This script does the three steps that turn a local image into one, and refuses to stop halfway:
 #
 #   1. save the image from the local Docker daemon to an archive (skopeo cannot read the daemon of
-#      a current Docker, so the archive is the exchange format; see scripts/stepa-host11.sh),
+#      a current Docker, so the archive is the exchange format; see scripts/stepa-gate.sh),
 #   2. compile it with scripts/prepare-generation.sh at the shape, with a network device,
 #   3. capture its snapshot at the same memory size, which certifies and promotes the Generation.
 #

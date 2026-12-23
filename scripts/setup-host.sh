@@ -33,7 +33,8 @@ require_linux_x86_64() {
 apt_packages() {
     log "installing host packages"
     # ca-certificates and curl are needed to fetch rustup over https; python3 runs the kernel
-    # verify scripts and parts of the harness; the rest are the runtime and storage tools. The
+    # verify scripts and parts of the harness; the rest are the runtime and storage tools, and the
+    # two that soma-netd programs egress with. The
     # host build itself is pure Rust, so no openssl or kernel build packages are installed here.
     local packages=(
         ca-certificates curl git python3 tar xz-utils
@@ -42,6 +43,7 @@ apt_packages() {
         xfsprogs e2fsprogs erofs-utils
         skopeo
         util-linux
+        nftables conntrack
     )
     sudo apt-get update -qq
     sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${packages[@]}"
@@ -111,9 +113,12 @@ report() {
     required "Cargo present" command -v cargo
     required "musl target installed" bash -c \
         "rustup target list --installed 2>/dev/null | grep -qx '$MUSL_TARGET'"
+    # soma-netd runs these two by absolute path; without them a sandbox gets no network at all.
+    required "nft present for soma-netd" test -x /usr/sbin/nft
+    required "conntrack present for soma-netd" test -x /usr/sbin/conntrack
     required "SOMA work root writable by the operator" test -w "$SOMA_WORK_ROOT"
 
-    if findmnt -rno FSTYPE | grep -qx xfs; then
+    if grep -qx xfs <<< "$(findmnt -rno FSTYPE)"; then
         printf '  ok    XFS filesystem present for later reflink validation\n'
     else
         warn "no XFS filesystem is mounted; the development path can copy disks, but prepared performance cannot be evaluated"

@@ -8,9 +8,13 @@ edition = "2024"
 cargo-fuzz = true
 
 [dependencies]
+blake2 = "=0.10.6"
 libfuzzer-sys = "=0.4.13"
 soma-guest = { path = "../crates/soma-guest" }
+soma-hostd = { path = "../crates/soma-hostd" }
 soma-kvm = { path = "../crates/soma-kvm" }
+soma-netd = { path = "../crates/soma-netd" }
+soma-vmm = { path = "../crates/soma-vmm" }
 
 [[bin]]
 name = "application_codec"
@@ -22,6 +26,41 @@ bench = false
 [[bin]]
 name = "virtio_device_parsers"
 path = "fuzz_targets/virtio_device_parsers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "control_frames"
+path = "fuzz_targets/control_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "launch_page"
+path = "fuzz_targets/launch_page.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "net_tx_offload"
+path = "fuzz_targets/net_tx_offload.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "snapshot_state"
+path = "fuzz_targets/snapshot_state.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "virtio_mem"
+path = "fuzz_targets/virtio_mem.rs"
 test = false
 doc = false
 bench = false

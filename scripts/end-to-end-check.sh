@@ -26,6 +26,8 @@ cd "$REPO_ROOT" || exit 2
 # about them: how a stage is timed and classified, and how the run is reported at the end.
 # shellcheck source=scripts/end-to-end-record.sh
 source "$REPO_ROOT/scripts/end-to-end-record.sh"
+# shellcheck source=scripts/end-to-end/surfaces.sh
+source "$REPO_ROOT/scripts/end-to-end/surfaces.sh"
 
 IMAGE="node:22"
 # The shape the Generation is built at and every run asks for. A run at any other storage size is
@@ -43,6 +45,7 @@ DETAIL=""
 FIRST_FAILURE=""
 ENTRY=""
 STATE_BASE=""
+RUNNER_BASE=""
 declare -a NAMES=() STATUSES=() DETAILS=() DURATIONS=()
 
 log() { printf '\n==> %s\n' "$1"; }
@@ -67,6 +70,9 @@ parse_args() {
     STORE="$WORK/prepared"
     HEAD_DIR="$WORK/heads"
     STATE_ROOT="$WORK/state"
+    # A short name: a machine socket lives under this root, and a socket path over 108 bytes
+    # fails the launch as an unsupported backend (SOMA#171).
+    RUNNER_STATE="$WORK/rf"
     LOG_DIR="$WORK/logs"
     mkdir -p "$STORE" "$HEAD_DIR" "$STATE_ROOT" "$LOG_DIR"
     if ! command -v cargo >/dev/null 2>&1 && [[ -r "${CARGO_HOME:-$HOME/.cargo}/env" ]]; then
@@ -163,7 +169,7 @@ stage_run_sandbox() {
     probe before || return 1
     local first second
     first="$(soma_run first)" || { DETAIL="first run: $first"; return 1; }
-    STATE_BASE="$(state_fingerprint)"
+    STATE_BASE="$(state_fingerprint "$STATE_ROOT")"
     second="$(soma_run second)" || { DETAIL="second run: $second"; return 1; }
     DETAIL="first: $first | second: $second"
 }
@@ -174,18 +180,17 @@ stage_run_sandbox() {
 # cleanup proof, so the head directory that proof inspects covers this sandbox too.
 stage_runner_files() {
     cargo build --release -p soma-api --example runner_files || return 1
-    # A short name: a machine socket lives under this root, and a socket path over 108 bytes
-    # fails the launch as an unsupported backend (SOMA#171).
-    local state="$WORK/rf" transcript="$WORK/runner-files.txt"
-    mkdir -p "$state"
+    local transcript="$WORK/runner-files.txt"
+    mkdir -p "$RUNNER_STATE"
     if ! SOMA_GENERATION_STORE="$STORE" \
         SOMA_HEAD_DIR="$HEAD_DIR" \
         SOMA_ALLOW_UNCERTIFIED_GENERATION=1 \
-        ./target/release/examples/runner_files "$state" "$IMAGE" "$MEMORY_MIB" "$STORAGE_MIB" \
+        ./target/release/examples/runner_files "$RUNNER_STATE" "$IMAGE" "$MEMORY_MIB" "$STORAGE_MIB" \
         >"$transcript" 2>"$WORK/runner-files.err"; then
         DETAIL="$(tail -1 "$WORK/runner-files.err")"
         return 1
     fi
+    RUNNER_BASE="$(state_fingerprint "$RUNNER_STATE")"
     DETAIL="$(tail -1 "$transcript")"
 }
 
@@ -211,29 +216,9 @@ large_script() {
     printf 'sh /tmp/soma-e2e-large.sh\n'
 }
 
-# The three shared host surfaces a leak would show up on, sampled either side of the runs. An
-# empty table listing is ambiguous, because a host that holds many refuses to show them without
-# privilege, so the listing command's own status decides and an unreadable one never reads as empty.
-nft_tables() { nft list tables 2>/dev/null || sudo -n nft list tables 2>/dev/null; }
-
-# Bytes alone would miss an empty file or an empty directory, so the entry count is held with them.
-state_fingerprint() {
-    printf '%s bytes in %s entries' \
-        "$(du -sb "$STATE_ROOT" | cut -f1)" "$(find "$STATE_ROOT" | wc -l)"
-}
-
-probe() {
-    local when="$1"
-    pgrep -a -f "$STATE_ROOT" 2>/dev/null | sort >"$WORK/procs.$when"
-    ip netns list 2>/dev/null | awk '{ print $1 }' | sort >"$WORK/netns.$when"
-    if ! { nft_tables | sort >"$WORK/nft.$when"; }; then
-        printf 'unreadable\n' >"$WORK/nft.$when"
-    fi
-    return 0
-}
-
 # Stage 8. Nothing of the sandboxes outlived them.
 stage_cleanup_proof() {
+    settle_processes
     probe after
     local checks="$WORK/cleanup-checks.tsv" leaked=0 notes=()
     : >"$checks"
@@ -248,18 +233,28 @@ stage_cleanup_proof() {
     heads="$(find "$HEAD_DIR" -mindepth 1 ! -type d | wc -l)"
     if (( heads == 0 )); then verdict overlay_heads clean "the head directory holds no head file"
     else verdict overlay_heads leaked "$heads entries left in $HEAD_DIR"; fi
-    differed processes "$WORK/procs.before" "$WORK/procs.after" "processes naming the state root"
+    differed processes "$WORK/procs.before" "$WORK/procs.after" "processes of this run"
     differed netns "$WORK/netns.before" "$WORK/netns.after" "network namespaces"
     if grep -qx unreadable "$WORK/nft.after"; then
         verdict nftables unverified "the table listing could not be read, so nothing was compared"
     else
         differed nftables "$WORK/nft.before" "$WORK/nft.after" "nftables tables"
     fi
-    after="$(state_fingerprint)"
+    after="$(state_fingerprint "$STATE_ROOT")"
     if [[ "$after" == "$STATE_BASE" ]]; then
         verdict state_root clean "$after, unchanged across every run after the first"
     else
         verdict state_root leaked "went from $STATE_BASE to $after across one run"
+    fi
+    # Its one run writes records and a journal, which stay. A machine's socket does not, and
+    # nothing still writes there once the stage has ended.
+    after="$(state_fingerprint "$RUNNER_STATE")"
+    if [[ -n "$(find "$RUNNER_STATE" -type s)" ]]; then
+        verdict runner_state leaked "a machine socket is left in $RUNNER_STATE"
+    elif [[ "$after" == "$RUNNER_BASE" ]]; then
+        verdict runner_state clean "$after and no socket, unchanged since its stage ended"
+    else
+        verdict runner_state leaked "went from $RUNNER_BASE to $after after its stage ended"
     fi
     DETAIL="${notes[*]}"
     return "$leaked"
@@ -287,7 +282,7 @@ main() {
     local status=0
     summarize || status=1
     # The prepared store, heads, and state root are large; the results and logs are the record.
-    (( ! PURGE )) || rm -rf -- "$STORE" "$HEAD_DIR" "$STATE_ROOT" "$WORK/runner-files-state"
+    (( ! PURGE )) || rm -rf -- "$STORE" "$HEAD_DIR" "$STATE_ROOT" "$RUNNER_STATE"
     return "$status"
 }
 

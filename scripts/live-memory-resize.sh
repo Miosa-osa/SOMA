@@ -123,9 +123,11 @@ stage_build() {
 
 stage_prepare_generation() {
     # The launch below states no storage, so it asks for the command line's 10240 MiB default.
-    # The live-resize machine SOMA_PREPARE_CEILING_MIB selects (profile version 3) admits that
-    # class, so the entry is built at it; without a ceiling the prepare script refuses it by name.
-    ./scripts/prepare-generation.sh "$IMAGE" "$STORE" "$FS_TOOLS" "$BOOT_MIB" 10240 || return 1
+    # The ceiling is what gives the machine a hotplug region to plug into. The entry is cold boot
+    # only until the next stage captures it, so the prepare script's refusal of one is accepted.
+    SOMA_ALLOW_COLD_BOOT_ENTRY=1 SOMA_PREPARE_VCPUS="$VCPUS" \
+        ./scripts/prepare-generation.sh "$IMAGE" "$STORE" "$FS_TOOLS" "$BOOT_MIB" 10240 \
+        "$(( BOOT_MIB + PLUG_MIB ))" || return 1
     ENTRY="$(compgen -G "$STORE/ref-*" | head -1)"
     [[ -n "$ENTRY" && -f "$ENTRY/candidate.somacan" ]] || { DETAIL="no prepared entry"; return 1; }
     DETAIL="entry=$(basename "$ENTRY")"

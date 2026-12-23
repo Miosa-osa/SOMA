@@ -5,9 +5,9 @@
 #   scripts/set-version.sh 1.0.0-alpha.2
 #
 # It rewrites VERSION, the `[workspace.package]` version, every `version = "=OLD"` requirement
-# between workspace crates, and the workspace entries of Cargo.lock, then runs the version
-# contract. It reads no network, commits nothing, and tags nothing: the change is reviewed as a
-# pull request like any other, and the tag is cut from the merged commit.
+# between workspace crates, and the workspace entries of Cargo.lock and fuzz/Cargo.lock, then runs
+# the version contract. It reads no network, commits nothing, and tags nothing: the change is
+# reviewed as a pull request like any other, and the tag is cut from the merged commit.
 
 set -euo pipefail
 
@@ -59,6 +59,15 @@ while IFS= read -r -d '' manifest; do
 done < <(find crates -mindepth 2 -maxdepth 2 -name Cargo.toml -print0)
 
 cargo update --workspace --offline --quiet
+# The fuzz package is its own workspace with its own lock, whose dependencies may not be cached
+# here, so its workspace entries are moved as text.
+if [[ -f fuzz/Cargo.lock ]]; then
+    awk -v old="version = \"${old_version}\"" -v new="version = \"${new_version}\"" '
+        ours && $0 == old { $0 = new }
+        { ours = /^name = "soma/; print }
+    ' fuzz/Cargo.lock > fuzz/Cargo.lock.set-version
+    mv fuzz/Cargo.lock.set-version fuzz/Cargo.lock
+fi
 "$REPO_ROOT/scripts/check-version.sh"
 printf 'workspace moved from %s to %s (%d crate manifests carried workspace requirements)\n' \
     "$old_version" "$new_version" "$pinned"

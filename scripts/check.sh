@@ -70,11 +70,15 @@ check_repository_contract() {
     log "set-version tests"
     "${SCRIPT_DIR}/tests/set-version.sh"
 
-    log "end to end check contract tests"
-    "${SCRIPT_DIR}/tests/end-to-end-check-contract.sh"
+    local contract
+    for contract in end-to-end-check live-memory-resize persistence-gate prepare-generation \
+        kernel-build-check reproduce stepa-gate; do
+        log "${contract} contract tests"
+        "${SCRIPT_DIR}/tests/${contract}-contract.sh"
+    done
 
-    log "live memory resize contract tests"
-    "${SCRIPT_DIR}/tests/live-memory-resize-contract.sh"
+    log "kernel configuration notes"
+    PYTHONDONTWRITEBYTECODE=1 python3 kernel/check-readme-config.py
 
     log "shell scripts"
     require_command shellcheck
@@ -179,7 +183,6 @@ check_security_tools() {
     require_command typos
     require_command actionlint
     require_command zizmor
-    require_command gitleaks
 
     log "dependency licenses, sources, bans, and advisories"
     cargo deny check --deny warnings advisories bans licenses sources
@@ -196,6 +199,12 @@ check_security_tools() {
     log "GitHub Actions security"
     zizmor --pedantic --offline .
 
+    check_secrets
+}
+
+check_secrets() {
+    require_command gitleaks
+
     log "working tree secret scan"
     gitleaks dir --no-banner --redact=100 .
 
@@ -209,12 +218,13 @@ check_security_tools() {
 
 usage() {
     cat <<'EOF'
-usage: scripts/check.sh [all|portable|linux|security|architecture|release|kvm]
+usage: scripts/check.sh [all|portable|linux|security|secrets|architecture|release|kvm]
 
   all           Run the native Rust profile, repository policy, and security tools.
   portable      Run format, lint, and platform-neutral tests.
   linux         Run Ubuntu x86_64 format, lint, test, and build checks.
   security      Run dependency, workflow, spelling, and secret checks.
+  secrets       Run only the secret scan of the working tree and the Git history.
   architecture  Run source-size, dash, workflow, evidence, and shell checks.
   release       Validate, then build, assemble, and verify the Linux release of SOMA_RELEASE_TAG.
   kvm           Run the real KVM smoke test after strict host detection.
@@ -250,6 +260,9 @@ main() {
         security)
             check_repository_contract
             check_security_tools
+            ;;
+        secrets)
+            check_secrets
             ;;
         architecture)
             check_repository_contract

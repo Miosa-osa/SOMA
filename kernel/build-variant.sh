@@ -9,9 +9,13 @@
 #   desktop  soma-desktop.fragment: the input subsystem and uinput, for a desktop viewer
 #
 # Inputs:  source.json, soma-v1.fragment, soma-<variant>.fragment, required-config.txt,
-#          Dockerfile (config-x86_64-soma-v1 is NOT read). Outputs: out-<variant>/vmlinux-<ver>-
-#          soma-<variant>, its .sha256, out-<variant>/final.config, config-x86_64-soma-<variant>,
-#          out-<variant>/build.log. Every `CONFIG_*=y` line of the fragment must hold afterwards.
+#          config-x86_64-soma-<variant>, Dockerfile (config-x86_64-soma-v1 is NOT read).
+# Outputs: out-<variant>/vmlinux-<ver>-soma-<variant>, its .sha256, out-<variant>/final.config,
+#          out-<variant>/build.log. Every value the variant's fragment names must hold afterwards.
+#
+# A build regenerates the configuration from the fragments and refuses to compile when it differs
+# in any byte from the committed config-x86_64-soma-<variant>. Only regen-config writes that file,
+# so a changed fragment cannot reach a kernel without a reviewed configuration diff.
 #
 # Usage (from the repository root or the kernel directory):
 #   kernel/build-variant.sh <variant>                 build the variant kernel
@@ -68,13 +72,17 @@ inner() {
   make -s x86_64_defconfig
   scripts/kconfig/merge_config.sh -m .config /work/soma-v1.fragment "/work/$FRAGMENT" >/dev/null
   make -s olddefconfig
-  cp .config "$cfg"
+  python3 /work/verify-config.py --pinned "/work/$FRAGMENT" --final .config \
+    --required /work/required-config.txt --required-fragment "/work/$FRAGMENT"
   if [ "$mode" = "regen-config" ]; then
+    cp .config "$cfg"
     echo "regenerated ${CONFIG_NAME}"
     return 0
   fi
-  python3 /work/verify-config.py --pinned "$cfg" --final .config \
-    --required /work/required-config.txt --required-fragment "/work/$FRAGMENT"
+  if ! diff -u "$cfg" .config; then
+    echo "${CONFIG_NAME} is not what the fragments produce; run regen-config and review the diff" >&2
+    exit 2
+  fi
   cp .config "/work/out-$VARIANT/final.config"
 
   export KBUILD_BUILD_TIMESTAMP KBUILD_BUILD_USER KBUILD_BUILD_HOST KBUILD_BUILD_VERSION SOURCE_DATE_EPOCH
@@ -103,6 +111,7 @@ host() {
   fi
   [ "$(sha256sum "$tarball" | awk '{print $1}')" = "$want_sha" ] || { echo "source tarball digest mismatch" >&2; exit 2; }
 
+  grep -Fq "FROM $base_digest" "$KDIR/Dockerfile" || { echo "Dockerfile base image does not match source.json" >&2; exit 2; }
   image_id="$(docker build -q --platform linux/amd64 -f "$KDIR/Dockerfile" "$KDIR")"
   echo "builder image: $image_id"
 

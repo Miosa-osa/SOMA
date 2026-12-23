@@ -51,14 +51,17 @@ verify_source() {
     local release_tag="$2"
     local archive_name="soma-${release_tag}-source.tar.gz"
     local root="soma-${release_tag}"
-    local temp_dir
+    local temp_dir listing
 
     [[ -d "$directory" ]] || fail "source release directory is missing: ${directory}"
     require_command tar
     verify_checksum_manifest "$directory"
     [[ "$(find "$directory" -mindepth 1 -maxdepth 1 -type f ! -name SHA256SUMS -exec basename {} \;)" == \
         "$archive_name" ]] || fail 'the source part must hold only the source archive and SHA256SUMS'
-    if tar -tzf "$directory/$archive_name" | grep -v -q "^${root}/"; then
+    # Read whole before it is judged: a grep that stops at the first match kills tar, and under
+    # pipefail that failure would read as no match, accepting the very path it found.
+    listing="$(tar -tzf "$directory/$archive_name")"
+    if grep -v -q "^${root}/" <<< "$listing"; then
         fail "source archive has a path outside ${root}/"
     fi
     temp_dir="$VERIFY_WORK_DIR/source"
@@ -125,6 +128,12 @@ verify_bundle() {
         verify_binary_record "$record" "$root/$name" "${bundle_name}.tar.gz" \
             "${bundle_name}/${name}" "${release_tag#v}"
     done
+    # The jail root is empty, so a soma-vmm that names a loader cannot start inside it.
+    if [[ "$kind" == host && -f "$root/soma-vmm" ]]; then
+        require_command file
+        [[ "$(file -b "$root/soma-vmm")" =~ static(-pie|ally)\ linked ]] ||
+            fail 'the host bundle holds a soma-vmm that is not statically linked'
+    fi
     printf '%s bundle verified: %s\n' "$kind" "$archive"
 }
 

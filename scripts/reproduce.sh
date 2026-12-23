@@ -99,7 +99,9 @@ parse_args() {
 build() {
     log "building the workspace, the guest agent, and the two tools"
     cargo build --release --workspace
-    [[ -f "$AGENT_BIN" ]] || ./scripts/build-guest-agent.sh >/dev/null
+    # Always asked for: cargo rebuilds only what changed, and an agent left from an older checkout
+    # would be compiled into the Generation without a word.
+    ./scripts/build-guest-agent.sh >/dev/null
     [[ -f "$AGENT_BIN" ]] || die "the static guest agent did not build; see scripts/build-guest-agent.sh"
     cargo build --release -p soma-generation --example prepare_generation
     cargo build --release -p soma-local --example capture_snapshot
@@ -125,7 +127,7 @@ prepare() {
     mkdir -p "$STORE_DIR"
     # The primitive refuses a snapshot-less entry; this is the one caller entitled to the escape
     # hatch, because it captures on the next step.
-    SOMA_ALLOW_COLD_BOOT_ENTRY=1 \
+    SOMA_ALLOW_COLD_BOOT_ENTRY=1 SOMA_PREPARE_VCPUS="$VCPUS" \
         ./scripts/prepare-generation.sh "$IMAGE" "$STORE_DIR" "$FS_TOOLS" "$MEM_MIB" "$DISK_MIB"
     local entry
     entry="$(compgen -G "$STORE_DIR/ref-*" | head -1 || true)"

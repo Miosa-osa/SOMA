@@ -75,13 +75,26 @@ store_path() {
     printf '%s/store/%s-%s-%s-%s\n' "$ROOT_DIR" "$slug" "$VCPUS" "$MEM_MIB" "$DISK_MIB"
 }
 
+# Dies rather than print nothing: two digests that both failed would compare as equal.
+input_digest() {
+    local found
+    found="$(sha256sum -- "$1" | cut -d' ' -f1)" || true
+    [[ "$found" =~ ^[0-9a-f]{64}$ ]] || die "could not digest $1, so what the store was built from is unknown"
+    printf '%s\n' "$found"
+}
+
 write_stamp() {
+    local agent kernel
+    agent="$(input_digest "$AGENT_BIN")" || exit 1
+    kernel="$(input_digest "$KERNEL")" || exit 1
     cat >"$STORE_DIR/$STAMP_NAME" <<EOF
 image=$IMAGE
 vcpus=$VCPUS
 memory_mib=$MEM_MIB
 storage_mib=$DISK_MIB
 contract=$(contract_fingerprint)
+agent=$agent
+kernel=$kernel
 EOF
 }
 
@@ -107,6 +120,18 @@ verify_store() {
     local have_contract
     have_contract="$(grep '^contract=' "$stamp" | cut -d= -f2- || true)"
     [[ "$have_contract" == "$want" ]] || die "$STORE_DIR was built against wire contract $have_contract and this checkout is $want; the store is stale and cannot launch, delete it and rerun"
+
+    # A Generation embeds its agent and binds its kernel, so a store built from others measures them
+    # and not this checkout. A stamp with no such line is from before they were recorded.
+    local input path want_input have_input
+    for input in agent kernel; do
+        path="$AGENT_BIN"
+        [[ "$input" == agent ]] || path="$KERNEL"
+        want_input="$(input_digest "$path")" || exit 1
+        have_input="$(grep "^$input=" "$stamp" | cut -d= -f2- || true)"
+        [[ -n "$have_input" ]] || die "$STORE_DIR does not record the $input it was built with, so its stamp predates this check; the store is stale, delete it and rerun"
+        [[ "$have_input" == "$want_input" ]] || die "$STORE_DIR was built with $input $have_input, not the one at $path; the store is stale, delete it and rerun"
+    done
 
     ENTRY="$(compgen -G "$STORE_DIR/ref-*" | head -1 || true)"
     [[ -n "$ENTRY" ]] || die "$STORE_DIR holds no ref-* entry; delete the store and rerun to prepare it"

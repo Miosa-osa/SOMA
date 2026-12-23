@@ -99,7 +99,7 @@ write_checksum_manifest "$bundle_dir" SHA256SUMS BUILD-INFO.txt LICENSE NOTICE "
 
 archive_name="${bundle_name}.tar.gz"
 tar_options=()
-if tar --version 2>/dev/null | grep -q 'GNU tar'; then
+if grep -q 'GNU tar' <<< "$(tar --version 2>/dev/null)"; then
     # Same commit, same archive bytes: ordered names, the commit's own time, no build user.
     tar_options=(--sort=name --owner=0 --group=0 --numeric-owner
         "--mtime=@$(git show -s --format=%ct HEAD)")

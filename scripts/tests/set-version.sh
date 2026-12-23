@@ -39,6 +39,10 @@ printf '\n' > "$fixture/crates/base/src/lib.rs"
 printf '\n' > "$fixture/crates/user/src/lib.rs"
 (cd "$fixture" && cargo generate-lockfile --offline --quiet)
 
+mkdir -p "$fixture/fuzz"
+printf '%s\n' '[[package]]' 'name = "other"' 'version = "1.0.0-alpha.1"' '' \
+    '[[package]]' 'name = "soma-base"' 'version = "1.0.0-alpha.1"' > "$fixture/fuzz/Cargo.lock"
+
 (cd "$fixture" && ./scripts/set-version.sh 1.0.0-alpha.2 > "$test_root/out")
 
 [[ "$(cat "$fixture/VERSION")" == 1.0.0-alpha.2 ]] || fail 'VERSION did not move'
@@ -48,6 +52,9 @@ grep -qF 'version = "=1.0.0-alpha.2"' "$fixture/crates/user/Cargo.toml" ||
     fail 'the workspace requirement did not move'
 (cd "$fixture" && cargo metadata --locked --offline --format-version 1 --no-deps > /dev/null) ||
     fail 'Cargo.lock does not match the moved manifests'
+[[ "$(grep '^version' "$fixture/fuzz/Cargo.lock" | paste -sd ' ' -)" == \
+    'version = "1.0.0-alpha.1" version = "1.0.0-alpha.2"' ]] ||
+    fail 'the fuzz lock did not move with the workspace, or moved a package that is not ours'
 grep -q '1 crate manifests' "$test_root/out" || fail "unexpected summary: $(cat "$test_root/out")"
 
 for refused in 1.0 v1.0.0 1.0.0+build 1.0.0-alpha.2; do

@@ -59,7 +59,7 @@ fi
 
 cargo metadata --locked --format-version 1 --no-deps >/dev/null
 listed_tests="$(cargo test --locked -p soma-kvm --test kvm_probe -- --list)"
-if ! printf '%s\n' "$listed_tests" | grep -F -x -q "${TEST_NAME}: test"; then
+if ! grep -F -x -q "${TEST_NAME}: test" <<< "$listed_tests"; then
     printf 'canonical KVM smoke test was not discovered: %s\n' "$TEST_NAME" >&2
     exit 1
 fi

@@ -127,7 +127,7 @@ host() {
   # KBUILD environment, same output digest (verified against the retained
   # f1af3a14... vmlinux on a rootless Podman 5.4.2 host, 2026-08-30).
   local userns_args=()
-  if docker --version 2>/dev/null | grep -qi podman; then
+  if grep -qi podman <<< "$(docker --version 2>/dev/null)"; then
     userns_args=(--userns=keep-id)
   fi
 

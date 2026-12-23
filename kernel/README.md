@@ -7,7 +7,7 @@ The output is one uncompressed Linux ELF `vmlinux` that carries the `XEN_ELFNOTE
 The build is reproducible: the same inputs produce the same `vmlinux` bytes, and every input is pinned by digest.
 
 The kernel is a Generation input.
-It is not a running sandbox, a boot proof, or a performance result.
+It is not a running sandbox, and the build itself is not a boot proof or a performance result.
 
 ## Pinned inputs
 
@@ -49,12 +49,17 @@ The script performs, in order:
 7. Copies the result to `kernel/out/vmlinux-6.12.107-soma-v1`, writes its `.sha256`, runs `verify-pvh.py`, and writes `kernel/out/manifest.json`.
 
 `kernel/build.sh regen-config` regenerates `config-x86_64-soma-v1` from `soma-v1.fragment` and must be followed by a review of the resulting diff.
+The variant kernels carry the version 1 fragment too, so follow it with `kernel/build-variant.sh large regen-config` and `kernel/build-variant.sh desktop regen-config`.
+A variant build refuses to compile when its committed configuration is not what the fragments produce.
+
+`kernel/check-build.py` tells whether an existing `kernel/out` was built from this checkout, and `scripts/build-soma.sh` rebuilds when it was not.
+`kernel/check-readme-config.py` fails when a configuration value quoted in this file is not the one in `config-x86_64-soma-v1`.
 
 ## Outputs
 
 | Path | Content |
 | --- | --- |
-| `kernel/out/vmlinux-6.12.107-soma-v1` | Uncompressed ELF64 x86_64 kernel with the PVH note; the 2026-08-29 reproducible digest is `f1af3a142fa39916cfac425a01b16b5f328279823533421c9eec3f192c05b746` (21,530,432 bytes) |
+| `kernel/out/vmlinux-6.12.107-soma-v1` | Uncompressed ELF64 x86_64 kernel with the PVH note; its digest is recorded in `manifest.json`, and no digest of the current configuration's build is retained here |
 | `kernel/out/vmlinux-6.12.107-soma-v1.sha256` | SHA-256 of the kernel |
 | `kernel/out/manifest.json` | Source tag and digest, config digests, builder image identity and package versions, build environment, job count, timings, output digest and size, and the PVH verification report |
 | `kernel/out/final.config` | The `.config` after `make olddefconfig`, which must be identical to the pinned config for every pinned symbol |
@@ -81,15 +86,18 @@ The full config is the artifact; `soma-v1.fragment` documents every intended del
 
 - `CONFIG_PVH=y`, `CONFIG_KVM_GUEST=y`, `CONFIG_PARAVIRT=y`, `CONFIG_PHYSICAL_START=0x1000000`, `CONFIG_RELOCATABLE=n`, and `CONFIG_RANDOMIZE_BASE=n` fix the link address required by the machine contract.
 - `CONFIG_ACPI=n`, `CONFIG_PCI=n`, `CONFIG_EFI=n`, `CONFIG_XEN=n`, `CONFIG_PNP=n`, and `CONFIG_DMI=n` remove firmware and bus discovery.
-- `CONFIG_VIRTIO_MMIO=y` with `CONFIG_VIRTIO_MMIO_CMDLINE_DEVICES=y` is the only transport; `virtio_pci`, balloon, console, input, memory, filesystem, and IOMMU virtio devices are off.
+- `CONFIG_VIRTIO_MMIO=y` with `CONFIG_VIRTIO_MMIO_CMDLINE_DEVICES=y` is the only transport; `virtio_pci`, balloon, console, input, filesystem, and IOMMU virtio devices are off.
+- `CONFIG_VIRTIO_MEM=y` with `CONFIG_MEMORY_HOTPLUG=y`, `CONFIG_MEMORY_HOTREMOVE=y`, and `CONFIG_MIGRATION=y` is the live memory resize path; a Generation without a hotplug region has no such device to drive.
 - `CONFIG_VIRTIO_BLK`, `CONFIG_VIRTIO_NET`, `CONFIG_VIRTIO_VSOCKETS`, and `CONFIG_HW_RANDOM_VIRTIO` are built in.
 - `CONFIG_EROFS_FS=y` without compression support (the Generation profile uses uncompressed EROFS), `CONFIG_EXT4_FS=y`, `CONFIG_OVERLAY_FS=y`, `devtmpfs` with automount, `procfs`, `sysfs`, and `tmpfs`.
 - `CONFIG_MODULES=n`, so the guest cannot load code the Generation did not certify.
 - `CONFIG_NET=y` with IPv4 and IPv6, and no Ethernet, wireless, or Bluetooth drivers. Netfilter (iptables and nftables, conntrack, NAT, masquerade), `BRIDGE`, `VETH`, `VXLAN`, `MACVLAN` and `DUMMY` are built in only so Docker inside the guest can create its bridge, publish ports and run compose networks. The host profile still enforces egress policy outside the guest; guest netfilter only shapes traffic between the guest's own containers and its uplink, it does not replace host policy.
 - `CONFIG_SERIAL_8250=y` with one UART and console support for the diagnostic `ttyS0`; `CONFIG_VT=n` and `CONFIG_INPUT=n`.
 - `CONFIG_SECCOMP_FILTER=y`, namespaces, and the cgroup set Docker needs: `pids`, `memory`, `cpu` with `CFS_BANDWIDTH`, `cpuset`, `blkio` (`BLK_CGROUP`), `freezer`, and the `device` controller. cgroup v2 has no device file interface, so runc attaches a BPF device filter: `BPF_SYSCALL` and `CGROUP_BPF` are on, `BPF_JIT` stays off and no BPF networking is enabled. `CONFIG_KEYS=y` lets container runtimes create session keyrings.
-- `CONFIG_DEVMEM=y` with `CONFIG_STRICT_DEVMEM=n` and `CONFIG_IO_STRICT_DEVMEM=n` because the guest agent reads the SOMA launch page through `/dev/mem`; as a consequence Kconfig drops `CONFIG_EXCLUSIVE_SYSTEM_RAM` and `CONFIG_PAGE_TABLE_CHECK`.
-- No USB, sound, DRM, framebuffer, SCSI, ATA, MD, device mapper, loop, NVMe, RTC, HPET device, watchdog, hotplug memory, or hardware monitoring.
+- `CONFIG_DEVMEM=y` because the guest agent reads the SOMA launch page through `/dev/mem`, and `CONFIG_IO_STRICT_DEVMEM=n` so it may.
+  `CONFIG_STRICT_DEVMEM=y` still holds: it refuses system RAM through `/dev/mem`, the launch page lies outside the guest's RAM, and virtio-mem needs `CONFIG_EXCLUSIVE_SYSTEM_RAM=y`, which depends on it.
+- `CONFIG_BLK_DEV_LOOP=y`, so a guest can mount its own disk images.
+- No USB, sound, DRM, framebuffer, SCSI, ATA, MD, device mapper, NVMe, RTC, HPET device, watchdog, or hardware monitoring.
 - `CONFIG_DEBUG_INFO_NONE=y`, no BTF, no ftrace, no kprobes, no profiling, no KUnit, no runtime tests.
 - `CONFIG_IKCONFIG_PROC=y` exposes the exact configuration at `/proc/config.gz` for later Generation verification.
 
@@ -99,11 +107,12 @@ Symbols the fragment cannot disable in Linux 6.12 because Kconfig forces them: `
 
 ## What this does not claim
 
-- No boot evidence exists yet.
-  The kernel has not been entered through KVM, and the serial console, virtio-mmio discovery, EROFS root, OverlayFS composition, vsock, and entropy paths are unverified until the KVM boot slice runs.
+- Boot evidence is for named kernel bytes, not for this configuration.
+  The [PVH kernel boot](../docs/engineering/evidence/2026-08-29-x86_64-pvh-kernel-boot.md) and the [first sandbox command](../docs/engineering/evidence/2026-08-29-x86_64-first-sandbox-command.md) entered `f1af3a142fa39916cfac425a01b16b5f328279823533421c9eec3f192c05b746` through KVM, which predates the Docker, live memory resize, and huge page symbols.
+  Later live runs, such as the [runner file contract](../docs/engineering/evidence/2026-11-20-runner-file-contract-live.md), do not record the digest of the kernel they booted.
 - `verify-pvh.py` proves ELF layout and note presence, not that the PVH entry code executes correctly under SOMA's initial vCPU state.
 - The toolchain is pinned by base-image digest and verified package versions, not by an immutable apt snapshot, so a future rebuild can fail closed if Ubuntu updates gcc-13 or binutils.
-- Reproducibility evidence covers two builds on one host on one date and is recorded in `docs/engineering/evidence/`; it is not a cross-host reproducibility claim.
+- Reproducibility evidence is for that same earlier configuration, covers two builds on one host on one date and is recorded in `docs/engineering/evidence/`; it is not a cross-host reproducibility claim.
 - No size, boot-time, or restore-time target is claimed.
 
 ## Docker support
@@ -111,9 +120,9 @@ Symbols the fragment cannot disable in Linux 6.12 because Kconfig forces them: `
 The fragment carries a Docker block (see "Networking" and "Process isolation" in `soma-v1.fragment`).
 `required-config.txt` pins every Docker symbol, so a future regeneration cannot silently drop one.
 The result was checked with Moby's `contrib/check-config.sh`: every "Generally Necessary" item holds except `CONFIG_NETFILTER_XT_MATCH_IPVS`, which only Swarm ingress uses.
-IPVS, `BTRFS`, `XFRM` (encrypted overlay) and `LOOP` are intentionally absent.
+IPVS, `BTRFS`, and `XFRM` (encrypted overlay) are intentionally absent.
 
 The config change alters the kernel bytes, so the `f1af3a14...` digest recorded in older evidence is the kernel before this block.
 A Generation records the digest of the kernel it was built with.
-This change is configuration only: the kernel has not been rebuilt or booted on KVM from it, so no boot, size or restore claim is made.
+No retained evidence names the digest of a kernel built since, so no boot, size or restore claim is made for one.
 Rebuild with `kernel/build.sh` on a Linux x86_64 host (the case-insensitive filesystem on macOS cannot hold the Linux source tree).

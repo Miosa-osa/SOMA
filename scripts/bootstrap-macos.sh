@@ -111,7 +111,7 @@ printf 'Starting the user-owned VM runtime...\n'
     --timeout 120
 
 status_json="$("$runtime_bin" system status --format json)"
-if ! printf '%s\n' "$status_json" | grep -Eq '"status"[[:space:]]*:[[:space:]]*"running"'; then
+if ! grep -Eq '"status"[[:space:]]*:[[:space:]]*"running"' <<< "$status_json"; then
     fail 'runtime service did not report running status'
 fi
 

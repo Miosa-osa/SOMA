@@ -5,30 +5,36 @@
 # host's shell, without which a $( ) is expanded on the JUMP host and never reaches the target.
 # shellcheck disable=SC2029,SC2016
 #
-# Runs the ADR 0053 Step A gate sequence and files its evidence under tasks/soma-speed/reports/ in
-# the miosa repository. Run it from the workstation or from compute-01; every host action goes
-# over ssh through the jump host.
+# Runs the ADR 0053 Step A gate sequence and files its evidence in the report directory. Every
+# host action goes over ssh through the jump host.
+#
+# It names no host of its own. The operator says which host the gates run on, which one builds, and
+# which hosts neither may ever be, and it refuses to start until all of them are given:
+#   SOMA_JUMP             the ssh alias of the jump host
+#   SOMA_GATE_HOST        the host the gates run on, with an encrypted data mount for the volume
+#   SOMA_BUILD_HOST       the host that holds the build tree, where the recapture compiles
+#   SOMA_PROTECTED_HOSTS  the hosts that serve customers, separated by spaces
 #
 # The stages, and why they are in this order:
-#   0. preflight on host-11, which refuses unless the installed bundle carries the two changes the
+#   0. preflight on the gate host, which refuses unless the installed bundle carries the two changes the
 #      sequence depends on: SOMA #2146, without which the drop-in kills the machine subtree on a
 #      stop, so a gate that restarts soma-api measures nothing; and SOMA #2154, without which
 #      soma-hostd is not installed and there is no volume store at all. It also refuses a daemon
 #      with no socket or no host key, and an API whose environment has no SOMA_HOSTD_SOCKET.
-#   1. recapture a persistent Generation. This runs on the BUILD host, not on host-11, because the
+#   1. recapture a persistent Generation. This runs on the build host, not on the gate host, because the
 #      tools take an OCI layout, the built kernel and the guest agent, which live only in the
 #      build tree: `scripts/prepare-generation.sh` with SOMA_PREPARE_PERSISTENCE=1, then
 #      `capture_snapshot`. Skip it with --skip-recapture when the entry already exists.
-#   2. carry that entry into host-11's store and install it with `install-host.sh generations`.
+#   2. carry that entry into the gate host's store and install it with `install-host.sh generations`.
 #   3. attach a volume by hand, then create the sandbox naming the reference and the volume. The
 #      hand attach is what makes the gates runnable before the control plane's own attach exists.
 #   4. the three gate tests of spec section 16, through scripts/persistence-gate.sh with an adapter
 #      this file generates, and the report beside them.
 #
 # Usage:
-#   scripts/stepa-host11.sh [--gate N] [--skip-recapture] [--reference REF] [--report-dir DIR]
-#                           [--instance ID] [--volume ID] [--build-host NAME]
-#                           [--image-source skopeo-SOURCE] [--image-archive PATH]
+#   scripts/stepa-gate.sh --report-dir DIR [--gate N] [--skip-recapture] [--reference REF]
+#                         [--instance ID] [--volume ID] [--build-host NAME]
+#                         [--image-source skopeo-SOURCE] [--image-archive PATH]
 #
 # The sequence refuses, rather than guessing: a reference the store already holds (two entries
 # under one reference make `prepared::find` report Ambiguous, and then nothing resolves), a tenant
@@ -36,9 +42,10 @@
 
 set -euo pipefail
 
-JUMP="${SOMA_JUMP:-compute}"
-HOST="${SOMA_GATE_HOST:-miosa-host-11.fleet.miosa.internal}"
-BUILD="${SOMA_BUILD_HOST:-miosa-host-10.fleet.miosa.internal}"
+JUMP="${SOMA_JUMP:-}"
+HOST="${SOMA_GATE_HOST:-}"
+BUILD="${SOMA_BUILD_HOST:-}"
+read -r -a PROTECTED <<<"${SOMA_PROTECTED_HOSTS:-}"
 BUILD_TREE="${SOMA_BUILD_TREE:-/srv/miosa/build/soma-persist}"
 # The reference names the ENTRY, not an image to pull, so the recapture needs the image it is built
 # from named separately. It is exported with `docker save` rather than read from the docker daemon
@@ -53,8 +60,12 @@ URL="${SOMA_GATE_URL:-127.0.0.1:18787}"
 TENANT="${SOMA_GATE_TENANT:-step-a-cert}"
 REFERENCE="${SOMA_GATE_REFERENCE:-soma-default:G10-stepa}"
 TOOLS="${SOMA_GATE_TOOLS:-/srv/soma/stepa-tools}"
+# The one shape: the recapture boots it, and the create and the adapter's restart ask for it.
+SHAPE_VCPUS=8
 SHAPE_MIB=2048
 SHAPE_DISK=10240
+SHAPE="{\"vcpu_count\":${SHAPE_VCPUS},\"memory_mib\":${SHAPE_MIB},\"storage_mib\":${SHAPE_DISK}"
+SHAPE+=',"capabilities":{"network":{"profile":{"mode":"disabled"},"guest_addresses":{"ipv4":{"mode":"disabled"},"ipv6":{"mode":"disabled"}},"proxy":{"mode":"disabled"},"egress":"denied","dns":{"mode":"denied"},"published_ports":[]}}}'
 GATE=0
 SKIP_RECAPTURE=0
 INSTANCE=""
@@ -63,11 +74,10 @@ REPORT_DIR=""
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 readonly SCRIPT_DIR
-# The gates run on host-11, the LUKS host the spec names, and never on 03, 04 or 10, which serve
-# customers and have no encrypted data mount for a persistent volume.
-NEVER=(miosa-host-03 miosa-host-04 miosa-host-10)
+# shellcheck source=scripts/stepa-gate/report.sh
+source "${SCRIPT_DIR}/stepa-gate/report.sh"
 
-die() { printf 'stepa-host11: %s\n' "$1" >&2; exit 2; }
+die() { printf 'stepa-gate: %s\n' "$1" >&2; exit 2; }
 say() { printf '\n==> %s\n' "$1"; }
 
 while [[ $# -gt 0 ]]; do
@@ -81,22 +91,22 @@ while [[ $# -gt 0 ]]; do
         --build-host) BUILD="${2:-}"; shift 2 ;;
         --image-source) IMAGE_SOURCE="${2:-}"; shift 2 ;;
         --image-archive) IMAGE_ARCHIVE="${2:-}"; shift 2 ;;
-        -h|--help) sed -n '8,36p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '8,42p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) die "unknown argument: $1" ;;
     esac
 done
 [[ "${GATE}" =~ ^[0-3]$ ]] || die "--gate must be 0, 1, 2 or 3"
 [[ "${TENANT}" == "step-a-cert" ]] || die "these gates run on the QA tenant only, not ${TENANT}"
-for name in "${NEVER[@]}"; do
-    [[ "${HOST%%.*}" != "${name}" ]] || die "${HOST} is a protected production host; the gates run on host-11 only"
+[[ -n "${JUMP}" && -n "${HOST}" ]] || die "set SOMA_JUMP and SOMA_GATE_HOST; neither has a default"
+[[ -n "${BUILD}" ]] || die "set SOMA_BUILD_HOST or pass --build-host; it has no default"
+(( ${#PROTECTED[@]} > 0 )) || die "set SOMA_PROTECTED_HOSTS to the hosts this must never touch"
+for name in "${PROTECTED[@]}"; do
+    [[ "${HOST%%.*}" != "${name%%.*}" ]] || die "the gate host ${HOST} is a protected production host"
+    [[ "${BUILD%%.*}" != "${name%%.*}" ]] || die "the build host ${BUILD} is a protected production host"
 done
-[[ "${HOST%%.*}" == "miosa-host-11" ]] || die "${HOST} is not host-11, the LUKS host these gates certify"
-if [[ -z "${REPORT_DIR}" ]]; then
-    REPORT_DIR="${MIOSA_REPO:-/Users/rhl/code/MIOSA/code/miosa}/tasks/soma-speed/reports"
-fi
-[[ -d "${REPORT_DIR}" ]] || die "no report directory ${REPORT_DIR}; create it or pass --report-dir"
+[[ -d "${REPORT_DIR}" ]] || die "no report directory '${REPORT_DIR}'; pass an existing one with --report-dir"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
-EVIDENCE="${REPORT_DIR}/stepa-host11-${STAMP}"
+EVIDENCE="${REPORT_DIR}/stepa-gate-${STAMP}"
 
 # The jump host carries every host command; two ssh hops, one command each. The command is quoted
 # with `printf %q` so the jump host's shell passes it through verbatim: an unquoted $( ) in the text
@@ -130,7 +140,7 @@ on_host "grep -l cgroup.kill /etc/systemd/system/soma-api.service.d/*.conf 2>/de
 on_host "systemctl is-active --quiet soma-hostd.service" || die "soma-hostd is not running"
 on_host "test -S /run/soma-hostd/allocator.sock" || die "soma-hostd has no control socket"
 # The key path is the host's own: the installer writes it into hostd.env from the encrypted data
-# mount it detects, and no fleet host carries the reference /srv/miosa-enc.
+# mount it detects.
 KEY_FILE="$(on_host "sed -n 's/^SOMA_HOSTD_VOLUME_KEY_FILE=//p' /etc/soma/hostd.env" | tr -d '\r' | head -1)"
 [[ -n "${KEY_FILE}" ]] || die "${HOST} has no SOMA_HOSTD_VOLUME_KEY_FILE in /etc/soma/hostd.env"
 on_host "test \"\$(stat -c %s ${KEY_FILE})\" = 32" || die "the host key at ${KEY_FILE} is missing or not 32 bytes"
@@ -164,7 +174,8 @@ if [[ "${SKIP_RECAPTURE}" == 0 ]]; then
         || die "${HOST}'s store already holds ${REFERENCE}; pick another --reference"
     on_build "test -d ${BUILD_TREE}/step-a-src" \
         || die "no ${BUILD_TREE}/step-a-src on ${BUILD}: the recapture needs the build tree"
-    on_build "cd ${BUILD_TREE}/step-a-src && SOMA_PREPARE_PERSISTENCE=1 SOMA_IMAGE_SOURCE=${IMAGE_SOURCE} scripts/prepare-generation.sh ${REFERENCE} /srv/soma/stepa-prepared ${FS_TOOLS} ${SHAPE_MIB} ${SHAPE_DISK}" \
+    # The next command captures the entry, so it is accepted without a snapshot until then.
+    on_build "cd ${BUILD_TREE}/step-a-src && SOMA_ALLOW_COLD_BOOT_ENTRY=1 SOMA_PREPARE_PERSISTENCE=1 SOMA_PREPARE_VCPUS=${SHAPE_VCPUS} SOMA_IMAGE_SOURCE=${IMAGE_SOURCE} scripts/prepare-generation.sh ${REFERENCE} /srv/soma/stepa-prepared ${FS_TOOLS} ${SHAPE_MIB} ${SHAPE_DISK}" \
         || die "the recapture failed; the tool's output above is the reason"
     on_build "cd ${BUILD_TREE}/step-a-src && ./target/release/examples/capture_snapshot /srv/soma/stepa-prepared/ref-\$(printf %s '${REFERENCE}' | sha256sum | cut -d' ' -f1) ${SHAPE_MIB}" \
         || die "the capture failed; a Generation with no snapshot refuses to launch"
@@ -216,8 +227,8 @@ printf '%s\n' "${ATTACH}" | sed '$d' >"${EVIDENCE}.attach.json"
 say "volume attached"
 
 say "creating the persistent sandbox"
-CREATE="$(printf '{"image":"%s","instance_id":"%s","operation_id":"%s","volume_id":"%s","shape":{"vcpu_count":8,"memory_mib":%s,"storage_mib":%s,"capabilities":{"network":{"profile":{"mode":"disabled"},"guest_addresses":{"ipv4":{"mode":"disabled"},"ipv6":{"mode":"disabled"}},"proxy":{"mode":"disabled"},"egress":"denied","dns":{"mode":"denied"},"published_ports":[]}}}}' \
-    "${REFERENCE}" "${INSTANCE}" "$(on_host 'openssl rand -hex 32' | tr -d '\r')" "${VOLUME}" "${SHAPE_MIB}" "${SHAPE_DISK}" | api POST /v1/sandboxes)"
+CREATE="$(printf '{"image":"%s","instance_id":"%s","operation_id":"%s","volume_id":"%s","shape":%s}' \
+    "${REFERENCE}" "${INSTANCE}" "$(on_host 'openssl rand -hex 32' | tr -d '\r')" "${VOLUME}" "${SHAPE}" | api POST /v1/sandboxes)"
 printf '%s\n' "${CREATE}" | sed '$d' >"${EVIDENCE}.create.json"
 CODE="$(printf '%s' "${CREATE}" | tail -1)"
 [[ "${CODE}" == "200" || "${CODE}" == "201" ]] || die "the create was refused with http ${CODE}: $(printf '%s' "${CREATE}" | sed '$d' | head -c 300)"
@@ -232,13 +243,14 @@ cat >"${HELPER}" <<ADAPTER
 # the jump host; the helper below builds the JSON on the host so nothing is quoted twice.
 set -euo pipefail
 JUMP="${JUMP}"; HOST="${HOST}"; TOOLS="${TOOLS}"; TENANT="${TENANT}"; REFERENCE="${REFERENCE}"; VOLUME="${VOLUME}"
-SHAPE='{"vcpu_count":8,"memory_mib":2048,"storage_mib":10240,"capabilities":{"network":{"profile":{"mode":"disabled"},"guest_addresses":{"ipv4":{"mode":"disabled"},"ipv6":{"mode":"disabled"}},"proxy":{"mode":"disabled"},"egress":"denied","dns":{"mode":"denied"},"published_ports":[]}}}'
+SHAPE='${SHAPE}'
 case "\$1" in
     write) printf '%s' "\$4" | ssh "\${JUMP}" "sudo -n ssh -o BatchMode=yes root@\${HOST} '\${TOOLS}/stepa-api.sh write-stdin \$2 \$3'" ;;
     read)  ssh "\${JUMP}" "sudo -n ssh -o BatchMode=yes root@\${HOST} '\${TOOLS}/stepa-api.sh read \$2 \$3'" ;;
     exec)  printf '%s' "\$3" | ssh "\${JUMP}" "sudo -n ssh -o BatchMode=yes root@\${HOST} '\${TOOLS}/stepa-api.sh exec-stdin \$2'" ;;
     stop)  ssh "\${JUMP}" "sudo -n ssh -o BatchMode=yes root@\${HOST} '\${TOOLS}/stepa-api.sh delete \$2'" ;;
-    start) ssh "\${JUMP}" "sudo -n ssh -o BatchMode=yes root@\${HOST} '\${TOOLS}/stepa-api.sh create \$2 \${REFERENCE} \${VOLUME} \${SHAPE}'" ;;
+    # On stdin: the host's shell would expand the braces of a shape given as an argument.
+    start) printf '%s' "\${SHAPE}" | ssh "\${JUMP}" "sudo -n ssh -o BatchMode=yes root@\${HOST} '\${TOOLS}/stepa-api.sh create-stdin \$2 \${REFERENCE} \${VOLUME}'" ;;
     reboot) ssh "\${JUMP}" "sudo -n ssh -o BatchMode=yes root@\${HOST} 'systemctl reboot'" >/dev/null 2>&1 || true
             sleep 30
             ssh "\${JUMP}" "sudo -n ssh -o BatchMode=yes root@\${HOST} 'systemctl is-system-running --wait'" >/dev/null ;;
@@ -248,53 +260,14 @@ esac
 ADAPTER
 chmod 0755 "${HELPER}"
 
-cat >"${EVIDENCE}.helper.sh" <<'HELPER'
-#!/usr/bin/env bash
-# Runs on the host: the four sandbox calls the gate harness needs, against the local API.
-set -euo pipefail
-URL="${SOMA_GATE_URL:-127.0.0.1:18787}"
-TENANT="${SOMA_GATE_TENANT:-step-a-cert}"
-command_() {
-    local instance="$1" script="$2" body answer
-    body="$(printf '{"executable":"/bin/sh","arguments":["-c",%s],"operation_id":"%s"}' \
-        "$(printf '%s' "${script}" | python3 -c 'import json,sys; sys.stdout.write(json.dumps(sys.stdin.read()))')" \
-        "$(openssl rand -hex 16)")"
-    answer="$(curl -sS -m 300 -w '\n%{http_code}' -H "x-soma-tenant: ${TENANT}" -H 'content-type: application/json' \
-        -X POST "http://${URL}/v1/sandboxes/${instance}/commands" -d "${body}")"
-    [[ "$(printf '%s' "${answer}" | tail -1)" == "200" ]] || { printf '%s' "${answer}" | sed '$d' >&2; return 1; }
-    printf '%s' "${answer}" | sed '$d' | python3 -c '
-import base64, json, sys
-d = json.load(sys.stdin); r = d.get("result") if isinstance(d, dict) else None; r = r if isinstance(r, dict) else {}
-o = r.get("stdout") or {}
-sys.stdout.write(base64.b64decode(o.get("data","")).decode("utf-8","replace") if o.get("encoding") == "base64" else (o.get("data") or ""))
-'
-}
-case "$1" in
-    write-stdin) payload="$(cat)"; command_ "$2" "printf '%s' $(printf '%q' "${payload}") > $(printf '%q' "$3")" >/dev/null ;;
-    exec-stdin) script="$(cat)"; command_ "$2" "${script}" ;;
-    delete) curl -sS -m 300 -H "x-soma-tenant: ${TENANT}" -X DELETE "http://${URL}/v1/sandboxes/$2" >/dev/null ;;
-    create) curl -sS -m 300 -H "x-soma-tenant: ${TENANT}" -H 'content-type: application/json' -X POST "http://${URL}/v1/sandboxes" \
-                -d "{\"image\":\"$3\",\"instance_id\":\"$2\",\"operation_id\":\"$(openssl rand -hex 32)\",\"volume_id\":\"$4\",\"shape\":$5}" >/dev/null ;;
-    *) printf 'unknown helper call %s\n' "$1" >&2; exit 2 ;;
-esac
-HELPER
-ssh "${JUMP}" "sudo -n ssh -o BatchMode=yes root@${HOST} 'mkdir -p ${TOOLS} && cat > ${TOOLS}/stepa-api.sh && chmod 0755 ${TOOLS}/stepa-api.sh'" <"${EVIDENCE}.helper.sh" \
+ssh "${JUMP}" "sudo -n ssh -o BatchMode=yes root@${HOST} 'mkdir -p ${TOOLS} && cat > ${TOOLS}/stepa-api.sh && chmod 0755 ${TOOLS}/stepa-api.sh'" <"${SCRIPT_DIR}/stepa-gate/host-api.sh" \
     || die "could not place the API helper on ${HOST}"
 
 say "running the gate harness"
-"${SCRIPT_DIR}/persistence-gate.sh" --adapter "${HELPER}" --sandbox "${INSTANCE}" \
-    --runtime-digest "$(on_host "sha256sum ${INPUT}/bin/soma-api | cut -d' ' -f1" | tr -d '\r')" \
-    --host "${HOST}" --gate "${GATE}" --evidence "${EVIDENCE}" | tee "${EVIDENCE}.log"
-
-{
-    printf '# Step A gates on host-11, %s\n\n' "${STAMP}"
-    printf -- '- host: %s\n- runtime digest: %s\n- Generation reference: %s\n- Generation id: %s\n- volume: %s\n- instance: %s\n- tenant: %s\n\n' \
-        "${HOST}" "$(on_host "sha256sum ${INPUT}/bin/soma-api | cut -d' ' -f1" | tr -d '\r')" \
-        "${REFERENCE}" "${GENERATION}" "${VOLUME}" "${INSTANCE}" "${TENANT}"
-    printf 'Raw output: `%s.log`, `.attach.json`, `.create.json`; the adapter and the host helper are\nbeside them as `%s.adapter.sh` and `%s.helper.sh`.\n\n' "${EVIDENCE##*/}" "${EVIDENCE##*/}" "${EVIDENCE##*/}"
-    printf '## The harness verdict\n\n```\n'
-    tail -14 "${EVIDENCE}.log"
-    printf '```\n'
-} >"${EVIDENCE}.md"
-rm -f "${EVIDENCE}.helper.sh"
+RUNTIME_DIGEST="$(on_host "sha256sum ${INPUT}/bin/soma-api | cut -d' ' -f1" | tr -d '\r')"
+status=0
+gate_and_report "${SCRIPT_DIR}/persistence-gate.sh" --adapter "${HELPER}" --sandbox "${INSTANCE}" \
+    --runtime-digest "${RUNTIME_DIGEST}" \
+    --host "${HOST}" --gate "${GATE}" --evidence "${EVIDENCE}" || status=$?
 say "report written to ${EVIDENCE}.md"
+exit "${status}"

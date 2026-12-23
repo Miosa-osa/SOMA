@@ -24,7 +24,7 @@ require_command rustup
 require_command file
 require_command sha256sum
 
-if ! rustup target list --installed | grep -qx "${TARGET}"; then
+if ! grep -qx "${TARGET}" <<< "$(rustup target list --installed)"; then
     printf 'missing Rust target %s; run: rustup target add %s\n' "${TARGET}" "${TARGET}" >&2
     exit 1
 fi

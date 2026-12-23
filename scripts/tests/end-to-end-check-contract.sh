@@ -96,4 +96,32 @@ expect_run leaked "storage=incomplete"
 expect_run leaked_network "network.lease=incomplete"
 expect_run empty "wrote no envelope"
 
+# A machine host names the run only in its environment, and must still be seen by the probe.
+if [[ "$(uname -s)" == Linux ]]; then
+    WORK="$FIXTURE_WORK/work" SETTLE_SECONDS=1
+    STATE_ROOT="$WORK/state" HEAD_DIR="$WORK/heads" RUNNER_STATE="$WORK/rf"
+    mkdir -p "$STATE_ROOT" "$HEAD_DIR" "$RUNNER_STATE"
+    probe before
+    STATE_BASE="$(state_fingerprint "$STATE_ROOT")"
+    RUNNER_BASE="$(state_fingerprint "$RUNNER_STATE")"
+    stage_cleanup_proof || { printf 'a clean run was called leaked: %s\n' "$DETAIL" >&2; exit 1; }
+    SOMA_HEAD_DIR="$HEAD_DIR" sleep 60 &
+    host=$!
+    status=0
+    stage_cleanup_proof || status=$?
+    kill "$host"
+    wait "$host" 2>/dev/null || true
+    [[ "$status" -ne 0 && "$DETAIL" == *processes=leaked* ]] || {
+        printf 'a surviving machine host was not seen: %s\n' "$DETAIL" >&2
+        exit 1
+    }
+    python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$RUNNER_STATE/m.sock"
+    status=0
+    stage_cleanup_proof || status=$?
+    [[ "$status" -ne 0 && "$DETAIL" == *runner_state=leaked* ]] || {
+        printf 'a machine socket left by the runner was not seen: %s\n' "$DETAIL" >&2
+        exit 1
+    }
+fi
+
 printf 'end to end check contract passed\n'

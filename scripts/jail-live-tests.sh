@@ -36,7 +36,7 @@ if [[ "$(uname -s)" != "Linux" || "$(uname -m)" != "x86_64" ]]; then
     exit 1
 fi
 
-if ! rustup target list --installed | grep -qx "${TARGET}"; then
+if ! grep -qx "${TARGET}" <<< "$(rustup target list --installed)"; then
     printf 'missing Rust target %s; run: rustup target add %s\n' "${TARGET}" "${TARGET}" >&2
     exit 1
 fi

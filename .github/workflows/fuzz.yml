@@ -1,0 +1,62 @@
+name: Fuzz
+
+# Builds every fuzz target and runs each one briefly when a parser it drives changes, and for
+# longer once a week. A run finds panics and failed assertions; it is not a coverage claim.
+
+on:
+  pull_request:
+    paths:
+      - fuzz/**
+      - crates/*/Cargo.toml
+      - crates/soma-guest/src/**
+      - crates/soma-hostd/src/**
+      - crates/soma-kvm/src/**
+      - crates/soma-netd/src/**
+      - crates/soma-vmm/src/**
+      - scripts/fuzz-smoke.sh
+      - .github/workflows/fuzz.yml
+  schedule:
+    - cron: "41 5 * * 3"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: "1.98.0"
+
+jobs:
+  fuzz:
+    name: Bounded fuzz run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+
+      - name: Install pinned cargo-fuzz
+        run: cargo install --locked --version 0.13.2 cargo-fuzz
+
+      - name: Build and run every target
+        env:
+          FUZZ_SECONDS: ${{ github.event_name == 'schedule' && '300' || '30' }}
+        run: ./scripts/fuzz-smoke.sh "$FUZZ_SECONDS"
+
+      - name: Keep the failing input
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts
+          if-no-files-found: ignore
+          retention-days: 30

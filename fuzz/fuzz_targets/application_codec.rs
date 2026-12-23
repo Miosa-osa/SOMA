@@ -53,9 +53,7 @@ fn canonical_messages() -> &'static [Vec<u8>] {
         .expect("command");
         let maximum = maximum_command(operation);
         vec![
-            HostMessage::prepare_and_probe(operation)
-                .encode()
-                .expect("PrepareAndProbe"),
+            HostMessage::prepare(operation).encode().expect("Prepare"),
             HostMessage::execute(operation, command)
                 .encode()
                 .expect("Execute"),

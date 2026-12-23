@@ -5,8 +5,8 @@
 
 use libfuzzer_sys::fuzz_target;
 use soma_kvm::{
-    ChainLimits, GuestAddress, GuestMemory, RequestLimits, VecGuestMemory, parse_request,
-    parse_tx, validate_tx, walk_chain,
+    ChainLimits, GuestAddress, GuestMemory, RequestLimits, VecGuestMemory, parse_request, parse_tx,
+    validate_tx, walk_chain,
 };
 
 const MEMORY_LEN: usize = 1 << 16;
@@ -15,7 +15,8 @@ const TABLE: u64 = 0x100;
 fuzz_target!(|input: &[u8]| {
     let mem = VecGuestMemory::flat(MEMORY_LEN).expect("memory");
     let copy = input.len().min(MEMORY_LEN);
-    mem.write_bytes(GuestAddress(0), &input[..copy]).expect("fill");
+    mem.write_bytes(GuestAddress(0), &input[..copy])
+        .expect("fill");
     let limits = ChainLimits {
         max_descriptors: 16,
         max_bytes: 1 << 20,

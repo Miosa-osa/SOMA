@@ -138,4 +138,30 @@ fi
 grep -Fq 'does not match the binary' "$test_root/lying-verifier.log" ||
     fail 'verifier rejected the wrong digest for an unexpected reason'
 
+# A host bundle whose soma-vmm needs a loader is refused: the jail root it starts in has none.
+host_target="x86_64-unknown-linux-gnu"
+host_bundle="soma-host-${release_tag}-${host_target}"
+host_delivery="$test_root/host-delivery"
+mkdir -p "$stage_dir/$host_bundle" "$host_delivery"
+cp LICENSE NOTICE "$stage_dir/$host_bundle/"
+printf 'release_tag=%s\ntarget=%s\n' "$release_tag" "$host_target" \
+    > "$stage_dir/$host_bundle/BUILD-INFO.txt"
+cp "$(type -P true)" "$stage_dir/$host_bundle/soma-vmm"
+chmod 0755 "$stage_dir/$host_bundle/soma-vmm"
+write_binary_manifest "$stage_dir/$host_bundle" SHA256SUMS BUILD-INFO.txt LICENSE NOTICE soma-vmm
+tar -czf "$host_delivery/$host_bundle.tar.gz" -C "$stage_dir" "$host_bundle"
+jq --arg archive "$host_bundle.tar.gz" --arg path "$host_bundle/soma-vmm" --arg target "$host_target" \
+    --arg sha256 "$(sha256_digest "$stage_dir/$host_bundle/soma-vmm")" \
+    --argjson size "$(wc -c < "$stage_dir/$host_bundle/soma-vmm" | tr -d ' ')" \
+    '[.[0] + {name: "soma-vmm", archive: $archive, path: $path, target: $target,
+              sha256: $sha256, size: $size}]' \
+    "$delivery_dir/$records_name" > "$host_delivery/$host_bundle.binaries.json"
+write_binary_manifest "$host_delivery" SHA256SUMS "$host_bundle.tar.gz" "$host_bundle.binaries.json"
+if "$VERIFIER" bundle "$host_delivery" "$release_tag" "$host_target" host soma-vmm \
+    > "$test_root/host-verifier.log" 2>&1; then
+    fail 'verifier accepted a host bundle whose soma-vmm is dynamically linked'
+fi
+grep -Fq 'not statically linked' "$test_root/host-verifier.log" ||
+    fail "verifier rejected the dynamic soma-vmm for an unexpected reason: $(cat "$test_root/host-verifier.log")"
+
 printf 'release artifact verifier regression tests passed\n'
