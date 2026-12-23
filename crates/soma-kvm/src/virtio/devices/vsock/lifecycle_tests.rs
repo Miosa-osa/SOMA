@@ -96,3 +96,25 @@ fn config_exposes_the_cid_and_constructor_rejects_reserved_cids() {
     assert!(guest.device().set_guest_cid(77).is_ok());
     assert_eq!(guest.t.read(0x100, AccessWidth::U64), Ok(77));
 }
+
+#[test]
+fn a_redial_waits_for_the_host_to_read_what_the_closed_connection_left() {
+    let mut guest = GuestVsock::boot();
+    connect(&mut guest);
+    guest.send(hdr(VSOCK_OP_RW, 4, 0, 0), b"tail");
+    guest.send(hdr(VSOCK_OP_RST, 0, 0, 0), &[]);
+
+    guest.post_rx(4096);
+    guest.send(hdr(VSOCK_OP_REQUEST, 0, 0, 0), &[]);
+    let packets = guest.recv();
+    assert_eq!(packets.len(), 1, "{packets:?}");
+    assert_eq!(packets[0].0.op, VSOCK_OP_RST);
+    let mut buf = [0u8; 8];
+    let endpoint = guest.device().endpoint().expect("the closed endpoint");
+    assert_eq!(endpoint.read(&mut buf), 4);
+    assert_eq!(&buf[..4], b"tail");
+
+    // Nothing is left to lose, so the same dial is now accepted.
+    connect(&mut guest);
+    assert!(guest.device().endpoint().expect("endpoint").is_open());
+}

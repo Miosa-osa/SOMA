@@ -4,6 +4,12 @@
 //! installs the run mask that unblocks it. A `pthread_kill` from the watchdog therefore either
 //! interrupts an in-flight `KVM_RUN` with `EINTR` or stays pending until the next `KVM_RUN`
 //! starts, which then returns `EINTR` immediately. No kick can be lost between iterations.
+//!
+//! `KVM_RUN` returns `EINTR` without delivering the signal, because the thread's own mask is
+//! back in force before the handler could run. A kick therefore stays pending until the vCPU
+//! thread takes it with [`consume_pending`], and a thread that is going to enter `KVM_RUN` again
+//! must do so first or every later entry returns `EINTR` at once. Whoever kicks stores why
+//! before kicking, so the thread reads the reason after consuming and no request is lost.
 
 use std::{
     mem,
@@ -146,6 +152,34 @@ impl Drop for RunMaskGuard {
     }
 }
 
+/// Takes every kick pending on the calling vCPU thread, so its next `KVM_RUN` is not interrupted
+/// by one that was already answered.
+///
+/// The signal is unblocked just long enough for the no-op handler to run and is blocked again
+/// before this returns. A kick that lands in that window is taken too, which is why the caller
+/// checks for a pause or cancellation request after this returns and not before.
+#[allow(unsafe_code)]
+pub(crate) fn consume_pending() -> Result<(), MachineError> {
+    let signal = signal_number()?;
+    // SAFETY: `kick` is initialized by libc before use and outlives both calls, which change
+    // only the calling thread's mask and have their returns checked. Unblocking the signal is
+    // sound because the vCPU thread only runs while its machine holds the process-wide no-op
+    // handler, so delivery runs that handler rather than the default action.
+    unsafe {
+        let mut kick: sigset_t = mem::zeroed();
+        if libc::sigemptyset(&raw mut kick) != 0 || libc::sigaddset(&raw mut kick, signal) != 0 {
+            return Err(MachineError::last_os(Phase::Run));
+        }
+        for how in [libc::SIG_UNBLOCK, libc::SIG_BLOCK] {
+            let result = libc::pthread_sigmask(how, &raw const kick, ptr::null_mut());
+            if result != 0 {
+                return Err(MachineError::new(Phase::Run, MachineErrorKind::Os(result)));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Sends the reserved signal to the vCPU thread.
 #[allow(unsafe_code)]
 pub(crate) fn kick(worker: &JoinHandle<()>, signal: c_int) -> Result<(), MachineError> {
@@ -224,5 +258,39 @@ mod tests {
         assert!(signal >= libc::SIGRTMIN());
         assert!(signal <= libc::SIGRTMAX());
         assert!(signal <= 64);
+    }
+
+    /// `KVM_RUN` leaves an answered kick pending; a vCPU that re-entered with it still pending
+    /// would be interrupted again at once, for ever, so consuming must really take it.
+    #[test]
+    #[allow(unsafe_code)]
+    fn consuming_takes_a_kick_left_pending_on_the_thread() {
+        let pending = std::thread::spawn(|| {
+            let context = crate::x86_64::watchdog::RunContext::acquire().unwrap();
+            let signal = signal_number().unwrap();
+            let mask = RunMaskGuard::install(None, signal).unwrap();
+            let is_pending = || {
+                // SAFETY: `set` is written by sigpending before sigismember reads it.
+                unsafe {
+                    let mut set: sigset_t = mem::zeroed();
+                    assert_eq!(libc::sigpending(&raw mut set), 0);
+                    libc::sigismember(&raw const set, signal) == 1
+                }
+            };
+            // SAFETY: The thread signals itself with a signal whose handler `context` holds.
+            assert_eq!(
+                unsafe { libc::pthread_kill(libc::pthread_self(), signal) },
+                0
+            );
+            let before = is_pending();
+            consume_pending().unwrap();
+            let after = is_pending();
+            drop(mask);
+            drop(context);
+            (before, after)
+        })
+        .join()
+        .unwrap();
+        assert_eq!(pending, (true, false));
     }
 }

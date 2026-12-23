@@ -153,6 +153,15 @@ fn queue_selection_and_geometry_are_bounded_and_locked_after_driver_ok() {
         t.write(REG_QUEUE_READY, W, 1, &mem),
         Err(TransportViolation::Queue(QueueViolation::AlreadyActivated))
     );
+    // A ready queue runs on the validated rings, so its registers no longer move.
+    for (offset, value) in [(REG_QUEUE_NUM, 2), (REG_QUEUE_DESC_LOW, 0x4000)] {
+        assert_eq!(
+            t.write(offset, W, value, &mem),
+            Err(TransportViolation::ConfigurationLocked { offset })
+        );
+    }
+    let captured = t.queue(0).expect("queue").state();
+    assert_eq!((captured.size, captured.desc), (8, 0x1000));
     assert_eq!(write(&mut t, REG_STATUS, 15), TransportEvent::DriverOk);
     assert_eq!(t.device().activated_with, Some((1 << 32) | TEST_FEATURE));
     for offset in [REG_QUEUE_NUM, REG_QUEUE_READY, REG_QUEUE_DESC_LOW] {

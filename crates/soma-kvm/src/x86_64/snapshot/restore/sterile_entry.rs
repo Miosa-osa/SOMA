@@ -178,7 +178,7 @@ pub(super) fn rebuild(
     // index: a machine restored with the wrong processor's registers would come back believing
     // it is a different one. All vCPUs are created before configuring vCPU 0 so no later
     // `create_vcpu` resets KVM's matched-TSC tracker before secondary offsets are synchronized.
-    let vcus = restore_vcpus(&machine, &state.vcpus)?;
+    let vcus = restore_vcpus(&machine, state, contract)?;
     sequence.complete(RestoreStep::CreateVcpu)?;
     timeline.mark(Milestone::Vcpu);
     sequence.complete(RestoreStep::RestoreCpuidAndMsrs)?;
@@ -219,10 +219,21 @@ pub(super) fn rebuild(
 
 fn restore_vcpus(
     machine: &Machine,
-    captured_vcpus: &[crate::snapshot::kvm_state::VcpuState],
+    state: &Sections,
+    contract: crate::contract::MachineContract,
 ) -> Result<Vec<kvm_ioctls::VcpuFd>, SnapshotError> {
-    use crate::x86_64::tsc;
+    use crate::x86_64::{cpuid::GuestMachine, tsc};
 
+    let captured_vcpus = state.vcpus.as_slice();
+    let count = u16::try_from(captured_vcpus.len())
+        .map_err(|_| MachineError::invalid(Phase::Restore, "vCPU count overflow"))?;
+    // The table each processor gets is derived from this host and matched to the header digest
+    // compatibility accepted. The table inside a section is never installed.
+    let cpuid = profile::CertifiedCpuid::select(
+        machine.kvm_fd(),
+        GuestMachine::new(contract, count),
+        state.cpu_template,
+    )?;
     let mut vcus = Vec::with_capacity(captured_vcpus.len());
     for index in 0..captured_vcpus.len() {
         let id = u64::try_from(index)
@@ -237,7 +248,7 @@ fn restore_vcpus(
         return Ok(vcus);
     };
     let first_state = &captured_vcpus[0];
-    vcpu::write_configuration(machine.kvm_fd(), first_vcpu, first_state)?;
+    vcpu::write_configuration(first_vcpu, &cpuid.for_vcpu(0)?, first_state)?;
 
     if !rest_vcpus.is_empty() {
         let vcpu0_tsc = tsc::msr_value(first_state.msrs(), tsc::MSR_IA32_TSC);
@@ -248,8 +259,9 @@ fn restore_vcpus(
                 errno,
             })?;
         let mut fallback_tsc_sync = reference_offset.is_none();
-        for (vcpu, captured) in rest_vcpus.iter().zip(&captured_vcpus[1..]) {
-            tsc::write_secondary_configuration(vcpu, captured, vcpu0_tsc_adjust)?;
+        for (index, (vcpu, captured)) in rest_vcpus.iter().zip(&captured_vcpus[1..]).enumerate() {
+            let template = cpuid.for_vcpu(index + 1)?;
+            tsc::write_secondary_configuration(vcpu, &template, captured, vcpu0_tsc_adjust)?;
             if let Some(offset) = reference_offset {
                 let applied =
                     tsc::write_tsc_offset(vcpu, offset).map_err(|errno| SnapshotError::Ioctl {

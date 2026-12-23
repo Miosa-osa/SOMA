@@ -41,9 +41,20 @@ pub fn inspect(
         });
     }
     let mut state_bytes = Vec::with_capacity(usize::try_from(state_size).unwrap_or(0));
-    state
+    // The stat above bounds nothing if the object grows while it is read, so the read itself
+    // stops one byte past the limit.
+    (&mut state)
+        .take(MAX_STATE_BYTES + 1)
         .read_to_end(&mut state_bytes)
         .map_err(|error| SnapshotError::io(Artifact::State, "read", &error))?;
+    let read = u64::try_from(state_bytes.len()).unwrap_or(u64::MAX);
+    if read > MAX_STATE_BYTES {
+        return Err(SnapshotError::ArtifactTooLarge {
+            artifact: Artifact::State,
+            size: read,
+            maximum: MAX_STATE_BYTES,
+        });
+    }
     Ok(inspect_capture(
         &state_bytes,
         memory_evidence,

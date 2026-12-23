@@ -113,11 +113,16 @@ impl VsockDevice {
 
     fn on_request(&mut self, target: Target, header: VsockHeader) {
         let port = self.host_port(target);
-        if self
-            .slot(target)
-            .as_ref()
-            .is_some_and(HostEndpoint::is_open)
-        {
+        // A closed control endpoint is kept until the host has read what the guest sent on it, and
+        // an armed stream port accepts once: replacing either would discard those bytes.
+        let occupied = match target {
+            Target::Control => self
+                .endpoint
+                .as_ref()
+                .is_some_and(|endpoint| endpoint.is_open() || endpoint.pending_read() > 0),
+            Target::Stream(index) => self.streams[index].endpoint.is_some(),
+        };
+        if occupied {
             self.send_rst(port, header.src_port);
             return self.reject();
         }

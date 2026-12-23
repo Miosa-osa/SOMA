@@ -7,7 +7,9 @@
 
 use std::os::fd::AsRawFd as _;
 
-use kvm_bindings::{KVM_VCPU_TSC_CTRL, KVM_VCPU_TSC_OFFSET, Msrs, kvm_device_attr, kvm_msr_entry};
+use kvm_bindings::{
+    CpuId, KVM_VCPU_TSC_CTRL, KVM_VCPU_TSC_OFFSET, Msrs, kvm_device_attr, kvm_msr_entry,
+};
 use kvm_ioctls::VcpuFd;
 
 use super::error::{MachineError, MachineErrorKind, Phase};
@@ -165,15 +167,20 @@ pub(crate) fn secondary_msr_entries(
 /// Installs CPUID and all non-`IA32_TSC` allowlisted MSRs for a secondary vCPU (`index > 0`),
 /// aligning `IA32_TSC_ADJUST` with vCPU 0 before `KVM_VCPU_TSC_OFFSET` is applied.
 ///
+/// `cpuid` is the certified template this host derived for the processor, not the table the
+/// snapshot section carries, and the caller has already refused a section whose MSR table
+/// names a register outside the allowlist.
+///
 /// # Errors
 ///
 /// Returns the KVM failure or a partial MSR write.
 pub(crate) fn write_secondary_configuration(
     vcpu: &VcpuFd,
+    cpuid: &CpuId,
     state: &VcpuState,
     vcpu0_tsc_adjust: Option<u64>,
 ) -> Result<(), SnapshotError> {
-    vcpu.set_cpuid2(&state.cpuid().try_into()?)
+    vcpu.set_cpuid2(cpuid)
         .map_err(|error| SnapshotError::Ioctl {
             operation: "KVM_SET_CPUID2",
             errno: error.errno(),

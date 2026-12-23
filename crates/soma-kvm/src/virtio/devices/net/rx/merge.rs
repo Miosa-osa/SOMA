@@ -4,7 +4,9 @@
 //! descriptor chains as needed to cover `total` bytes, patches `num_buffers` in the first
 //! chain's 12-byte `virtio_net_hdr_v1`, writes the bytes sequentially across the chains, and
 //! publishes all chains together. If the ring runs out of buffers before `total` is covered,
-//! `next_avail` is rewound so no guest buffers are leaked or partially completed.
+//! `next_avail` is rewound so no guest buffers are leaked or partially completed, and the device
+//! keeps the frame until the driver posts more. A frame that the merge limit can never place is
+//! dropped instead, so it cannot block the frames behind it.
 
 use super::super::{NET_RX_QUEUE, NetDevice};
 use crate::virtio::devices::segments::write_writable;
@@ -21,6 +23,8 @@ const MAX_MRG_BUFFERS: usize = 64;
 enum MergeCollect {
     Ready(Vec<DescriptorChain>),
     Starved,
+    /// [`MAX_MRG_BUFFERS`] chains were too small for the frame; waiting would not help.
+    Unplaceable,
     BadChain {
         chains: Vec<DescriptorChain>,
         rejected: bool,
@@ -38,9 +42,13 @@ pub(super) fn deliver_mergeable<M: GuestMemory + ?Sized>(
     let chains = match collected {
         MergeCollect::Ready(chains) => chains,
         MergeCollect::Starved => {
-            transport.device_mut().count_rx_dropped();
+            transport.device_mut().hold_rx(total);
             report.rx_starved = true;
             return Ok(false);
+        }
+        MergeCollect::Unplaceable => {
+            transport.device_mut().count_rx_dropped();
+            return Ok(true);
         }
         MergeCollect::BadChain { chains, rejected } => {
             transport.device_mut().count_rx_dropped();
@@ -110,7 +118,7 @@ fn collect_merge_chains<M: GuestMemory + ?Sized>(
     while capacity < needed {
         if chains.len() >= MAX_MRG_BUFFERS {
             ring.rewind_avail(saved_avail);
-            return Ok(MergeCollect::Starved);
+            return Ok(MergeCollect::Unplaceable);
         }
         match ring.pop_descriptor_chain(mem, limits) {
             Ok(Some(chain)) => {

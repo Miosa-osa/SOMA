@@ -4,17 +4,24 @@
 //! malformed, short, or tampered section is a typed rejection rather than a partially
 //! constructed machine.
 
-use super::super::error::SnapshotError;
+use super::super::{error::SnapshotError, vcpu};
 use crate::snapshot::{
+    Digest,
+    compatibility::Incompatibility,
     device_state::{DeviceSpecific, DeviceState},
-    kvm_state::{ClockState, IrqRoutingState, IrqchipState, PitState, VcpuState, VmState},
+    kvm_state::{
+        ClockState, IrqRoutingState, IrqchipState, KvmStateError, PitState, VcpuState, VmState,
+    },
     manifest::StateView,
     section::SectionRole,
 };
 use crate::virtio::{DeviceSet, Slot};
+use crate::x86_64::layout::TSS_ADDRESS;
 
 /// Every decoded section a restore needs, in manifest order.
 pub(super) struct Sections {
+    /// The CPU template digest the header carries, which compatibility matched to this host.
+    pub(super) cpu_template: Digest,
     pub(super) vm: VmState,
     /// One decoded record per certified processor, in index order.
     pub(super) vcpus: Vec<VcpuState>,
@@ -31,6 +38,11 @@ impl Sections {
     ///
     /// Compatibility has already refused a manifest whose section set disagrees with that, so a
     /// missing section here is a malformed snapshot rather than a smaller machine.
+    ///
+    /// Capture writes one platform shape only: the contract's TSS window, no identity-map
+    /// override, no owned interrupt routes, no nested state, and allowlisted MSRs. A section
+    /// that decodes to anything else did not come from this implementation, and restore would
+    /// either install it or silently drop it, so it is refused here before a VM exists.
     pub(super) fn read(
         manifest: StateView<'_>,
         devices: DeviceSet,
@@ -50,11 +62,37 @@ impl Sections {
             let role = SectionRole::vcpu(index).ok_or(SnapshotError::MissingSection("Vcpu"))?;
             states.push(VcpuState::decode(section(manifest, role)?)?);
         }
+        for state in &states {
+            if state.nested().is_some() {
+                return Err(SnapshotError::NestedStatePresent);
+            }
+            vcpu::check_msrs(state.msrs())?;
+        }
+        let vm = VmState::decode(section(manifest, SectionRole::VmState)?)?;
+        for (field, value, certified) in [
+            ("tss_address", vm.tss_address(), TSS_ADDRESS),
+            ("identity_map_address", vm.identity_map_address(), 0),
+        ] {
+            if value != certified {
+                return Err(
+                    Incompatibility::MalformedVmState(KvmStateError::InvalidField { field, value })
+                        .into(),
+                );
+            }
+        }
+        let routing = IrqRoutingState::decode(section(manifest, SectionRole::IrqRouting)?)?;
+        if !routing.entries().is_empty() {
+            return Err(SnapshotError::KvmState(KvmStateError::TooManyEntries {
+                field: "irq routing, which this contract leaves empty",
+                count: routing.entries().len(),
+            }));
+        }
         Ok(Self {
-            vm: VmState::decode(section(manifest, SectionRole::VmState)?)?,
+            cpu_template: manifest.header.cpu_template,
+            vm,
             vcpus: states,
             irqchip: IrqchipState::decode(section(manifest, SectionRole::Irqchip)?)?,
-            routing: IrqRoutingState::decode(section(manifest, SectionRole::IrqRouting)?)?,
+            routing,
             clock: ClockState::decode(section(manifest, SectionRole::KvmClock)?)?,
             pit: PitState::decode(section(manifest, SectionRole::Pit)?)?,
             devices,
@@ -106,3 +144,6 @@ pub(super) fn vsock_cid(state: Option<&DeviceState>) -> Result<u64, SnapshotErro
         _ => Err(SnapshotError::DeviceStateNotCanonical(Slot::Vsock)),
     }
 }
+
+#[cfg(test)]
+mod tests;

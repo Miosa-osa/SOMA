@@ -1,11 +1,15 @@
 //! One vCPU's run thread: start, resume, wait for and pause it under its deadline.
+//!
+//! A [`VcpuRun`] that is dropped without being waited for or paused stops its vCPU first. A
+//! detached thread would keep executing the guest over memory its machine is about to unmap, so
+//! no path, however it failed, may let go of one while it can still enter `KVM_RUN`.
 
 use std::time::Instant;
 
 use super::{
-    Arc, Control, Duration, ExitLedger, JoinHandle, MachineError, MmioDispatch, PauseSignal, Phase,
-    PortBusHandle, Receiver, RecvTimeoutError, RunContext, RunReport, STARTUP_GRACE, VcpuFd,
-    WorkerEvent, cancel, finish, join_then, kick, mpsc,
+    Arc, CANCELLATION_GRACE, Control, Duration, ExitLedger, JoinHandle, MachineError, MmioDispatch,
+    PauseSignal, Phase, PortBusHandle, Receiver, RecvTimeoutError, RunContext, RunReport,
+    STARTUP_GRACE, VcpuFd, WorkerEvent, cancel, finish, join_then, kick, mpsc,
     pause::{
         REKICK_INTERVAL, collect_after_kick_error, finish_collected, recv_finished, worker_wait,
     },
@@ -13,8 +17,12 @@ use super::{
 };
 
 /// One vCPU thread that has entered `KVM_RUN` with its interrupt mask installed.
+///
+/// The [`RunContext`] it was started under must outlive it: stopping a vCPU kicks it, and the
+/// kick is only harmless while that context holds the process-wide handler.
 pub(crate) struct VcpuRun {
-    pub(super) worker: JoinHandle<()>,
+    /// The thread, until it is joined.
+    worker: Option<JoinHandle<()>>,
     pub(super) receiver: Receiver<WorkerEvent>,
     pub(super) signal: libc::c_int,
     pub(super) pause: Arc<PauseSignal>,
@@ -104,7 +112,7 @@ impl VcpuRun {
         };
         match receiver.recv_timeout(STARTUP_GRACE) {
             Ok(WorkerEvent::Ready) => Ok(Self {
-                worker,
+                worker: Some(worker),
                 receiver,
                 signal,
                 pause,
@@ -120,19 +128,26 @@ impl VcpuRun {
         }
     }
 
+    /// The thread, to kick it.
+    pub(super) fn worker(&self) -> &JoinHandle<()> {
+        self.worker.as_ref().expect("a vCPU run holds its thread")
+    }
+
+    /// The thread, to join it; whoever takes it owns stopping the vCPU from then on.
+    pub(super) fn take_worker(&mut self) -> JoinHandle<()> {
+        self.worker.take().expect("a vCPU run holds its thread")
+    }
+
     /// Waits for this vCPU to stop, kicking it out of `KVM_RUN` after `timeout`.
-    pub(crate) fn wait(self, timeout: Duration) -> RunReport {
-        let Self {
-            worker,
-            receiver,
-            signal,
-            pause,
-        } = self;
-        match receiver.recv_timeout(timeout) {
+    pub(crate) fn wait(mut self, timeout: Duration) -> RunReport {
+        let worker = self.take_worker();
+        match self.receiver.recv_timeout(timeout) {
             Ok(WorkerEvent::Finished(mmio, result, vcpu)) => finish(worker, mmio, result, vcpu),
             Ok(WorkerEvent::Ready) => std::process::abort(),
             Err(RecvTimeoutError::Disconnected) => join_then(worker, RunReport::lost(Phase::Run)),
-            Err(RecvTimeoutError::Timeout) => cancel(worker, &receiver, signal, &pause),
+            Err(RecvTimeoutError::Timeout) => {
+                cancel(worker, &self.receiver, self.signal, &self.pause)
+            }
         }
     }
 
@@ -140,29 +155,37 @@ impl VcpuRun {
     ///
     /// A worker that neither reports nor disconnects within `grace` may still own a live
     /// vCPU, so the process aborts rather than releasing guest memory underneath it.
-    pub(crate) fn pause(self, grace: Duration) -> RunReport {
-        let Self {
-            worker,
-            receiver,
-            signal,
-            pause,
-        } = self;
-        pause.request();
-        if let Err(error) = kick::kick(&worker, signal) {
-            return collect_after_kick_error(worker, &receiver, error);
+    pub(crate) fn pause(mut self, grace: Duration) -> RunReport {
+        self.stop(grace)
+    }
+
+    fn stop(&mut self, grace: Duration) -> RunReport {
+        let worker = self.take_worker();
+        self.pause.request();
+        if let Err(error) = kick::kick(&worker, self.signal) {
+            return collect_after_kick_error(worker, &self.receiver, error);
         }
         let deadline = Instant::now() + grace;
         loop {
             let wait = deadline
                 .saturating_duration_since(Instant::now())
                 .min(REKICK_INTERVAL);
-            if let Some(report) = recv_finished(worker_wait(&receiver, wait)) {
+            if let Some(report) = recv_finished(worker_wait(&self.receiver, wait)) {
                 return finish_collected(worker, report);
             }
             if Instant::now() >= deadline {
                 std::process::abort();
             }
-            let _ignored = kick::kick(&worker, signal);
+            let _ignored = kick::kick(&worker, self.signal);
+        }
+    }
+}
+
+impl Drop for VcpuRun {
+    fn drop(&mut self) {
+        if self.worker.is_some() {
+            // The report carries the vCPU descriptor a pause hands back, released here.
+            drop(self.stop(CANCELLATION_GRACE));
         }
     }
 }

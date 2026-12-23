@@ -48,7 +48,7 @@ impl MmioBus {
         }
     }
 
-    /// Commits completions from an unlocked [`BlockBatch::execute`] back to the slot transport.
+    /// Commits completions from an unlocked `BlockBatch::execute` back to the slot transport.
     ///
     /// # Errors
     /// Returns transport or device fault errors; the transport is already marked on fatal faults.

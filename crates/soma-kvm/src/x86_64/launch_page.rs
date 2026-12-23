@@ -34,7 +34,8 @@ const DEFER_REMOVAL: &str = "SOMA_KVM_DEFER_LAUNCH_PAGE_SLOT";
 pub(crate) struct RetireStep {
     /// Whether this call erased the material, which is what commits the repair.
     pub(crate) committed: bool,
-    /// Whether the slot is now removed from the VM and the page may be dropped.
+    /// Whether the slot is now removed from the VM and the page may be dropped. A removal KVM
+    /// refused leaves this false: the VM still maps the page, so the caller keeps holding it.
     pub(crate) removed: bool,
     /// `LaunchPageNotErased` when material remained, or the removal's own failure.
     pub(crate) outcome: Result<(), MachineError>,
@@ -99,7 +100,9 @@ impl LaunchPageSlot {
     /// The host copy is zeroed on the first call even when the guest failed to erase the page,
     /// so the material never outlives that call; the verification result is returned
     /// afterwards. The removal follows in the same call unless an operator deferred it, in
-    /// which case a later call performs it and the caller holds the slot until then.
+    /// which case a later call performs it and the caller holds the slot until then. A removal
+    /// that fails is reported and not assumed: the slot stays held, so the mapping the VM still
+    /// references is not unmapped, and a later call tries the removal again.
     pub(crate) fn retire_step(&mut self, vm: &VmFd) -> RetireStep {
         let committed = self.erasure == Erasure::Pending;
         if self.erase_once() {
@@ -112,7 +115,7 @@ impl LaunchPageSlot {
         let removal = self.unregister(vm);
         RetireStep {
             committed,
-            removed: true,
+            removed: removal.is_ok(),
             outcome: removal.and(self.verdict()),
         }
     }
@@ -162,8 +165,10 @@ impl LaunchPageSlot {
 
 impl Drop for LaunchPageSlot {
     fn drop(&mut self) {
-        // A slot dropped without `retire` (a failed create) is zeroed so the mapping never
-        // releases material; the VM it was registered with is being dropped in the same unwind.
+        // A slot dropped without `retire` (a failed create, or a removal KVM refused) is zeroed
+        // so the mapping never releases material. Its machine declares the VM and every vCPU
+        // ahead of this slot, so the VM that may still reference the page is gone before the
+        // mapping is.
         self.mapping.zero(0, LAUNCH_PAGE_SIZE);
     }
 }

@@ -13,7 +13,7 @@ pub const VIRTIO_BLK_F_SEG_MAX: u64 = 1 << 2;
 ///
 /// 128 segments fits inside the 256-entry block queue (`1 header + 128 data + 1 status = 130`),
 /// lets Linux merge scattered 4 KiB page-cache writes into 512 KiB+ scatter-gather requests, and
-/// pairs with [`TRANSFER_SIZE_MAX`] so `seg_max * size_max == MAX_REQUEST_BYTES` (4 MiB).
+/// pairs with `TRANSFER_SIZE_MAX` so `seg_max * size_max == MAX_REQUEST_BYTES` (4 MiB).
 pub const TRANSFER_SEG_MAX: u32 = 128;
 /// Largest single data segment advertised through `size_max` (32 KiB).
 ///

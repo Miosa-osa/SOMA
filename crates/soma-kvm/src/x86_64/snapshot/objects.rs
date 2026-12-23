@@ -101,9 +101,20 @@ impl SnapshotObjects {
             .seek(SeekFrom::Start(0))
             .map_err(|error| SnapshotError::io(Artifact::State, "rewind", &error))?;
         let mut bytes = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
-        self.state
+        // The stat above bounds nothing if the object grows while it is read, so the read
+        // itself stops one byte past the limit.
+        (&mut self.state)
+            .take(MAX_STATE_BYTES + 1)
             .read_to_end(&mut bytes)
             .map_err(|error| SnapshotError::io(Artifact::State, "read", &error))?;
+        let read = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        if read > MAX_STATE_BYTES {
+            return Err(SnapshotError::ArtifactTooLarge {
+                artifact: Artifact::State,
+                size: read,
+                maximum: MAX_STATE_BYTES,
+            });
+        }
         Ok(bytes)
     }
 }

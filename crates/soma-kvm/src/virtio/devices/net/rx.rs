@@ -5,7 +5,8 @@
 //! When `VIRTIO_NET_F_MRG_RXBUF` is negotiated, large GSO segments are scattered across as many
 //! receive chains as needed, writing `num_buffers` into the first chain's 12-byte header; if the
 //! guest ring runs short mid-packet, the available cursor is rewound so no guest descriptors are
-//! leaked or partially completed. One `SeqCst` notification check is issued per batch.
+//! leaked or partially completed, and the frame is held for the next delivery instead of being
+//! dropped. One `SeqCst` notification check is issued per batch.
 
 mod merge;
 
@@ -71,7 +72,13 @@ pub fn deliver_rx<M: GuestMemory + ?Sized>(
             }
         }
         let negotiated = device.negotiated_features();
-        let total = match read_validated_packet(device, negotiated) {
+        // A frame the ring could not hold last time goes first; the backend is not read again
+        // until it is placed.
+        let read = match device.take_held_rx() {
+            Some(total) => Ok(ReadOutcome::Ready(total)),
+            None => read_validated_packet(device, negotiated),
+        };
+        let total = match read {
             Ok(ReadOutcome::Ready(total)) => total,
             Ok(ReadOutcome::Idle) => {
                 exhausted = false;

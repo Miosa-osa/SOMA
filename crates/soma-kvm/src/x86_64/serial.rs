@@ -2,9 +2,12 @@
 //!
 //! The model exists so the Linux 8250 driver detects `ttyS0`, treats the transmitter as always
 //! empty, and never blocks on a receive path that does not exist. Guest writes to the transmit
-//! holding register append to a bounded capture buffer; overflow is a typed failure. When a
-//! transmit-interrupt line is attached, enabling `THRI` raises it so tty writes do not stall.
+//! holding register append to a bounded capture buffer. A diagnostic boot's overflow is a typed
+//! failure; a serving machine's drops its oldest output instead, because a long-lived guest
+//! filling its console is not a fault. When a transmit-interrupt line is attached, enabling
+//! `THRI` raises it so tty writes do not stall.
 
+mod capture;
 #[cfg(test)]
 mod tests;
 
@@ -12,10 +15,8 @@ use std::{sync::Arc, time::Instant};
 
 use vmm_sys_util::eventfd::EventFd;
 
-use super::{
-    console_tap::ConsoleTap,
-    error::{MachineError, Phase},
-};
+use self::capture::{Capture, Overflow};
+use super::{console_tap::ConsoleTap, error::MachineError};
 
 /// The first of the eight `x86` I/O ports owned by the model.
 pub(crate) const SERIAL_BASE: u16 = 0x3f8;
@@ -23,19 +24,6 @@ pub(crate) const SERIAL_BASE: u16 = 0x3f8;
 pub(crate) const SERIAL_PORTS: u16 = 8;
 /// The legacy GSI for `COM1`.
 pub(crate) const SERIAL_GSI: u32 = 4;
-/// Upper bound on captured serial bytes before the proof fails closed.
-pub(crate) const SERIAL_CAPTURE_LIMIT: usize = 256 * 1024;
-/// Upper bound on retained line marks; later lines are captured but not timestamped.
-const LINE_MARK_LIMIT: usize = 4096;
-
-/// The host monotonic instant at which one captured console line was completed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct LineMark {
-    /// Byte offset one past the newline that completed the line.
-    end_offset: usize,
-    /// When the newline byte reached the model.
-    at: Instant,
-}
 
 const IER_THRI: u8 = 0x02;
 const IER_MASK: u8 = 0x0f;
@@ -78,8 +66,7 @@ pub(crate) struct Serial {
     divisor: [u8; 2],
     fifo_enabled: bool,
     thri_pending: bool,
-    output: Vec<u8>,
-    marks: Vec<LineMark>,
+    capture: Capture,
     counters: SerialCounters,
     interrupt: Option<EventFd>,
     tap: Option<Arc<ConsoleTap>>,
@@ -88,13 +75,19 @@ pub(crate) struct Serial {
 }
 
 impl Serial {
-    /// Creates a model that raises `interrupt` when the guest enables transmit interrupts.
+    /// Creates a diagnostic boot's model, which raises `interrupt` when the guest enables
+    /// transmit interrupts and fails the run when the console outgrows its bound.
     pub(crate) fn new(interrupt: Option<EventFd>) -> Self {
-        Self::with_tap(interrupt, None)
+        Self::build(interrupt, None, Overflow::Refuse)
     }
 
-    /// Creates a model that also offers every completed line to a live console tap.
-    pub(crate) fn with_tap(interrupt: Option<EventFd>, tap: Option<Arc<ConsoleTap>>) -> Self {
+    /// Creates a serving machine's model, which also offers every byte to a live console tap
+    /// and never fails a write: a full console drops its oldest output after the boot log.
+    pub(crate) fn serving(interrupt: Option<EventFd>, tap: Option<Arc<ConsoleTap>>) -> Self {
+        Self::build(interrupt, tap, Overflow::DropOldest)
+    }
+
+    fn build(interrupt: Option<EventFd>, tap: Option<Arc<ConsoleTap>>, overflow: Overflow) -> Self {
         Self {
             ier: 0,
             lcr: 0,
@@ -103,8 +96,7 @@ impl Serial {
             divisor: [0; 2],
             fifo_enabled: false,
             thri_pending: false,
-            output: Vec::new(),
-            marks: Vec::new(),
+            capture: Capture::new(overflow),
             counters: SerialCounters::default(),
             tap_tail: Vec::with_capacity(tap.as_ref().map_or(0, |tap| tap.needle().len())),
             interrupt,
@@ -113,24 +105,16 @@ impl Serial {
     }
 
     pub(crate) fn output(&self) -> &[u8] {
-        &self.output
+        self.capture.output()
     }
 
     /// The instant the first line containing `needle` was completed, if it was captured.
     pub(crate) fn line_instant(&self, needle: &[u8]) -> Option<Instant> {
-        let mut start = 0;
-        for mark in &self.marks {
-            let line = self.output.get(start..mark.end_offset)?;
-            if line.windows(needle.len()).any(|window| window == needle) {
-                return Some(mark.at);
-            }
-            start = mark.end_offset;
-        }
-        None
+        self.capture.line_instant(needle)
     }
 
     pub(crate) fn into_output(self) -> Vec<u8> {
-        self.output
+        self.capture.into_output()
     }
 
     pub(crate) const fn counters(&self) -> SerialCounters {
@@ -237,20 +221,8 @@ impl Serial {
     }
 
     fn capture(&mut self, byte: u8) -> Result<(), MachineError> {
-        if self.output.len() >= SERIAL_CAPTURE_LIMIT {
-            return Err(MachineError::invalid(
-                Phase::Run,
-                "serial capture exceeded 64 KiB before the guest stopped",
-            ));
-        }
-        self.output.push(byte);
+        self.capture.push(byte)?;
         self.offer_to_tap(byte);
-        if byte == b'\n' && self.marks.len() < LINE_MARK_LIMIT {
-            self.marks.push(LineMark {
-                end_offset: self.output.len(),
-                at: Instant::now(),
-            });
-        }
         Ok(())
     }
 

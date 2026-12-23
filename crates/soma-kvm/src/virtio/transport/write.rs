@@ -38,7 +38,7 @@ impl<D: VirtioDevice> MmioTransport<D> {
             Register::DriverFeaturesSel => self.driver_features_sel = word,
             Register::DriverFeatures => self.write_driver_features(offset, word)?,
             Register::QueueSel => self.queue_sel = word,
-            Register::QueueNum => self.with_selected_queue(offset, |queue| {
+            Register::QueueNum => self.configure_selected_queue(offset, |queue| {
                 let size = u16::try_from(word).unwrap_or(u16::MAX);
                 queue.set_size(size).map_err(TransportViolation::Queue)
             })?,
@@ -46,27 +46,27 @@ impl<D: VirtioDevice> MmioTransport<D> {
             Register::QueueNotify => return self.write_queue_notify(value),
             Register::InterruptAck => self.write_interrupt_ack(value)?,
             Register::Status => return self.write_status(value),
-            Register::QueueDescLow => self.with_selected_queue(offset, |queue| {
+            Register::QueueDescLow => self.configure_selected_queue(offset, |queue| {
                 queue.set_desc_addr(low(queue.state().desc, word));
                 Ok(())
             })?,
-            Register::QueueDescHigh => self.with_selected_queue(offset, |queue| {
+            Register::QueueDescHigh => self.configure_selected_queue(offset, |queue| {
                 queue.set_desc_addr(high(queue.state().desc, word));
                 Ok(())
             })?,
-            Register::QueueDriverLow => self.with_selected_queue(offset, |queue| {
+            Register::QueueDriverLow => self.configure_selected_queue(offset, |queue| {
                 queue.set_avail_addr(low(queue.state().avail, word));
                 Ok(())
             })?,
-            Register::QueueDriverHigh => self.with_selected_queue(offset, |queue| {
+            Register::QueueDriverHigh => self.configure_selected_queue(offset, |queue| {
                 queue.set_avail_addr(high(queue.state().avail, word));
                 Ok(())
             })?,
-            Register::QueueDeviceLow => self.with_selected_queue(offset, |queue| {
+            Register::QueueDeviceLow => self.configure_selected_queue(offset, |queue| {
                 queue.set_used_addr(low(queue.state().used, word));
                 Ok(())
             })?,
-            Register::QueueDeviceHigh => self.with_selected_queue(offset, |queue| {
+            Register::QueueDeviceHigh => self.configure_selected_queue(offset, |queue| {
                 queue.set_used_addr(high(queue.state().used, word));
                 Ok(())
             })?,
@@ -111,6 +111,24 @@ impl<D: VirtioDevice> MmioTransport<D> {
             return Err(self.record(TransportViolation::QueueSelOutOfRange { sel }));
         };
         apply(queue).map_err(|violation| self.record(violation))
+    }
+
+    /// Changes the selected queue's size or ring addresses, which only an unready queue allows.
+    ///
+    /// A ready queue runs on the layout validated at `QueueReady`, so a later write would make
+    /// the registers, and the snapshot taken from them, name rings the device does not use
+    /// (virtio 1.2 section 4.2.2.2).
+    fn configure_selected_queue(
+        &mut self,
+        offset: u64,
+        apply: impl FnOnce(&mut Queue) -> Result<(), TransportViolation>,
+    ) -> Result<(), TransportViolation> {
+        self.with_selected_queue(offset, |queue| {
+            if queue.is_ready() {
+                return Err(TransportViolation::ConfigurationLocked { offset });
+            }
+            apply(queue)
+        })
     }
 
     fn write_queue_ready<M: GuestMemory + ?Sized>(

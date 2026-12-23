@@ -1,6 +1,9 @@
 use vmm_sys_util::eventfd::EventFd;
 
-use super::*;
+use super::{
+    capture::{GAP_MARKER, SERIAL_CAPTURE_LIMIT},
+    *,
+};
 
 fn model() -> Serial {
     Serial::new(None)
@@ -18,8 +21,38 @@ fn transmit_writes_are_captured_in_order_and_bounded() {
         serial.write(0, b'x').unwrap();
     }
     let error = serial.write(0, b'y').unwrap_err();
-    assert_eq!(error.phase(), Phase::Run);
+    assert_eq!(error.phase(), crate::x86_64::error::Phase::Run);
     assert_eq!(serial.output().len(), SERIAL_CAPTURE_LIMIT);
+}
+
+/// A serving machine's console outlives any bound, so filling it must never fail the vCPU that
+/// wrote the byte: the boot log and the latest output stay, and the gap between them is marked.
+#[test]
+fn a_serving_console_drops_its_oldest_output_instead_of_failing_the_guest() {
+    let mut serial = Serial::serving(None, None);
+    for byte in b"boot line\n" {
+        serial.write(0, *byte).unwrap();
+    }
+    for _ in 0..2 * SERIAL_CAPTURE_LIMIT {
+        serial.write(0, b'x').unwrap();
+    }
+    for byte in b"soma-guest-agent: power off\r\n" {
+        serial.write(0, *byte).unwrap();
+    }
+    let output = serial.output();
+    assert!(output.len() <= SERIAL_CAPTURE_LIMIT);
+    assert!(output.starts_with(b"boot line\n"));
+    assert!(output.ends_with(b"soma-guest-agent: power off\r\n"));
+    let marker = GAP_MARKER;
+    assert_eq!(
+        output
+            .windows(marker.len())
+            .filter(|window| *window == marker)
+            .count(),
+        1,
+        "the place output was dropped is marked exactly once"
+    );
+    assert!(serial.line_instant(b"boot line").is_some());
 }
 
 #[test]

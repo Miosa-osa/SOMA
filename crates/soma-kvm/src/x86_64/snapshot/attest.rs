@@ -1,10 +1,18 @@
 //! A trusted broker's record of sealed artifacts, taken without reading them again.
 //!
 //! Restore and fork re-read whole artifacts to prove they still hold the bytes their records
-//! name, which is seconds per GiB. An artifact that was already hashed when it was sealed (a
-//! checkpoint's memory or saved overlay, which capture writes, syncs, and reads back against its
-//! manifest digest) does not need a second read: the broker only records the stamp the sealed
-//! file has now, so a restore of the unchanged file can skip the read.
+//! name, which is seconds per GiB. An artifact whose digest capture already computed when it
+//! sealed it (a checkpoint's memory or saved overlay) does not get a second read: the broker
+//! only records the stamp the sealed file has now, so a restore of the unchanged file can skip
+//! the read.
+//!
+//! What capture verified is narrower than a read-back, and the record inherits exactly that.
+//! Checkpoint capture digests the memory image, and a block image it copies, from the buffers
+//! it hands to `write`, into a file that started empty, and afterwards checks only the file's
+//! length. Only a reflinked block image and the state manifest are read back from the file.
+//! So the record says the file has not changed since the worker sealed it. It does not say the
+//! file ever read back as the digest, and a write the storage lost or misplaced is found only
+//! by a restore that hashes (`verify_artifacts`, or any restore without a record).
 //!
 //! The order below makes the record detect any later write by a party other than the capture
 //! worker:

@@ -65,7 +65,7 @@ fn mrg_rxbuf_merges_64k_gso_segment_and_sets_num_buffers() {
 }
 
 #[test]
-fn mrg_rxbuf_starvation_rewinds_avail_cursor_without_wasting_buffers() {
+fn mrg_rxbuf_short_ring_holds_the_frame_until_the_driver_posts_more() {
     let (mut rig, mut t, host) = boot_offload(true, NET_OFFLOAD_FEATURES);
     let hdr = VirtioNetHdr {
         flags: VIRTIO_NET_HDR_F_NEEDS_CSUM,
@@ -76,32 +76,38 @@ fn mrg_rxbuf_starvation_rewinds_avail_cursor_without_wasting_buffers() {
         csum_offset: 16,
         num_buffers: 0,
     };
+    let big_payload = frame(10_000, 0xaa);
     let mut big = hdr.to_bytes().to_vec();
-    big.extend_from_slice(&frame(10_000, 0xaa));
+    big.extend_from_slice(&big_payload);
     host.push_inbound(&big);
     let small_payload = frame(200, 0x77);
     let mut small = [0u8; VIRTIO_NET_HDR_LEN].to_vec();
     small.extend_from_slice(&small_payload);
     host.push_inbound(&small);
 
-    // Only two 4096-byte buffers (8192 < 10012): big packet drops and rewinds avail cursor.
-    let buf0 = post_rx(&mut rig, 4096);
-    let _buf1 = post_rx(&mut rig, 4096);
+    // Only two 4096-byte buffers (8192 < 10012): nothing is completed and nothing is lost.
+    let mut buffers = vec![post_rx(&mut rig, 4096), post_rx(&mut rig, 4096)];
     let starved = deliver_rx(&mut t, &rig.mem, 8).expect("deliver");
     assert!(starved.rx_starved);
     assert_eq!(starved.completed, 0);
     assert_eq!(rig.used_idx(NET_RX_QUEUE), 0);
-    assert_eq!(t.device().counters().rx_dropped, 1);
 
-    // The rewound buffer still receives the next smaller packet cleanly with num_buffers = 1.
+    // After a refill the held frame is delivered first, intact, and the next frame follows it.
+    buffers.push(post_rx(&mut rig, 4096));
+    buffers.push(post_rx(&mut rig, 4096));
     let ok = deliver_rx(&mut t, &rig.mem, 8).expect("deliver");
-    assert_eq!(ok.completed, 1);
-    assert_eq!(rig.used_elem(NET_RX_QUEUE, 0).1, 212);
-    assert_eq!(
-        u16::from_le_bytes(rig.read(buf0 + 10, 2).try_into().expect("u16")),
-        1
-    );
-    assert_eq!(rig.read(buf0 + 12, 200), small_payload);
+    assert_eq!(ok.completed, 4);
+    assert_eq!(t.device().counters().rx_dropped, 0);
+    assert_eq!(t.device().counters().rx_ok, 2);
+    let mut reassembled = Vec::new();
+    for (slot, addr) in (0u16..).zip(&buffers[..3]) {
+        let used = rig.used_elem(NET_RX_QUEUE, slot).1;
+        reassembled.extend_from_slice(&rig.read(*addr, usize::try_from(used).expect("usize")));
+    }
+    assert_eq!(reassembled[10..12], 3_u16.to_le_bytes());
+    assert_eq!(&reassembled[VIRTIO_NET_HDR_LEN..], &big_payload);
+    assert_eq!(rig.used_elem(NET_RX_QUEUE, 3).1, 212);
+    assert_eq!(rig.read(buffers[3] + 12, 200), small_payload);
 }
 
 #[test]

@@ -116,7 +116,15 @@ impl Timeline {
 /// Everything retained from one sandbox run.
 #[derive(Clone, Debug)]
 pub struct SandboxEvidence {
-    /// Every byte the guest wrote to the diagnostic console.
+    /// The retained bytes of the diagnostic console, at most 256 KiB.
+    ///
+    /// A diagnostic boot's console is complete: every byte the guest wrote, and a guest that
+    /// outgrows the bound fails the run instead. A serving machine's console is bounded and may
+    /// be incomplete: it holds the first 128 KiB, then the most recent output, with one
+    /// host-written line, `[soma: console output dropped here]`, where bytes were dropped
+    /// between the two. That line is in-band and a guest can print the same bytes, so it is a
+    /// hint for a reader and not proof that output was or was not dropped, and the absence of
+    /// some bytes from a serving console does not show the guest never wrote them.
     pub serial: Vec<u8>,
     /// KVM creation phases as durations, in lifecycle order.
     pub phases: Vec<PhaseTiming>,

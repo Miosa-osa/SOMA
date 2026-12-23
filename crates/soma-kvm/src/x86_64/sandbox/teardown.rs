@@ -10,7 +10,7 @@ use crate::x86_64::{
     mmio::MmioCounters,
     ports::{BusCounters, PortBusHandle},
     run::GuestExit,
-    serial::SerialCounters,
+    serial::{SERIAL_GSI, SerialCounters},
     watchdog::{CANCELLATION_GRACE, RunReport, total_mmio},
 };
 
@@ -171,6 +171,9 @@ impl SandboxMachine {
                 drop(vcpus);
                 notify.unregister(&self.machine.vm);
                 irq.unregister(&self.machine.vm);
+                // A machine that ran moved this line into its console model, which closes it;
+                // one that never ran still holds it registered here.
+                let _ignored = (self.machine.vm).unregister_irqfd(&serial_line, SERIAL_GSI);
                 drop(serial_line);
                 (
                     never_ran("sandbox never started"),

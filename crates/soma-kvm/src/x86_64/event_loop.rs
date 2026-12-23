@@ -16,7 +16,7 @@
 use std::{
     io,
     os::fd::{AsRawFd as _, RawFd},
-    sync::Arc,
+    sync::{Arc, mpsc},
     thread::{self, JoinHandle},
 };
 
@@ -66,9 +66,29 @@ pub(crate) struct DeviceRoutes {
     pub(crate) irq: IrqLines,
 }
 
+/// A device loop that could not start, with the routes it would have served.
+///
+/// The routes do not hold the VM they are registered with, so they cannot deregister themselves.
+/// They are handed back instead of being closed while still registered, and whoever owns the VM
+/// deregisters them.
+pub(crate) struct StartFailure {
+    pub(crate) error: io::Error,
+    pub(crate) routes: DeviceRoutes,
+}
+
+impl StartFailure {
+    fn of(error: io::Error, worker: Worker) -> Self {
+        let Worker { notify, irq, .. } = worker;
+        Self {
+            error,
+            routes: DeviceRoutes { notify, irq },
+        }
+    }
+}
+
 /// The running device thread and the descriptor that stops it.
 pub(crate) struct EventLoop {
-    worker: Option<JoinHandle<Worker>>,
+    worker: Option<JoinHandle<Result<Worker, mpsc::RecvError>>>,
     stop: Option<EventFd>,
 }
 
@@ -79,9 +99,11 @@ pub(crate) struct ParkedDevices {
 }
 
 impl ParkedDevices {
-    pub(crate) fn resume(self) -> io::Result<EventLoop> {
+    pub(crate) fn resume(self) -> Result<EventLoop, Box<StartFailure>> {
         // Consume the wakeup that ended the previous thread before re-entering epoll.
-        self.stop.read()?;
+        if let Err(error) = self.stop.read() {
+            return Err(Box::new(StartFailure::of(error, self.worker)));
+        }
         EventLoop::start_worker(self.worker, self.stop)
     }
 
@@ -98,8 +120,34 @@ impl EventLoop {
         routes: DeviceRoutes,
         host_work: EventFd,
         net_rx: Option<RawFd>,
-    ) -> io::Result<Self> {
+    ) -> Result<Self, Box<StartFailure>> {
+        let (stop, epoll) = match Self::watch(&routes.notify, &host_work, net_rx) {
+            Ok(watched) => watched,
+            Err(error) => return Err(Box::new(StartFailure { error, routes })),
+        };
         let DeviceRoutes { notify, irq } = routes;
+        let worker = Worker {
+            shared,
+            memory,
+            notify,
+            irq,
+            host_work,
+            epoll,
+            net_rx,
+            net_rx_armed: net_rx.is_some(),
+            report: EventLoopReport::default(),
+            block_scratch: Vec::new(),
+            block_ranges: Vec::new(),
+        };
+        Self::start_worker(worker, stop)
+    }
+
+    /// Creates the stop descriptor and an epoll instance watching everything the thread serves.
+    fn watch(
+        notify: &NotifyFds,
+        host_work: &EventFd,
+        net_rx: Option<RawFd>,
+    ) -> io::Result<(EventFd, Epoll)> {
         let stop = EventFd::new(libc::EFD_NONBLOCK)?;
         let epoll = Epoll::new()?;
         for (index, entry) in notify.entries().iter().enumerate() {
@@ -127,26 +175,24 @@ impl EventLoop {
             stop.as_raw_fd(),
             EpollEvent::new(EventSet::IN, TOKEN_STOP),
         )?;
-        let worker = Worker {
-            shared,
-            memory,
-            notify,
-            irq,
-            host_work,
-            epoll,
-            net_rx,
-            net_rx_armed: net_rx.is_some(),
-            report: EventLoopReport::default(),
-            block_scratch: Vec::new(),
-            block_ranges: Vec::new(),
-        };
-        Self::start_worker(worker, stop)
+        Ok((stop, epoll))
     }
 
-    fn start_worker(worker: Worker, stop: EventFd) -> io::Result<Self> {
-        let handle = thread::Builder::new()
+    fn start_worker(worker: Worker, stop: EventFd) -> Result<Self, Box<StartFailure>> {
+        // The worker is handed over once the thread exists, so a thread that could not be
+        // created has not taken the routes with it.
+        let (hand, taken) = mpsc::sync_channel(1);
+        let spawned = thread::Builder::new()
             .name("soma-kvm-devices".to_owned())
-            .spawn(move || worker.run())?;
+            .spawn(move || taken.recv().map(Worker::run));
+        let handle = match spawned {
+            Ok(handle) => handle,
+            Err(error) => return Err(Box::new(StartFailure::of(error, worker))),
+        };
+        if let Err(mpsc::SendError(worker)) = hand.send(worker) {
+            let error = io::Error::other("the device thread ended before it started");
+            return Err(Box::new(StartFailure::of(error, worker)));
+        }
         Ok(Self {
             worker: Some(handle),
             stop: Some(stop),
@@ -157,7 +203,7 @@ impl EventLoop {
     pub(crate) fn park(mut self) -> Option<ParkedDevices> {
         let stop = self.stop.take()?;
         let _ignored = stop.write(1);
-        let worker = self.worker.take()?.join().ok()?;
+        let worker = self.worker.take()?.join().ok()?.ok()?;
         Some(ParkedDevices { worker, stop })
     }
 

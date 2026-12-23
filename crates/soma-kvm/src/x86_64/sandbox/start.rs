@@ -12,7 +12,7 @@ use super::{Milestone, Prepared, Running, SandboxMachine, Stage};
 use crate::virtio::BlockConfigError;
 use crate::x86_64::{
     error::{MachineError, MachineErrorKind, Phase},
-    event_loop::{DeviceRoutes, EventLoop},
+    event_loop::{DeviceRoutes, EventLoop, StartFailure},
     mmio::MmioDispatch,
     ports::{PortBus, PortBusHandle},
     serial::Serial,
@@ -42,9 +42,17 @@ impl SandboxMachine {
             ));
         }
         let stage = self.stage.get_mut();
-        if !matches!(stage, Stage::Prepared(_)) {
+        let Stage::Prepared(prepared) = stage else {
             return Err(MachineError::invalid(Phase::Run, "sandbox already started"));
-        }
+        };
+        // Everything that can fail without a thread fails here, while the stage still owns the
+        // vCPUs and the routes: the machine stays prepared and `finish` deregisters every route.
+        let kicks = (prepared.vcpus.iter())
+            .map(|_| prepared.notify.kicks())
+            .collect::<Result<Vec<_>, MachineError>>()?;
+        let host_work = (self.host_work.try_clone())
+            .map_err(|error| MachineError::io(Phase::EventLoop, &error))?;
+        let context = RunContext::acquire()?;
         let Stage::Prepared(prepared) = std::mem::replace(stage, Stage::Stopped) else {
             unreachable!("the prepared stage was checked before taking it")
         };
@@ -54,28 +62,37 @@ impl SandboxMachine {
             irq,
             notify,
         } = prepared;
-        let workers = vcpus
+        let workers: Vec<_> = vcpus
             .into_iter()
-            .map(|vcpu| {
+            .zip(kicks)
+            .map(|(vcpu, kicks)| {
                 let dispatch = MmioDispatch::new(
                     Arc::clone(&self.shared),
                     self.machine.ram.shared(),
-                    notify.kicks()?,
+                    kicks,
                     Arc::clone(&self.finished),
                 );
-                Ok((vcpu, dispatch))
+                (vcpu, dispatch)
             })
-            .collect::<Result<Vec<_>, MachineError>>()?;
-        let ports = PortBusHandle::new(PortBus::new(Serial::with_tap(
+            .collect();
+        let ports = PortBusHandle::new(PortBus::new(Serial::serving(
             Some(serial_line),
             self.console.clone(),
         )));
-        let event_loop = self.start_devices(DeviceRoutes { notify, irq })?;
+        // An Instance with an assigned bundle has its TAP attached before this point, so the
+        // device thread can watch it from its first wakeup.
+        let event_loop = EventLoop::spawn(
+            Arc::clone(&self.shared),
+            self.machine.ram.shared(),
+            DeviceRoutes { notify, irq },
+            host_work,
+            self.net_backend_fd(),
+        )
+        .map_err(|failure| self.abandon_devices(*failure))?;
         self.clock.lap(Phase::EventLoop);
         self.mark(Milestone::EventLoop);
         // The timing contract requires this mark before any vCPU enters KVM_RUN.
         self.mark(Milestone::RunStart);
-        let context = RunContext::acquire()?;
         self.start_vcpus(context, event_loop, workers, |context, (vcpu, dispatch)| {
             VcpuRun::start(context, vcpu, &ports, Some(dispatch), None, &self.exits)
         })?;
@@ -114,7 +131,7 @@ impl SandboxMachine {
             .ok_or_else(|| MachineError::invalid(Phase::Run, "paused sandbox lost its watchdog"))?;
         let event_loop = devices
             .resume()
-            .map_err(|error| MachineError::io(Phase::EventLoop, &error))?;
+            .map_err(|failure| self.abandon_devices(*failure))?;
         self.start_vcpus(context, event_loop, paused.reports, |context, report| {
             let RunReport { vcpu, mmio, .. } = report;
             match (vcpu, mmio) {
@@ -130,19 +147,23 @@ impl SandboxMachine {
         Ok(())
     }
 
-    fn start_devices(&self, routes: DeviceRoutes) -> Result<EventLoop, MachineError> {
-        // An Instance with an assigned bundle has its TAP attached before this point, so the
-        // device thread can watch it from its first wakeup.
-        EventLoop::spawn(
-            Arc::clone(&self.shared),
-            self.machine.ram.shared(),
-            routes,
-            self.host_work
-                .try_clone()
-                .map_err(|error| MachineError::io(Phase::EventLoop, &error))?,
-            self.net_backend_fd(),
-        )
-        .map_err(|error| MachineError::io(Phase::EventLoop, &error))
+    /// Deregisters the routes of a device loop that could not start, and names the failure.
+    pub(super) fn abandon_devices(&self, failure: StartFailure) -> MachineError {
+        let DeviceRoutes {
+            mut notify,
+            mut irq,
+        } = failure.routes;
+        notify.unregister(&self.machine.vm);
+        irq.unregister(&self.machine.vm);
+        MachineError::io(Phase::EventLoop, &failure.error)
+    }
+
+    /// Stops a device loop whose vCPUs could not all start, and deregisters its routes.
+    pub(super) fn discard_devices(&self, event_loop: EventLoop) {
+        if let Some((_, mut notify, mut irq)) = event_loop.stop() {
+            notify.unregister(&self.machine.vm);
+            irq.unregister(&self.machine.vm);
+        }
     }
 
     fn start_vcpus<T>(
@@ -161,7 +182,7 @@ impl SandboxMachine {
                     for run in runs {
                         let _ignored = run.pause(CANCELLATION_GRACE);
                     }
-                    let _ignored = event_loop.stop();
+                    self.discard_devices(event_loop);
                     return Err(report.result.err().unwrap_or_else(|| {
                         MachineError::invalid(Phase::Run, "vCPU failed to start")
                     }));

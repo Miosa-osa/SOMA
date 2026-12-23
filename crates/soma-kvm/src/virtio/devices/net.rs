@@ -74,6 +74,9 @@ pub struct NetDevice {
     /// Reusable receive bounce buffer; sized once to hold the largest receivable packet plus one
     /// overflow-detection byte so steady-state RX incurs zero heap allocations or stack bloat.
     rx_scratch: Vec<u8>,
+    /// Length of a validated frame already in `rx_scratch` that the receive ring could not yet
+    /// hold; it is delivered before anything else is read from the backend.
+    rx_held: Option<usize>,
 }
 
 impl NetDevice {
@@ -100,6 +103,7 @@ impl NetDevice {
             counters: NetCounters::default(),
             tx_scratch: Vec::new(),
             rx_scratch: Vec::new(),
+            rx_held: None,
         }
     }
 
@@ -126,8 +130,14 @@ impl NetDevice {
     }
 
     /// Raises or lowers the host-side link gate.
+    ///
+    /// Lowering it discards a frame held for a short receive ring, so nothing read before the
+    /// gate closed is delivered after it reopens.
     pub const fn set_link(&mut self, up: bool) {
         self.link_up = up;
+        if !up {
+            self.rx_held = None;
+        }
     }
 
     #[must_use]
@@ -182,6 +192,16 @@ impl NetDevice {
 
     pub(super) fn rx_scratch_mut(&mut self) -> &mut [u8] {
         &mut self.rx_scratch
+    }
+
+    /// Keeps the validated `total`-byte frame in the scratch buffer for the next delivery.
+    pub(super) const fn hold_rx(&mut self, total: usize) {
+        self.rx_held = Some(total);
+    }
+
+    /// The frame a short receive ring left undelivered, if any.
+    pub(super) const fn take_held_rx(&mut self) -> Option<usize> {
+        self.rx_held.take()
     }
 
     pub(super) const fn count_rx_ok(&mut self) {
@@ -248,6 +268,7 @@ impl VirtioDevice for NetDevice {
         self.negotiated_features = 0;
         self.tx_scratch.clear();
         self.rx_scratch.clear();
+        self.rx_held = None;
     }
 
     fn snapshot_state(&self) -> Vec<u8> {

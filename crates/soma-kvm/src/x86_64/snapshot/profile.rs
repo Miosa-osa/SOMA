@@ -268,6 +268,8 @@ pub(in crate::x86_64) fn host_profile(
     })
 }
 
+mod certified;
 mod legacy;
 #[cfg(test)]
 mod tests;
+pub(in crate::x86_64::snapshot) use certified::CertifiedCpuid;

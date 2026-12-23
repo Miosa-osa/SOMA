@@ -1,8 +1,10 @@
 //! The eventfd seams between the virtio bus and KVM: one irqfd per slot, one ioeventfd per
 //! queue-notify address.
 //!
-//! Registration happens before the vCPU can run and every descriptor is deregistered and
-//! closed in `Drop`, so a failed or timed-out sandbox leaves no KVM route behind.
+//! Registration happens before the vCPU can run. Neither type holds the VM it is registered
+//! with, so neither deregisters itself in `Drop`: the sandbox that owns the VM calls
+//! `unregister` in its teardown and on every path where a start or a resume fails after taking
+//! the routes, and a route that reaches neither is released when its VM is closed.
 
 use kvm_ioctls::{IoEventAddress, VmFd};
 use vmm_sys_util::eventfd::EventFd;

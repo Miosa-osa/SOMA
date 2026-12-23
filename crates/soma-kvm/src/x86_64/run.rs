@@ -10,6 +10,7 @@ use kvm_ioctls::{VcpuExit, VcpuFd};
 use super::{
     error::{MachineError, MachineErrorKind, Phase},
     exits::ExitLedger,
+    kick,
     mmio::MmioDispatch,
     ports::{PortBusHandle, PortEvent},
     watchdog::PauseSignal,
@@ -69,8 +70,9 @@ impl GuestExit {
 ///
 /// Port I/O is dispatched through the shared `bus`, MMIO through `mmio` when the machine has a
 /// device bus; when `sentinel` is given the loop stops as soon as the captured serial output
-/// ends with it. An interruption is a pause when `pause` is set and a deadline failure otherwise,
-/// so the two uses of the same signal never blur into one another.
+/// ends with it. An interruption is a pause when `pause` was requested, a deadline failure when
+/// it was cancelled, and otherwise nothing: an aborted pause's kick or a signal the embedding
+/// process sent this thread is absorbed and the guest runs on.
 ///
 /// `ledger` records each side of `KVM_RUN`. It is the only account of where a resume spends
 /// its time between the vCPU being armed and the guest doing anything the host can observe.
@@ -84,8 +86,13 @@ pub(crate) fn run(
 ) -> Result<GuestExit, MachineError> {
     let mut sampler = ledger.sampler();
     loop {
+        // Both are read here, after any kick was consumed below, so a request stored before the
+        // kick that announced it is always seen.
         if pause.try_claim() {
             return Ok(GuestExit::Paused);
+        }
+        if pause.is_cancelled() {
+            return Err(MachineError::new(Phase::Run, MachineErrorKind::Timeout));
         }
         sampler.entering();
         let exit = vcpu.run();
@@ -124,21 +131,12 @@ pub(crate) fn run(
             },
             Ok(VcpuExit::Hlt) => return Ok(GuestExit::Halt),
             Ok(VcpuExit::Shutdown) => return Ok(GuestExit::Shutdown),
-            Ok(VcpuExit::Intr) => {
-                if pause.try_claim() {
-                    return Ok(GuestExit::Paused);
-                }
-            }
+            Ok(VcpuExit::Intr) => kick::consume_pending()?,
             Ok(exit) => return Err(unexpected(&exit)),
-            Err(error) if error.errno() == libc::EINTR => {
-                if pause.try_claim() {
-                    return Ok(GuestExit::Paused);
-                }
-                if pause.is_aborted() {
-                    continue;
-                }
-                return Err(MachineError::new(Phase::Run, MachineErrorKind::Timeout));
-            }
+            // KVM returns without delivering the kick, so it is still pending and would
+            // interrupt every later entry. It is taken here and the top of the loop decides what
+            // it meant; an interruption that meant nothing is not a deadline.
+            Err(error) if error.errno() == libc::EINTR => kick::consume_pending()?,
             // KVM reports `EAGAIN` for a vCPU that is not runnable yet and cannot be blocked,
             // which is an application processor whose start-up signal has not arrived. It is not
             // a failure and must not end the thread: the guest's own SMP bringup sends the

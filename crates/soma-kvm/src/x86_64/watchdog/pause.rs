@@ -42,9 +42,9 @@ pub(crate) fn pause_all(vcpus: Vec<VcpuRun>, grace: Duration) -> Vec<PauseOutcom
     for (idx, slot) in pending.iter_mut().enumerate() {
         let Some(run) = slot.as_ref() else { continue };
         run.pause.request();
-        if let Err(error) = kick::kick(&run.worker, run.signal) {
-            let run = slot.take().expect("checked present");
-            let report = collect_after_kick_error(run.worker, &run.receiver, error);
+        if let Err(error) = kick::kick(run.worker(), run.signal) {
+            let mut run = slot.take().expect("checked present");
+            let report = collect_after_kick_error(run.take_worker(), &run.receiver, error);
             outcomes[idx] = Some(PauseOutcome::Stopped(report));
         }
     }
@@ -60,7 +60,7 @@ pub(crate) fn pause_all(vcpus: Vec<VcpuRun>, grace: Duration) -> Vec<PauseOutcom
         }
         if now.saturating_duration_since(last_kick) >= REKICK_INTERVAL {
             for run in pending.iter().flatten() {
-                let _ignored = kick::kick(&run.worker, run.signal);
+                let _ignored = kick::kick(run.worker(), run.signal);
             }
             last_kick = Instant::now();
         }
@@ -73,8 +73,9 @@ pub(crate) fn pause_all(vcpus: Vec<VcpuRun>, grace: Duration) -> Vec<PauseOutcom
         if let Some(run) = pending[wait_idx].as_ref()
             && let Some(event) = recv_finished(worker_wait(&run.receiver, wait))
         {
-            let run = pending[wait_idx].take().expect("checked present");
-            outcomes[wait_idx] = Some(PauseOutcome::Stopped(finish_collected(run.worker, event)));
+            let mut run = pending[wait_idx].take().expect("checked present");
+            let report = finish_collected(run.take_worker(), event);
+            outcomes[wait_idx] = Some(PauseOutcome::Stopped(report));
         }
     }
 
@@ -103,8 +104,9 @@ fn drain_ready(
             Err(TryRecvError::Empty) => None,
         };
         if let Some(event) = ready.and_then(|res| recv_finished(Some(res))) {
-            let run = slot.take().expect("checked present");
-            outcomes[idx] = Some(PauseOutcome::Stopped(finish_collected(run.worker, event)));
+            let mut run = slot.take().expect("checked present");
+            let report = finish_collected(run.take_worker(), event);
+            outcomes[idx] = Some(PauseOutcome::Stopped(report));
         } else {
             first.get_or_insert(idx);
             count += 1;
@@ -113,14 +115,14 @@ fn drain_ready(
     (first, count)
 }
 
-fn resolve_expired(run: VcpuRun) -> PauseOutcome {
+fn resolve_expired(mut run: VcpuRun) -> PauseOutcome {
     let ready = match run.receiver.try_recv() {
         Ok(event) => Some(Ok(event)),
         Err(TryRecvError::Disconnected) => Some(Err(())),
         Err(TryRecvError::Empty) => None,
     };
     if let Some(event) = ready.and_then(|res| recv_finished(Some(res))) {
-        return PauseOutcome::Stopped(finish_collected(run.worker, event));
+        return PauseOutcome::Stopped(finish_collected(run.take_worker(), event));
     }
     if run.pause.try_abort() {
         return PauseOutcome::TimedOut(run);
@@ -129,7 +131,7 @@ fn resolve_expired(run: VcpuRun) -> PauseOutcome {
     let Some(event) = recv_finished(worker_wait(&run.receiver, CANCELLATION_GRACE)) else {
         std::process::abort();
     };
-    PauseOutcome::Stopped(finish_collected(run.worker, event))
+    PauseOutcome::Stopped(finish_collected(run.take_worker(), event))
 }
 
 pub(super) fn worker_wait(

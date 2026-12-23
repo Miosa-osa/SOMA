@@ -261,3 +261,23 @@ fn random_packets_across_the_control_port_and_streams_never_fault_the_device() {
         assert!(guest.t.is_active());
     }
 }
+
+#[test]
+fn an_armed_port_accepts_once_even_after_the_guest_closes_its_connection() {
+    let mut guest = GuestVsock::boot();
+    let port = open_stream(&mut guest, STREAM_GUEST_PORT);
+    guest.send(
+        to_stream(port, STREAM_GUEST_PORT, VSOCK_OP_RW, 4, 0),
+        b"tail",
+    );
+    guest.send(to_stream(port, STREAM_GUEST_PORT, VSOCK_OP_RST, 0, 0), &[]);
+    guest.post_rx(4096);
+    guest.send(
+        to_stream(port, STREAM_GUEST_PORT, VSOCK_OP_REQUEST, 0, 0),
+        &[],
+    );
+    assert_eq!(guest.recv()[0].0.op, VSOCK_OP_RST);
+    let stream = guest.device().stream(port).expect("stream");
+    assert!(!stream.is_open());
+    assert_eq!(stream.pending_read(), 4);
+}

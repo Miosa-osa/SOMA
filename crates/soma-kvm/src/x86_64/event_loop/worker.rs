@@ -25,6 +25,7 @@ pub(super) struct Worker {
 
 impl Worker {
     pub(super) fn run(mut self) -> Self {
+        self.reassert_interrupts();
         let mut events = vec![EpollEvent::default(); self.notify.entries().len() + 3];
         'serve: loop {
             let ready = match self.epoll.wait(-1, &mut events) {
@@ -51,6 +52,20 @@ impl Worker {
             }
         }
         self
+    }
+
+    /// Raises every line whose transport still shows an interrupt the guest has not acknowledged.
+    ///
+    /// A capture's final drain completes chains with no worker to signal them, and a restore
+    /// carries that status with no edge behind it, so a starting or resumed thread repeats the
+    /// edge. A repeated virtio-mmio interrupt only makes the guest re-read `InterruptStatus`.
+    fn reassert_interrupts(&mut self) {
+        let bus = self.shared.lock();
+        for slot in bus.device_set().present() {
+            if bus.interrupt_status(slot) != 0 && self.irq.signal_slot(slot) {
+                bump(&mut self.report.slots[usize::from(slot.index())].interrupts);
+            }
+        }
     }
 
     /// Delivers whatever the host side already holds for the guest.

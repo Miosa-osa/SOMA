@@ -55,10 +55,12 @@ struct Prepared {
     notify: NotifyFds,
 }
 
+/// Declared in the order it must be released: a vCPU run that is dropped stops its vCPU with a
+/// kick, and the context is what keeps that kick harmless.
 struct Running {
-    context: RunContext,
     vcpus: Vec<VcpuRun>,
     event_loop: EventLoop,
+    context: RunContext,
 }
 
 /// A machine whose device thread stopped and whose vCPUs left `KVM_RUN`, every resource owned.
@@ -78,6 +80,10 @@ enum Stage {
 
 /// One owned sandbox machine.
 pub struct SandboxMachine {
+    /// Declared first so it is released first: a machine dropped without `finish` stops its
+    /// vCPUs and its device thread, and closes their descriptors, before the VM and the guest
+    /// memory under them are released.
+    stage: std::cell::RefCell<Stage>,
     machine: Machine,
     shared: Arc<SharedBus>,
     host_work: Arc<EventFd>,
@@ -87,7 +93,6 @@ pub struct SandboxMachine {
     /// The shared port bus, one console buffer whatever the vCPU count, taken back at the end.
     ports: Option<PortBusHandle>,
     exits: Arc<ExitLedger>,
-    stage: std::cell::RefCell<Stage>,
     clock: Stopwatch,
     timeline: Mutex<Timeline>,
     /// Where the ranges a guest reads from this machine's head are recorded, when a session asked

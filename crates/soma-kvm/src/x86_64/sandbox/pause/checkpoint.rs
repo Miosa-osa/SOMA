@@ -89,9 +89,9 @@ impl SandboxMachine {
         };
         let event_loop = match parked.resume() {
             Ok(event_loop) => event_loop,
-            Err(error) => {
+            Err(failure) => {
                 stop_timed_out(outcomes.into_iter());
-                return Err(MachineError::io(Phase::EventLoop, &error));
+                return Err(self.abandon_devices(*failure));
             }
         };
         self.finished.store(false, Ordering::Release);
@@ -123,15 +123,15 @@ impl SandboxMachine {
                         let _ignored = run.pause(CANCELLATION_GRACE);
                     }
                     stop_timed_out(iter);
-                    let _ignored = event_loop.stop();
+                    self.discard_devices(event_loop);
                     return Err(error);
                 }
             }
         }
         *self.stage.borrow_mut() = super::Stage::Running(Running {
-            context,
             vcpus: resumed,
             event_loop,
+            context,
         });
         self.wake_devices();
         Ok(())

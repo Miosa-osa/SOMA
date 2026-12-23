@@ -5,14 +5,14 @@
 //! state. Nothing here runs a vCPU; every call happens while the thread that owns it is
 //! outside `KVM_RUN`.
 
-use kvm_bindings::{KVM_MAX_CPUID_ENTRIES, Msrs, kvm_msr_entry, kvm_xsave};
+use kvm_bindings::{CpuId, KVM_MAX_CPUID_ENTRIES, Msrs, kvm_msr_entry, kvm_xsave};
 use kvm_ioctls::KvmNestedStateBuffer;
 use kvm_ioctls::{Cap, Kvm, VcpuFd};
 
 use super::{error::SnapshotError, profile::XSAVE_LIMIT};
 use crate::snapshot::kvm_state::{
-    CpuidEntries, Fpu, LapicState, MpState, MsrEntries, Regs, Sregs, VcpuEvents, VcpuState,
-    VcpuStateParts, Xcrs, XsaveArea,
+    CpuidEntries, Fpu, KvmStateError, LapicState, MpState, MsrEntries, Regs, Sregs, VcpuEvents,
+    VcpuState, VcpuStateParts, Xcrs, XsaveArea,
 };
 use crate::x86_64::tsc;
 
@@ -23,7 +23,8 @@ const MSR_TSC_DEADLINE: u32 = 0x0000_06e0;
 ///
 /// It is intersected with `KVM_GET_MSR_INDEX_LIST`, so a host that does not implement an
 /// entry simply drops it instead of failing, while an entry outside this list can never enter
-/// or leave a snapshot however many registers the host supports. Every entry is architectural
+/// a snapshot however many registers the host supports, and [`check_msrs`] refuses a snapshot
+/// that carries one before any register is written. Every entry is architectural
 /// guest state that the pinned kernel actually uses: the system-call and sysenter
 /// configuration, segment bases, the memory-type and misc-enable configuration, the timestamp
 /// counter and its deadline timer, the speculation-control and extended-supervisor-state
@@ -142,17 +143,43 @@ pub(super) fn read(kvm: &Kvm, vcpu: &VcpuFd) -> Result<VcpuState, SnapshotError>
     })?)
 }
 
-/// Installs the CPU configuration: the CPUID template and the allowlisted MSRs.
+/// Refuses a decoded MSR table that names a register outside the allowlist.
+///
+/// Capture can only ever write allowlisted registers, so any other index was put there by
+/// something that is not this implementation, and `KVM_SET_MSRS` would install it.
 ///
 /// # Errors
 ///
-/// Returns the KVM failure or a partial MSR write.
+/// Returns [`KvmStateError::InvalidField`] naming the first register outside the allowlist.
+pub(super) fn check_msrs(msrs: &MsrEntries) -> Result<(), SnapshotError> {
+    match msrs
+        .entries()
+        .iter()
+        .find(|entry| !MSR_ALLOWLIST.contains(&entry.index))
+    {
+        None => Ok(()),
+        Some(entry) => Err(SnapshotError::KvmState(KvmStateError::InvalidField {
+            field: "msr index outside the snapshot allowlist",
+            value: u64::from(entry.index),
+        })),
+    }
+}
+
+/// Installs the CPU configuration: the certified CPUID template and the allowlisted MSRs.
+///
+/// `cpuid` is the template this host derived for the processor, not the table the snapshot
+/// section carries; see `profile::CertifiedCpuid`.
+///
+/// # Errors
+///
+/// Returns a register outside the allowlist, the KVM failure, or a partial MSR write.
 pub(super) fn write_configuration(
-    _kvm: &Kvm,
     vcpu: &VcpuFd,
+    cpuid: &CpuId,
     state: &VcpuState,
 ) -> Result<(), SnapshotError> {
-    vcpu.set_cpuid2(&state.cpuid().try_into()?)
+    check_msrs(state.msrs())?;
+    vcpu.set_cpuid2(cpuid)
         .map_err(|error| SnapshotError::ioctl("KVM_SET_CPUID2", error))?;
     let msrs = Msrs::try_from(state.msrs())?;
     let written = vcpu
@@ -237,7 +264,8 @@ fn write_xsave(kvm: &Kvm, vcpu: &VcpuFd, xsave: &kvm_xsave) -> Result<(), Snapsh
 /// Refuses a vCPU that carries nested-virtualization state.
 ///
 /// Version 1 does not certify nested state, so a machine that somehow entered guest mode is
-/// rejected at capture rather than restored with silently dropped state.
+/// rejected at capture rather than restored with silently dropped state. Restore refuses a
+/// section that records nested state for the same reason; see `restore::sections`.
 fn reject_nested_state(kvm: &Kvm, vcpu: &VcpuFd) -> Result<(), SnapshotError> {
     if !kvm.check_extension(Cap::NestedState) {
         return Ok(());

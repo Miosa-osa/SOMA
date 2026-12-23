@@ -49,6 +49,11 @@ impl ChainHandler for NetDevice {
         if read_readable(mem, chain, skip, &mut self.tx_scratch[..copy_len])? != copy_len {
             return Err(DeviceFault::Protocol);
         }
+        if vnet_hdr {
+            // The guest can rewrite its header between the validating read and this copy, so
+            // the backend is handed the validated header, never the second fetch.
+            self.tx_scratch[..VIRTIO_NET_HDR_LEN].copy_from_slice(&hdr.to_bytes());
+        }
         match self.backend.transmit(&self.tx_scratch[..copy_len]) {
             Ok(()) => {
                 self.counters.tx_ok = self.counters.tx_ok.saturating_add(1);

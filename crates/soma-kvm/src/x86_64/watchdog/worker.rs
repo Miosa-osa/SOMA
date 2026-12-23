@@ -88,7 +88,7 @@ pub(super) fn cancel(
     signal: libc::c_int,
     pause: &PauseSignal,
 ) -> RunReport {
-    pause.clear_for_cancel();
+    pause.cancel();
     let kick_error = kick::kick(&worker, signal).err();
     match receiver.recv_timeout(CANCELLATION_GRACE) {
         Ok(WorkerEvent::Finished(mmio, result, vcpu)) => {
