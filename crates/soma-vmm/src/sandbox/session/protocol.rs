@@ -130,8 +130,8 @@ pub type ActivationJob = Box<dyn FnOnce() -> Result<(), SessionError> + Send>;
 pub enum Activation {
     /// The broker accepted the receipt before this returned.
     Done,
-    /// The broker still has to be asked. The session asks it in the background and raises the
-    /// link only after it answers, and every operation that needs the network waits for that.
+    /// The broker still has to be asked. The session asks it on its own thread, raises the
+    /// link only after it answers, and reports the launch only once the machine is Ready.
     Deferred(ActivationJob),
 }
 

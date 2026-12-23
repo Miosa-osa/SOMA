@@ -71,23 +71,67 @@ fn errno_of(error: &io::Error) -> i32 {
     error.raw_os_error().unwrap_or(0)
 }
 
-/// Writes `setgroups`, `gid_map`, and `uid_map` for `pid` as single identity entries.
+/// `CAP_SETGID`, which lets a launcher write a group map without first denying `setgroups`.
+const CAP_SETGID: u32 = 6;
+
+/// Whether this launcher may leave `setgroups` allowed in the child's user namespace.
 ///
-/// A root launcher may map any identity; an unprivileged launcher may only map its own.
+/// Only then can the child empty the supplementary group list it inherits across the clone.
+/// The capability alone is not enough: a launcher that is root inside a user namespace whose
+/// `setgroups` is already denied passes that state on to every child namespace, where the
+/// child's own `setgroups` would be refused, so such a launcher keeps the deny path.
+pub(crate) fn launcher_can_set_groups() -> bool {
+    let capable = i32::try_from(std::process::id())
+        .ok()
+        .and_then(|pid| process_status(pid).ok())
+        .is_some_and(|status| status.capabilities_effective & (1 << CAP_SETGID) != 0);
+    capable && fs::read_to_string("/proc/self/setgroups").is_ok_and(|state| state.trim() == "allow")
+}
+
+/// Writes `gid_map` and `uid_map` for `pid` as single identity entries.
+///
+/// A launcher with `CAP_SETGID` may map any identity and leaves `setgroups` allowed so the
+/// child drops its supplementary groups; any other launcher may only map its own identity,
+/// and the kernel demands `setgroups` be denied first, which keeps the inherited groups.
 ///
 /// # Errors
 ///
 /// Returns [`NamespaceError::IdMap`] naming the file the kernel rejected.
-pub fn write_id_maps(pid: i32, identity: Identity) -> Result<(), NamespaceError> {
+pub fn write_id_maps(
+    pid: i32,
+    identity: Identity,
+    drops_groups: bool,
+) -> Result<(), NamespaceError> {
     let write = |file: &'static str, value: String| {
         fs::write(format!("/proc/{pid}/{file}"), value).map_err(|error| NamespaceError::IdMap {
             file,
             errno: errno_of(&error),
         })
     };
-    write("setgroups", "deny\n".to_owned())?;
+    if !drops_groups {
+        write("setgroups", "deny\n".to_owned())?;
+    }
     write("gid_map", format!("{0} {0} 1\n", identity.gid))?;
     write("uid_map", format!("{0} {0} 1\n", identity.uid))
+}
+
+/// Whether `pid` still holds any supplementary group, read from `/proc/<pid>/status`.
+///
+/// # Errors
+///
+/// Returns [`NamespaceError::Read`] or [`NamespaceError::Malformed`].
+pub(crate) fn has_supplementary_groups(pid: i32) -> Result<bool, NamespaceError> {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).map_err(|error| {
+        NamespaceError::Read {
+            what: "status",
+            errno: errno_of(&error),
+        }
+    })?;
+    let groups = status.lines().find_map(|line| line.strip_prefix("Groups:"));
+    Ok(!groups
+        .ok_or(NamespaceError::Malformed("status"))?
+        .trim()
+        .is_empty())
 }
 
 fn namespace_inode(pid_text: &str, name: &'static str) -> Result<u64, NamespaceError> {
@@ -235,5 +279,16 @@ mod tests {
         }
         let names = interfaces_of(std::process::id().try_into().expect("pid")).expect("interfaces");
         assert!(names.iter().any(|name| name == "lo"));
+    }
+
+    /// The drop path needs a child that may call `setgroups`, which a denied namespace forbids.
+    #[test]
+    fn a_launcher_whose_namespace_denies_setgroups_never_takes_the_drop_path() {
+        let Ok(state) = fs::read_to_string("/proc/self/setgroups") else {
+            return;
+        };
+        if state.trim() != "allow" {
+            assert!(!launcher_can_set_groups());
+        }
     }
 }

@@ -1,18 +1,20 @@
 //! The bounded lifecycle the worker serves over its control descriptor.
 //!
 //! One packet is one request and one reply, served in arrival order on the only thread the
-//! worker has. Three things bound the session: a packet may not exceed
-//! [`MAX_REQUEST_BYTES`], a session may not exceed [`MAX_REQUESTS`] packets, and every request
-//! that decodes is one the [`Machine`] itself admits or refuses, so a supervisor cannot spend
-//! the worker's memory or drive it outside its own state machine.
+//! worker has. Two things bound the session: a packet may not exceed [`MAX_REQUEST_BYTES`],
+//! and every request that decodes is one the [`Machine`] itself admits or refuses, so a
+//! supervisor cannot spend the worker's memory or drive it outside its own state machine.
+//! The number of packets is not bounded: the worker holds a tenant's machine, every packet is
+//! served and forgotten, and the Machine evicts its own oldest receipts, so a count would only
+//! end a long-lived sandbox that is polled or driven through a terminal.
 //!
 //! The session always ends, and its exit status says which way: on a stop the Machine
-//! completed, on a shutdown request, when the control socket reaches end of stream because the
-//! supervisor is gone, or when the request budget runs out.
+//! completed, on a shutdown request, or when the control socket reaches end of stream because
+//! the supervisor is gone.
 
 use soma_jail::{DescriptorManifest, DescriptorRole, Phase, attest, install_filter};
 use soma_vmm::{
-    MAX_OPERATION_RECEIPTS, Machine,
+    Machine,
     control::{MAX_REQUEST_BYTES, Reply, Request},
 };
 
@@ -23,12 +25,6 @@ mod claim;
 mod file;
 mod recovery;
 mod workspace;
-
-/// The request budget of one worker life.
-///
-/// The Machine retains at most [`MAX_OPERATION_RECEIPTS`] terminal receipts, so a supervisor
-/// that has sent that many packets has either finished or is no longer following the contract.
-const MAX_REQUESTS: usize = MAX_OPERATION_RECEIPTS;
 
 /// Serves requests until the lifecycle ends, and returns the worker's exit status.
 pub fn serve(control: &Channel, manifest: &DescriptorManifest) -> i32 {
@@ -47,7 +43,7 @@ pub fn serve(control: &Channel, manifest: &DescriptorManifest) -> i32 {
     let mut buffer = vec![0u8; MAX_REQUEST_BYTES];
     // The broker's attestations, held only for the recovery that follows them.
     let mut attested = soma_kvm::snapshot::RestoreAttestations::default();
-    for _ in 0..MAX_REQUESTS {
+    loop {
         let (count, descriptors) = match control.receive(&mut buffer) {
             Ok((0, _)) => return exit::SUPERVISOR_GONE,
             Ok(packet) => packet,
@@ -121,7 +117,6 @@ pub fn serve(control: &Channel, manifest: &DescriptorManifest) -> i32 {
             return status;
         }
     }
-    exit::REQUEST_BUDGET
 }
 
 /// Performs one request, replying exactly once, and returns the exit status when it ends the

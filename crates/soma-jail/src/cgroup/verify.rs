@@ -1,9 +1,47 @@
 //! Readback verification of cgroup v2 leaf limits.
 
-use super::{CgroupError, CgroupLeaf, CgroupReadback, files::io_max_line};
-use crate::spec::CgroupLimits;
+use super::{
+    CgroupError, CgroupLeaf, CgroupReadback,
+    files::{io_max_line, parse_max, readback},
+};
+use crate::spec::{CgroupLimits, CpuMax};
 
 impl CgroupLeaf {
+    /// Reads every limit back from the kernel.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CgroupError::Read`] or [`CgroupError::Readback`] for an unparsable value.
+    pub fn readback(&self) -> Result<CgroupReadback, CgroupError> {
+        let cpu = self.read("cpu.max")?;
+        let (quota, period) = cpu
+            .split_once(' ')
+            .ok_or_else(|| readback("cpu.max", "quota period", &cpu))?;
+        let io_max = self.read("io.max").ok().filter(|value| !value.is_empty());
+        let cpu_max_burst_us = self
+            .read("cpu.max.burst")
+            .ok()
+            .and_then(|value| value.parse().ok());
+        let cpu_weight = self
+            .read("cpu.weight")
+            .ok()
+            .and_then(|value| value.parse().ok());
+        Ok(CgroupReadback {
+            memory_max: parse_max("memory.max", &self.read("memory.max")?)?,
+            swap_max: parse_max("memory.swap.max", &self.read("memory.swap.max")?)?,
+            oom_group: self.read("memory.oom.group")? == "1",
+            cpu_max: CpuMax {
+                quota_us: parse_max("cpu.max", quota)?,
+                period_us: parse_max("cpu.max", period)?,
+            },
+            cpu_max_burst_us,
+            cpu_weight,
+            pids_max: u32::try_from(parse_max("pids.max", &self.read("pids.max")?)?)
+                .map_err(|_| readback("pids.max", "u32", "overflow"))?,
+            io_max,
+        })
+    }
+
     /// Reads the limits back and compares them with `limits`.
     ///
     /// # Errors

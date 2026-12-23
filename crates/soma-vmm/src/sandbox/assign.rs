@@ -98,7 +98,11 @@ impl Session {
             Activation::Deferred(job) => Some(job),
         };
         if let Some(job) = job {
-            return self.activate_in_background(job);
+            // The broker is asked off this thread, but the launch does not report success
+            // until it has answered and the machine is Ready: a session is never handed out
+            // as usable while its network is still unproven.
+            self.activate_in_background(job)?;
+            return self.settle();
         }
         self.requests
             .send(Request::RaiseLink)
@@ -113,12 +117,12 @@ impl Session {
         }
     }
 
-    /// Asks the broker off the launch path, and raises the link only once it has answered.
+    /// Asks the broker on its own thread, and raises the link only once it has answered.
     ///
-    /// The launch returns here; the broker's answer, the link, and the machine's Ready arrive
-    /// behind it. Nothing may use the network before they do, so every operation that can
-    /// (`execute`, `file`, `pty`, a shutdown) first calls [`Self::settle`], which waits for the
-    /// answer a bounded time and ends the session with [`SessionError::Network`] when it is no.
+    /// The broker's answer, the link, and the machine's Ready arrive behind this call, and
+    /// [`Self::raise_the_link`] waits for all three through [`Self::settle`] before the launch
+    /// reports success. Settle bounds that wait and ends the session with
+    /// [`SessionError::Network`] when the answer is no or never comes.
     fn activate_in_background(
         &mut self,
         job: super::session::ActivationJob,
@@ -222,7 +226,7 @@ mod tests {
             .expect("started");
         assert!(
             !accepted.load(Ordering::SeqCst),
-            "the launch must return before the broker has answered"
+            "the broker is asked on its own thread"
         );
         session.settle().expect("settled");
         assert!(accepted.load(Ordering::SeqCst));
@@ -230,6 +234,42 @@ mod tests {
         assert!(session.settle().is_ok(), "settling twice is a no-op");
         drop(session);
         assert_eq!(stand_in.join().expect("stand-in"), vec!["raise"]);
+    }
+
+    /// A launch that defers its activation still reports success only after the broker has
+    /// accepted and the machine is Ready, and reports the refusal when the broker declines.
+    #[test]
+    fn a_launch_with_a_deferred_activation_reports_only_a_proven_network() {
+        let receipt = ActivationReceipt::from_bytes(&[1; ActivationReceipt::LEN]).expect("receipt");
+        let (mut session, stand_in) = session_with_stand_in();
+        let accepted = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&accepted);
+        let launched = session.raise_the_link(&receipt, &mut |_| {
+            let flag = Arc::clone(&flag);
+            Ok(Activation::Deferred(Box::new(move || {
+                std::thread::sleep(Duration::from_millis(50));
+                flag.store(true, Ordering::SeqCst);
+                Ok(())
+            })))
+        });
+        assert_eq!(launched, Ok(()));
+        assert!(
+            accepted.load(Ordering::SeqCst),
+            "reported before the broker"
+        );
+        drop(session);
+        assert_eq!(stand_in.join().expect("stand-in"), vec!["raise"]);
+
+        let (mut session, stand_in) = session_with_stand_in();
+        let refused = session.raise_the_link(&receipt, &mut |_| {
+            Ok(Activation::Deferred(Box::new(|| {
+                Err(SessionError::Network)
+            })))
+        });
+        assert_eq!(refused, Err(SessionError::Network));
+        assert!(!session.is_usable());
+        drop(session);
+        assert!(stand_in.join().expect("stand-in").is_empty());
     }
 
     /// A refused activation ends the session, and the link is never raised.

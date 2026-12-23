@@ -23,6 +23,8 @@ use crate::{
 /// Everything the child needs, prepared by the parent.
 pub(crate) struct ChildPlan {
     pub identity: Identity,
+    /// Whether the launcher left `setgroups` allowed so the child can empty its group list.
+    pub drop_groups: bool,
     pub rlimits: Rlimits,
     pub root: CString,
     /// Relocated read end of the synchronization pipe.
@@ -87,9 +89,15 @@ fn wait_for_launcher(sync_read: RawFd) -> Result<(), ChildFailure> {
     }
 }
 
-fn set_identity(identity: Identity) -> Result<(), ChildFailure> {
-    // SAFETY: both calls take integer identities only.
+fn set_identity(identity: Identity, drop_groups: bool) -> Result<(), ChildFailure> {
+    // SAFETY: `setgroups` reads nothing through the null list because the count is zero, and
+    // the other two calls take integer identities only.
     unsafe {
+        if drop_groups {
+            // The launcher's supplementary groups are inherited across the clone and are not
+            // touched by `setresgid`; the startup filter denies `setgroups` from here on.
+            check(ChildStep::SetGid, libc::setgroups(0, std::ptr::null()))?;
+        }
         check(
             ChildStep::SetGid,
             libc::setresgid(identity.gid, identity.gid, identity.gid),
@@ -137,7 +145,7 @@ fn apply_rlimits(rlimits: &Rlimits) -> Result<(), ChildFailure> {
 fn steps(plan: &ChildPlan, report: &mut RawFd) -> Result<(), ChildFailure> {
     death_signal()?;
     wait_for_launcher(plan.sync_read)?;
-    set_identity(plan.identity)?;
+    set_identity(plan.identity, plan.drop_groups)?;
     // Credential changes clear the parent-death signal, so it is set again here.
     death_signal()?;
     // SAFETY: `PR_SET_DUMPABLE` takes integer arguments only.

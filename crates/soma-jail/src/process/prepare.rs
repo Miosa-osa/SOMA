@@ -75,6 +75,7 @@ pub(super) fn prepare(
     spec: &JailSpec,
     jail_root: &Path,
     resources: &Resources,
+    drop_groups: bool,
 ) -> Result<Launchpad, LaunchError> {
     let (sync_read, sync_write) = pipe()?;
     let (report_read, report_write) = pipe()?;
@@ -98,6 +99,7 @@ pub(super) fn prepare(
         .map_or(-1, |entry| entry.source);
     let plan = ChildPlan {
         identity: spec.identity,
+        drop_groups,
         rlimits: spec.rlimits,
         root: CString::new(jail_root.as_os_str().as_bytes()).unwrap_or_default(),
         sync_read: sync_read_high.as_raw_fd(),

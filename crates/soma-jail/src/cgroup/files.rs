@@ -1,6 +1,15 @@
 //! Reading, parsing, and encoding cgroup v2 interface files.
 
-use std::{ffi::CString, fs, io, os::unix::ffi::OsStrExt, path::Path};
+use std::{
+    ffi::CString,
+    fs,
+    io::{self, Read as _, Write as _},
+    os::{
+        fd::{AsRawFd as _, BorrowedFd, FromRawFd as _},
+        unix::{ffi::OsStrExt, fs::MetadataExt as _},
+    },
+    path::Path,
+};
 
 use super::CgroupError;
 use crate::spec::IoMax;
@@ -38,6 +47,54 @@ pub(super) fn read(root: &Path, file: &'static str) -> Result<String, CgroupErro
             file,
             errno: errno_of(&error),
         })
+}
+
+/// Opens one interface file relative to a leaf's own directory descriptor.
+///
+/// A leaf is addressed through the descriptor its owner holds, never through its name, so a
+/// directory that later appears under the same name is out of reach.
+#[allow(unsafe_code)]
+fn open_in(dir: BorrowedFd<'_>, file: &str, flags: libc::c_int) -> io::Result<fs::File> {
+    const MODE: libc::c_uint = 0o666;
+    let name = CString::new(file).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
+    // SAFETY: `dir` is a live borrowed descriptor and `name` is a valid NUL-terminated string
+    // that outlives the call; `openat` has no other memory precondition.
+    let descriptor = unsafe {
+        libc::openat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            flags | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+            MODE,
+        )
+    };
+    if descriptor < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `openat` just returned this descriptor, so nothing else owns it.
+    Ok(unsafe { fs::File::from_raw_fd(descriptor) })
+}
+
+/// Reads one interface file of the leaf behind `dir` and trims it.
+pub(super) fn read_in(dir: BorrowedFd<'_>, file: &str) -> io::Result<String> {
+    let mut value = String::new();
+    open_in(dir, file, libc::O_RDONLY)?.read_to_string(&mut value)?;
+    Ok(value.trim().to_owned())
+}
+
+/// Writes one interface file of the leaf behind `dir` in a single write.
+pub(super) fn write_in(dir: BorrowedFd<'_>, file: &str, value: &str) -> io::Result<()> {
+    let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC;
+    open_in(dir, file, flags)?.write_all(value.as_bytes())
+}
+
+/// Whether `path` still names the directory `dir` was opened on.
+///
+/// A removed leaf, or a successor created under the same name, is a different inode.
+pub(super) fn names_directory(path: &Path, dir: &fs::File) -> bool {
+    match (fs::symlink_metadata(path), dir.metadata()) {
+        (Ok(named), Ok(held)) => named.dev() == held.dev() && named.ino() == held.ino(),
+        _ => false,
+    }
 }
 
 /// The `io.max` line for one device; a zero dimension is written as `max`.

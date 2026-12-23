@@ -13,7 +13,7 @@ mod spawn;
 mod wait;
 
 use std::{
-    fs, io,
+    io,
     os::fd::AsRawFd,
     path::PathBuf,
     time::{Duration, Instant},
@@ -35,10 +35,10 @@ use crate::{
     evidence::{JailEvidence, NamespaceIds, ProcessStatus},
     manifest::{DescriptorRole, STANDARD_STREAMS},
     namespaces::{
-        NamespaceError, namespace_ids_of, own_namespace_ids, process_status, verify_interfaces,
-        write_id_maps,
+        NamespaceError, has_supplementary_groups, launcher_can_set_groups, namespace_ids_of,
+        own_namespace_ids, process_status, verify_interfaces, write_id_maps,
     },
-    reconcile::{Disposition, JailLedger},
+    reconcile::{Disposition, JailLedger, create_jail_root, reclaim_leaf},
     seccomp::Phase,
     spec::JailSpec,
 };
@@ -66,8 +66,9 @@ fn observe(
     spec: &JailSpec,
     pid: i32,
     ledger: &JailLedger,
+    drops_groups: bool,
 ) -> Result<(NamespaceIds, usize), LaunchError> {
-    write_id_maps(pid, spec.identity).map_err(LaunchError::IdMap)?;
+    write_id_maps(pid, spec.identity, drops_groups).map_err(LaunchError::IdMap)?;
     let own = own_namespace_ids().map_err(LaunchError::Namespace)?;
     let namespaces = namespace_ids_of(pid).map_err(LaunchError::Namespace)?;
     if !namespaces.differs_entirely_from(&own) {
@@ -97,6 +98,7 @@ fn release(
     pid: i32,
     ends: &ParentEnds,
     ledger: &mut JailLedger,
+    drops_groups: bool,
 ) -> Result<ProcessStatus, LaunchError> {
     // SAFETY: one byte from a valid local buffer is written to an owned descriptor.
     if unsafe { libc::write(ends.sync_write.as_raw_fd(), [1u8].as_ptr().cast(), 1) } != 1 {
@@ -117,7 +119,9 @@ fn release(
             && status.no_new_privs
             && status.seccomp_mode == 2
             && status.capabilities_effective == 0
-            && status.capabilities_permitted == 0;
+            && status.capabilities_permitted == 0
+            // A launcher that could drop its supplementary groups must see none survive.
+            && !(drops_groups && has_supplementary_groups(pid).unwrap_or(true));
         if expected {
             return Ok(status);
         }
@@ -174,19 +178,36 @@ pub fn launch(
         cleanup: ledger.reconcile(Instant::now() + CLEANUP_DEADLINE),
     };
 
-    let leaf = match CgroupLeaf::create(&anchors.cgroup_root, &spec.leaf, &spec.limits) {
-        Ok(leaf) => leaf,
-        Err(error) => return Err(fail(&mut ledger, LaunchError::Cgroup(error))),
+    let drops_groups = launcher_can_set_groups();
+    let make = || CgroupLeaf::make(&anchors.cgroup_root, &spec.leaf, &spec.limits);
+    let created = match make() {
+        // A leaf under this name that holds no process and that no live launcher owns, in this
+        // process or any other, is what a dead launcher left behind; it is removed, never
+        // killed, and the launch starts afresh.
+        Err(CgroupError::AlreadyExists)
+            if reclaim_leaf(&anchors.cgroup_root, spec.leaf.as_str(), &jail_root) =>
+        {
+            make()
+        }
+        other => other,
     };
-    ledger.record_cgroup(leaf);
-    if let Err(error) = fs::create_dir(&jail_root) {
+    match created {
+        Ok(leaf) => ledger.record_cgroup(leaf),
+        Err(error) => return Err(fail(&mut ledger, LaunchError::Cgroup(error))),
+    }
+    // The leaf is owned before its limits are written, so a rejected limit is cleaned up and
+    // reported by the same reconciliation as every later failure.
+    if let Some(Err(error)) = ledger.cgroup().map(|leaf| leaf.write_limits(&spec.limits)) {
+        return Err(fail(&mut ledger, LaunchError::Cgroup(error)));
+    }
+    if let Err(error) = create_jail_root(&jail_root, spec.leaf.as_str()) {
         return Err(fail(
             &mut ledger,
             LaunchError::JailRoot(error.raw_os_error().unwrap_or(0)),
         ));
     }
     ledger.record_jail_root();
-    let Launchpad { plan, ends } = match prepare(spec, &jail_root, &resources) {
+    let Launchpad { plan, ends } = match prepare(spec, &jail_root, &resources, drops_groups) {
         Ok(launchpad) => launchpad,
         Err(error) => return Err(fail(&mut ledger, error)),
     };
@@ -201,11 +222,11 @@ pub fn launch(
     };
     ledger.record_child(pid, pidfd);
 
-    let (namespaces, interface_count) = match observe(spec, pid, &ledger) {
+    let (namespaces, interface_count) = match observe(spec, pid, &ledger, drops_groups) {
         Ok(observed) => observed,
         Err(error) => return Err(fail(&mut ledger, error)),
     };
-    let status = match release(spec, pid, &ends, &mut ledger) {
+    let status = match release(spec, pid, &ends, &mut ledger, drops_groups) {
         Ok(status) => status,
         Err(error) => return Err(fail(&mut ledger, error)),
     };

@@ -19,6 +19,9 @@ pub use disposition::{Disposition, Residual, ResidualKind};
 // releasing; that one owns the vocabulary a caller is answered in, which is the part other
 // crates match on and print.
 mod disposition;
+mod orphan;
+
+pub(crate) use orphan::{create_jail_root, reclaim_leaf};
 
 const DRAIN_BACKOFF: Duration = Duration::from_millis(5);
 /// How long a dropped ledger may spend releasing what it still owns.
@@ -57,24 +60,25 @@ fn remove_directory(path: &Path) -> Result<(), i32> {
     }
 }
 
-fn drain_and_remove(leaf: &CgroupLeaf, deadline: Instant, residuals: &mut Vec<Residual>) -> bool {
+/// Kills whatever the leaf still holds and waits for the kernel to drain it.
+fn drain(leaf: &CgroupLeaf, deadline: Instant) {
     let _ = leaf.kill_all();
     while leaf.populated().unwrap_or(false) && Instant::now() < deadline {
         thread::sleep(DRAIN_BACKOFF);
     }
+}
+
+fn remove_leaf(leaf: &CgroupLeaf, deadline: Instant, residuals: &mut Vec<Residual>) -> bool {
     match leaf.remove(deadline) {
         Ok(()) => true,
-        Err(CgroupError::Remove(errno)) => {
+        Err(error) => {
+            let errno = match error {
+                CgroupError::Remove(errno) => errno,
+                _ => 0,
+            };
             residuals.push(Residual {
                 kind: ResidualKind::Cgroup,
                 errno,
-            });
-            false
-        }
-        Err(_) => {
-            residuals.push(Residual {
-                kind: ResidualKind::Cgroup,
-                errno: 0,
             });
             false
         }
@@ -83,6 +87,7 @@ fn drain_and_remove(leaf: &CgroupLeaf, deadline: Instant, residuals: &mut Vec<Re
 
 impl JailLedger {
     pub(crate) fn new(leaf: String, jail_root: PathBuf) -> Self {
+        orphan::claim(&leaf);
         Self {
             leaf,
             jail_root,
@@ -166,12 +171,21 @@ impl JailLedger {
         if self.reaped {
             self.pidfd = None;
         }
-        if let Some(leaf) = &self.cgroup
-            && drain_and_remove(leaf, deadline, &mut residuals)
-        {
-            self.cgroup = None;
+        if let Some(leaf) = &self.cgroup {
+            drain(leaf, deadline);
         }
-        if self.jail_root_created {
+        // The jail root goes while this ledger's leaf still reserves the name; once the leaf is
+        // removed another launcher may own a root under the same path.
+        let name_lost = self.cgroup.as_ref().is_some_and(|leaf| !leaf.exists());
+        if self.jail_root_created && name_lost {
+            // The leaf vanished under its owner, so nothing proves the root is still this
+            // ledger's; it is reported once and left for the next launch of the name.
+            self.jail_root_created = false;
+            residuals.push(Residual {
+                kind: ResidualKind::JailRoot,
+                errno: libc::ESTALE,
+            });
+        } else if self.jail_root_created {
             match remove_directory(&self.jail_root) {
                 Ok(()) => self.jail_root_created = false,
                 Err(errno) => residuals.push(Residual {
@@ -179,6 +193,11 @@ impl JailLedger {
                     errno,
                 }),
             }
+        }
+        if let Some(leaf) = &self.cgroup
+            && remove_leaf(leaf, deadline, &mut residuals)
+        {
+            self.cgroup = None;
         }
         let disposition = Disposition::from_residuals(residuals);
         self.disposition = Some(disposition.clone());
@@ -188,30 +207,44 @@ impl JailLedger {
     /// Recovers the resources named by a record whose launcher is gone.
     ///
     /// The process, if any, is killed through `cgroup.kill` because no pidfd survives a crash.
+    /// A leaf a live launcher still owns is not recoverable: nothing in it is killed or removed
+    /// and it is reported as a residual with `EWOULDBLOCK`.
     #[must_use]
     pub fn recover(cgroup_root: &Path, record: &LedgerRecord, deadline: Instant) -> Disposition {
         let mut residuals = Vec::new();
-        match CgroupLeaf::open_existing(cgroup_root, &record.leaf) {
-            Ok(leaf) => {
-                drain_and_remove(&leaf, deadline, &mut residuals);
+        let leaf = match CgroupLeaf::open_existing(cgroup_root, &record.leaf) {
+            Ok(leaf) if leaf.claim() => Some(leaf),
+            Ok(_) => {
+                return Disposition::from_residuals(vec![Residual {
+                    kind: ResidualKind::Cgroup,
+                    errno: libc::EWOULDBLOCK,
+                }]);
             }
-            Err(CgroupError::Open(errno)) if errno == libc::ENOENT => {}
-            Err(CgroupError::Open(errno)) => {
+            Err(CgroupError::Open(errno)) if errno == libc::ENOENT => None,
+            Err(error) => {
+                let errno = match error {
+                    CgroupError::Open(errno) => errno,
+                    _ => 0,
+                };
                 residuals.push(Residual {
                     kind: ResidualKind::Cgroup,
                     errno,
                 });
+                None
             }
-            Err(_) => residuals.push(Residual {
-                kind: ResidualKind::Cgroup,
-                errno: 0,
-            }),
+        };
+        if let Some(leaf) = &leaf {
+            drain(leaf, deadline);
         }
+        // As in `reconcile`, the root goes while the claimed leaf still reserves the name.
         if let Err(errno) = remove_directory(&record.jail_root) {
             residuals.push(Residual {
                 kind: ResidualKind::JailRoot,
                 errno,
             });
+        }
+        if let Some(leaf) = &leaf {
+            remove_leaf(leaf, deadline, &mut residuals);
         }
         Disposition::from_residuals(residuals)
     }
@@ -224,6 +257,7 @@ impl Drop for JailLedger {
         if self.pidfd.is_some() || self.cgroup.is_some() || self.jail_root_created {
             let _ = self.reconcile(Instant::now() + DROP_DEADLINE);
         }
+        orphan::release(&self.leaf);
     }
 }
 

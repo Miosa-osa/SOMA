@@ -44,6 +44,14 @@ fn child_runs_as_the_ephemeral_identity_in_six_fresh_namespaces() {
         (evidence.status.uid, evidence.status.gid),
         (IDENTITY.uid, IDENTITY.gid)
     );
+    // The launcher's own supplementary groups must not survive into the child.
+    let status = fs::read_to_string(format!("/proc/{}/status", jail.handle.pid())).expect("status");
+    let groups = status.lines().find_map(|line| line.strip_prefix("Groups:"));
+    assert_eq!(
+        groups.map(str::trim),
+        Some(""),
+        "supplementary groups survived"
+    );
     assert!(evidence.status.no_new_privs);
     assert_eq!(evidence.status.seccomp_mode, 2);
     assert_eq!(evidence.status.capabilities_effective, 0);
@@ -150,4 +158,17 @@ fn steady_state_keeps_threads_but_drops_setup_syscalls_and_ioctls() {
     let _ = jail.report();
     assert_eq!(jail.expect(ProbeCommand::Steady, "ok "), "ok steady");
     jail.expect_kill(&live, ProbeCommand::CreateFile);
+}
+
+#[test]
+#[ignore = "privileged live test; run scripts/jail-live-tests.sh"]
+fn a_leaf_and_root_left_by_a_dead_launcher_do_not_block_the_same_name() {
+    let live = harness::require();
+    // What a killed launcher leaves: its child died with it, so both directories are empty.
+    let name = harness::leaf("orphan");
+    fs::create_dir(live.cgroup_root.join(name.as_str())).expect("orphan leaf");
+    fs::create_dir(live.jail_root_parent.join(name.as_str())).expect("orphan root");
+    let mut jail = live.launch("orphan", &ROLES, harness::limits());
+    assert_eq!(jail.report().pid, 1);
+    jail.exit(&live, 0);
 }

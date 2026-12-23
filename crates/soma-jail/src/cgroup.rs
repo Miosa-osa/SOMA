@@ -1,6 +1,13 @@
 //! One cgroup v2 leaf per jail: creation, limits, membership, kill, and removal.
 //!
 //! Every failure is typed; an unavailable or undelegated controller is an error, never a skip.
+//!
+//! A created leaf holds an exclusive advisory lock on its own directory for as long as its
+//! owner lives, in whichever process that is, and the kernel drops the lock when the owner
+//! dies.
+//! Interface files are reached through that directory descriptor and the leaf is removed only
+//! while its name still resolves to that directory, so a stale owner can never kill or remove
+//! a successor that reused the name.
 
 mod error;
 mod files;
@@ -9,7 +16,7 @@ mod verify;
 
 use std::{
     fs, io,
-    os::fd::{AsFd, BorrowedFd, OwnedFd},
+    os::fd::{AsFd, BorrowedFd},
     path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
@@ -17,7 +24,9 @@ use std::{
 
 pub use error::CgroupError;
 
-use self::files::{errno_of, io_max_line, parse_max, read, readback, require_cgroup2};
+use self::files::{
+    errno_of, io_max_line, names_directory, parse_max, read, read_in, require_cgroup2, write_in,
+};
 use crate::spec::{CgroupLimits, CpuMax, LeafName};
 
 const REMOVE_BACKOFF: Duration = Duration::from_millis(5);
@@ -40,7 +49,7 @@ pub struct CgroupReadback {
 pub struct CgroupLeaf {
     path: PathBuf,
     leaf: String,
-    dir: OwnedFd,
+    dir: fs::File,
 }
 
 impl CgroupLeaf {
@@ -49,8 +58,25 @@ impl CgroupLeaf {
     /// # Errors
     ///
     /// Returns a [`CgroupError`] when the root is not cgroup2, a needed controller is missing or
-    /// undelegated, the leaf exists, or a limit cannot be written.
+    /// undelegated, the leaf exists, or a limit cannot be written; a leaf whose limits could
+    /// not be written is removed again before the error is returned.
     pub fn create(
+        root: &Path,
+        leaf: &LeafName,
+        limits: &CgroupLimits,
+    ) -> Result<Self, CgroupError> {
+        let created = Self::make(root, leaf, limits)?;
+        if let Err(error) = created.write_limits(limits) {
+            // Nothing joined the leaf, so it is empty and the kernel removes it at once.
+            let _ = fs::remove_dir(&created.path);
+            return Err(error);
+        }
+        Ok(created)
+    }
+
+    /// Creates the leaf without writing a limit, so a launch records ownership of it before
+    /// any later step can fail.
+    pub(crate) fn make(
         root: &Path,
         leaf: &LeafName,
         limits: &CgroupLimits,
@@ -78,9 +104,23 @@ impl CgroupLeaf {
                 CgroupError::Create(errno_of(&error))
             }
         })?;
-        let created = Self::open_at(path, leaf.as_str().to_owned())?;
-        created.write_limits(limits)?;
-        Ok(created)
+        // The directory is never removed on these failures: without the lock nothing proves the
+        // name still belongs to this call, and an empty unowned leaf is reclaimed by the next
+        // launch of the same name.
+        let made = Self::open_at(path, leaf.as_str().to_owned())?;
+        if made.claim() {
+            Ok(made)
+        } else {
+            Err(CgroupError::AlreadyExists)
+        }
+    }
+
+    /// Takes sole ownership of the leaf this value was opened on.
+    ///
+    /// Returns whether no live owner, in this process or any other, holds the leaf and its name
+    /// still resolves to it. Ownership lasts until this value is dropped.
+    pub(crate) fn claim(&self) -> bool {
+        self.dir.try_lock().is_ok() && self.exists()
     }
 
     /// Opens an existing leaf for recovery without touching its limits.
@@ -94,14 +134,10 @@ impl CgroupLeaf {
 
     fn open_at(path: PathBuf, leaf: String) -> Result<Self, CgroupError> {
         let dir = fs::File::open(&path).map_err(|error| CgroupError::Open(errno_of(&error)))?;
-        Ok(Self {
-            path,
-            leaf,
-            dir: dir.into(),
-        })
+        Ok(Self { path, leaf, dir })
     }
 
-    fn write_limits(&self, limits: &CgroupLimits) -> Result<(), CgroupError> {
+    pub(crate) fn write_limits(&self, limits: &CgroupLimits) -> Result<(), CgroupError> {
         self.write("memory.max", &limits.memory_max_bytes.to_string())?;
         self.write("memory.swap.max", "0")?;
         self.write("memory.oom.group", "1")?;
@@ -126,7 +162,7 @@ impl CgroupLeaf {
     }
 
     fn write(&self, file: &'static str, value: &str) -> Result<(), CgroupError> {
-        fs::write(self.path.join(file), value).map_err(|error| CgroupError::Write {
+        write_in(self.dir.as_fd(), file, value).map_err(|error| CgroupError::Write {
             file,
             errno: errno_of(&error),
         })
@@ -134,7 +170,7 @@ impl CgroupLeaf {
 
     /// Writes an optional cgroup v2 interface file, ignoring `ENOENT` on kernels without it.
     fn write_optional(&self, file: &'static str, value: &str) -> Result<(), CgroupError> {
-        match fs::write(self.path.join(file), value) {
+        match write_in(self.dir.as_fd(), file, value) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(CgroupError::Write {
@@ -145,41 +181,9 @@ impl CgroupLeaf {
     }
 
     fn read(&self, file: &'static str) -> Result<String, CgroupError> {
-        read(&self.path, file)
-    }
-
-    /// Reads every limit back from the kernel.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CgroupError::Read`] or [`CgroupError::Readback`] for an unparsable value.
-    pub fn readback(&self) -> Result<CgroupReadback, CgroupError> {
-        let cpu = self.read("cpu.max")?;
-        let (quota, period) = cpu
-            .split_once(' ')
-            .ok_or_else(|| readback("cpu.max", "quota period", &cpu))?;
-        let io_max = self.read("io.max").ok().filter(|value| !value.is_empty());
-        let cpu_max_burst_us = self
-            .read("cpu.max.burst")
-            .ok()
-            .and_then(|value| value.parse().ok());
-        let cpu_weight = self
-            .read("cpu.weight")
-            .ok()
-            .and_then(|value| value.parse().ok());
-        Ok(CgroupReadback {
-            memory_max: parse_max("memory.max", &self.read("memory.max")?)?,
-            swap_max: parse_max("memory.swap.max", &self.read("memory.swap.max")?)?,
-            oom_group: self.read("memory.oom.group")? == "1",
-            cpu_max: CpuMax {
-                quota_us: parse_max("cpu.max", quota)?,
-                period_us: parse_max("cpu.max", period)?,
-            },
-            cpu_max_burst_us,
-            cpu_weight,
-            pids_max: u32::try_from(parse_max("pids.max", &self.read("pids.max")?)?)
-                .map_err(|_| readback("pids.max", "u32", "overflow"))?,
-            io_max,
+        read_in(self.dir.as_fd(), file).map_err(|error| CgroupError::Read {
+            file,
+            errno: errno_of(&error),
         })
     }
 
@@ -232,12 +236,18 @@ impl CgroupLeaf {
 
     /// Removes the leaf, retrying `EBUSY` until `deadline` while the kernel drains it.
     ///
+    /// A name that no longer resolves to this leaf's own directory is left alone: this leaf is
+    /// already gone, and whatever now holds the name belongs to someone else.
+    ///
     /// # Errors
     ///
     /// Returns [`CgroupError::Remove`] with the last errno if the leaf still exists at the
     /// deadline.
     pub fn remove(&self, deadline: Instant) -> Result<(), CgroupError> {
         loop {
+            if !self.exists() {
+                return Ok(());
+            }
             match fs::remove_dir(&self.path) {
                 Ok(()) => return Ok(()),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -252,9 +262,10 @@ impl CgroupLeaf {
         }
     }
 
+    /// Whether the leaf's name still resolves to this leaf's own directory.
     #[must_use]
     pub fn exists(&self) -> bool {
-        self.path.is_dir()
+        names_directory(&self.path, &self.dir)
     }
 
     #[must_use]

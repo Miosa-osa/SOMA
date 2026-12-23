@@ -13,8 +13,8 @@ pub const NO_MANIFEST: i32 = 2;
 pub const NO_CONTROL: i32 = 3;
 /// The attestation did not describe a jail, so no request was served.
 pub const UNCONTAINED: i32 = 4;
-/// The supervisor sent more requests than one worker life admits.
-pub const REQUEST_BUDGET: i32 = 5;
+// Status 5 once meant an exhausted request budget. The worker no longer counts requests, and
+// the number stays unused so an old record of it is never read as something else.
 /// The control socket reached end of stream, so nobody is left to serve.
 ///
 /// This is a distinct status rather than a clean one, because losing a supervisor is not the

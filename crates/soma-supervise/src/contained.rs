@@ -9,7 +9,7 @@ use std::{
 
 use super::{
     capture::Readers,
-    group::{self, Group, Signal},
+    group::{self, Group},
     supervise::Supervisor,
 };
 
@@ -107,14 +107,15 @@ impl Contained {
             let _ = cancel.send(());
         }
         let collected = supervisor.finish(deadline + TERMINATION_GRACE);
-        // An incomplete collection proves a descendant still holds a pipe, which also proves
-        // the group still has a member and its identifier is still reserved, so forcing the
-        // group here can never reach an unrelated process.
+        // An incomplete collection means a descendant still holds a pipe. The supervisor has
+        // not reaped the leader yet, so the group identifier is still reserved and the retry it
+        // sends can never reach an unrelated process.
         let complete = readers.collect(Instant::now() + CAPTURE_GRACE);
         if !complete {
-            group.signal(Signal::Force);
+            supervisor.force();
             readers.collect(Instant::now() + CAPTURE_GRACE);
         }
+        supervisor.release(collected);
         let captured = readers.take();
         drop(cancel);
         feed_result.map_err(Uncontained::Input)?;
