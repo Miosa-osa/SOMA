@@ -5,7 +5,7 @@
 //! The table has no capacity of its own: admission already bounds how many Instances one Host
 //! may hold, and a second bound here could only refuse work capacity had already accepted.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use soma_guest::LaunchNetwork;
 
@@ -70,15 +70,19 @@ impl LiveTable {
         self.entries.retain(|_, view| alive(view.worker));
     }
 
-    /// Returns at most `limit` Instances ordered after `after`.
+    /// Returns at most `limit` Instances, of this table and `retained`, ordered after `after`.
     ///
     /// Identity order is total and stable, so a client that pages with the last identity it
     /// received enumerates every Instance without holding a cursor the Host must remember.
-    pub(super) fn page(&self, after: Option<InstanceId>, limit: usize) -> Page {
-        let mut rest = self
-            .entries
-            .keys()
-            .copied()
+    pub(super) fn page(
+        &self,
+        retained: impl Iterator<Item = InstanceId>,
+        after: Option<InstanceId>,
+        limit: usize,
+    ) -> Page {
+        let owned: BTreeSet<InstanceId> = self.entries.keys().copied().chain(retained).collect();
+        let mut rest = owned
+            .into_iter()
             .filter(|instance| after.is_none_or(|start| *instance > start));
         let instances: Vec<InstanceId> = rest.by_ref().take(limit).collect();
         Page {

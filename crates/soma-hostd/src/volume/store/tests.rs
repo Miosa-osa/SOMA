@@ -190,12 +190,17 @@ fn with_repairs(
     let records = directory.path().join("records");
     // The host key lives in this test's directory rather than on an encrypted mount, so a store
     // test exercises the key lifecycle without needing a host key of its own.
-    DirectoryVolumes::open_uncertified(&directory.path().join("volumes"), &records, repairs, true)
-        .expect("opens")
-        .with_keys(Box::new(HostKeyring::at(
+    DirectoryVolumes::open_with_keys(
+        &directory.path().join("volumes"),
+        &records,
+        repairs,
+        true,
+        Box::new(HostKeyring::at(
             directory.path().join("volume-master.key"),
             &records,
-        )))
+        )),
+    )
+    .expect("opens")
 }
 
 mod binding;

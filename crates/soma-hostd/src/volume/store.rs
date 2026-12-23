@@ -90,6 +90,27 @@ impl DirectoryVolumes {
         repairs: Box<dyn VolumeRepair + Send + Sync>,
         encrypted: bool,
     ) -> io::Result<Self> {
+        // The host's own keyring reads the master key from the encrypted mount and records
+        // each sealed volume key under the durable record root.
+        let keys = Box::new(HostKeyring::from_env(records));
+        Self::open_with_keys(root, records, repairs, encrypted, keys)
+    }
+
+    /// Opens the store as [`Self::open_uncertified`] does, with the keyring the caller states.
+    ///
+    /// The keyring is part of opening because opening finishes interrupted destroys, and one
+    /// finished against another keyring would leave the real key behind with no record of it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the underlying [`io::Error`] exactly as [`Self::open`] does.
+    pub fn open_with_keys(
+        root: &Path,
+        records: &Path,
+        repairs: Box<dyn VolumeRepair + Send + Sync>,
+        encrypted: bool,
+        keys: Box<dyn VolumeKeys + Send + Sync>,
+    ) -> io::Result<Self> {
         // A root off its data mount is never made: under an unmounted mount point it would be an
         // empty skeleton on the system disk, and no volume can be attached there anyway.
         if encrypted {
@@ -124,31 +145,24 @@ impl DirectoryVolumes {
             }
         }
         reclaim::forget_ended(records, &state);
-        Ok(Self {
+        let store = Self {
             root: root.to_path_buf(),
             records: records.to_path_buf(),
             repairs,
-            // The host's own keyring reads the master key from the encrypted mount and records
-            // each sealed volume key under the durable record root.
-            keys: Box::new(HostKeyring::from_env(records)),
+            keys,
             encrypted,
             reserve: serve::create::VOLUME_ROOT_RESERVE,
             state: Mutex::new(state),
             operations: Mutex::new(BTreeMap::new()),
-        })
+        };
+        store.resume_destroys();
+        Ok(store)
     }
 
-    /// This store with a different keyring, for a caller that states where keys come from.
     /// Sets the free bytes a new volume must leave on the volume root.
     #[must_use]
     pub const fn with_reserve(mut self, bytes: u64) -> Self {
         self.reserve = bytes;
-        self
-    }
-
-    #[must_use]
-    pub fn with_keys(mut self, keys: Box<dyn VolumeKeys + Send + Sync>) -> Self {
-        self.keys = keys;
         self
     }
 

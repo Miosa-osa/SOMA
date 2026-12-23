@@ -26,7 +26,10 @@ pub use terminal::TerminalReceipt;
 
 use table::LiveTable;
 
-use crate::{InstanceId, LeaseGeneration, Pool, ResourceBroker, WorkerId, WorkerLauncher};
+use crate::{
+    InstanceId, LeaseGeneration, Pool, ResourceBroker, WorkerId, WorkerLauncher,
+    pool::inspect::Retained,
+};
 
 /// The largest number of Instances one [`Runtime::list`] page reports.
 ///
@@ -88,14 +91,27 @@ impl<L: WorkerLauncher, R: ResourceBroker> Runtime<L, R> {
     #[must_use]
     pub fn list(&self, after: Option<InstanceId>) -> Page {
         self.reclaim();
-        self.locked().page(after, MAX_LISTED)
+        let retained = self.pool.retained();
+        self.locked()
+            .page(retained.iter().map(|kept| kept.instance), after, MAX_LISTED)
     }
 
     /// Returns how many Instances the Runtime currently owns.
     #[must_use]
     pub fn live(&self) -> usize {
         self.reclaim();
-        self.locked().len()
+        self.locked().len() + self.pool.retained().len()
+    }
+
+    /// Returns the Instance with this identity that a restart retained.
+    ///
+    /// It is still owned and addressable, but [`Self::get`] cannot report it: the launch page
+    /// its view carries was delivered by an earlier process.
+    pub(crate) fn retained(&self, instance: InstanceId) -> Option<Retained> {
+        self.pool
+            .retained()
+            .into_iter()
+            .find(|kept| kept.instance == instance)
     }
 
     /// Drops every binding whose worker the pool proves is gone.

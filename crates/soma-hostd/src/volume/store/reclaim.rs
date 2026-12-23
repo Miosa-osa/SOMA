@@ -25,34 +25,44 @@ impl DirectoryVolumes {
 
 /// Removes the records of every volume with no sidecar whose last record is `DestroyEnd`.
 ///
-/// A volume whose last record is anything else stopped mid-operation and keeps its records.
+/// A volume whose last record is anything else stopped mid-operation and keeps its records; a
+/// destroy among those is finished when the store opens.
 pub(super) fn forget_ended(records: &Path, live: &BTreeMap<VolumeId, VolumeSidecar>) {
-    let Ok(entries) = fs::read_dir(records) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let Some(volume) = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| VolumeId::from_hex(name).ok())
-        else {
-            continue;
-        };
+    for volume in recorded(records) {
         if !live.contains_key(&volume)
-            && last_record(&entry.path()) == Some(VolumeRecordKind::DestroyEnd)
+            && last_record(&records.join(volume.hex())) == Some(VolumeRecordKind::DestroyEnd)
         {
             forget_records(records, volume);
         }
     }
 }
 
-fn last_record(directory: &Path) -> Option<VolumeRecordKind> {
-    let latest = fs::read_dir(directory)
+/// Every volume that still has records.
+pub(super) fn recorded(records: &Path) -> Vec<VolumeId> {
+    fs::read_dir(records)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| VolumeId::from_hex(entry.file_name().to_str()?).ok())
+        .collect()
+}
+
+/// The last whole record of one volume.
+///
+/// A record a crash cut short states nothing, because the step it stood for was not taken yet or
+/// can be repeated, so the one before it is still where the volume stands.
+pub(super) fn last_record(directory: &Path) -> Option<VolumeRecordKind> {
+    let mut paths: Vec<_> = fs::read_dir(directory)
         .ok()?
         .flatten()
-        .max_by_key(fs::DirEntry::file_name)?;
-    let record = VolumeRecord::decode(&fs::read(latest.path()).ok()?)?;
-    Some(record.kind)
+        .map(|entry| entry.path())
+        .collect();
+    paths.sort_unstable();
+    paths
+        .iter()
+        .rev()
+        .find_map(|path| VolumeRecord::decode(&fs::read(path).ok()?))
+        .map(|record| record.kind)
 }
 
 fn forget_records(records: &Path, volume: VolumeId) {

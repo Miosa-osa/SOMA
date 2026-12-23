@@ -7,9 +7,10 @@ mod support;
 use std::sync::{Arc, Barrier};
 
 use soma_hostd::{
-    ConstructionFault, Liveness, Phase, ReconcileDisposition, ReplenishLimit, ResourceLiveness,
+    ConstructionFault, InstanceError, Launched, Liveness, Phase, ReconcileDisposition,
+    ReplenishLimit, ResourceLiveness, Runtime,
 };
-use support::{harness, intent, limits, op, open};
+use support::{harness, instance, intent, limits, op, open};
 
 #[test]
 fn a_restart_marks_every_nonterminal_entry_suspect_and_reconciles_before_replenishing() {
@@ -37,6 +38,7 @@ fn a_restart_marks_every_nonterminal_entry_suspect_and_reconciles_before_repleni
     };
     let table = Arc::clone(&first.table);
     let dir = first.dir;
+    drop(first.runtime);
     drop(first.pool);
     assert_eq!(table.alive(), 7, "processes outlive the allocator");
 
@@ -125,6 +127,7 @@ fn gone_processes_are_released_rather_than_terminated() {
     }
     let table = Arc::clone(&first.table);
     let dir = first.dir;
+    drop(first.runtime);
     drop(first.pool);
     table.kill_all();
     let second = open(dir.path(), &table, limits(2, 2));
@@ -137,6 +140,7 @@ fn gone_processes_are_released_rather_than_terminated() {
             .iter()
             .all(|f| f.liveness == Some(Liveness::Gone) && f.complete)
     );
+    drop(second);
     let clean = open(dir.path(), &table, limits(2, 2));
     assert!(!clean.needs_reconcile());
     assert_eq!(clean.reconcile().expect("reconcile").suspects, 0);
@@ -160,6 +164,7 @@ fn concurrent_reconciliations_adopt_one_running_instance_exactly_once() {
     };
     let table = Arc::clone(&first.table);
     let dir = first.dir;
+    drop(first.runtime);
     drop(first.pool);
 
     let second = open(dir.path(), &table, limits(1, 4));
@@ -190,4 +195,37 @@ fn concurrent_reconciliations_adopt_one_running_instance_exactly_once() {
     assert_eq!(occupancy.running, 0, "no zombie slot outlived the release");
     assert!(second.release(running).is_err());
     assert_eq!(second.replenish_blocking().expect("replenish"), 1);
+}
+
+#[test]
+fn an_instance_launched_through_the_runtime_survives_a_restart_and_stays_addressable() {
+    let first = harness(limits(1, 4));
+    first.pool.replenish_blocking().expect("replenish");
+    let Launched::Live(launched) = first.runtime.launch(&intent(1)).expect("launch") else {
+        panic!("a fresh launch delivers its page");
+    };
+    let table = Arc::clone(&first.table);
+    let dir = first.dir;
+    drop(first.runtime);
+    drop(first.pool);
+
+    let second = open(dir.path(), &table, limits(1, 4));
+    let report = second.reconcile().expect("reconcile");
+    assert_eq!(report.counts(), (0, 0, 1), "the live Instance was retained");
+    let runtime = Runtime::new(Arc::clone(&second));
+    assert_eq!(runtime.list(None).instances, vec![instance(1)]);
+    let mut other = intent(1);
+    other.operation = op(2);
+    assert!(
+        matches!(
+            runtime.launch(&other),
+            Err(InstanceError::Occupied { holder, .. }) if holder == op(1)
+        ),
+        "a retained Instance still has exactly one owner"
+    );
+    let receipt = runtime.destroy(instance(1)).expect("destroy");
+    assert_eq!(receipt.worker, launched.worker);
+    assert!(receipt.complete);
+    assert_eq!(table.alive(), 0, "the destroy reached the retained worker");
+    assert_eq!(runtime.destroy(instance(1)), Ok(receipt));
 }

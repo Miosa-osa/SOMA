@@ -1,0 +1,123 @@
+//! Destroying a volume, and finishing a destroy that a crash or a failure cut short.
+//!
+//! The decision is the synced `DestroyBegin` record.
+//! From then on every step tolerates what an earlier attempt already did, so the same call, or
+//! the next open of the store, carries the destroy to its end.
+
+use super::super::{
+    DirectoryVolumes, VolumeError, VolumeRecordKind, VolumeSidecar, VolumeState, fs, io, now_nanos,
+    reclaim,
+};
+use crate::VolumeId;
+
+impl DirectoryVolumes {
+    pub(super) fn destroy_volume(&self, volume: VolumeId) -> Result<(), VolumeError> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| VolumeError::Ledger("state lock"))?;
+        let decided = match state.get(&volume) {
+            Some(sidecar) => sidecar.state == VolumeState::Deleting,
+            None if self.destroy_interrupted(volume) => {
+                if !self.encrypted {
+                    return Err(VolumeError::Encryption(
+                        "the volume root is not on this host's encrypted data mount",
+                    ));
+                }
+                true
+            }
+            // Destroying a volume that is already gone reaches the same terminal state, so a
+            // replay after a lost answer succeeds rather than reporting a volume nobody owns.
+            None => return Ok(()),
+        };
+        if !decided {
+            self.require_unstaged_workspace(volume)?;
+        }
+        // Do not unlink a disk while a live workspace owns its file description.
+        let _guard = self.lock_unused(volume)?;
+        if !decided {
+            self.transition(VolumeRecordKind::DestroyBegin, volume)?;
+            if let Some(sidecar) = state.get_mut(&volume) {
+                *sidecar = VolumeSidecar {
+                    state: VolumeState::Deleting,
+                    last_transition_nanos: now_nanos(),
+                    ..sidecar.clone()
+                };
+            }
+        }
+        self.finish_destroy(volume)?;
+        state.remove(&volume);
+        self.forget(volume);
+        Ok(())
+    }
+
+    /// Whether a destroy of this volume was decided and has not ended.
+    pub(in crate::volume::store) fn destroy_interrupted(&self, volume: VolumeId) -> bool {
+        reclaim::last_record(&self.records.join(volume.hex()))
+            == Some(VolumeRecordKind::DestroyBegin)
+    }
+
+    /// Finishes every destroy a stop interrupted, before the store serves anything.
+    ///
+    /// One that cannot finish now stays deleting, so nothing attaches it and a replayed destroy
+    /// tries again.
+    /// A root off its data mount shows no volume directory, so there a destroy could only erase
+    /// the key and forget a file that is still on the disk; it waits for the mount instead.
+    pub(in crate::volume::store) fn resume_destroys(&self) {
+        for volume in reclaim::recorded(&self.records) {
+            if !self.destroy_interrupted(volume) {
+                continue;
+            }
+            if let Ok(mut state) = self.state.lock()
+                && let Some(sidecar) = state.get_mut(&volume)
+            {
+                sidecar.state = VolumeState::Deleting;
+            }
+            if self.encrypted {
+                let _ = self.destroy_volume(volume);
+            }
+        }
+    }
+
+    fn finish_destroy(&self, volume: VolumeId) -> Result<(), VolumeError> {
+        match fs::remove_dir_all(self.directory(volume)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                return Err(VolumeError::Ledger("volume unlink"));
+            }
+            _ => {}
+        }
+        // The unlink is durable before the records that would repeat it are let go.
+        #[cfg(unix)]
+        fs::File::open(&self.root)
+            .and_then(|root| root.sync_all())
+            .map_err(|_| VolumeError::Ledger("volume root sync"))?;
+        // The file and the key go together: a volume whose key is gone cannot be read back, which
+        // is the erasure a host can actually prove about its medium.
+        self.keys
+            .destroy(volume)
+            .map_err(|_| VolumeError::Encryption("the volume's data key could not be destroyed"))?;
+        self.transition(VolumeRecordKind::DestroyEnd, volume)
+    }
+
+    /// Locks the volume's file, or answers `None` when it has none left to lock.
+    fn lock_unused(&self, volume: VolumeId) -> Result<Option<fs::File>, VolumeError> {
+        let file = match fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(self.file(volume))
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(VolumeError::Ledger("the volume could not be opened")),
+        };
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(fs::TryLockError::WouldBlock) => {
+                Err(VolumeError::Busy("the volume is still in use"))
+            }
+            Err(fs::TryLockError::Error(_)) => {
+                Err(VolumeError::Ledger("the volume lock could not be checked"))
+            }
+        }
+    }
+}

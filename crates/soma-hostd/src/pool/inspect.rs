@@ -2,7 +2,18 @@
 
 use std::sync::Arc;
 
-use crate::{Occupancy, Phase, Pool, ResourceBroker, Slot, WorkerId, WorkerLauncher, WorkerView};
+use crate::{
+    InstanceId, Occupancy, OperationId, Phase, Pool, ResourceBroker, Slot, WorkerId,
+    WorkerLauncher, WorkerView,
+};
+
+/// One running Instance this process adopted from the ledger instead of launching it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Retained {
+    pub(crate) instance: InstanceId,
+    pub(crate) worker: WorkerId,
+    pub(crate) operation: OperationId,
+}
 
 impl<L: WorkerLauncher, R: ResourceBroker> Pool<L, R> {
     /// Counts workers per phase.
@@ -49,6 +60,24 @@ impl<L: WorkerLauncher, R: ResourceBroker> Pool<L, R> {
             instance,
             launch,
         })
+    }
+
+    /// Lists the running Instances a restart retained.
+    ///
+    /// Their launch pages were delivered by an earlier process, which is what sets them apart
+    /// from every worker this one assigned.
+    pub(crate) fn retained(&self) -> Vec<Retained> {
+        self.owned
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|(_, owned)| owned.launch.is_none())
+            .map(|(worker, owned)| Retained {
+                instance: owned.instance,
+                worker: *worker,
+                operation: owned.operation,
+            })
+            .collect()
     }
 
     pub(crate) fn find_slot(&self, worker: WorkerId) -> Option<Arc<Slot>> {

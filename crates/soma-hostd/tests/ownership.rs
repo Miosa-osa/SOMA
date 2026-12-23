@@ -17,8 +17,8 @@ use support::{
     harness, instance, intent, launch_frame, limits,
 };
 
-/// The phase code of a worker that has been assigned to an Instance.
-const ASSIGNED: u8 = 4;
+/// The phase code of a worker whose Instance has started.
+const RUNNING: u8 = 5;
 
 #[test]
 fn an_instance_outlives_the_client_that_created_it() {
@@ -50,9 +50,9 @@ fn an_instance_outlives_the_client_that_created_it() {
         LiveInstance {
             worker,
             lease_generation,
-            phase: ASSIGNED,
+            phase: RUNNING,
         },
-        "the Instance is still owned and still assigned after its creator is gone"
+        "the Instance is still owned and still running after its creator is gone"
     );
     assert_eq!(
         observer.list(None).expect("listing"),

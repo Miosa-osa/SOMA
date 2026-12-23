@@ -3,7 +3,7 @@ use super::{
     open_archive,
 };
 use crate::{
-    Request, RequestFingerprint, VolumeError, VolumeRecordKind, VolumeSidecar, VolumeState,
+    Request, RequestFingerprint, VolumeError, VolumeSidecar, VolumeState,
     volume::{CheckpointVolumeBinding, MAX_TENANT_BYTES, WorkspaceImportRequest},
 };
 use sha2::{Digest as _, Sha256};
@@ -67,7 +67,7 @@ impl DirectoryVolumes {
                 "the destination already owns a workspace",
             ));
         }
-        self.transition(VolumeRecordKind::CreateBegin, target.volume)?;
+        self.begin_create(target.volume)?;
         let key = self.keys.seal(target.volume).map_err(|_| IO_FAILURE)?;
         self.keys
             .record(target.volume, &key)
@@ -147,12 +147,14 @@ mod tests {
         let record_root = root.path().join("records");
         let volumes = root.path().join("volumes");
         let open = || {
-            DirectoryVolumes::open_uncertified(&volumes, &record_root, Box::new(CleanRepair), true)
-                .unwrap()
-                .with_keys(Box::new(HostKeyring::at(
-                    root.path().join("master"),
-                    &record_root,
-                )))
+            DirectoryVolumes::open_with_keys(
+                &volumes,
+                &record_root,
+                Box::new(CleanRepair),
+                true,
+                Box::new(HostKeyring::at(root.path().join("master"), &record_root)),
+            )
+            .unwrap()
         };
         let store = open();
         let archive = root.path().join("archive");
@@ -225,5 +227,67 @@ mod tests {
             )),
             Err(VolumeError::ChangedIntent)
         ));
+    }
+
+    #[test]
+    fn an_import_never_starts_over_a_destroy_that_still_owes_its_key() {
+        let root = tempfile::tempdir().unwrap();
+        let record_root = root.path().join("records");
+        let target = VolumeId::new([2; 16]).unwrap();
+        let records = record_root.join(target.hex());
+        fs::create_dir_all(&records).unwrap();
+        fs::write(
+            records.join(format!("{:020}", 0)),
+            crate::VolumeRecord::new(crate::VolumeRecordKind::DestroyBegin, target).encode(),
+        )
+        .unwrap();
+        // A directory where the sealed key belongs is a key no unlink removes.
+        let key = record_root.join("keys").join(target.hex()).join("dek");
+        fs::create_dir_all(&key).unwrap();
+        let archive = root.path().join("archive");
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&archive)
+            .unwrap();
+        let block = vec![0_u8; 1 << 20];
+        let mut hash = Sha256::new();
+        for _ in 0..1024 {
+            hash.update(&block);
+        }
+        file.write_all(&block).unwrap();
+        file.set_len(1 << 30).unwrap();
+        let request = WorkspaceImportRequest {
+            source: InstanceId::new([1; 16]).unwrap(),
+            checkpoint: OperationId::new([7; 16]).unwrap(),
+            digest: RequestFingerprint::new(hash.finalize().into()).unwrap(),
+            destination: AttachRequest {
+                operation: OperationId::new([8; 16]).unwrap(),
+                fingerprint: RequestFingerprint::new([9; 32]).unwrap(),
+                instance: InstanceId::new([3; 16]).unwrap(),
+                volume: target,
+                size_class_gib: 1,
+                generation: GenerationId::new([4; 32]).unwrap(),
+                tenant: "tenant-alpha".to_owned(),
+            },
+        };
+        let store = DirectoryVolumes::open_with_keys(
+            &root.path().join("volumes"),
+            &record_root,
+            Box::new(CleanRepair),
+            true,
+            Box::new(HostKeyring::at(root.path().join("master"), &record_root)),
+        )
+        .unwrap();
+        assert!(matches!(
+            store.install_verified_workspace(&request, || File::open(&archive)
+                .map_err(|_| IO_FAILURE)),
+            Err(VolumeError::Busy("a delete is in progress"))
+        ));
+        assert!(
+            store.destroy_interrupted(target),
+            "the destroy is still owed"
+        );
     }
 }

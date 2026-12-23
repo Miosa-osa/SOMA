@@ -12,7 +12,7 @@
 //! so a Suspension's key and a volume's key never share a name.
 
 use std::fs::{self, File};
-use std::io::{BufReader, BufWriter};
+use std::io::{BufReader, BufWriter, Write as _};
 use std::path::{Path, PathBuf};
 
 use super::seal::{DataKey, SealError, open_member, seal_member};
@@ -110,6 +110,12 @@ impl Store {
             return Err(error);
         }
         fs::rename(&partial, self.directory(id))?;
+        // The caller ends the Instance on this answer, so the name and the key must outlive a
+        // crash before it is given.
+        if let Err(error) = self.sync_names(id) {
+            let _ignored = self.destroy(id);
+            return Err(error);
+        }
         for member in MEMBERS {
             let _ignored = fs::remove_file(staged.join(staged_name(member)));
         }
@@ -155,11 +161,21 @@ impl Store {
                 .sync_all()?;
         }
         let bytes = header.encode().map_err(StoreError::Header)?;
-        fs::write(partial.join(HEADER_FILE), bytes)?;
-        // A directory is synced where it can be opened as a file; Windows refuses that, and no
-        // Suspension is ever sealed there.
-        #[cfg(unix)]
-        File::open(partial)?.sync_all()?;
+        let mut file = File::create(partial.join(HEADER_FILE))?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        sync_directory(partial)
+    }
+
+    /// Makes a published Suspension's name, and every name its key is found by, durable.
+    fn sync_names(&self, id: SuspensionId) -> Result<(), StoreError> {
+        let key = self.keys.sealed_path(key_name(id)?);
+        for directory in key.ancestors().skip(1) {
+            sync_directory(directory)?;
+            if directory == self.root {
+                break;
+            }
+        }
         Ok(())
     }
 
@@ -250,5 +266,14 @@ fn open_one(
     // A trailing run of zeros was skipped over, so the length is what makes it read back.
     file.set_len(record.bytes)?;
     file.sync_all()?;
+    Ok(())
+}
+
+/// A directory is synced where it can be opened as a file; Windows refuses that, and no Suspension
+/// is ever sealed there.
+#[cfg_attr(not(unix), allow(unused_variables, clippy::unnecessary_wraps))]
+fn sync_directory(directory: &Path) -> Result<(), StoreError> {
+    #[cfg(unix)]
+    File::open(directory)?.sync_all()?;
     Ok(())
 }

@@ -48,6 +48,7 @@ fn a_replay_after_a_restart_returns_the_recorded_outcome_and_takes_no_second_wor
         .outcome;
     let table = Arc::clone(&first.table);
     let dir = first.dir;
+    drop(first.runtime);
     drop(first.pool);
 
     let second = open(dir.path(), &table, limits(2, 4));
@@ -81,6 +82,7 @@ fn a_changed_intent_after_a_restart_still_conflicts() {
     let recorded = intent(1).fingerprint();
     let table = Arc::clone(&first.table);
     let dir = first.dir;
+    drop(first.runtime);
     drop(first.pool);
 
     let second = open(dir.path(), &table, limits(2, 4));
@@ -151,4 +153,30 @@ fn an_evicted_binding_is_recovered_from_the_ledger_instead_of_granting_a_second_
         harness.pool.claim(op(1), presented),
         Err(ClaimError::OperationConflict { .. })
     ));
+}
+
+/// The file is what a retirement leaves of an operation once its records are gone.
+#[test]
+fn a_replay_beyond_the_window_is_refused_instead_of_granted_a_second_worker() {
+    let first = harness(limits(2, 4));
+    let table = Arc::clone(&first.table);
+    let dir = first.dir;
+    drop(first.runtime);
+    drop(first.pool);
+    std::fs::write(dir.path().join("operations.retired"), op(1).as_bytes()).expect("tombstone");
+
+    let second = open(dir.path(), &table, limits(2, 4));
+    second.replenish_blocking().expect("replenish");
+    let sterile = second.occupancy().sterile;
+    assert_eq!(
+        second
+            .claim(op(1), intent(1).fingerprint())
+            .map(|claim| claim.outcome),
+        Err(ClaimError::Retired { operation: op(1) })
+    );
+    assert_eq!(second.occupancy().sterile, sterile);
+    assert!(
+        second.claim(op(2), intent(2).fingerprint()).is_ok(),
+        "a new operation is not held back"
+    );
 }

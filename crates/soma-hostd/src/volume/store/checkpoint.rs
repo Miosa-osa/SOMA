@@ -104,7 +104,7 @@ impl DirectoryVolumes {
                 "the recovery Instance already owns a workspace",
             ));
         }
-        self.transition(VolumeRecordKind::CreateBegin, id)?;
+        self.begin_create(id)?;
         let key = self.keys.seal(id).map_err(|_| IO_FAILURE)?;
         self.keys.record(id, &key).map_err(|_| IO_FAILURE)?;
         let now = super::now_nanos();

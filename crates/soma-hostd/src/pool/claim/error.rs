@@ -25,6 +25,13 @@ pub enum ClaimError {
         /// The fingerprint presented now.
         presented: RequestFingerprint,
     },
+    /// The operation claimed a worker so long ago that its outcome is no longer recorded.
+    ///
+    /// Its identity is used up: it is refused whatever intent it presents.
+    Retired {
+        /// The operation.
+        operation: OperationId,
+    },
     /// An in-flight claim for the same operation did not finish within the deadline.
     Deadline {
         /// The operation.
@@ -48,6 +55,9 @@ impl fmt::Display for ClaimError {
             Self::Overloaded(overloaded) => write!(formatter, "{overloaded}"),
             Self::OperationConflict { operation, .. } => {
                 write!(formatter, "{operation:?} replayed with a different intent")
+            }
+            Self::Retired { operation } => {
+                write!(formatter, "{operation:?} ended beyond the replay window")
             }
             Self::Deadline { operation, waited } => {
                 write!(

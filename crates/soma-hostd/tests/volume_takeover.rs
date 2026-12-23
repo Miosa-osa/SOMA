@@ -29,17 +29,17 @@ fn attach(instance: u8, operation: u8) -> AttachRequest {
 fn a_volume_another_process_has_open_is_never_taken_over_even_without_a_lock() {
     let work = tempfile::tempdir().expect("temp dir");
     let records = work.path().join("records");
-    let volumes = DirectoryVolumes::open_uncertified(
+    let volumes = DirectoryVolumes::open_with_keys(
         &work.path().join("volumes"),
         &records,
         Box::new(CleanRepair),
         true,
+        Box::new(HostKeyring::at(
+            work.path().join("volume-master.key"),
+            &records,
+        )),
     )
-    .expect("opens")
-    .with_keys(Box::new(HostKeyring::at(
-        work.path().join("volume-master.key"),
-        &records,
-    )));
+    .expect("opens");
     volumes.attach(&attach(9, 1)).expect("attaches");
     let file = volumes.file(VolumeId::new([1; 16]).expect("nonzero"));
     fs::File::create(&file).expect("volume file");

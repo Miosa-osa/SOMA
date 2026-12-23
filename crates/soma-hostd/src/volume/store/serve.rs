@@ -6,6 +6,7 @@
 //! records around it.
 
 pub(super) mod create;
+mod destroy;
 mod owner;
 mod takeover;
 
@@ -242,46 +243,7 @@ impl VolumeStore for DirectoryVolumes {
     }
 
     fn destroy(&self, volume: VolumeId) -> Result<(), VolumeError> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| VolumeError::Ledger("state lock"))?;
-        if !state.contains_key(&volume) {
-            // Destroying a volume that is already gone reaches the same terminal state, so a
-            // replay after a lost answer succeeds rather than reporting a volume nobody owns.
-            return Ok(());
-        }
-        self.require_unstaged_workspace(volume)?;
-        // Do not unlink a disk while a live workspace owns its file description.
-        let locked = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(self.file(volume));
-        let _guard = match locked {
-            Ok(file) => match file.try_lock() {
-                Ok(()) => Some(file),
-                Err(fs::TryLockError::WouldBlock) => {
-                    return Err(VolumeError::Busy("the volume is still in use"));
-                }
-                Err(fs::TryLockError::Error(_)) => {
-                    return Err(VolumeError::Ledger("the volume lock could not be checked"));
-                }
-            },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(_) => return Err(VolumeError::Ledger("the volume could not be opened")),
-        };
-        self.transition(VolumeRecordKind::DestroyBegin, volume)?;
-        let directory = self.directory(volume);
-        fs::remove_dir_all(&directory).map_err(|_| VolumeError::Ledger("volume unlink"))?;
-        // The file and the key go together: a volume whose key is gone cannot be read back, which
-        // is the erasure a host can actually prove about its medium.
-        self.keys
-            .destroy(volume)
-            .map_err(|_| VolumeError::Encryption("the volume's data key could not be destroyed"))?;
-        self.transition(VolumeRecordKind::DestroyEnd, volume)?;
-        state.remove(&volume);
-        self.forget(volume);
-        Ok(())
+        self.destroy_volume(volume)
     }
 
     fn inspect(&self, volume: VolumeId) -> Result<VolumeSidecar, VolumeError> {

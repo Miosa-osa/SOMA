@@ -1,81 +1,52 @@
 //! The durable append-only ledger of worker lifecycle, claims, and transfer steps.
 //!
-//! Every record is one create-exclusive, checksummed file named by its sequence number,
-//! synced together with its directory before the append returns.
+//! Every record is one checksummed file named by its sequence number.
+//! It is written and synced under a temporary name and then linked to its final one, so a
+//! crash at any point leaves either the whole record or none of it.
 //! Records are never rewritten; the projection in [`Ledger::entries`] folds them in order
 //! and fails closed on a corrupt record or an invariant violation such as a sterile record
 //! after an assignment.
+//! One process owns the directory at a time, and the records of long-closed workers are
+//! retired, so all that grows with the age of the host is sixteen bytes per retired operation.
 
+mod error;
+mod files;
 mod fold;
+mod index;
 mod record;
+mod tombstones;
 
 use std::{
     collections::BTreeMap,
-    fmt,
-    fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
+    fs::{self, File},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Mutex, MutexGuard,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
+pub use error::LedgerError;
 pub use record::{RECORD_LEN, Record, RecordKind, now_nanos};
 
 use fold::fold;
+use index::Index;
+use tombstones::Tombstones;
 
-use crate::{LeaseGeneration, OperationId, RequestFingerprint, WorkerId, WorkerLedgerEntry};
+use crate::{
+    InstanceId, LeaseGeneration, OperationId, RequestFingerprint, WorkerId, WorkerLedgerEntry,
+};
 
-/// Why the ledger refused or could not answer.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum LedgerError {
-    /// The directory could not be created or read.
-    Open(io::ErrorKind),
-    /// A record could not be written or synced.
-    Write {
-        /// The sequence number.
-        seq: u64,
-        /// The failure.
-        kind: io::ErrorKind,
-    },
-    /// Another writer owns the sequence number; the ledger is not exclusively owned.
-    Contended {
-        /// The sequence number.
-        seq: u64,
-    },
-    /// A record could not be read.
-    Read(io::ErrorKind),
-    /// A record failed its checksum or layout.
-    Corrupt {
-        /// The sequence number.
-        seq: u64,
-    },
-    /// The record sequence violates the state machine.
-    Invariant {
-        /// The worker.
-        worker: WorkerId,
-        /// The offending kind.
-        kind: RecordKind,
-    },
-}
+/// How many closed, once-claimed workers keep their records.
+///
+/// A closed worker is what answers a replayed Launch or Destroy, so this is the replay window.
+/// Beyond it a replayed Launch is refused rather than answered, because only the identity of its
+/// operation is kept, and a repeated Destroy finds no record of its Instance.
+const RETAINED_CLOSED: usize = 4096;
 
-impl fmt::Display for LedgerError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Open(kind) => write!(formatter, "ledger open failed: {kind:?}"),
-            Self::Write { seq, kind } => write!(formatter, "record {seq} write failed: {kind:?}"),
-            Self::Contended { seq } => write!(formatter, "record {seq} already exists"),
-            Self::Read(kind) => write!(formatter, "ledger read failed: {kind:?}"),
-            Self::Corrupt { seq } => write!(formatter, "record {seq} is corrupt"),
-            Self::Invariant { worker, kind } => {
-                write!(
-                    formatter,
-                    "{worker:?} record {kind:?} violates the state machine"
-                )
-            }
-        }
-    }
-}
-
-impl std::error::Error for LedgerError {}
+/// How many workers are retired at a time, so the cost is paid once in a while and in a bounded
+/// amount.
+const RETIRE_BATCH: usize = 64;
 
 /// One claim as the ledger recorded it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -92,26 +63,76 @@ pub struct ClaimRecord {
     pub class: u8,
 }
 
-/// One ledger directory.
+impl ClaimRecord {
+    /// Reads the claim one record states, when it states one.
+    fn of(record: &Record) -> Option<Self> {
+        if record.kind != RecordKind::Claiming {
+            return None;
+        }
+        Some(Self {
+            operation: record.operation?,
+            fingerprint: record.fingerprint?,
+            worker: record.worker,
+            lease_generation: record.lease_generation,
+            class: record.detail,
+        })
+    }
+}
+
+/// One ledger directory, owned exclusively for as long as this value lives.
 #[derive(Debug)]
 pub struct Ledger {
     root: PathBuf,
     next: AtomicU64,
+    /// The projection the hot paths read instead of the directory; it also serializes a
+    /// retirement against a listing of the directory.
+    index: Mutex<Index>,
+    /// The operations whose records were retired; taken after `index` where both are held.
+    tombstones: Mutex<Tombstones>,
+    /// The closed workers kept before the oldest are retired.
+    retained: usize,
+    /// Holds the ownership lock; the kernel releases it when the process ends.
+    _owner: File,
 }
 
 impl Ledger {
-    /// Opens or creates the ledger and resumes after the highest existing sequence.
+    /// Opens or creates the ledger, takes exclusive ownership of it, and resumes after the
+    /// highest existing sequence.
+    ///
+    /// A record cut short at the very end is set aside: its append never returned, so nothing
+    /// was done on the strength of it.
     ///
     /// # Errors
     ///
-    /// Returns [`LedgerError::Open`] when the directory is unusable.
+    /// Returns [`LedgerError::Owned`] when another ledger holds the directory,
+    /// [`LedgerError::Open`] when it is unusable, and [`LedgerError::Corrupt`] when any other
+    /// record is damaged.
     pub fn open(root: &Path) -> Result<Self, LedgerError> {
+        Self::open_retaining(root, RETAINED_CLOSED)
+    }
+
+    fn open_retaining(root: &Path, retained: usize) -> Result<Self, LedgerError> {
         fs::create_dir_all(root).map_err(|error| LedgerError::Open(error.kind()))?;
-        let highest = sequences(root)?.last().copied().unwrap_or(0);
-        Ok(Self {
+        let owner = files::own(root)?;
+        let tombstones = Tombstones::load(root).map_err(|error| LedgerError::Open(error.kind()))?;
+        let highest = files::sequences(root)?.last().copied().unwrap_or(0);
+        files::discard_unpublished(root)?;
+        files::finish_retirement(root).map_err(|error| LedgerError::Open(error.kind()))?;
+        files::set_torn_tail_aside(root)?;
+        let mut index = Index::default();
+        for (seq, record) in files::records(root)? {
+            index.apply(seq, &record);
+        }
+        let ledger = Self {
             root: root.to_path_buf(),
             next: AtomicU64::new(highest + 1),
-        })
+            index: Mutex::new(index),
+            tombstones: Mutex::new(tombstones),
+            retained,
+            _owner: owner,
+        };
+        ledger.retire(&mut ledger.index());
+        Ok(ledger)
     }
 
     /// Returns the directory.
@@ -127,31 +148,10 @@ impl Ledger {
     /// Returns [`LedgerError::Contended`] when the name exists or [`LedgerError::Write`].
     pub fn append(&self, record: &Record) -> Result<u64, LedgerError> {
         let seq = self.next.fetch_add(1, Ordering::AcqRel);
-        let path = self.root.join(format!("{seq:016x}.rec"));
-        let mut file = match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                return Err(LedgerError::Contended { seq });
-            }
-            Err(error) => {
-                return Err(LedgerError::Write {
-                    seq,
-                    kind: error.kind(),
-                });
-            }
-        };
-        let written = file
-            .write_all(&record.encode())
-            .and_then(|()| file.sync_all());
-        drop(file);
-        #[cfg(unix)]
-        let written = written.and_then(|()| sync_directory(&self.root));
-        if let Err(error) = written {
-            let _ = fs::remove_file(&path);
-            return Err(LedgerError::Write {
-                seq,
-                kind: error.kind(),
-            });
+        files::append(&self.root, seq, record)?;
+        let mut index = self.index();
+        if index.apply(seq, record) {
+            self.retire(&mut index);
         }
         Ok(seq)
     }
@@ -163,19 +163,8 @@ impl Ledger {
     /// Returns [`LedgerError::Read`] or [`LedgerError::Corrupt`]; a corrupt record fails the
     /// whole listing.
     pub fn records(&self) -> Result<Vec<(u64, Record)>, LedgerError> {
-        sequences(&self.root)?
-            .into_iter()
-            .map(|seq| {
-                let path = self.root.join(format!("{seq:016x}.rec"));
-                let mut bytes = Vec::with_capacity(RECORD_LEN + 1);
-                File::open(&path)
-                    .and_then(|file| file.take(RECORD_LEN as u64 + 1).read_to_end(&mut bytes))
-                    .map_err(|error| LedgerError::Read(error.kind()))?;
-                Record::decode(&bytes)
-                    .map(|record| (seq, record))
-                    .ok_or(LedgerError::Corrupt { seq })
-            })
-            .collect()
+        let _unretired = self.index();
+        files::records(&self.root)
     }
 
     /// Folds every record into one entry per worker.
@@ -199,17 +188,8 @@ impl Ledger {
     pub fn claims(&self) -> Result<Vec<ClaimRecord>, LedgerError> {
         Ok(self
             .records()?
-            .into_iter()
-            .filter(|(_, record)| record.kind == RecordKind::Claiming)
-            .filter_map(|(_, record)| {
-                Some(ClaimRecord {
-                    operation: record.operation?,
-                    fingerprint: record.fingerprint?,
-                    worker: record.worker,
-                    lease_generation: record.lease_generation,
-                    class: record.detail,
-                })
-            })
+            .iter()
+            .filter_map(|(_, record)| ClaimRecord::of(record))
             .collect())
     }
 
@@ -220,33 +200,76 @@ impl Ledger {
     ///
     /// # Errors
     ///
-    /// Returns a read failure.
+    /// Answers from memory and does not fail today; a caller must still treat an error as an
+    /// unanswered question rather than as an absent claim.
     pub fn claim_of(&self, operation: OperationId) -> Result<Option<ClaimRecord>, LedgerError> {
-        Ok(self
-            .claims()?
-            .into_iter()
-            .find(|claim| claim.operation == operation))
+        Ok(self.index().claim_of(operation))
     }
-}
 
-#[cfg(unix)]
-fn sync_directory(root: &Path) -> io::Result<()> {
-    File::open(root)?.sync_all()
-}
+    /// Returns whether `operation` claimed a worker whose records were since retired.
+    ///
+    /// Ask after [`Ledger::claim_of`] found nothing: such an operation was used, so it is not
+    /// free to claim again even though its outcome is no longer known.
+    #[must_use]
+    pub fn is_retired(&self, operation: OperationId) -> bool {
+        self.tombstones().contains(operation)
+    }
 
-fn sequences(root: &Path) -> Result<Vec<u64>, LedgerError> {
-    let mut sequences = Vec::new();
-    for entry in fs::read_dir(root).map_err(|error| LedgerError::Read(error.kind()))? {
-        let entry = entry.map_err(|error| LedgerError::Read(error.kind()))?;
-        let name = entry.file_name();
-        if let Some(stem) = name.to_string_lossy().strip_suffix(".rec")
-            && let Ok(seq) = u64::from_str_radix(stem, 16)
-        {
-            sequences.push(seq);
+    /// Returns the entry of the worker last assigned to `instance`, if one is on record.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LedgerError::Invariant`] once any record violated the state machine.
+    pub(crate) fn assigned_to(
+        &self,
+        instance: InstanceId,
+    ) -> Result<Option<WorkerLedgerEntry>, LedgerError> {
+        self.index().assigned_to(instance)
+    }
+
+    /// Returns whether any worker is still open.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LedgerError::Invariant`] once any record violated the state machine.
+    pub(crate) fn has_nonterminal(&self) -> Result<bool, LedgerError> {
+        self.index().has_nonterminal()
+    }
+
+    /// Retires the workers that no longer answer anything, once enough have gathered.
+    ///
+    /// The identities of their operations are durable before the intent, so no operation is ever
+    /// neither answered nor refused.
+    /// The intent is durable before the first unlink and a listing leaves out what it names, so
+    /// a crash part way through can never show half of a worker's history.
+    /// A failure only leaves the records in place for a later pass.
+    fn retire(&self, index: &mut Index) {
+        let due = index.due(self.retained);
+        if due.len() < RETIRE_BATCH || files::finish_retirement(&self.root).is_err() {
+            return;
         }
+        let buried = self.tombstones().bury(&self.root, &index.operations(&due));
+        if buried.is_err() || files::intend_retirement(&self.root, &index.sequences(&due)).is_err()
+        {
+            return;
+        }
+        for worker in due {
+            index.forget(worker);
+        }
+        let _ = files::finish_retirement(&self.root);
     }
-    sequences.sort_unstable();
-    Ok(sequences)
+
+    fn tombstones(&self) -> MutexGuard<'_, Tombstones> {
+        self.tombstones
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn index(&self) -> MutexGuard<'_, Index> {
+        self.index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 #[cfg(test)]

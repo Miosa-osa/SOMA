@@ -22,11 +22,31 @@ impl DirectoryVolumes {
     ) -> Result<(), VolumeError> {
         self.require_room()?;
         let fresh = !self.directory(volume).exists();
+        self.begin_create(volume)?;
         let created = self.create_steps(volume, sidecar, file);
         if created.is_err() && fresh {
             self.undo_create(volume);
         }
         created
+    }
+
+    /// Admits and records the start of every create, whichever path the volume comes from.
+    ///
+    /// An unfinished destroy of the same id is known only by its last record, so a create on top
+    /// of it would hide the key that destroy still owes.
+    pub(in crate::volume::store) fn begin_create(
+        &self,
+        volume: VolumeId,
+    ) -> Result<(), VolumeError> {
+        if self.destroy_interrupted(volume) {
+            return Err(VolumeError::Busy("a delete is in progress"));
+        }
+        let fresh = !self.records.join(volume.hex()).exists();
+        let begun = self.transition(VolumeRecordKind::CreateBegin, volume);
+        if begun.is_err() && fresh {
+            self.forget(volume);
+        }
+        begun
     }
 
     /// Takes back what a create that failed had written: its sidecar and directory, its key and
@@ -60,7 +80,6 @@ impl DirectoryVolumes {
         sidecar: &mut VolumeSidecar,
         file: &Path,
     ) -> Result<(), VolumeError> {
-        self.transition(VolumeRecordKind::CreateBegin, volume)?;
         // The data key is sealed and recorded before the sidecar names it, so a volume never
         // exists without the key whose destruction is what proves its destruction.
         let sealed = self

@@ -7,7 +7,7 @@
 pub mod backpressure;
 pub mod capacity;
 pub mod claim;
-mod inspect;
+pub(crate) mod inspect;
 pub mod key;
 pub mod launcher;
 pub mod ledger;
@@ -15,6 +15,7 @@ pub mod reconcile;
 pub mod release;
 pub mod replenish;
 pub mod resources;
+mod start;
 pub mod state;
 pub mod transfer;
 
@@ -167,11 +168,7 @@ impl<L: WorkerLauncher, R: ResourceBroker> Pool<L, R> {
     ) -> Result<Self, PoolError> {
         let limits = limits.validate().map_err(PoolError::Limits)?;
         let ledger = Ledger::open(ledger_root).map_err(PoolError::Ledger)?;
-        let suspects = ledger
-            .entries()
-            .map_err(PoolError::Ledger)?
-            .values()
-            .any(|entry| entry.phase.is_nonterminal());
+        let suspects = ledger.has_nonterminal().map_err(PoolError::Ledger)?;
         let mut registry = Registry::default();
         registry.seed(
             &ledger.claims().map_err(PoolError::Ledger)?,

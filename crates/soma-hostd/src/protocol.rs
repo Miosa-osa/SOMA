@@ -83,6 +83,7 @@ pub enum FailureCode {
     /// A capacity gate refused the Instance.
     Capacity = 12,
     /// The operation's worker was destroyed; its Launch did not succeed.
+    /// It also answers an operation that ended too long ago for its outcome to be on record.
     Terminated = 13,
     /// The volume id names no sidecar and no file.
     VolumeMissing = 14,
@@ -155,6 +156,7 @@ pub const fn claim_failure_code(error: &ClaimError) -> FailureCode {
         ClaimError::Capacity(_) => FailureCode::Capacity,
         ClaimError::Overloaded(_) => FailureCode::Overloaded,
         ClaimError::OperationConflict { .. } => FailureCode::Conflict,
+        ClaimError::Retired { .. } => FailureCode::Terminated,
         ClaimError::Deadline { .. } => FailureCode::Deadline,
         ClaimError::Ledger(_) => FailureCode::Ledger,
         ClaimError::Construction(_) => FailureCode::Construction,

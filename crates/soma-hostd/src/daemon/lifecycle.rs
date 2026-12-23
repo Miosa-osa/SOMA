@@ -42,15 +42,16 @@ pub(super) fn get<L: WorkerLauncher, R: ResourceBroker>(
     runtime: &Arc<Runtime<L, R>>,
     instance: InstanceId,
 ) -> Reply {
-    match runtime.get(instance) {
-        Some(view) => runtime.pool().inspect(view.worker).map_or_else(
-            || Reply::Failed(failure_code(FailureCode::Unknown)),
-            |worker| Reply::Live {
-                worker: view.worker,
-                lease_generation: view.lease_generation,
-                phase: worker.phase.code(),
-            },
-        ),
+    let worker = runtime
+        .get(instance)
+        .map(|view| view.worker)
+        .or_else(|| runtime.retained(instance).map(|kept| kept.worker));
+    match worker.and_then(|worker| runtime.pool().inspect(worker)) {
+        Some(view) => Reply::Live {
+            worker: view.worker,
+            lease_generation: view.lease_generation,
+            phase: view.phase.code(),
+        },
         None => Reply::Failed(failure_code(FailureCode::Unknown)),
     }
 }

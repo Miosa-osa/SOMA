@@ -1,13 +1,13 @@
 //! The bounded idempotency registry behind [`Pool::claim`], backed by the durable ledger.
 //!
 //! The registry is a cache, not the record: [`Pool::open`] seeds it from `Ledger::claims`,
-//! every completed claim adds its operation to the recorded set, and a miss on an operation
-//! the ledger already recorded is answered from `Ledger::claim_of` instead of granting a
-//! second worker.
-//! An eviction and a restart are therefore both invisible to a replay.
+//! and a miss on an operation the ledger already recorded is answered from `Ledger::claim_of`
+//! instead of granting a second worker.
+//! An eviction and a restart are therefore both invisible to a replay, for as long as the
+//! ledger keeps the claim; once it has retired the claim, the replay is refused.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, VecDeque},
     time::Instant,
 };
 
@@ -33,15 +33,11 @@ enum Binding {
 pub(crate) struct Registry {
     bindings: BTreeMap<OperationId, Binding>,
     order: VecDeque<OperationId>,
-    recorded: BTreeSet<OperationId>,
 }
 
 impl Registry {
     /// Seeds the registry from every claim the ledger holds, newest bindings first.
     pub(crate) fn seed(&mut self, claims: &[ClaimRecord], limit: usize) {
-        for claim in claims {
-            self.recorded.insert(claim.operation);
-        }
         for claim in claims.iter().rev() {
             if self.bindings.len() >= limit {
                 break;
@@ -141,13 +137,15 @@ impl<L: WorkerLauncher, R: ResourceBroker> Pool<L, R> {
                         .0;
                 }
                 None => {
-                    if registry.recorded.contains(&operation)
-                        && let Some(claim) = self
-                            .ledger()
-                            .claim_of(operation)
-                            .map_err(ClaimError::Ledger)?
+                    if let Some(claim) = self
+                        .ledger()
+                        .claim_of(operation)
+                        .map_err(ClaimError::Ledger)?
                     {
                         return replay(&claim, fingerprint);
+                    }
+                    if self.ledger().is_retired(operation) {
+                        return Err(ClaimError::Retired { operation });
                     }
                     self.evict_bindings(&mut registry)?;
                     registry
@@ -215,7 +213,6 @@ impl<L: WorkerLauncher, R: ResourceBroker> Pool<L, R> {
             .registry
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        registry.recorded.insert(operation);
         registry.bindings.insert(
             operation,
             Binding::Done {

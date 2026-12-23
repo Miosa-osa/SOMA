@@ -20,6 +20,7 @@ fn appends_are_durable_sequenced_and_replayed_in_order() {
             .expect("append"),
         2
     );
+    drop(ledger);
     let reopened = Ledger::open(dir.path()).expect("reopen");
     assert_eq!(
         reopened
@@ -183,3 +184,5 @@ fn projection_rejects_records_that_skip_a_phase_or_move_the_lease_generation() {
         "nothing but a claim moves the lease generation"
     );
 }
+
+mod recovery;

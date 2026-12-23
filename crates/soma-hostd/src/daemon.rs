@@ -179,6 +179,8 @@ fn errno() -> i32 {
 }
 
 fn listen(path: &Path) -> Result<OwnedFd, DaemonError> {
+    // The pool behind `serve` holds the ledger's ownership lock, so no other daemon over the same
+    // ledger is alive and what is at this path was left by one that died.
     let _ = fs::remove_file(path);
     let c_path = CString::new(path.as_os_str().as_bytes()).map_err(|_| DaemonError::SocketPath)?;
     if c_path.as_bytes().len() >= 108 {

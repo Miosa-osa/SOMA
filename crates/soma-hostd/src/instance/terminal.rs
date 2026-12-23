@@ -27,7 +27,8 @@ impl<L: WorkerLauncher, R: ResourceBroker> Runtime<L, R> {
     /// Destroys one Instance and returns its terminal receipt.
     ///
     /// The call is idempotent: destroying an Instance this Runtime has already reclaimed is
-    /// answered from the durable ledger with the same receipt.
+    /// answered from the durable ledger with the same receipt, for as long as the ledger keeps it,
+    /// which is until 4096 later claimed workers have closed.
     ///
     /// # Errors
     ///
@@ -35,15 +36,18 @@ impl<L: WorkerLauncher, R: ResourceBroker> Runtime<L, R> {
     /// the identity, or the pool's refusal when the worker cannot yet be released.
     pub fn destroy(&self, instance: InstanceId) -> Result<TerminalReceipt, InstanceError> {
         let _lifecycle = self.lock_lifecycle(instance);
-        let Some(live) = self.locked().get(instance) else {
+        let live = self.locked().get(instance).map(|live| live.worker);
+        // An Instance a restart retained has no binding here, but the pool still owns its worker.
+        let retained = || self.retained(instance).map(|kept| kept.worker);
+        let Some(worker) = live.or_else(retained) else {
             return self.recorded_terminal(instance);
         };
-        match self.pool().release(live.worker) {
+        match self.pool().release(worker) {
             Ok(evidence) => {
                 self.locked().remove(instance);
                 Ok(TerminalReceipt {
                     instance,
-                    worker: live.worker,
+                    worker,
                     complete: evidence.destroyed.complete && evidence.released.complete,
                 })
             }
@@ -61,15 +65,11 @@ impl<L: WorkerLauncher, R: ResourceBroker> Runtime<L, R> {
 
     /// Reads the terminal disposition of an Instance this Runtime no longer owns.
     fn recorded_terminal(&self, instance: InstanceId) -> Result<TerminalReceipt, InstanceError> {
-        let entries = self
+        let entry = self
             .pool()
             .ledger()
-            .entries()
-            .map_err(InstanceError::Ledger)?;
-        let entry = entries
-            .values()
-            .filter(|entry| entry.instance == Some(instance))
-            .max_by_key(|entry| entry.assigned_sequence)
+            .assigned_to(instance)
+            .map_err(InstanceError::Ledger)?
             .ok_or(InstanceError::Unknown(instance))?;
         Ok(TerminalReceipt {
             instance,

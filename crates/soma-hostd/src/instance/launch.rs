@@ -1,4 +1,9 @@
-//! The Launch transaction: one operation identity produces exactly one Instance.
+//! The Launch transaction: one operation identity never produces a second Instance.
+//!
+//! A replay is answered for as long as the ledger keeps the claim: until its worker has closed
+//! and 4096 later claimed workers have closed after it.
+//! Beyond that window only the operation identity is kept, and the replay is refused with
+//! [`ClaimError::Retired`].
 //!
 //! Every step that can fail runs before the binding exists, so a refused Launch leaves the
 //! ownership table exactly as it was and the pool's own reverse cleanup owns the worker.
@@ -25,6 +30,15 @@ impl<L: WorkerLauncher, R: ResourceBroker> Runtime<L, R> {
         if let Some(live) = self.locked().get(intent.instance) {
             return owned(live, intent, fingerprint);
         }
+        if let Some(kept) = self.retained(intent.instance)
+            && kept.operation != intent.operation
+        {
+            return Err(InstanceError::Occupied {
+                instance: intent.instance,
+                holder: kept.operation,
+                presented: intent.operation,
+            });
+        }
         let claim = self
             .pool()
             .claim(intent.operation, fingerprint)
@@ -35,6 +49,13 @@ impl<L: WorkerLauncher, R: ResourceBroker> Runtime<L, R> {
                     .pool()
                     .transfer(grant, intent)
                     .map_err(InstanceError::Transfer)?;
+                // The Running record is what tells a restart that this worker serves an Instance;
+                // one that is only assigned is torn down as an interrupted Launch.
+                if let Err(error) = self.pool().start(evidence.worker) {
+                    // A start fault already destroyed the worker, so this finds nothing then.
+                    let _ = self.pool().release(evidence.worker);
+                    return Err(InstanceError::Lifecycle(error));
+                }
                 Ok(Launched::Live(self.bind(InstanceView {
                     instance: evidence.instance,
                     worker: evidence.worker,
