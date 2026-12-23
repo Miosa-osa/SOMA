@@ -9,6 +9,7 @@ pub(super) mod exchange;
 
 pub(super) use exchange::{Answer, Call};
 
+use crate::backend::kvm::lifecycle::is_shared_tier;
 use serde::{Deserialize, Serialize};
 use soma::{
     BackendFailureKind, EffectiveNetwork, GenerationId, InstanceId, MachineShape, OperationId,
@@ -109,9 +110,9 @@ pub(super) struct LaunchWire {
     /// Opt-in transparent hugepages (`MADV_HUGEPAGE`) for guest RAM on dedicated compute VMs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) huge_pages: bool,
-    /// Disable opportunistic CPU bursting (`cpu_tier == "dedicated"`).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(super) dedicated_cpu: bool,
+    /// CPU scheduling tier (`"shared"`, `"dedicated"`, or `"eco"`).
+    #[serde(default, skip_serializing_if = "is_shared_tier")]
+    pub(super) cpu_tier: soma::CpuTier,
     /// Disable the host's idle shutdown ceiling for always-on sandboxes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) keep_alive: bool,

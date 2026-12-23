@@ -85,7 +85,7 @@ impl Runner {
         let launch = LaunchMachineRequest::new(op_id, instance, image, shape)
             .with_ephemeral_writeback(self.config.launch.ephemeral_writeback)
             .with_huge_pages(self.config.launch.huge_pages)
-            .with_dedicated_cpu(self.config.launch.dedicated_cpu())
+            .with_cpu_tier(self.config.launch.cpu_tier())
             .with_name(owner);
         let destination_id = destination.as_str().to_owned();
         let result = self

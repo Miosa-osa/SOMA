@@ -78,16 +78,19 @@ fn applying_an_elastic_share_writes_proportional_weight_and_burst_quota() {
 
 #[test]
 fn dedicated_cpu_tier_disables_bursting_under_ratio_and_elastic_host_modes() {
-    let shared_ratio = burst::plan_with_mode(CpuBurstMode::Ratio(4), 1, 8, 32, false);
+    let shared_ratio =
+        burst::plan_with_mode(CpuBurstMode::Ratio(4), 1, 8, 32, soma::CpuTier::Shared);
     assert_eq!(shared_ratio.burst_vcpus, 4);
     assert_eq!(shared_ratio.cpu_weight, 100);
 
-    let dedicated_ratio = burst::plan_with_mode(CpuBurstMode::Ratio(4), 1, 8, 32, true);
+    let dedicated_ratio =
+        burst::plan_with_mode(CpuBurstMode::Ratio(4), 1, 8, 32, soma::CpuTier::Dedicated);
     assert_eq!(dedicated_ratio.burst_vcpus, 1);
     assert_eq!(dedicated_ratio.cpu_max.quota_us, 100_000);
     assert_eq!(dedicated_ratio.cpu_weight, 100);
 
-    let dedicated_elastic = burst::plan_with_mode(CpuBurstMode::Elastic, 2, 8, 32, true);
+    let dedicated_elastic =
+        burst::plan_with_mode(CpuBurstMode::Elastic, 2, 8, 32, soma::CpuTier::Dedicated);
     assert_eq!(dedicated_elastic.burst_vcpus, 2);
     assert_eq!(dedicated_elastic.cpu_max.quota_us, 200_000);
     assert_eq!(dedicated_elastic.cpu_weight, 200);
@@ -137,7 +140,7 @@ fn jailed_backend_with_pid(
         network: EffectiveNetwork::unavailable(ObservationUnavailable::NotVerified),
         vcpus: 4,
         cpu_limit: 2,
-        dedicated_cpu: false,
+        cpu_tier: soma::CpuTier::Shared,
         memory_mib: 1024,
         windowed: false,
     });
@@ -178,4 +181,72 @@ fn resize_resident_reports_jailed_worker_pid_and_falls_back_to_self_when_absent(
     assert_eq!(super::super::held::host_pid_for(None, 999), 999);
     assert_eq!(super::super::held::host_pid_for(Some(0), 999), 999);
     assert_eq!(super::super::held::host_pid_for(Some(-1), 999), 999);
+}
+
+#[test]
+fn eco_cpu_tier_pins_cgroup_weight_to_50_while_preserving_host_burst_mode() {
+    let eco_one = burst::plan_with_mode(CpuBurstMode::Elastic, 1, 8, 32, soma::CpuTier::Eco);
+    assert_eq!(eco_one.burst_vcpus, 8);
+    assert_eq!(eco_one.cpu_max.quota_us, 800_000);
+    assert_eq!(eco_one.cpu_weight, soma_jail::CPU_WEIGHT_ECO);
+    assert_eq!(eco_one.cpu_weight, 50);
+
+    let eco_eight = burst::plan_with_mode(CpuBurstMode::Elastic, 8, 8, 32, soma::CpuTier::Eco);
+    assert_eq!(eco_eight.burst_vcpus, 8);
+    assert_eq!(eco_eight.cpu_weight, 50);
+
+    let eco_ratio = burst::plan_with_mode(CpuBurstMode::Ratio(4), 1, 8, 32, soma::CpuTier::Eco);
+    assert_eq!(eco_ratio.burst_vcpus, 4);
+    assert_eq!(eco_ratio.cpu_weight, 50);
+
+    let eco_strict = burst::plan_with_mode(CpuBurstMode::Strict, 4, 8, 32, soma::CpuTier::Eco);
+    assert_eq!(eco_strict.burst_vcpus, 4);
+    assert_eq!(eco_strict.cpu_weight, 50);
+
+    // Jail cgroup limits built for eco carry cpu_weight = Some(50), while shared and dedicated
+    // preserve proportional 100 * vcpus weights.
+    let eco_limits = crate::backend::kvm::jailed::cgroup_limits(1024, eco_eight);
+    assert_eq!(eco_limits.cpu_weight, Some(50));
+
+    let shared_eight =
+        burst::plan_with_mode(CpuBurstMode::Elastic, 8, 8, 32, soma::CpuTier::Shared);
+    let shared_limits = crate::backend::kvm::jailed::cgroup_limits(1024, shared_eight);
+    assert_eq!(shared_limits.cpu_weight, Some(800));
+
+    let dedicated_two =
+        burst::plan_with_mode(CpuBurstMode::Elastic, 2, 8, 32, soma::CpuTier::Dedicated);
+    let dedicated_limits = crate::backend::kvm::jailed::cgroup_limits(1024, dedicated_two);
+    assert_eq!(dedicated_limits.cpu_weight, Some(200));
+}
+
+#[test]
+fn resizing_an_eco_sandbox_keeps_cpu_weight_at_50() {
+    let root = tempfile::tempdir().expect("cgroup root");
+    let leaf_dir = root.path().join("soma-eco");
+    std::fs::create_dir(&leaf_dir).expect("leaf dir");
+    std::fs::write(leaf_dir.join("cpu.max"), "800000 100000").expect("cpu.max");
+    std::fs::write(leaf_dir.join("cpu.max.burst"), "800000").expect("cpu.max.burst");
+    std::fs::write(leaf_dir.join("cpu.weight"), "800").expect("cpu.weight");
+
+    let leaf = CgroupLeaf::open_existing(root.path(), "soma-eco").expect("open");
+    for wanted in [1_u16, 4, 8, 2] {
+        let share = burst::plan_with_mode(CpuBurstMode::Elastic, wanted, 8, 32, soma::CpuTier::Eco);
+        assert_eq!(apply_cpu_share(&leaf, share), Ok(()));
+        assert_eq!(
+            std::fs::read_to_string(leaf_dir.join("cpu.weight")).expect("weight"),
+            "50",
+            "eco weight must stay 50 after resize to {wanted} vCPUs"
+        );
+    }
+}
+
+#[test]
+fn prewarmed_jailed_worker_claim_updates_cgroup_for_eco_and_dedicated_even_at_booted_vcpus() {
+    use crate::backend::kvm::jailed::needs_cpu_share_update;
+
+    assert!(!needs_cpu_share_update(8, 8, soma::CpuTier::Shared));
+    assert!(needs_cpu_share_update(2, 8, soma::CpuTier::Shared));
+    assert!(needs_cpu_share_update(8, 8, soma::CpuTier::Dedicated));
+    assert!(needs_cpu_share_update(8, 8, soma::CpuTier::Eco));
+    assert!(needs_cpu_share_update(2, 8, soma::CpuTier::Eco));
 }

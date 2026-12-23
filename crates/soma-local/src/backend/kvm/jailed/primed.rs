@@ -149,13 +149,16 @@ impl PrimedJailed {
         } else {
             None
         };
-        if (launching.vcpus != self.booted_vcpus || launching.tuning.dedicated_cpu)
-            && let Some(handle) = self.handle.as_ref()
+        if needs_cpu_share_update(
+            launching.vcpus,
+            self.booted_vcpus,
+            launching.tuning.cpu_tier,
+        ) && let Some(handle) = self.handle.as_ref()
         {
             let share = crate::backend::kvm::resize::burst::plan(
                 launching.vcpus,
                 self.booted_vcpus,
-                launching.tuning.dedicated_cpu,
+                launching.tuning.cpu_tier,
             );
             crate::backend::kvm::resize::apply_cpu_share(handle.cgroup(), share)
                 .map_err(|_| BackendFailureKind::Unavailable)?;
@@ -264,6 +267,16 @@ impl Drop for PrimedJailed {
             let _ignored = handle.reconcile(Instant::now() + RECONCILE_CEILING);
         }
     }
+}
+
+/// Whether claiming a prewarmed worker (prepared as full-shape `Shared`) must rewrite its cgroup
+/// CPU limits for `launching_vcpus` and `cpu_tier`.
+pub(in crate::backend::kvm) const fn needs_cpu_share_update(
+    launching_vcpus: u16,
+    booted_vcpus: u16,
+    cpu_tier: soma::CpuTier,
+) -> bool {
+    launching_vcpus != booted_vcpus || !cpu_tier.is_shared()
 }
 
 #[cfg(test)]

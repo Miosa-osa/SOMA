@@ -41,6 +41,7 @@ impl SandboxFacade for FakeFacade {
     ) -> Result<LifecycleOutcome, ManagedFailure> {
         self.launched_volume = request.volume().cloned();
         self.launched_keep_alive = request.keep_alive();
+        self.launched_cpu_tier = request.cpu_tier();
         self.lifecycle(Call::Launch)
     }
 

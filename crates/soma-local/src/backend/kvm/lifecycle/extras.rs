@@ -1,16 +1,16 @@
 //! Per-launch tuning and extra options passed into the resident KVM lifecycle.
 
-use soma::{InstanceId, OperationId};
+use soma::{CpuTier, InstanceId, OperationId};
 
-/// Opt-in per-launch performance tuning flags (all default to `false`).
+/// Opt-in per-launch performance tuning flags (all default to off / `CpuTier::Shared`).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(in crate::backend::kvm) struct LaunchTuning {
     /// Omit host `fdatasync` on guest flush for `BlockRole::PrivateOverlay` only.
     pub(in crate::backend::kvm) ephemeral_writeback: bool,
     /// Back guest RAM and hotplug regions with `MADV_HUGEPAGE` on dedicated compute VMs.
     pub(in crate::backend::kvm) huge_pages: bool,
-    /// Disable opportunistic CPU bursting (`cpu_tier == "dedicated"`).
-    pub(in crate::backend::kvm) dedicated_cpu: bool,
+    /// CPU scheduling tier (`shared`, `dedicated`, or `eco`).
+    pub(in crate::backend::kvm) cpu_tier: CpuTier,
 }
 
 impl LaunchTuning {
@@ -20,9 +20,18 @@ impl LaunchTuning {
         Self {
             ephemeral_writeback: request.ephemeral_writeback(),
             huge_pages: request.huge_pages(),
-            dedicated_cpu: request.dedicated_cpu(),
+            cpu_tier: request.cpu_tier(),
         }
     }
+}
+
+/// Serde `skip_serializing_if` predicate for wire fields carrying [`CpuTier`].
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if passes a reference"
+)]
+pub(in crate::backend::kvm) const fn is_shared_tier(tier: &CpuTier) -> bool {
+    tier.is_shared()
 }
 
 /// What a launch carries besides the Generation and the shape.

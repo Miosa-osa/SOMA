@@ -92,6 +92,8 @@ pub struct FakeFacade {
     pub launched_volume: Option<soma::VolumeAttachment>,
     /// Whether the last launch asked to disable the host idle ceiling.
     pub launched_keep_alive: bool,
+    /// The CPU scheduling tier the last launch carried.
+    pub launched_cpu_tier: soma::CpuTier,
     /// The volume the host answers that this Instance owns.
     pub owned: Option<soma_api::volumes::OwnedVolume>,
     /// Every volume operation the routes asked for, by name.
@@ -121,6 +123,7 @@ impl FakeFacade {
             volume_calls: Vec::new(),
             launched_volume: None,
             launched_keep_alive: false,
+            launched_cpu_tier: soma::CpuTier::Shared,
             owned: None,
             volume_operations: Vec::new(),
             owners: soma_api::owners::Owners::in_memory(),

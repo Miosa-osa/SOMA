@@ -46,7 +46,7 @@ pub use output::{
 };
 pub use receipt::{ExecutionReceipt, ReceiptValidationError};
 pub use request::{
-    Capabilities, CommandContext, DirectCommand, DnsPolicy, EgressPolicy, ExecutionLimits,
+    Capabilities, CommandContext, CpuTier, DirectCommand, DnsPolicy, EgressPolicy, ExecutionLimits,
     GuestAddressIntent, HostBind, HostPort, Ipv4AddressIntent, Ipv6AddressIntent,
     MAX_CONTEXT_FIELD_BYTES, MAX_DNS_SERVERS, MAX_ENVIRONMENT, MAX_PORT_PUBLICATIONS,
     MAX_STDIN_BYTES, MAX_USER_BYTES, MachineShape, NetworkPolicy, NetworkProfileId,

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use soma::{
-    DestroyMachineRequest, DirectCommand, ExecuteMachineRequest, ExecutionLimits,
+    CpuTier, DestroyMachineRequest, DirectCommand, ExecuteMachineRequest, ExecutionLimits,
     InspectMachineRequest, InstanceId, LaunchMachineRequest, MachineName, MachineShape, OciImage,
     OperationId, StopMachineRequest,
 };
@@ -42,7 +42,7 @@ pub struct CreateSandboxBody {
     /// Opt-in transparent hugepages (`MADV_HUGEPAGE`) for guest RAM on dedicated compute VMs.
     #[serde(default)]
     pub huge_pages: bool,
-    /// Optional CPU tier (`"shared"` or `"dedicated"`); `"dedicated"` disables CPU bursting.
+    /// Optional CPU tier (`"shared"`, `"dedicated"`, or `"eco"`).
     #[serde(default)]
     pub cpu_tier: Option<String>,
     /// Disables the machine host's idle shutdown ceiling for always-on sandboxes.
@@ -99,20 +99,17 @@ impl CreateSandboxBody {
         };
         let operation_id = operation_id(self.operation_id)?;
         let shape = self.shape.unwrap_or_else(default_shape);
-        let dedicated_cpu = match self.cpu_tier.as_deref() {
-            None | Some("shared") => false,
-            Some("dedicated") => true,
-            Some(_) => {
-                return Err(ApiError::invalid(
-                    "cpu_tier must be \"shared\" or \"dedicated\"",
-                ));
-            }
+        let cpu_tier = match self.cpu_tier.as_deref() {
+            None => CpuTier::Shared,
+            Some(tier) => CpuTier::parse(tier).ok_or_else(|| {
+                ApiError::invalid("cpu_tier must be \"shared\", \"dedicated\", or \"eco\"")
+            })?,
         };
         let mut request =
             LaunchMachineRequest::new(operation_id, instance_id.clone(), image, shape)
                 .with_ephemeral_writeback(self.ephemeral_writeback)
                 .with_huge_pages(self.huge_pages)
-                .with_dedicated_cpu(dedicated_cpu)
+                .with_cpu_tier(cpu_tier)
                 .with_keep_alive(self.keep_alive);
         if let Some(name) = self.name {
             request = request.with_name(name);

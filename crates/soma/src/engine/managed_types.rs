@@ -4,7 +4,9 @@ pub use outcomes::{
     MachineDestroy, MachineExecution, MachineInspection, MachineLaunch, MachineStop,
 };
 
-use crate::{DirectCommand, ExecutionLimits, InstanceId, MachineName, OciImage, OperationId};
+use crate::{
+    CpuTier, DirectCommand, ExecutionLimits, InstanceId, MachineName, OciImage, OperationId,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(
@@ -22,7 +24,7 @@ pub struct LaunchMachineRequest {
     pub(super) resume: Option<std::path::PathBuf>,
     pub(super) ephemeral_writeback: bool,
     pub(super) huge_pages: bool,
-    pub(super) dedicated_cpu: bool,
+    pub(super) cpu_tier: CpuTier,
     pub(super) keep_alive: bool,
 }
 
@@ -71,7 +73,7 @@ impl LaunchMachineRequest {
             resume: None,
             ephemeral_writeback: false,
             huge_pages: false,
-            dedicated_cpu: false,
+            cpu_tier: CpuTier::Shared,
             keep_alive: false,
         }
     }
@@ -167,17 +169,23 @@ impl LaunchMachineRequest {
         self.huge_pages
     }
 
-    /// Disables opportunistic CPU bursting (`cpu_tier == "dedicated"`).
+    /// Sets the CPU scheduling tier (`shared`, `dedicated`, or `eco`).
     #[must_use]
-    pub const fn with_dedicated_cpu(mut self, dedicated: bool) -> Self {
-        self.dedicated_cpu = dedicated;
+    pub const fn with_cpu_tier(mut self, cpu_tier: CpuTier) -> Self {
+        self.cpu_tier = cpu_tier;
         self
+    }
+
+    /// The CPU scheduling tier requested for this launch.
+    #[must_use]
+    pub const fn cpu_tier(&self) -> CpuTier {
+        self.cpu_tier
     }
 
     /// Whether the launch requested dedicated (non-bursting) CPU enforcement.
     #[must_use]
     pub const fn dedicated_cpu(&self) -> bool {
-        self.dedicated_cpu
+        self.cpu_tier.is_dedicated()
     }
 
     /// Disables the machine host's idle shutdown ceiling for always-on sandboxes.

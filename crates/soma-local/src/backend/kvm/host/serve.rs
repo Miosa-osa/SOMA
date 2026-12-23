@@ -131,7 +131,7 @@ fn launch(
                 tuning: LaunchTuning {
                     ephemeral_writeback: request.ephemeral_writeback,
                     huge_pages: request.huge_pages,
-                    dedicated_cpu: request.dedicated_cpu,
+                    cpu_tier: request.cpu_tier,
                 },
             },
         )

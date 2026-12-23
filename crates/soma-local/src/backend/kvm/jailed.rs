@@ -24,6 +24,11 @@ mod pty;
 mod restore_inputs;
 mod workspace;
 
+#[cfg(test)]
+pub(super) use build::cgroup_limits;
+#[cfg(test)]
+pub(super) use primed::needs_cpu_share_update;
+
 use std::{
     fs::File,
     time::{Duration, Instant},

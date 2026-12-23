@@ -1,6 +1,7 @@
 use crate::{
-    BackendKind, DigestBinding, EffectiveNetwork, EffectiveShape, InstanceId, IsolationClass,
-    MachineShape, OperationId, PreparationClass, VolumeAttachment, WorkloadIdentity,
+    BackendKind, CpuTier, DigestBinding, EffectiveNetwork, EffectiveShape, InstanceId,
+    IsolationClass, MachineShape, OperationId, PreparationClass, VolumeAttachment,
+    WorkloadIdentity,
 };
 
 #[derive(Clone, Copy)]
@@ -19,7 +20,7 @@ pub struct LaunchRequest<'a, P> {
     resume: Option<&'a std::path::Path>,
     ephemeral_writeback: bool,
     huge_pages: bool,
-    dedicated_cpu: bool,
+    cpu_tier: CpuTier,
     keep_alive: bool,
 }
 
@@ -42,7 +43,7 @@ impl<'a, P> LaunchRequest<'a, P> {
             resume: None,
             ephemeral_writeback: false,
             huge_pages: false,
-            dedicated_cpu: false,
+            cpu_tier: CpuTier::Shared,
             keep_alive: false,
         }
     }
@@ -113,17 +114,23 @@ impl<'a, P> LaunchRequest<'a, P> {
         self.huge_pages
     }
 
-    /// Disables opportunistic CPU bursting for dedicated CPU tier sandboxes.
+    /// Sets the CPU scheduling tier (`shared`, `dedicated`, or `eco`).
     #[must_use]
-    pub const fn with_dedicated_cpu(mut self, dedicated: bool) -> Self {
-        self.dedicated_cpu = dedicated;
+    pub const fn with_cpu_tier(mut self, cpu_tier: CpuTier) -> Self {
+        self.cpu_tier = cpu_tier;
         self
+    }
+
+    /// The CPU scheduling tier requested for this launch.
+    #[must_use]
+    pub const fn cpu_tier(&self) -> CpuTier {
+        self.cpu_tier
     }
 
     /// Whether the launch requested dedicated (non-bursting) CPU enforcement.
     #[must_use]
     pub const fn dedicated_cpu(&self) -> bool {
-        self.dedicated_cpu
+        self.cpu_tier.is_dedicated()
     }
 
     /// Disables the machine host's idle shutdown ceiling for always-on sandboxes.

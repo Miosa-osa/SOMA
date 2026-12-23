@@ -11,15 +11,13 @@ use std::{collections::BTreeMap, io};
 use serde::Deserialize;
 use soma::{Capabilities, MachineShape, NetworkPolicy};
 
+mod shapes;
+#[cfg(test)]
+use shapes::{DEFAULT_LARGE_MEMORY_MIB, DEFAULT_LARGE_STORAGE_MIB, DEFAULT_LARGE_VCPU_COUNT};
+pub use shapes::{LargeShape, SizedShape};
+
 /// The default hard lifetime timeout a create gets when neither the request nor the tenant names one.
 const DEFAULT_TIMEOUT_SECONDS: u64 = crate::runner::idle::DEFAULT_IDLE_TIMEOUT_SECONDS;
-
-/// The vCPUs a large machine gets when an operator names none: the machine contract v2 ceiling.
-const DEFAULT_LARGE_VCPU_COUNT: u16 = 8;
-/// The guest RAM a large machine gets when an operator names none: the contract v2 ceiling.
-const DEFAULT_LARGE_MEMORY_MIB: u64 = 16 * 1024;
-/// The writable storage a large machine gets when an operator names none.
-const DEFAULT_LARGE_STORAGE_MIB: u64 = 20 * 1024;
 
 /// What a create launches, and what the compact create answer reports about it.
 #[derive(Clone, Debug, Deserialize)]
@@ -62,16 +60,19 @@ pub struct LaunchConfig {
     /// Opt-in transparent hugepages (`MADV_HUGEPAGE`) for dedicated compute runner VMs.
     #[serde(default)]
     pub huge_pages: bool,
-    /// Optional CPU tier (`"shared"` or `"dedicated"`); `"dedicated"` disables CPU bursting.
+    /// Optional CPU tier (`"shared"`, `"dedicated"`, or `"eco"`).
     #[serde(default)]
     pub cpu_tier: Option<String>,
 }
 
 impl LaunchConfig {
-    /// Whether this runner launches sandboxes in dedicated (non-bursting) CPU tier.
+    /// CPU scheduling tier configured for this runner (`shared`, `dedicated`, or `eco`).
     #[must_use]
-    pub fn dedicated_cpu(&self) -> bool {
-        self.cpu_tier.as_deref() == Some("dedicated")
+    pub fn cpu_tier(&self) -> soma::CpuTier {
+        self.cpu_tier
+            .as_deref()
+            .and_then(soma::CpuTier::parse)
+            .unwrap_or_default()
     }
 
     /// Resolves a requested `image` parameter against `image_generations` or the runner's default
@@ -135,6 +136,15 @@ impl LaunchConfig {
             MachineShape::new(large.vcpu_count, large.memory_mib, large.storage_mib)
                 .map_err(|_| invalid("launch.large is not a valid machine shape"))?;
         }
+        if self
+            .cpu_tier
+            .as_deref()
+            .is_some_and(|tier| soma::CpuTier::parse(tier).is_none())
+        {
+            return Err(invalid(
+                "launch.cpu_tier must be \"shared\", \"dedicated\", or \"eco\"",
+            ));
+        }
         Ok(())
     }
 
@@ -190,71 +200,6 @@ impl LaunchConfig {
     }
 }
 
-/// An explicit machine shape configured for `size: "small"` or `size: "medium"`.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SizedShape {
-    pub vcpu_count: u16,
-    pub memory_mib: u64,
-    pub storage_mib: u64,
-    /// Whether this size reaches the public internet. On unless an operator says off.
-    #[serde(default = "default_public_egress")]
-    pub public_egress: bool,
-}
-
-impl SizedShape {
-    /// The machine shape this block describes.
-    ///
-    /// # Panics
-    ///
-    /// Panics only if a configured shape is invalid, which startup validation refuses.
-    #[must_use]
-    pub fn machine_shape(&self) -> MachineShape {
-        let capabilities = if self.public_egress {
-            Capabilities::isolated().with_network_access()
-        } else {
-            Capabilities::isolated()
-        };
-        MachineShape::new(self.vcpu_count, self.memory_mib, self.storage_mib)
-            .expect("a validated sized shape is a valid machine shape")
-            .with_capabilities(capabilities)
-    }
-}
-
-/// The large machine a `size: "large"` create selects.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LargeShape {
-    #[serde(default = "default_large_vcpu_count")]
-    pub vcpu_count: u16,
-    #[serde(default = "default_large_memory_mib")]
-    pub memory_mib: u64,
-    #[serde(default = "default_large_storage_mib")]
-    pub storage_mib: u64,
-    /// Whether a large machine reaches the public internet. On unless an operator says off.
-    #[serde(default = "default_public_egress")]
-    pub public_egress: bool,
-}
-
-impl LargeShape {
-    /// The machine shape this block describes.
-    ///
-    /// # Panics
-    ///
-    /// Panics only if a configured shape is invalid, which startup validation refuses.
-    #[must_use]
-    pub fn machine_shape(&self) -> MachineShape {
-        let capabilities = if self.public_egress {
-            Capabilities::isolated().with_network_access()
-        } else {
-            Capabilities::isolated()
-        };
-        MachineShape::new(self.vcpu_count, self.memory_mib, self.storage_mib)
-            .expect("a validated large shape is a valid machine shape")
-            .with_capabilities(capabilities)
-    }
-}
-
 fn canonical_oci_ref(reference: &str) -> &str {
     let trimmed = reference.trim();
     trimmed
@@ -265,18 +210,6 @@ fn canonical_oci_ref(reference: &str) -> &str {
 
 const fn default_timeout_seconds() -> u64 {
     DEFAULT_TIMEOUT_SECONDS
-}
-
-const fn default_large_vcpu_count() -> u16 {
-    DEFAULT_LARGE_VCPU_COUNT
-}
-
-const fn default_large_memory_mib() -> u64 {
-    DEFAULT_LARGE_MEMORY_MIB
-}
-
-const fn default_large_storage_mib() -> u64 {
-    DEFAULT_LARGE_STORAGE_MIB
 }
 
 const fn default_public_egress() -> bool {
