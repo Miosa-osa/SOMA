@@ -7,7 +7,7 @@ use std::{
     path::Path,
 };
 
-use flate2::read::GzDecoder;
+use flate2::read::MultiGzDecoder;
 use sha2::{Digest as _, Sha256};
 use soma::OciDigest;
 
@@ -170,7 +170,8 @@ fn stream_layer(
 
 fn hash_gunzip(path: &Path) -> Result<OciDigest, PreparedPublishError> {
     let file = File::open(path).map_err(|_| compile_err("failed to reopen gzip layer"))?;
-    let mut decoder = GzDecoder::new(file);
+    // The importer and the normalizer decode every gzip member, so the diff_id must cover them all.
+    let mut decoder = MultiGzDecoder::new(file);
     let mut hasher = Sha256::new();
     let mut buffer = vec![0_u8; 64 * 1024];
     let mut total = 0_u64;

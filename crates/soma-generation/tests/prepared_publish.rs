@@ -231,7 +231,21 @@ fn rootfs_tar_and_tar_gz_wrap_into_valid_oci_layouts_and_normalize() {
         encoder.finish().expect("finish gz");
     }
 
-    for (label, path) in [("plain", &tar_path), ("gzip", &gz_path)] {
+    // Concatenated members are one valid gzip stream, and every member belongs to the layer.
+    let members_path = dir.path().join("rootfs-members.tar.gz");
+    let mut members = Vec::new();
+    for part in raw_tar.chunks(raw_tar.len().div_ceil(2)) {
+        let mut encoder = GzEncoder::new(&mut members, Compression::fast());
+        encoder.write_all(part).expect("write member");
+        encoder.finish().expect("finish member");
+    }
+    fs::write(&members_path, members).expect("write members");
+
+    for (label, path) in [
+        ("plain", &tar_path),
+        ("gzip", &gz_path),
+        ("gzip-members", &members_path),
+    ] {
         let layout = dir.path().join(format!("layout-{label}"));
         let store = dir.path().join(format!("store-{label}"));
         fs::create_dir_all(&layout).expect("layout dir");

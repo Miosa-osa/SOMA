@@ -1,8 +1,7 @@
 //! Exclusive-lock commit, idempotency, conflict detection, and publication receipt writing.
 
 use std::{
-    fs::{self, File},
-    io,
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -10,8 +9,12 @@ use soma::GenerationId;
 
 use super::{
     PreparedPublishError, PreparedPublishErrorKind, PreparedPublishOutcome,
-    reference::{MAX_PREPARED_REFERENCE_BYTES, ValidatedReference, entry_name_for_reference},
-    stage::{GENERATION_ID, INCOMING, REFERENCE, STORE_DIRECTORY, StagingGuard},
+    incoming::{INCOMING, StagingGuard, lock_incoming},
+    reference::{
+        MAX_PREPARED_REFERENCE_BYTES, ValidatedReference, entry_name_for_reference,
+        is_published_entry_name,
+    },
+    stage::{GENERATION_ID, REFERENCE, STORE_DIRECTORY},
     tree::{
         GENERATION_ID_MAX_BYTES, read_bounded_file, sync_directory, verify_err, write_private_file,
     },
@@ -33,20 +36,9 @@ pub(super) fn commit_staged_entry(
     id: GenerationId,
     manifest: GenerationManifest,
 ) -> Result<PreparedPublishOutcome, PreparedPublishError> {
-    let lock = File::open(incoming).map_err(|_| {
-        PreparedPublishError::new(
-            PreparedPublishErrorKind::StoreUnavailable,
-            ".incoming lock file could not be opened",
-        )
-    })?;
-    lock.lock().map_err(|_| {
-        PreparedPublishError::new(
-            PreparedPublishErrorKind::StoreUnavailable,
-            ".incoming exclusive lock could not be acquired",
-        )
-    })?;
+    let lock = lock_incoming(incoming)?;
 
-    if let Some(existing) = find_existing_claimant(store_root, reference.as_str())? {
+    if let Some(existing) = find_existing_claimant(store_root, reference)? {
         let existing_id = read_existing_generation_id(&existing)?;
         if existing_id == id {
             let store = existing.join(STORE_DIRECTORY);
@@ -93,9 +85,15 @@ pub(super) fn commit_staged_entry(
     })
 }
 
+/// Finds the entry that already claims `reference`.
+///
+/// An entry whose reference file cannot be read is not evidence about the bundle being published.
+/// A publisher names each entry after the reference it was published for, so a damaged entry under
+/// another reference's name cannot be this claimant and is passed over. Any other damaged entry
+/// may be, so the store is refused by that entry's name.
 fn find_existing_claimant(
     store_root: &Path,
-    reference: &str,
+    reference: &ValidatedReference,
 ) -> Result<Option<PathBuf>, PreparedPublishError> {
     let entries = fs::read_dir(store_root).map_err(|_| {
         PreparedPublishError::new(
@@ -125,11 +123,21 @@ fn find_existing_claimant(
         if fs::symlink_metadata(&ref_path).is_err() {
             continue;
         }
-        let bytes = read_bounded_file(&ref_path, MAX_PREPARED_REFERENCE_BYTES as u64)?;
-        let observed = std::str::from_utf8(&bytes)
-            .map_err(|_| verify_err("existing prepared entry has non-UTF-8 reference"))?
-            .trim();
-        if observed == reference {
+        let observed = read_bounded_file(&ref_path, MAX_PREPARED_REFERENCE_BYTES as u64)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok());
+        let Some(observed) = observed else {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if is_published_entry_name(&name) && name != entry_name_for_reference(reference) {
+                continue;
+            }
+            return Err(PreparedPublishError::new(
+                PreparedPublishErrorKind::StoreUnavailable,
+                format!("prepared store entry {name:?} has an unreadable reference file"),
+            ));
+        };
+        if observed.trim() == reference.as_str() {
             if found.is_some() {
                 return Err(PreparedPublishError::new(
                     PreparedPublishErrorKind::AmbiguousReference,

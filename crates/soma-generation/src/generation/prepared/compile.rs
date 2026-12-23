@@ -7,10 +7,10 @@ use soma::{MachineShape, OciImage, OciPlatform};
 
 use super::{
     PreparedPublishError, PreparedPublishErrorKind,
+    incoming::StagingGuard,
     reference::validate_prepared_reference,
     rootfs_layout::build_oci_layout_from_rootfs_tar,
     shape::{PreparedCompileShape, select_compiler_profile},
-    stage::StagingGuard,
     tree::{require_real_dir, verify_err, write_private_file},
     verify_pinned_digest,
 };

@@ -11,7 +11,7 @@ use std::{io::Read as _, path::Path};
 use soma_kvm::snapshot::{
     Digest,
     inspection::{ArtifactEvidence, CaptureExpectation, inspect_capture},
-    manifest::{CandidateId as SnapshotCandidateId, Manifest as SnapshotManifest},
+    manifest::CandidateId as SnapshotCandidateId,
 };
 
 use super::{
@@ -48,14 +48,15 @@ pub fn certify_candidate(
     }
     let store = Store::open(store)
         .map_err(|error| CompileError::from_import(CompilePhase::Certify, error))?;
-    verify_snapshot_binding(&store, snapshot, Some(&candidate.id), CompilePhase::Certify)?;
+    verify_snapshot_binding(&store, snapshot, &candidate.id, CompilePhase::Certify)?;
     Ok(Certification::new(candidate.id.clone(), snapshot))
 }
 
+/// Requires the snapshot artifacts to exist and to have been captured from exactly `candidate`.
 pub(crate) fn verify_snapshot_binding(
     store: &Store,
     snapshot: SnapshotBinding,
-    candidate: Option<&super::candidate::CandidateId>,
+    candidate: &super::candidate::CandidateId,
     phase: CompilePhase,
 ) -> Result<(), CompileError> {
     let SnapshotBinding::Captured {
@@ -96,15 +97,8 @@ pub(crate) fn verify_snapshot_binding(
     state_file
         .read_to_end(&mut state_bytes)
         .map_err(|_| CompileError::new(phase, CompileErrorKind::Io))?;
-    let embedded = SnapshotManifest::decode(&state_bytes)
-        .map_err(|_| integrity(phase))?
-        .header()
-        .candidate_id;
-    let snapshot_candidate = match candidate {
-        Some(candidate) => SnapshotCandidateId::new(*candidate.digest().as_bytes())
-            .map_err(|_| integrity(phase))?,
-        None => embedded,
-    };
+    let snapshot_candidate =
+        SnapshotCandidateId::new(*candidate.digest().as_bytes()).map_err(|_| integrity(phase))?;
     let evidence = |descriptor: super::artifacts::ArtifactDescriptor| ArtifactEvidence {
         digest: Digest::from_bytes(*descriptor.digest.as_bytes()),
         size: descriptor.size,

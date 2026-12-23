@@ -2,9 +2,8 @@
 
 use std::{
     fs::{self, File},
-    io::{self, Cursor},
-    path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    io::Cursor,
+    path::Path,
 };
 
 use soma::GenerationId;
@@ -13,11 +12,12 @@ use super::{
     PreparedBundleSource, PreparedPublishError, PreparedPublishErrorKind, PreparedPublishOutcome,
     archive::extract_bundle_archive_safely,
     commit::{commit_staged_entry, write_publication_receipt},
+    incoming::{StagingGuard, ensure_incoming_dir},
     ingest::copy_bundle_dir_safely,
     reference::{MAX_PREPARED_REFERENCE_BYTES, ValidatedReference, validate_prepared_reference},
     tree::{
-        GENERATION_ID_MAX_BYTES, read_bounded_file, require_real_dir, sync_directory,
-        validate_tree_no_links, verify_err, write_private_file,
+        GENERATION_ID_MAX_BYTES, read_bounded_file, require_real_dir, validate_tree_no_links,
+        verify_err, write_private_file,
     },
     verify_pinned_digest,
 };
@@ -27,108 +27,10 @@ use crate::generation::{
     verify::{admit_installed_generation, installed_policy_version, verify_generation},
 };
 
-pub(super) const INCOMING: &str = ".incoming";
 pub(super) const GENERATION_ID: &str = "generation.id";
 pub(super) const REFERENCE: &str = "reference";
 pub(super) const STORE_DIRECTORY: &str = "store";
 const CANDIDATE: &str = "candidate.somacan";
-
-static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
-
-/// Private staging directory removed on drop unless committed.
-pub(crate) struct StagingGuard {
-    path: Option<PathBuf>,
-}
-
-impl StagingGuard {
-    pub(crate) fn create(parent: &Path, label: &str) -> Result<Self, PreparedPublishError> {
-        let seq = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
-        let name = format!("{label}-{}-{seq}", std::process::id());
-        let path = parent.join(name);
-        fs::create_dir(&path).map_err(|_| {
-            PreparedPublishError::new(
-                PreparedPublishErrorKind::StoreUnavailable,
-                "failed to create private staging directory",
-            )
-        })?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).map_err(|_| {
-                let _ = fs::remove_dir_all(&path);
-                PreparedPublishError::new(
-                    PreparedPublishErrorKind::StoreUnavailable,
-                    "failed to restrict permissions on staging directory",
-                )
-            })?;
-        }
-        Ok(Self { path: Some(path) })
-    }
-
-    pub(crate) fn path(&self) -> &Path {
-        self.path.as_deref().expect("staging guard is active")
-    }
-
-    pub(super) fn take(&mut self) -> PathBuf {
-        self.path.take().expect("staging guard is active")
-    }
-}
-
-impl Drop for StagingGuard {
-    fn drop(&mut self) {
-        if let Some(path) = self.path.take() {
-            let _ = fs::remove_dir_all(path);
-        }
-    }
-}
-
-/// Ensures `<store_root>/.incoming` exists as a private non-symlink directory.
-pub(crate) fn ensure_incoming_dir(store_root: &Path) -> Result<PathBuf, PreparedPublishError> {
-    require_real_dir(store_root, "prepared store root")?;
-    let incoming = store_root.join(INCOMING);
-    match fs::symlink_metadata(&incoming) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            return Err(verify_err(
-                ".incoming inside prepared store is a symbolic link",
-            ));
-        }
-        Ok(meta) if meta.is_dir() => {}
-        Ok(_) => {
-            return Err(PreparedPublishError::new(
-                PreparedPublishErrorKind::StoreUnavailable,
-                ".incoming inside prepared store is not a directory",
-            ));
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir(&incoming).map_err(|_| {
-                PreparedPublishError::new(
-                    PreparedPublishErrorKind::StoreUnavailable,
-                    "failed to create .incoming directory in prepared store",
-                )
-            })?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                fs::set_permissions(&incoming, fs::Permissions::from_mode(0o700)).map_err(
-                    |_| {
-                        PreparedPublishError::new(
-                            PreparedPublishErrorKind::StoreUnavailable,
-                            "failed to set private permissions on .incoming",
-                        )
-                    },
-                )?;
-            }
-            sync_directory(store_root)?;
-        }
-        Err(_) => {
-            return Err(PreparedPublishError::new(
-                PreparedPublishErrorKind::StoreUnavailable,
-                ".incoming inside prepared store cannot be described",
-            ));
-        }
-    }
-    Ok(incoming)
-}
 
 /// Stages, cryptographically verifies, synchronizes, and atomically publishes a certified
 /// Generation bundle into `store_root`.
@@ -150,7 +52,7 @@ pub fn publish_prepared_bundle(
 ) -> Result<PreparedPublishOutcome, PreparedPublishError> {
     let reference = validate_prepared_reference(reference)?;
     let incoming = ensure_incoming_dir(store_root)?;
-    let mut staging = StagingGuard::create(&incoming, "publish")?;
+    let mut staging = StagingGuard::create_in_incoming(&incoming)?;
     match source {
         PreparedBundleSource::Directory(path) => copy_bundle_dir_safely(path, staging.path())?,
         PreparedBundleSource::ArchiveFile(path) => {

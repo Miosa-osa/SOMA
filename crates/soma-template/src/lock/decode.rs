@@ -3,7 +3,7 @@
 
 use super::{
     LOCK_MAGIC, LOCK_SCHEMA_VERSION, LockedCommand, LockedEnvironment, LockedModule, LockedSecret,
-    MAX_LOCK_ENVIRONMENT, MAX_LOCK_MODULES, TemplateLock, verify,
+    MAX_LOCK_ENVIRONMENT, MAX_LOCK_MODULES, POLICY_VERSION, TemplateLock, verify,
 };
 use crate::{
     error::LockError,
@@ -30,7 +30,13 @@ pub(super) fn decode(bytes: &[u8]) -> Result<TemplateLock, LockError> {
     if template_schema != SCHEMA {
         return Err(LockError::UnsupportedTemplateSchema(template_schema));
     }
+    // The rules below are this policy's rules, so they cannot vouch for a lock composed under another.
     let policy_version = reader.u16()?;
+    if policy_version != POLICY_VERSION {
+        return Err(LockError::InvalidField {
+            field: "policy_version",
+        });
+    }
     let content_digest = reader.array::<32>()?;
     let image = ResolvedImage::decode(&mut reader)?;
     let modules = modules(&mut reader)?;

@@ -16,8 +16,8 @@ use std::{collections::HashMap, sync::Mutex};
 
 use cap_std::fs::Dir;
 
-const LEDGER: &str = "admitted-ledger";
-const STAGING: &str = "admitted-ledger.tmp";
+pub(crate) const LEDGER: &str = "admitted-ledger";
+pub(crate) const STAGING: &str = "admitted-ledger.tmp";
 
 /// What the kernel reports about one blob, enough to tell it from any other state of the same name.
 ///

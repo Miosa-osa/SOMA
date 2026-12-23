@@ -20,7 +20,9 @@ use super::super::{
     error::{CompileError, CompilePhase},
     initramfs::verify_initramfs,
     kernel::verify_kernel,
-    manifest::{GenerationManifest, SnapshotBinding, decode_candidate, decode_manifest},
+    manifest::{
+        GenerationManifest, SnapshotBinding, decode_candidate, decode_manifest, encode_candidate,
+    },
     overlay::{derive_overlay_hash_seed, derive_overlay_uuid},
     publish::{read_candidate_bytes, read_manifest_bytes},
     request::CompilerProfile,
@@ -85,10 +87,17 @@ pub fn verify_generation(
         // the snapshot binding, so a ready manifest without one was never produced here.
         return Err(integrity());
     }
+    // The Candidate this manifest was promoted from is the same manifest without its snapshot. Its
+    // identity is derived here rather than read from the snapshot, which would vouch for itself.
+    let source = GenerationManifest {
+        snapshot: SnapshotBinding::Absent,
+        ..manifest.clone()
+    };
+    let candidate = CandidateId::of(&encode_candidate(&source)?);
     verify_snapshot_binding(
         &store,
         manifest.snapshot,
-        None,
+        &candidate,
         CompilePhase::VerifyGeneration,
     )?;
     Ok(VerifiedGeneration {
@@ -205,6 +214,10 @@ fn verify_decoded(
     Ok(verified)
 }
 
+/// `s_log_block_size` of a 4 KiB block: the size is `1024 << value`, compared unshifted because the
+/// value is hostile.
+const EXT4_LOG_BLOCK_SIZE: u32 = 2;
+
 fn verify_ext4_superblock(raw: &[u8], capacity: u64) -> Result<(), CompileError> {
     let u16_at = |offset: usize| u16::from_le_bytes([raw[offset], raw[offset + 1]]);
     let u32_at = |offset: usize| {
@@ -216,7 +229,6 @@ fn verify_ext4_superblock(raw: &[u8], capacity: u64) -> Result<(), CompileError>
         ])
     };
     let block_count = u64::from(u32_at(0x04)) | (u64::from(u32_at(0x150)) << 32);
-    let block_size = 1024_u64 << u32_at(0x18);
     let mut label = [0_u8; 16];
     label[..super::super::overlay::OVERLAY_VOLUME_LABEL.len()]
         .copy_from_slice(super::super::overlay::OVERLAY_VOLUME_LABEL.as_bytes());
@@ -225,8 +237,8 @@ fn verify_ext4_superblock(raw: &[u8], capacity: u64) -> Result<(), CompileError>
         || raw[0x78..0x88] != label
         || raw[0xec..0xfc] != derive_overlay_hash_seed(capacity)
         || u16_at(0x58) != 256
-        || block_size != 4096
-        || block_count.checked_mul(block_size) != Some(capacity)
+        || u32_at(0x18) != EXT4_LOG_BLOCK_SIZE
+        || block_count.checked_mul(4096) != Some(capacity)
     {
         return Err(integrity());
     }

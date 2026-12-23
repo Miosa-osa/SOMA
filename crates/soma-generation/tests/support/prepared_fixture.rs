@@ -25,6 +25,7 @@ use images::{
 };
 
 const MIB: u64 = 1024 * 1024;
+pub const EXT4_LOG_BLOCK_SIZE_4K: u32 = 2;
 const OVERLAY_BYTES: u64 = 256 * MIB;
 
 /// A real, self-contained certified Generation bundle that passes both `verify_generation` and
@@ -42,6 +43,16 @@ impl CertifiedBundleFixture {
     /// Builds one complete certified Generation bundle seeded by `tag` so distinct fixtures yield
     /// distinct `GenerationId` and OCI manifest digests.
     pub fn build(tag: &[u8]) -> Self {
+        Self::build_with(tag, EXT4_LOG_BLOCK_SIZE_4K, None)
+    }
+
+    /// Builds the same self-consistent bundle with a chosen overlay `s_log_block_size`, and with a
+    /// snapshot captured from `snapshot_candidate` instead of this bundle's own Candidate.
+    pub fn build_with(
+        tag: &[u8],
+        overlay_log_block_size: u32,
+        snapshot_candidate: Option<Sha256Digest>,
+    ) -> Self {
         let dir = tempfile::tempdir().expect("fixture tempdir");
         let bundle_dir = dir.path().join("bundle");
         let blobs = bundle_dir.join("store/v1/blobs/sha256");
@@ -59,7 +70,7 @@ impl CertifiedBundleFixture {
         let root_bytes = minimal_erofs_image(root_uuid, profile.epoch);
         let root_desc = desc(&blobs, ArtifactRole::ErofsRoot, &root_bytes);
 
-        let overlay_desc = write_sparse_ext4_blob(&blobs, OVERLAY_BYTES);
+        let overlay_desc = write_sparse_ext4_blob(&blobs, OVERLAY_BYTES, overlay_log_block_size);
         let kernel_bytes = synthetic_kernel(Some(0x0100_0010), 0x0100_0000);
         let kernel_desc = desc(&blobs, ArtifactRole::Kernel, &kernel_bytes);
         let config_digest = Sha256Digest::of(kernel_config().as_bytes());
@@ -98,7 +109,11 @@ impl CertifiedBundleFixture {
         let mem_desc = desc(&blobs, ArtifactRole::MemorySnapshot, &mem_bytes);
         let snap_overlay_bytes = vec![0x22_u8; 4096];
         let snap_overlay_desc = desc(&blobs, ArtifactRole::OverlaySnapshot, &snap_overlay_bytes);
-        let state_bytes = build_snapshot_state(candidate_digest, mem_desc, snap_overlay_desc);
+        let state_bytes = build_snapshot_state(
+            snapshot_candidate.unwrap_or(candidate_digest),
+            mem_desc,
+            snap_overlay_desc,
+        );
         let state_desc = desc(&blobs, ArtifactRole::StateManifest, &state_bytes);
 
         manifest.snapshot = SnapshotBinding::Captured {

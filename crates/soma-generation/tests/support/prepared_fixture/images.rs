@@ -61,7 +61,11 @@ pub fn minimal_erofs_image(uuid: [u8; 16], epoch: u64) -> Vec<u8> {
 }
 
 /// Writes a sparse ext4 template blob with a verified superblock and returns its descriptor.
-pub fn write_sparse_ext4_blob(blobs: &Path, capacity: u64) -> ArtifactDescriptor {
+pub fn write_sparse_ext4_blob(
+    blobs: &Path,
+    capacity: u64,
+    log_block_size: u32,
+) -> ArtifactDescriptor {
     let mut sb = [0_u8; 1024];
     let blocks = capacity / 4096;
     sb[0x04..0x08].copy_from_slice(
@@ -70,7 +74,7 @@ pub fn write_sparse_ext4_blob(blobs: &Path, capacity: u64) -> ArtifactDescriptor
             .to_le_bytes(),
     );
     sb[0x150..0x154].copy_from_slice(&u32::try_from(blocks >> 32).expect("hi").to_le_bytes());
-    sb[0x18..0x1c].copy_from_slice(&2_u32.to_le_bytes());
+    sb[0x18..0x1c].copy_from_slice(&log_block_size.to_le_bytes());
     sb[0x38..0x3a].copy_from_slice(&0xEF53_u16.to_le_bytes());
     sb[0x58..0x5a].copy_from_slice(&256_u16.to_le_bytes());
     sb[0x68..0x78].copy_from_slice(&derive_overlay_uuid(capacity));

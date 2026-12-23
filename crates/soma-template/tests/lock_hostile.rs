@@ -52,7 +52,7 @@ fn trailing_bytes_are_rejected() {
 }
 
 #[test]
-fn magic_and_schema_version_are_checked_first() {
+fn magic_schema_and_policy_version_are_checked_first() {
     assert_eq!(
         TemplateLock::decode(b""),
         Err(LockError::Wire(WireError::ShortInput {
@@ -75,6 +75,15 @@ fn magic_and_schema_version_are_checked_first() {
         TemplateLock::decode(&bytes),
         Err(LockError::UnsupportedTemplateSchema(schema)) if schema.starts_with('X')
     ));
+    let mut bytes = example().encode();
+    let policy = 14 + "soma.template/v1alpha1".len();
+    bytes[policy..policy + 2].copy_from_slice(&999_u16.to_be_bytes());
+    assert_eq!(
+        TemplateLock::decode(&bytes),
+        Err(LockError::InvalidField {
+            field: "policy_version"
+        })
+    );
 }
 
 #[test]

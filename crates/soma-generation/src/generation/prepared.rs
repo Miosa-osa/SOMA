@@ -9,11 +9,13 @@
 mod archive;
 mod commit;
 mod compile;
+mod incoming;
 mod ingest;
 mod reference;
 mod rootfs_layout;
 mod shape;
 mod stage;
+mod staged_write;
 mod tree;
 
 use std::{

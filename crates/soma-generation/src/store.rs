@@ -12,7 +12,7 @@ use crate::{ImportError, ImportErrorKind, ImportPhase, digest, oci::Descriptor, 
 
 #[cfg(test)]
 mod copy_tests;
-mod ledger;
+pub(crate) mod ledger;
 #[cfg(test)]
 mod ledger_tests;
 mod staged;

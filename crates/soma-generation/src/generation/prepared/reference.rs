@@ -127,6 +127,19 @@ pub fn entry_name_for_reference(reference: &ValidatedReference) -> String {
     format!("ref-{hex}")
 }
 
+/// Whether `name` has the exact form [`entry_name_for_reference`] gives a published entry.
+pub(super) fn is_published_entry_name(name: &str) -> bool {
+    name.strip_prefix("ref-").is_some_and(is_canonical_hex)
+}
+
+/// Whether `text` is one SHA-256 digest in canonical lowercase hexadecimal.
+pub(super) fn is_canonical_hex(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 fn invalid_ref(detail: &str) -> PreparedPublishError {
     PreparedPublishError::new(PreparedPublishErrorKind::InvalidReference, detail)
 }
