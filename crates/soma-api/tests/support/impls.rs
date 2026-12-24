@@ -40,6 +40,7 @@ impl SandboxFacade for FakeFacade {
         request: LaunchMachineRequest,
     ) -> Result<LifecycleOutcome, ManagedFailure> {
         self.launched_volume = request.volume().cloned();
+        self.launched_keep_alive = request.keep_alive();
         self.lifecycle(Call::Launch)
     }
 
@@ -132,6 +133,10 @@ impl SandboxFacade for FakeFacade {
         _request: DestroyMachineRequest,
     ) -> Result<LifecycleOutcome, ManagedFailure> {
         self.lifecycle(Call::Destroy)
+    }
+
+    fn capacity(&mut self) -> Option<soma_local::capacity::HostCapacity> {
+        self.host_capacity.clone()
     }
 }
 

@@ -172,6 +172,7 @@ fn launch_wire_with(skip_warm: bool, windowed: bool) -> LaunchWire {
         ephemeral_writeback: false,
         huge_pages: false,
         dedicated_cpu: false,
+        keep_alive: false,
     }
 }
 
@@ -293,4 +294,6 @@ fn a_hosted_windowed_launch_is_only_served_attached_to_a_bundle() {
 }
 
 mod abandoned;
+mod keep_alive;
+mod liveness;
 mod streaming;

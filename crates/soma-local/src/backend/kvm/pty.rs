@@ -25,8 +25,9 @@ impl KvmBackend {
         let instance = request.instance_id().clone();
         let answer = match self.hosted_directory() {
             None => self.pty_resident(&instance, request.operation()),
-            Some(directory) => host::pty(&directory, &instance, request.operation())
-                .map_err(|failure| self.host_kind(failure, &instance)),
+            Some(directory) => {
+                host::pty(&directory, &instance, request.operation()).map_err(Self::host_kind)
+            }
         };
         let answer = answer.map_err(|kind| self.fail(operation, kind))?;
         Ok(PtyObservation::new(operation.clone(), instance, answer))

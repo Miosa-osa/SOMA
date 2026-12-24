@@ -45,6 +45,9 @@ pub struct CreateSandboxBody {
     /// Optional CPU tier (`"shared"` or `"dedicated"`); `"dedicated"` disables CPU bursting.
     #[serde(default)]
     pub cpu_tier: Option<String>,
+    /// Disables the machine host's idle shutdown ceiling for always-on sandboxes.
+    #[serde(default)]
+    pub keep_alive: bool,
 }
 
 /// The body of a run-command request.
@@ -109,7 +112,8 @@ impl CreateSandboxBody {
             LaunchMachineRequest::new(operation_id, instance_id.clone(), image, shape)
                 .with_ephemeral_writeback(self.ephemeral_writeback)
                 .with_huge_pages(self.huge_pages)
-                .with_dedicated_cpu(dedicated_cpu);
+                .with_dedicated_cpu(dedicated_cpu)
+                .with_keep_alive(self.keep_alive);
         if let Some(name) = self.name {
             request = request.with_name(name);
         }

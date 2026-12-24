@@ -33,6 +33,7 @@ struct LaunchContext<'a> {
     skip_warm: bool,
     volume: Option<&'a soma::VolumeAttachment>,
     windowed: bool,
+    keep_alive: bool,
     restore: Option<LaunchHandoff<'a>>,
     resume: Option<&'a Path>,
     tuning: LaunchTuning,
@@ -54,6 +55,8 @@ pub(in crate::backend::kvm) struct HostedLaunch<'a> {
     pub(in crate::backend::kvm) volume: Option<&'a soma::VolumeAttachment>,
     /// Whether the machine must hold a network whose egress can be opened after launch.
     pub(in crate::backend::kvm) windowed: bool,
+    /// Whether the machine host disables its idle shutdown ceiling for always-on sandboxes.
+    pub(in crate::backend::kvm) keep_alive: bool,
     pub(in crate::backend::kvm) restore: Option<LaunchHandoff<'a>>,
     /// The decrypted Suspension this launch resumes, when it resumes one.
     pub(in crate::backend::kvm) resume: Option<&'a Path>,
@@ -79,6 +82,7 @@ pub(in crate::backend::kvm) fn launch(
         shape,
         volume,
         windowed,
+        keep_alive,
         restore,
         resume,
         tuning,
@@ -129,6 +133,7 @@ pub(in crate::backend::kvm) fn launch(
         skip_warm: restore.is_some() || resume.is_some() || in_flight.skip_warm(),
         volume,
         windowed,
+        keep_alive,
         restore,
         resume,
         tuning,
@@ -209,6 +214,7 @@ fn handshake(
         shape: shape.clone(),
         skip_warm: context.skip_warm,
         windowed: context.windowed,
+        keep_alive: context.keep_alive,
         resume: context.resume.map(Path::to_path_buf),
         ephemeral_writeback: context.tuning.ephemeral_writeback,
         huge_pages: context.tuning.huge_pages,

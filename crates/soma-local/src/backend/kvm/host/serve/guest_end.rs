@@ -47,6 +47,11 @@ pub(super) fn observed_power_off(worker: Option<i32>) -> bool {
     }
 }
 
+/// Whether the jailed child `pid` is still running (neither exited nor reaped).
+pub(in crate::backend::kvm) fn worker_is_running(pid: i32) -> bool {
+    matches!(worker_status(pid), Worker::Running)
+}
+
 /// Generates a fresh 32-hex operation identity for a guest-triggered relaunch.
 ///
 /// The host daemon records each launch under its operation identity and refuses a second launch
@@ -96,6 +101,31 @@ pub(super) fn relaunch(
         .map_err(|failure| failure.kind())
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum WatchAction {
+    Continue,
+    GuestEnded { reboot: bool },
+    Shutdown,
+    Stop,
+}
+
+fn next_action(worker: Option<Worker>, resident_end: Option<GuestEnd>) -> WatchAction {
+    match worker {
+        None => match resident_end {
+            None => WatchAction::Continue,
+            Some(GuestEnd::PowerOff) => WatchAction::GuestEnded { reboot: false },
+            Some(GuestEnd::Reboot) => WatchAction::GuestEnded { reboot: true },
+        },
+        Some(Worker::Running) => WatchAction::Continue,
+        Some(Worker::Ended(Some(GuestEnd::PowerOff))) => WatchAction::GuestEnded { reboot: false },
+        Some(Worker::Ended(Some(GuestEnd::Reboot))) => WatchAction::GuestEnded { reboot: true },
+        // The jailed worker exited unexpectedly (crash, OOM, or external kill): tear down the host
+        // so its socket never stays bound reporting a dead machine as ready.
+        Some(Worker::Ended(None)) => WatchAction::Shutdown,
+        Some(Worker::Gone) => WatchAction::Stop,
+    }
+}
+
 /// Starts the watcher for the machine just launched; `worker` is its jailed worker, if any.
 pub(super) fn watch(socket: PathBuf, worker: Option<i32>) {
     let _ignored = thread::Builder::new()
@@ -103,35 +133,38 @@ pub(super) fn watch(socket: PathBuf, worker: Option<i32>) {
         .spawn(move || {
             loop {
                 thread::sleep(POLL);
-                let end = match worker {
-                    None => guest_end::take_observed(),
-                    Some(pid) => match worker_status(pid) {
-                        Worker::Running => None,
-                        Worker::Ended(end) => end,
-                        Worker::Gone => return,
-                    },
+                let action = match worker {
+                    None => next_action(None, guest_end::take_observed()),
+                    Some(pid) => next_action(Some(worker_status(pid)), None),
                 };
-                let Some(end) = end else {
-                    if worker.is_some() {
-                        // A worker that exited for any other reason was ended by this host.
+                match action {
+                    WatchAction::Continue => {}
+                    WatchAction::Stop => return,
+                    WatchAction::Shutdown => {
+                        if let Ok(mut stream) = UnixStream::connect(&socket) {
+                            let _ignored = channel::write_line(&mut stream, &Call::Shutdown);
+                        }
                         return;
                     }
-                    continue;
-                };
-                if end == GuestEnd::PowerOff {
-                    // Written before the serve loop releases the machine so an inspect racing
-                    // with release reads `guest_shutdown` rather than `machine_lost` (SOMA#258).
-                    let _ignored = std::fs::write(shutdown_marker(&socket), b"");
+                    WatchAction::GuestEnded { reboot } => {
+                        if !reboot {
+                            // Written before the serve loop releases the machine so an inspect
+                            // racing with release reads `guest_shutdown` rather than
+                            // `machine_lost` (SOMA#258).
+                            let _ignored = std::fs::write(shutdown_marker(&socket), b"");
+                        }
+                        if let Ok(mut stream) = UnixStream::connect(&socket) {
+                            let _ignored =
+                                channel::write_line(&mut stream, &Call::GuestEnded { reboot });
+                        }
+                        return;
+                    }
                 }
-                if let Ok(mut stream) = UnixStream::connect(&socket) {
-                    let reboot = end == GuestEnd::Reboot;
-                    let _ignored = channel::write_line(&mut stream, &Call::GuestEnded { reboot });
-                }
-                return;
             }
         });
 }
 
+#[derive(Clone, Copy)]
 enum Worker {
     Running,
     /// The worker exited; with the guest's own end when its status names one.
@@ -194,5 +227,58 @@ mod tests {
         assert_eq!(first.as_str().len(), 32);
         assert_eq!(second.as_str().len(), 32);
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn jailed_watcher_keeps_polling_while_running_and_shuts_down_on_unexpected_exit() {
+        use super::{GuestEnd, WatchAction, Worker, next_action};
+
+        assert_eq!(
+            next_action(Some(Worker::Running), None),
+            WatchAction::Continue
+        );
+        assert_eq!(
+            next_action(Some(Worker::Ended(Some(GuestEnd::PowerOff))), None),
+            WatchAction::GuestEnded { reboot: false }
+        );
+        assert_eq!(
+            next_action(Some(Worker::Ended(Some(GuestEnd::Reboot))), None),
+            WatchAction::GuestEnded { reboot: true }
+        );
+        assert_eq!(
+            next_action(Some(Worker::Ended(None)), None),
+            WatchAction::Shutdown
+        );
+        assert_eq!(next_action(Some(Worker::Gone), None), WatchAction::Stop);
+        assert_eq!(next_action(None, None), WatchAction::Continue);
+        assert_eq!(
+            next_action(None, Some(GuestEnd::PowerOff)),
+            WatchAction::GuestEnded { reboot: false }
+        );
+    }
+
+    #[test]
+    fn worker_is_running_observes_child_exit_without_reaping_it() {
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "sleep 60"])
+            .spawn()
+            .expect("spawn child");
+        let pid = i32::try_from(child.id()).expect("child pid fits i32");
+        assert!(super::worker_is_running(pid));
+
+        child.kill().expect("kill child");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while super::worker_is_running(pid) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            !super::worker_is_running(pid),
+            "exited child must report not running before reap"
+        );
+        // Reap must still succeed because waitid used WNOWAIT.
+        let status = child
+            .wait()
+            .expect("child still waitable after non-reaping poll");
+        assert!(!status.success());
     }
 }

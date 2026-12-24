@@ -47,7 +47,10 @@ pub(super) fn report<F: SandboxFacade + ?Sized>(
     let running_sandboxes = listing
         .entries()
         .iter()
-        .filter(|entry| entry.phase() != SandboxPhase::Terminating)
+        .filter(|entry| {
+            entry.phase() != SandboxPhase::Terminating
+                && entry.liveness() != soma::SandboxLiveness::Absent
+        })
         .count();
     let fits = FIT_SIZES_MIB
         .iter()

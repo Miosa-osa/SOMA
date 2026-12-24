@@ -219,6 +219,10 @@ impl Jailed {
             instance,
             attestation,
             poisoned: false,
+            #[cfg(test)]
+            test_pid: None,
+            #[cfg(test)]
+            test_worker_alive: true,
         }
     }
 
@@ -230,11 +234,25 @@ impl Jailed {
 
     /// The worker process holding this machine, while it is held.
     pub(in super::super) fn pid(&self) -> Option<i32> {
-        self.handle.as_ref().map(JailHandle::pid)
+        let pid = self.handle.as_ref().map(JailHandle::pid);
+        #[cfg(test)]
+        let pid = pid.or(self.test_pid);
+        pid
     }
 
     /// Whether this machine may still be addressed.
     pub(in super::super) const fn is_usable(&self) -> bool {
         !self.poisoned
+    }
+
+    /// Whether this jailed worker process is still running (neither exited nor reaped).
+    pub(in super::super) fn worker_alive(&self) -> bool {
+        #[cfg(test)]
+        if !self.test_worker_alive {
+            return false;
+        }
+        self.handle
+            .as_ref()
+            .is_none_or(|handle| super::super::host::worker_is_running(handle.pid()))
     }
 }

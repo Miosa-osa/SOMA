@@ -90,12 +90,16 @@ pub struct FakeFacade {
     pub volume_calls: Vec<String>,
     /// The volume attachment the last launch carried.
     pub launched_volume: Option<soma::VolumeAttachment>,
+    /// Whether the last launch asked to disable the host idle ceiling.
+    pub launched_keep_alive: bool,
     /// The volume the host answers that this Instance owns.
     pub owned: Option<soma_api::volumes::OwnedVolume>,
     /// Every volume operation the routes asked for, by name.
     pub volume_operations: Vec<&'static str>,
     /// Which tenant owns each sandbox and volume, as the routes recorded it.
     pub owners: soma_api::owners::Owners,
+    /// Optional host capacity reported by `GET /v1/capacity`.
+    host_capacity: Option<soma_local::capacity::HostCapacity>,
 }
 
 impl FakeFacade {
@@ -116,9 +120,11 @@ impl FakeFacade {
             binding: None,
             volume_calls: Vec::new(),
             launched_volume: None,
+            launched_keep_alive: false,
             owned: None,
             volume_operations: Vec::new(),
             owners: soma_api::owners::Owners::in_memory(),
+            host_capacity: None,
         }
     }
 
@@ -148,6 +154,13 @@ impl FakeFacade {
     #[must_use]
     pub fn resizing(mut self, outcome: soma_api::ResizeOutcome) -> Self {
         self.resize_outcome = Some(outcome);
+        self
+    }
+
+    /// A facade reporting `capacity` on `GET /v1/capacity`.
+    #[must_use]
+    pub fn with_capacity(mut self, capacity: soma_local::capacity::HostCapacity) -> Self {
+        self.host_capacity = Some(capacity);
         self
     }
 
