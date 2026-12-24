@@ -10,15 +10,25 @@ cargo-fuzz = true
 [dependencies]
 blake2 = "=0.10.6"
 libfuzzer-sys = "=0.4.13"
+sha2 = { version = "=0.11.0", default-features = false }
+soma-generation = { path = "../crates/soma-generation" }
 soma-guest = { path = "../crates/soma-guest" }
 soma-hostd = { path = "../crates/soma-hostd" }
 soma-kvm = { path = "../crates/soma-kvm" }
 soma-netd = { path = "../crates/soma-netd" }
 soma-vmm = { path = "../crates/soma-vmm" }
+tar = { version = "=0.4.46", default-features = false }
 
 [[bin]]
 name = "application_codec"
 path = "fuzz_targets/application_codec.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bundle_archive"
+path = "fuzz_targets/bundle_archive.rs"
 test = false
 doc = false
 bench = false
@@ -61,6 +71,13 @@ bench = false
 [[bin]]
 name = "virtio_mem"
 path = "fuzz_targets/virtio_mem.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ledger_records"
+path = "fuzz_targets/ledger_records.rs"
 test = false
 doc = false
 bench = false

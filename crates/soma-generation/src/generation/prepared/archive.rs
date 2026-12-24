@@ -1,7 +1,6 @@
 //! Safe `.tar` and `.tar.gz` bundle archive extraction into private staging.
 
 use std::{
-    cell::Cell,
     collections::BTreeSet,
     io,
     path::{Component, Path, PathBuf},
@@ -10,6 +9,14 @@ use std::{
 use flate2::read::MultiGzDecoder;
 use tar::Archive;
 
+use self::{
+    metered::{Meter, MeteredReader},
+    sparse_map::ReadBackSlots,
+};
+
+mod metered;
+mod sparse_map;
+
 use super::{
     PreparedPublishError,
     ingest::{BundleBudget, MAX_BUNDLE_BYTES, classify_bundle_path, write_verified_bundle_file},
@@ -17,8 +24,6 @@ use super::{
     tree::{MAX_BUNDLE_ENTRIES, verify_err},
 };
 
-/// Bytes one entry's headers may take, including long names and the map of a sparse file.
-const MAX_ENTRY_METADATA_BYTES: u64 = 8 * 1024 * 1024;
 /// Longest entry path accepted; every path a bundle may hold is far shorter.
 const MAX_ENTRY_PATH_BYTES: usize = 4_096;
 
@@ -43,19 +48,22 @@ pub(super) fn extract_bundle_archive_safely(
 ///
 /// Every entry counts toward the entry bound before its path is retained, including directories
 /// and skipped files. The tar reader holds long names, extended headers, and sparse maps in
-/// memory, so the bytes it may take between two entry bodies are bounded as well.
+/// memory, so the bytes it may take between two entry bodies are bounded as well. That bound
+/// alone still admits a sparse map of several hundred thousand slots, which is cheap to step
+/// over and far too slow to read back, so [`sparse_map`] bounds the maps of the entries that are.
 fn extract_tar_entries(
     reader: impl io::Read,
     destination: &Path,
 ) -> Result<(), PreparedPublishError> {
-    let allowance = Cell::new(MAX_ENTRY_METADATA_BYTES);
-    let mut archive = Archive::new(AllowanceReader {
+    let meter = Meter::new();
+    let mut archive = Archive::new(MeteredReader {
         inner: reader,
-        allowance: &allowance,
+        meter: &meter,
     });
     let mut seen = BTreeSet::new();
     let mut count = 0_usize;
     let mut budget = BundleBudget::default();
+    let mut read_back = ReadBackSlots::default();
     let mut skipped_bytes = 0_u64;
     // Stored bytes of a skipped entry, which the reader steps over on its way to the next header.
     let mut stepped_over = 0_u64;
@@ -63,13 +71,13 @@ fn extract_tar_entries(
         .entries()
         .map_err(|_| verify_err("bundle archive is not a valid tar stream"))?;
     loop {
-        allowance.set(MAX_ENTRY_METADATA_BYTES.saturating_add(stepped_over));
+        meter.expect_headers(stepped_over);
         stepped_over = 0;
         let Some(entry) = entries.next() else {
             return Ok(());
         };
         let mut entry = entry.map_err(|_| {
-            verify_err(if allowance.get() == 0 {
+            verify_err(if meter.exhausted() {
                 "bundle archive entry metadata exceeds its allowed size bound"
             } else {
                 "bundle archive entry is corrupt"
@@ -82,11 +90,12 @@ fn extract_tar_entries(
         let entry_type = entry.header().entry_type();
         // A sparse entry reads back as the whole file, and its size is that file's size.
         let size = entry.size();
-        let stored_size = if entry_type.is_gnu_sparse() {
-            stored_bytes_of_sparse(&mut entry)?
+        let sparse = if entry_type.is_gnu_sparse() {
+            Some(sparse_map::describe(&mut entry, &meter)?)
         } else {
-            size
+            None
         };
+        let stored_size = sparse.as_ref().map_or(size, |sparse| sparse.stored);
         let rel = normalize_archive_path(
             &entry
                 .path()
@@ -109,77 +118,31 @@ fn extract_tar_entries(
             classify_bundle_path(&rel)?
         };
         if let Some(kind) = kind {
-            allowance.set(stored_size);
+            if let Some(sparse) = &sparse {
+                read_back.charge(sparse)?;
+            }
+            meter.expect_body(stored_size);
             let size = FileSize {
                 logical: size,
                 stored: stored_size,
             };
             write_verified_bundle_file(destination, &rel, kind, &mut entry, size, &mut budget)?;
             // The hole charge rests on `stored_size`, so it is checked against what was read.
-            if allowance.get() != 0 {
+            if !meter.exhausted() {
                 return Err(verify_err(
                     "bundle archive entry stores fewer bytes than it declares",
                 ));
             }
             continue;
         }
-        // A skipped entry is never read back, so a sparse one is not expanded and its holes
-        // cost nothing: only the bytes the archive stores for it are stepped over.
+        // A skipped entry is never read back, so a sparse one is not expanded and neither its
+        // holes nor the length of its map cost more than the bytes the archive holds for them:
+        // only the bytes the archive stores for it are stepped over.
         skipped_bytes = skipped_bytes
             .checked_add(stored_size)
             .filter(|total| *total <= MAX_BUNDLE_BYTES)
             .ok_or_else(|| verify_err("bundle archive skips more than the maximum total size"))?;
         stepped_over = stored_size;
-    }
-}
-
-/// The bytes the archive stores for a sparse entry, which are the bytes the reader steps over.
-///
-/// The reader takes that count from a PAX `size` record when the entry has one and from the
-/// header field otherwise, and refuses an entry whose data blocks do not add up to it. A sparse
-/// entry with extended headers is refused here, so the header field is the count the reader
-/// used: a record saying less would widen the next metadata allowance by bytes that are never
-/// stepped over, and leave the entry's holes uncharged.
-fn stored_bytes_of_sparse(
-    entry: &mut tar::Entry<'_, impl io::Read>,
-) -> Result<u64, PreparedPublishError> {
-    let extended = entry
-        .pax_extensions()
-        .map_err(|_| verify_err("bundle archive entry is corrupt"))?
-        .is_some();
-    if extended {
-        return Err(verify_err(
-            "bundle archive sparse entry carries extended headers",
-        ));
-    }
-    entry
-        .header()
-        .entry_size()
-        .map_err(|_| verify_err("bundle archive entry is corrupt"))
-}
-
-/// Fails once the archive has taken every byte its current allowance grants.
-struct AllowanceReader<'a, R> {
-    inner: R,
-    allowance: &'a Cell<u64>,
-}
-
-impl<R: io::Read> io::Read for AllowanceReader<'_, R> {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        if buffer.is_empty() {
-            return Ok(0);
-        }
-        let allowed = self.allowance.get();
-        if allowed == 0 {
-            return Err(io::Error::other("archive read allowance exhausted"));
-        }
-        let length = usize::try_from(allowed)
-            .unwrap_or(usize::MAX)
-            .min(buffer.len());
-        let count = self.inner.read(&mut buffer[..length])?;
-        self.allowance
-            .set(allowed.saturating_sub(u64::try_from(count).unwrap_or(u64::MAX)));
-        Ok(count)
     }
 }
 

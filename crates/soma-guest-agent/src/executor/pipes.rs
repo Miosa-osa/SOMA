@@ -104,8 +104,16 @@ pub(super) fn stream(
                 pipes.held_in(process_group, last_drain)
             }) {
                 Lapse::Done => break,
-                // Those bytes are already in the pipes, so they are read without waiting.
-                Lapse::ReadOn => 0,
+                Lapse::ReadOn => {
+                    // Owed bytes are read without waiting, which is only right while they are
+                    // in the pipes: whatever another reader took is no longer owed, or this
+                    // would poll for it again and again until the deadline.
+                    sources.iter_mut().for_each(Source::forgive_taken);
+                    if !owed(&sources) {
+                        continue;
+                    }
+                    0
+                }
                 Lapse::LetGo => {
                     // Counted after the group was found to hold nothing, never before: a
                     // member cannot write once it has no pipe, so every byte the group wrote

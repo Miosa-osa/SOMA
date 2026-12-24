@@ -22,8 +22,9 @@
 //! which is the last moment any drain of the command may run to. The bound is asked about
 //! before every entry of every listing (a process, a thread, a descriptor), so a reading that
 //! reaches it starts nothing more and answers "still held", which at that moment ends the
-//! command as a timeout. What can run past the bound is the one read already under way.
+//! command as a timeout. Past the bound runs the read under way and that entry's set lookups.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt as _;
@@ -32,6 +33,9 @@ use std::time::Instant;
 
 use crate::descendants;
 use crate::processes;
+
+/// Whether a reading's time is up.
+type Clock<'a> = &'a dyn Fn() -> bool;
 
 /// Most passes one answer reads the process table for.
 ///
@@ -144,30 +148,29 @@ impl Pipes {
 /// such a child that itself forked and went before that second listing, twice over inside one
 /// pass; closing that needs the group stopped while it is read.
 ///
-/// `expired` says whether the reading's time is up, and is asked before every row, member and
-/// listing. No read starts once it has answered true. A reading cut short there has proven
-/// nothing, so it answers as held.
+/// `expired` is asked before every row, member and listing. Once it answers true no read
+/// starts, and the reading, which has then proven nothing, answers as held.
 fn held(group: i32, table: &impl Table, expired: &dyn Fn() -> bool) -> bool {
-    let mut seen_gone = vec![group];
+    let mut seen_gone = BTreeSet::from([group]);
     for _ in 0..PASSES {
         if expired() {
             return true;
         }
-        let Some(mut listed) = table.pids() else {
+        let Some(listed) = table.pids() else {
             return true;
         };
-        // Sorted so that `joined` finds a pid without walking a guest-sized list for each.
-        listed.sort_unstable();
-        // Every group is read before any descriptor, so the listing is as fresh as it can be
-        // when a member is found gone.
+        // Every group is read before any descriptor, so the listing is as fresh as can be when
+        // a member is found gone. `known` lets `joined` find a pid without walking the listing.
         let mut rows = Vec::with_capacity(listed.len());
+        let mut known = BTreeSet::new();
         for pid in &listed {
             if expired() {
                 return true;
             }
+            known.insert(*pid);
             rows.push(table.row(*pid, group));
         }
-        let mut gone = Vec::new();
+        let mut settled = true;
         for (pid, row) in listed.iter().zip(rows) {
             if expired() {
                 return true;
@@ -180,12 +183,11 @@ fn held(group: i32, table: &impl Table, expired: &dyn Fn() -> bool) -> bool {
             match holding {
                 Holding::Held => return true,
                 Holding::Free => {}
-                Holding::Gone => gone.push(*pid),
+                // Seen gone for the first time in this pass, or already by an earlier one.
+                Holding::Gone => settled &= !seen_gone.insert(*pid),
             }
         }
-        let settled = gone.iter().all(|pid| seen_gone.contains(pid));
-        seen_gone.append(&mut gone);
-        if settled && !joined(group, &listed, table, expired) {
+        if settled && !joined(group, &known, table, expired) {
             return false;
         }
     }
@@ -193,15 +195,11 @@ fn held(group: i32, table: &impl Table, expired: &dyn Fn() -> bool) -> bool {
     true
 }
 
-/// Whether the group has a member now that the sorted `listed` does not name, or the reading
-/// `expired` before this second listing could show that it has none.
-fn joined(group: i32, listed: &[i32], table: &impl Table, expired: &dyn Fn() -> bool) -> bool {
-    let Some(now) = table.pids() else {
-        return true;
-    };
-    now.into_iter().any(|pid| {
-        expired() || (listed.binary_search(&pid).is_err() && table.row(pid, group) == Row::Member)
-    })
+/// Whether the group has a member now that `listed` does not name, or the reading `expired`
+/// before this second listing could show that it has none.
+fn joined(group: i32, listed: &BTreeSet<i32>, table: &impl Table, expired: Clock<'_>) -> bool {
+    let new = |pid| expired() || (!listed.contains(&pid) && table.row(pid, group) == Row::Member);
+    table.pids().is_none_or(|now| now.into_iter().any(new))
 }
 
 /// One reading of the guest's process table for a command's pipes, until it has `expired`.

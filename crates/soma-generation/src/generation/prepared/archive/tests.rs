@@ -6,6 +6,8 @@ use tar::{EntryType, Header};
 use super::extract_bundle_archive_safely;
 use crate::generation::artifacts::Sha256Digest;
 
+mod slots;
+
 const DATA: [u8; 512] = [0x5a; 512];
 const GIB: u64 = 1 << 30;
 

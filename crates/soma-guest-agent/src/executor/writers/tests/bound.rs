@@ -6,6 +6,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::fs::File;
+use std::io::Read as _;
 use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt as _;
 use std::process::{Command, Stdio};
@@ -67,12 +68,12 @@ fn a_pass_whose_time_runs_out_reads_no_further_member_and_answers_as_held() {
         complete,
         [
             "pids",
+            "row 42",
             "row 40",
             "row 41",
-            "row 42",
+            "holding 42",
             "holding 40",
             "holding 41",
-            "holding 42",
             "pids"
         ]
     );
@@ -83,15 +84,25 @@ fn the_shipped_reading_of_a_member_answers_as_held_wherever_its_time_runs_out() 
     let (read_end, _write_end) = std::io::pipe().expect("pipe");
     let end = File::from(OwnedFd::from(read_end));
     let pipes = Pipes::of([&end]);
-    // One thread and three descriptors, none of them the pipe.
-    let mut member = Command::new("/bin/sleep")
-        .arg("30")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
+    // One thread and three descriptors, none of them the pipe. The shell says when it runs,
+    // and then waits for a line that never comes: `spawn` can return while the kernel is still
+    // closing the descriptors this process marked close-on-exec, and a count taken then is of
+    // a table the reading below no longer finds.
+    let mut member = Command::new("/bin/sh")
+        .args(["-c", "echo ready; read line"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .process_group(0)
         .spawn()
         .expect("spawn");
+    let mut ready = [0_u8; 6];
+    member
+        .stdout
+        .as_mut()
+        .expect("its output")
+        .read_exact(&mut ready)
+        .expect("the shell runs");
     let pid = i32::try_from(member.id()).expect("pid");
     let count = |directory: &str| {
         std::fs::read_dir(format!("/proc/{pid}/{directory}"))

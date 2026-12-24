@@ -54,6 +54,15 @@ impl Source {
         self.owed = self.pending();
     }
 
+    /// Stops owing what the pipe no longer holds.
+    ///
+    /// Only the output loop is meant to read the pipe, but a guest process that reaches the
+    /// reading end can take bytes first. Bytes that are gone can never be read, and owing them
+    /// would keep the loop asking for them without a wait until the command's deadline.
+    pub(super) fn forgive_taken(&mut self) {
+        self.owed = self.owed.min(self.pending());
+    }
+
     pub(super) fn pollfd(&self) -> libc::pollfd {
         readable(self.file.as_raw_fd())
     }
