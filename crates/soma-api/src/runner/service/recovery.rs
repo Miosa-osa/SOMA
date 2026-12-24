@@ -8,6 +8,15 @@ use crate::runner::{idle::Lifetime, ids::SandboxId, sandboxes::Owner};
 
 use super::{Runner, TENANT_LABEL_PREFIX, failure_code};
 
+/// The identities of the records a listing could not decode, for the operator's log.
+pub(super) fn unreadable_ids(records: &[soma::UnreadableRecord]) -> String {
+    records
+        .iter()
+        .map(|record| record.instance_id().as_str())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 /// How long a listing that failed is waited on before it is asked for again.
 const RETRY: Duration = Duration::from_secs(1);
 /// Listings tried before the runner starts serving without its sandboxes.
@@ -55,7 +64,7 @@ impl Runner {
                     eprintln!(
                         "soma-api: runner recovery skipped {} unreadable record(s): {}",
                         listing.unreadable().len(),
-                        super::unreadable_ids(listing.unreadable())
+                        unreadable_ids(listing.unreadable())
                     );
                 }
                 owed.extend(

@@ -36,3 +36,18 @@ fn an_identity_with_no_record_is_not_held_and_one_with_an_unreadable_record_is_n
     );
     let _ignored = std::fs::remove_dir_all(&root);
 }
+
+/// The start owes a deny only where a window can exist. A runtime whose machines live in this
+/// process has none a restart could have left. The other answer, for machines hosted outside
+/// it, needs a host with KVM and is not proved here.
+#[test]
+fn a_runtime_that_keeps_its_machines_in_process_holds_no_egress_window() {
+    let root = std::env::temp_dir().join(format!("soma-local-windows-{}", std::process::id()));
+    let _ignored = std::fs::remove_dir_all(&root);
+    let config = LocalRuntimeConfig::new(&root).with_backend(BackendSelection::Kvm);
+
+    let resident = LocalFacade::open(config).expect("the facade opens without a machine");
+
+    assert!(!resident.holds_egress_windows());
+    let _ignored = std::fs::remove_dir_all(&root);
+}

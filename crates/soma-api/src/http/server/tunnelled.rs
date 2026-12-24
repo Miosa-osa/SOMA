@@ -5,7 +5,9 @@ use std::{
     sync::Arc,
 };
 
+use super::admit::turn_use;
 use crate::{
+    admission::TurnAdmission,
     envelope::{ApiError, failure_body},
     facade::SandboxFacade,
     handler::scope,
@@ -21,7 +23,7 @@ pub(super) fn serve_tunnel<M, F>(
     reader: &BufReader<Incoming<'_>>,
     request: &Request,
     open_facade: &M,
-    tunnels: &Arc<TunnelTable>,
+    (tunnels, turns): (&Arc<TunnelTable>, &TurnAdmission),
     (instance_id, port): (&soma::InstanceId, u16),
 ) where
     M: Fn() -> Result<F, ApiError>,
@@ -44,11 +46,22 @@ pub(super) fn serve_tunnel<M, F>(
             false,
         ));
     }
-    // The owner is checked before a place is taken, so a caller that does not own the sandbox reads
-    // it as absent and never as busy. The guest is dialled before the 101, so a refusal reaches the
-    // caller as an HTTP status, and the facade goes back before the tunnel starts.
+    // The dial asks the machine's host, which may be busy with a command, so it takes one of the
+    // sandbox's places before it takes a facade, and gives it back when the guest has answered:
+    // the tunnel itself holds no facade. The place is counted under the caller's own name.
+    let route = Route::Tunnel(instance_id.clone(), port);
+    let dialling = match turn_use(&route) {
+        Some((instance, turn_use)) => match turns.try_admit(&tenant, instance, turn_use) {
+            Ok(place) => Some(place),
+            Err(busy) => return refuse(busy),
+        },
+        None => None,
+    };
+    // The owner is checked before a tunnel's place is taken, so a caller that does not own the
+    // sandbox reads it as absent and never as full. The guest is dialled before the 101, so a
+    // refusal reaches the caller as an HTTP status, and the facade goes back before the tunnel
+    // starts.
     let opened = open_facade().and_then(|mut facade| {
-        let route = Route::Tunnel(instance_id.clone(), port);
         scope::admit(&facade, &route, &tenant)?;
         let slot = tunnels
             .admit(instance_id.as_str(), port)
@@ -58,6 +71,7 @@ pub(super) fn serve_tunnel<M, F>(
             .map_err(|failure| Refusal::from(failure).api_error())?;
         Ok((slot, guest))
     });
+    drop(dialling);
     let (slot, guest) = match opened {
         Ok(opened) => opened,
         Err(error) => return refuse(error),

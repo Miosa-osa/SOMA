@@ -5,14 +5,22 @@
 //! are then checked as the platform checks them, and the whole call runs on one facade lease: a
 //! write that is several guest operations is one unit of work to the runner, which is what keeps
 //! its temporary sibling from outliving it.
+//!
+//! A file call waits for its sandbox's turn while it holds a facade, so it takes one of the
+//! sandbox's places and one of its tenant's first (see `turn`), and is refused without a facade
+//! when either has none left.
 
 use soma::InstanceId;
 
-use crate::runner::{
-    files::{self, Answer, FileCall, FileError, OnFacade, Params, ParamsRefused, Plan, Stop},
-    ids::SandboxId,
-    keys::Principal,
-    public_wire::PlatformError,
+use crate::{
+    admission::TurnUse,
+    runner::{
+        backend::Backend,
+        files::{self, Answer, FileCall, FileError, OnFacade, Params, ParamsRefused, Plan, Stop},
+        ids::SandboxId,
+        keys::Principal,
+        public_wire::PlatformError,
+    },
 };
 
 use super::{Runner, RunnerRequest, RunnerResponse, Timing, forward::unavailable, outcome};
@@ -43,47 +51,52 @@ impl Runner {
         let Some(instance_id) = id.instance_id() else {
             return RunnerResponse::platform(&PlatformError::sandbox_not_found());
         };
+        let backend = match self.admitted(principal, &instance_id, TurnUse::Work) {
+            Ok(backend) => backend,
+            Err(refused) => return *refused,
+        };
         let held = Hold {
             id: &id,
             tenant_id: &principal.key.tenant_id,
             instance_id,
+            backend,
         };
         match call {
             FileCall::Download => self.download(held, request, timing).await,
             FileCall::Upload => self.upload(held, request, timing).await,
             FileCall::RawUpload => self.raw_upload(held, request, timing).await,
-            _ => self.planned(call, held.instance_id, request, timing).await,
+            _ => planned(call, held, request, timing).await,
         }
     }
+}
 
-    /// A call whose whole body is in hand, performed on one facade lease.
-    async fn planned(
-        &self,
-        call: FileCall,
-        instance_id: InstanceId,
-        request: &RunnerRequest,
-        timing: &mut Timing,
-    ) -> RunnerResponse {
-        let plan = match plan(call, request) {
-            Ok(plan) => plan,
-            Err(error) => return refused(&error),
-        };
-        let performed = self
-            .backend
-            .call(move |facade| {
-                plan.run(&mut OnFacade {
-                    facade,
-                    instance_id: &instance_id,
-                })
+/// A call whose whole body is in hand, performed on one facade lease.
+async fn planned(
+    call: FileCall,
+    held: Hold<'_>,
+    request: &RunnerRequest,
+    timing: &mut Timing,
+) -> RunnerResponse {
+    let plan = match plan(call, request) {
+        Ok(plan) => plan,
+        Err(error) => return refused(&error),
+    };
+    let instance_id = held.instance_id;
+    let performed = held
+        .backend
+        .call(move |facade| {
+            plan.run(&mut OnFacade {
+                facade,
+                instance_id: &instance_id,
             })
-            .await;
-        match performed {
-            Ok((outcome, call_timing)) => {
-                timing.call = call_timing;
-                answer(call, outcome)
-            }
-            Err(_busy) => RunnerResponse::runtime_busy(),
+        })
+        .await;
+    match performed {
+        Ok((outcome, call_timing)) => {
+            timing.call = call_timing;
+            answer(call, outcome)
         }
+        Err(_busy) => RunnerResponse::runtime_busy(),
     }
 }
 
@@ -97,11 +110,13 @@ fn plan(call: FileCall, request: &RunnerRequest) -> Result<Plan, FileError> {
     Plan::of(call, &params)
 }
 
-/// The sandbox a held file call reaches.
+/// The sandbox a held file call reaches, and the backend it reaches it on.
 pub(super) struct Hold<'a> {
     pub(super) id: &'a SandboxId,
     pub(super) tenant_id: &'a str,
     pub(super) instance_id: InstanceId,
+    /// Every guest operation of the call is made on this, so each holds the call's places.
+    pub(super) backend: Backend,
 }
 
 fn answer(call: FileCall, outcome: Result<Answer, Stop>) -> RunnerResponse {

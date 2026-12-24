@@ -56,7 +56,7 @@ impl Runner {
             Err(error) => return refused(&error),
         };
         let (instance_id, checked) = (held.instance_id.clone(), path.clone());
-        let size = match self
+        let size = match held
             .backend
             .call(move |facade| {
                 stat(
@@ -82,7 +82,7 @@ impl Runner {
         let (sender, stream) = tokio::sync::mpsc::channel(READ_AHEAD);
         let complete = Arc::new(AtomicBool::new(false));
         let reader = Reader {
-            backend: self.backend.clone(),
+            backend: held.backend,
             sandboxes: Arc::clone(&self.sandboxes),
             id: held.id.clone(),
             tenant_id: held.tenant_id.to_owned(),

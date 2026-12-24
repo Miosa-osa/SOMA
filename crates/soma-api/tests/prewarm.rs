@@ -75,18 +75,35 @@ fn a_host_that_prepares_nothing_refuses_a_set_by_name() {
     assert_eq!(answer["error"]["retryable"], false);
 }
 
-/// The precondition is part of the body, so it reaches the host instead of being refused as an
-/// unknown field.
+/// `if_revision` is a field of the body: a set that names one is parsed and handed to the host,
+/// while a misspelling of it, or a value that is not text, is refused before the host is asked.
+///
+/// This host prepares nothing, so what the host does with the revision is not proved here: the
+/// refusal of a stale one is proved in `soma-local` (`backend/kvm/targets/tests.rs`), and how it
+/// is answered in `handler/prewarm.rs`.
 #[test]
-fn a_set_may_name_the_revision_it_replaces() {
-    let (status, answer) = prewarm_call(&identified(
-        "PUT",
-        "/v1/prewarm",
-        r#"{"targets":[{"reference":"node:22","count":2}],"if_revision":"0123"}"#,
-    ));
+fn a_set_may_name_a_revision_and_nothing_spelt_like_one() {
+    let set = |member: &str| {
+        let body = format!(r#"{{"targets":[{{"reference":"node:22","count":2}}],{member}}}"#);
+        let (status, answer) = prewarm_call(&identified("PUT", "/v1/prewarm", &body));
+        (status, answer["error"]["code"].clone())
+    };
 
-    assert_eq!(status, 501);
-    assert_eq!(answer["error"]["code"], "prewarm_unsupported");
+    assert_eq!(
+        set(r#""if_revision":"0123""#),
+        (501, "prewarm_unsupported".into())
+    );
+    assert_eq!(
+        set(r#""if_revision":null"#),
+        (501, "prewarm_unsupported".into())
+    );
+    for refused in [
+        r#""if_revison":"0123""#,
+        r#""if_revision":123"#,
+        r#""revision":"0123""#,
+    ] {
+        assert_eq!(set(refused), (400, "invalid_input".into()), "{refused}");
+    }
 }
 
 #[test]

@@ -7,7 +7,11 @@ use serde::Deserialize;
 /// What a key's scope list grants on this runner, as the feed stated it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Scopes {
-    /// The feed sent no `scopes` for the key: a control plane older than the field.
+    /// The feed has never stated `scopes` for the key: a control plane older than the field.
+    ///
+    /// A key the feed has stated scopes for does not come back to this when a later upsert
+    /// leaves them out, for as long as the key table remembers the last ones stated: it forgets
+    /// them at a snapshot that leaves the key out, and for all but the last revoked keys.
     #[default]
     Unstated,
     /// The key's scope list. An empty list grants nothing.

@@ -34,6 +34,13 @@ pub struct Window {
     pub opening: bool,
 }
 
+impl Window {
+    /// Whether it has run out. One still being opened is left to the call that is opening it.
+    fn lapsed(&self, now: Instant) -> bool {
+        !self.opening && self.expires <= now
+    }
+}
+
 /// What asking to open a window found.
 #[derive(Debug, Eq, PartialEq)]
 pub enum Opening {
@@ -45,6 +52,10 @@ pub enum Opening {
     InFlight,
     /// A different window is open.
     Conflict(Window),
+    /// The window on record has run out and the host has not been seen to deny it yet. It is
+    /// neither open nor shut as far as this record can say, so nothing is opened, and nothing
+    /// is answered as open, until the host has been asked to deny and the record is gone.
+    Lapsed(Window),
 }
 
 #[derive(Debug, Default)]
@@ -111,20 +122,66 @@ impl<K: Clone + Eq + Hash> Windows<K> {
         }
     }
 
+    /// Marks the window `window_id` as due now when it is the one open on the sandbox, so the
+    /// next sweep closes it. Used when a close could not be asked of the host at all. A window
+    /// with another id, or one still being opened, is left to the call that owns it.
+    pub fn close_owed(&self, id: &K, window_id: &str) {
+        if let Some(window) = self
+            .lock()
+            .get_mut(id)
+            .and_then(|entry| entry.window.as_mut())
+            .filter(|window| window.id == window_id && !window.opening)
+        {
+            window.expires = Instant::now();
+        }
+    }
+
+    /// Records that the host still has to be asked to deny this sandbox: its egress may be open
+    /// and the deny that followed was not confirmed. The window on record is made due now; with
+    /// none on record, `window_id` is recorded as one, so the sweep has something to close. A
+    /// sandbox that has been forgotten is owed nothing.
+    pub fn owe(&self, id: &K, window_id: &str) {
+        if let Some(entry) = self.lock().get_mut(id) {
+            let window = entry.window.get_or_insert_with(|| Window {
+                id: window_id.to_owned(),
+                dns: false,
+                expires: Instant::now(),
+                opening: false,
+            });
+            window.expires = Instant::now();
+            window.opening = false;
+        }
+    }
+
     /// The window open on a sandbox, if any.
     #[must_use]
     pub fn current(&self, id: &K) -> Option<Window> {
         self.lock().get(id).and_then(|entry| entry.window.clone())
     }
 
+    /// Whether the window on record has run out and is still to be denied: see
+    /// [`Opening::Lapsed`].
+    #[must_use]
+    pub fn lapsed(&self, id: &K) -> bool {
+        let now = Instant::now();
+        self.lock()
+            .get(id)
+            .and_then(|entry| entry.window.as_ref())
+            .is_some_and(|window| window.lapsed(now))
+    }
+
     /// Records a window as opening, unless one is already there.
     ///
     /// The window is recorded before the broker is asked, so a runner that dies or loses the
-    /// answer still has it to close.
+    /// answer still has it to close. A window on record that has run out is not answered as
+    /// open, whatever its id: the same request repeated after the expiry would otherwise be
+    /// told `200` for a window the sweep is about to shut, without the host being asked.
     pub fn begin_open(&self, id: &K, wanted: Window) -> Opening {
+        let now = Instant::now();
         let mut windows = self.lock();
         let entry = windows.entry(id.clone()).or_default();
         match &entry.window {
+            Some(open) if open.lapsed(now) => Opening::Lapsed(open.clone()),
             Some(open) if open.id == wanted.id && open.opening => Opening::InFlight,
             Some(open) if open.id == wanted.id => Opening::Already(open.clone()),
             Some(open) => Opening::Conflict(open.clone()),

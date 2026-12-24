@@ -1,11 +1,16 @@
 //! First-class runner routes for `GET /api/v1/sandboxes/{id}`, `POST .../pause`, and
 //! `POST .../resume`, backed directly by KVM in-place pause/resume (`<1ms`).
+//!
+//! Each asks the machine's host, which answers one request at a time, so behind a running
+//! command it waits as a file call does, holding a facade. Each therefore takes one of its
+//! sandbox's places and one of its tenant's first (see `turn`).
 
 use serde::Serialize;
 use soma::{BackendKind, InspectMachineRequest, InstanceId, MachineState};
 use soma_local::PauseFailure;
 
 use crate::{
+    admission::TurnUse,
     runner::{
         keys::Principal,
         public_wire::{self, PlatformError},
@@ -81,12 +86,12 @@ impl Runner {
         let Ok(op_id) = operation_id(None) else {
             return RunnerResponse::runtime_busy();
         };
+        let backend = match self.admitted(principal, &instance_id, TurnUse::Work) {
+            Ok(backend) => backend,
+            Err(refused) => return *refused,
+        };
         let request = InspectMachineRequest::new(op_id, instance_id);
-        match self
-            .backend
-            .call(move |facade| facade.inspect(request))
-            .await
-        {
+        match backend.call(move |facade| facade.inspect(request)).await {
             Ok((Ok(snapshot), call)) => {
                 timing.call = call;
                 let state = state_word(snapshot.state);
@@ -171,9 +176,12 @@ impl Runner {
         let Some(instance_id) = id.instance_id() else {
             return RunnerResponse::platform(&PlatformError::sandbox_not_found());
         };
+        let backend = match self.admitted(principal, &instance_id, TurnUse::Work) {
+            Ok(backend) => backend,
+            Err(refused) => return *refused,
+        };
         let target = instance_id.clone();
-        let outcome = self
-            .backend
+        let outcome = backend
             .call(move |facade| {
                 if pausing {
                     facade.pause(&target)

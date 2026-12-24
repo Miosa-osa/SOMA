@@ -129,6 +129,10 @@ impl<F: SandboxFacade> SandboxFacade for FacadeLease<F> {
         self.deref().hosts_addressable_sandboxes()
     }
 
+    fn holds_egress_windows(&self) -> bool {
+        self.deref().holds_egress_windows()
+    }
+
     fn launch(
         &mut self,
         request: LaunchMachineRequest,

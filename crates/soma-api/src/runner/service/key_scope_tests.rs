@@ -94,3 +94,68 @@ async fn a_create_only_key_cannot_exec_read_or_destroy() {
         "a scope list that is not a list grants nothing"
     );
 }
+
+/// Feeds one line to the runner's key table.
+fn feed(runner: &Runner, line: &str) {
+    runner
+        .keys()
+        .apply(&event(line), Instant::now())
+        .expect("applies");
+}
+
+/// The test key published with no `scopes` field at all, as a control plane that was rolled
+/// back, or that dropped the field, publishes a key it restricted a moment ago.
+fn unstated(seq: u64) -> String {
+    format!(
+        r#"{{"seq":{seq},"kind":"key_upsert","key_hash":"{}","key_id":"k-1","tenant_id":"{TENANT}","user_id":null,"projects":"*","rate_per_s":null}}"#,
+        hash_of(TOKEN)
+    )
+}
+
+/// A key the feed restricted stays restricted when a later upsert leaves its scopes out: in a
+/// delta, after a revoke, and in a whole snapshot. Each of those used to replace the record
+/// with one that may use every route.
+#[tokio::test]
+async fn an_upsert_that_omits_scopes_does_not_widen_a_restricted_key() {
+    let engine = Arc::new(Engine::default());
+    let runner = runner(&engine, r#""*""#, "null");
+    scope(&runner, 3, r#"["sandboxes:create"]"#);
+    let created = call(&runner, http::Method::POST, "/api/v1/sandboxes", "").await;
+    assert_eq!(created.status, 201);
+    let exec = format!("/api/v1/sandboxes/{}/exec", created_id(&created));
+    let policy = |seq: u64| {
+        format!(
+            r#"{{"seq":{seq},"kind":"tenant_policy","tenant_id":"{TENANT}","soma":true,"suspended":false,"max_concurrent_share":null}}"#
+        )
+    };
+    let revoke = format!(
+        r#"{{"seq":5,"kind":"key_revoke","key_hash":"{}"}}"#,
+        hash_of(TOKEN)
+    );
+    let steps: [(&str, Vec<String>); 3] = [
+        ("a delta", vec![unstated(4)]),
+        ("a revoke and a delta", vec![revoke, unstated(6)]),
+        (
+            "a snapshot",
+            vec![
+                r#"{"seq":7,"kind":"snapshot_begin"}"#.to_owned(),
+                unstated(8),
+                policy(9),
+                r#"{"seq":10,"kind":"snapshot_end"}"#.to_owned(),
+            ],
+        ),
+    ];
+    for (what, lines) in steps {
+        for line in lines {
+            feed(&runner, &line);
+        }
+        let refused = call(&runner, http::Method::POST, &exec, r#"{"command":"true"}"#).await;
+        assert_eq!(refused.status, 403, "{what} widened the key");
+    }
+    assert_eq!(engine.execs.load(Ordering::SeqCst), 0);
+
+    // Only scopes the feed states change what the key may do.
+    scope(&runner, 11, r#"["sandboxes:*"]"#);
+    let ran = call(&runner, http::Method::POST, &exec, r#"{"command":"true"}"#).await;
+    assert_eq!(ran.status, 200);
+}

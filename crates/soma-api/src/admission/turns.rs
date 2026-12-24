@@ -4,6 +4,10 @@
 //! machine, and hold a pooled facade while they wait. Without a bound, one long command and enough
 //! requests behind it at the same sandbox hold every facade, and every other tenant is refused.
 //!
+//! A read of one sandbox, a pause, a resume, a checkpoint, an egress change and a tunnel's dial
+//! take no turn, but each asks the machine's host, which answers one request at a time. Behind a
+//! running command they wait as long, on a facade as well, so they are counted as the same work.
+//!
 //! A stop, a suspension and a destroy wait for that turn too, for at most
 //! [`crate::local::TERMINATION_TURN_WAIT`] each. They are counted apart from the work they end,
 //! and a destroy apart from a stop, so a sandbox with its share of commands waiting can still be
@@ -33,7 +37,9 @@ const ENDINGS_PER_SANDBOX: usize = 2;
 /// What a turn-taking request is counted as.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum TurnUse {
-    /// A command, a filesystem call or a terminal call.
+    /// A command, a filesystem call or a terminal call, and any other call that waits for the
+    /// machine's host behind one: an inspection, a pause, a resume, a checkpoint, an egress
+    /// change, a tunnel's dial.
     Work,
     /// A stop or a suspension, which waits for a running command.
     Stop,

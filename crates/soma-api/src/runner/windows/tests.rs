@@ -123,3 +123,52 @@ fn naming_the_network_again_keeps_the_window_that_is_open() {
     windows.created(&id, "denied", true);
     assert_eq!(windows.expired(Instant::now()), vec![id]);
 }
+
+/// A window whose time has passed is not answered as open, under its own id or as a conflict
+/// under another: the caller is told it lapsed, so the host is asked to deny before anything
+/// else is said. Once the deny is recorded the same request opens a fresh window.
+#[test]
+fn a_window_that_ran_out_is_lapsed_not_open() {
+    let windows = Windows::default();
+    let id = sandbox();
+    windows.created(&id, "denied", true);
+    assert_eq!(
+        windows.begin_open(&id, window("w1", Duration::ZERO)),
+        Opening::Fresh
+    );
+    assert!(!windows.lapsed(&id), "an open in flight is not lapsed");
+    windows.opened(&id, "w1");
+
+    assert!(windows.lapsed(&id));
+    for asked in ["w1", "w2"] {
+        assert!(matches!(
+            windows.begin_open(&id, window(asked, Duration::from_secs(30))),
+            Opening::Lapsed(open) if open.id == "w1"
+        ));
+    }
+
+    windows.closed(&id);
+    assert_eq!(
+        windows.begin_open(&id, window("w1", Duration::from_secs(30))),
+        Opening::Fresh
+    );
+}
+
+/// A close that could not be asked of the host makes the window it names due for the sweep, and
+/// touches no other: not a window with another id, and not one a call is still opening.
+#[test]
+fn a_close_that_was_not_asked_makes_only_its_own_open_window_due() {
+    let windows = Windows::default();
+    let id = sandbox();
+    windows.created(&id, "denied", true);
+    let _fresh = windows.begin_open(&id, window("w1", Duration::from_secs(30)));
+
+    windows.close_owed(&id, "w1");
+    assert!(windows.expired(Instant::now()).is_empty(), "still opening");
+    windows.opened(&id, "w1");
+    windows.close_owed(&id, "w2");
+    assert!(windows.expired(Instant::now()).is_empty(), "another id");
+
+    windows.close_owed(&id, "w1");
+    assert_eq!(windows.expired(Instant::now()), vec![id]);
+}

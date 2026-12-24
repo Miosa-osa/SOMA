@@ -9,11 +9,6 @@
 )]
 mod support;
 
-use std::{
-    sync::{Mutex, PoisonError},
-    time::{Duration, Instant},
-};
-
 use serde_json::{Value, json};
 use soma::InstanceId;
 use soma_local::{EgressSetFailure, EgressSetRequest};
@@ -29,10 +24,6 @@ const CLOSED: EgressSetRequest = EgressSetRequest {
     open: false,
     dns: false,
 };
-
-/// Held by a test that leaves a window due or closes the due ones: the table is the process's,
-/// and a sweep closes whatever is due on the host of the test that runs it.
-static SWEEP: Mutex<()> = Mutex::new(());
 
 /// The window table is the process's, so every test names a sandbox of its own.
 fn instance(tag: char) -> String {
@@ -192,33 +183,28 @@ fn an_open_the_host_did_not_confirm_leaves_the_sandbox_denied() {
     );
 }
 
+/// A host that answers a deny and is still open has not closed the window, whatever its answer
+/// was called: the caller is told, and the window stays this service's to close.
 #[test]
-fn a_window_that_ran_out_is_closed_without_its_caller() {
-    let _sweep = SWEEP.lock().unwrap_or_else(PoisonError::into_inner);
+fn a_close_the_host_answered_without_denying_is_not_a_close() {
     let id = instance('f');
     let mut facade = windowed(&id);
-    let (status, _) = open(&mut facade, OWNER, &id, "call-1", 1);
+    let (status, _) = open(&mut facade, OWNER, &id, "call-1", 60_000);
     assert_eq!(status, 200);
-    let later = Instant::now() + Duration::from_secs(1);
 
-    // A close the host does not confirm is reported and stays due.
-    facade
-        .egress
-        .failures
-        .push_back(EgressSetFailure::Unavailable);
-    let unconfirmed = soma_api::egress::close_expired(&mut facade, later);
-    assert_eq!(unconfirmed, vec![InstanceId::new(&id).expect("an id")]);
-    assert!(facade.egress.open);
-
-    assert!(soma_api::egress::close_expired(&mut facade, later).is_empty());
-    assert!(!facade.egress.open, "the sweep closed the window");
-    assert_eq!(network(&mut facade, &id)["window_id"], Value::Null);
-    facade.egress.requests.clear();
-    assert!(soma_api::egress::close_expired(&mut facade, later).is_empty());
-    assert!(
-        facade.egress.requests.is_empty(),
-        "a closed window is not closed again"
+    facade.egress.stuck = true;
+    let (status, body) = close(&mut facade, &id, "call-1");
+    assert_eq!(
+        (status, &body["error"]["code"]),
+        (502, &json!("egress_flip_failed"))
     );
+    assert!(facade.egress.open, "the host is still open");
+
+    // The window was not forgotten, so the same close is still this window's to make.
+    facade.egress.stuck = false;
+    let (status, body) = close(&mut facade, &id, "call-1");
+    assert_eq!((status, &body["result"]["closed"]), (200, &json!(true)));
+    assert!(!facade.egress.open);
 }
 
 #[test]
@@ -262,27 +248,4 @@ fn an_open_whose_record_went_while_the_host_was_asked_is_denied_again() {
     );
     assert_eq!(facade.egress.requests, vec![OPEN, CLOSED]);
     assert!(!facade.egress.open, "the host was left denied");
-}
-
-/// A restart loses every timer, so the first thing the service does is ask each sandbox to deny.
-/// A sandbox that does not answer is still owed the deny, and the sweep keeps asking.
-#[test]
-fn a_restart_closes_the_windows_the_previous_process_left_open() {
-    let _sweep = SWEEP.lock().unwrap_or_else(PoisonError::into_inner);
-    let id = InstanceId::new(instance('3')).expect("an id");
-    let mut facade = FakeFacade::new(Mode::Succeed);
-    facade.egress.windowed = true;
-    facade.egress.open = true;
-    facade
-        .egress
-        .failures
-        .push_back(EgressSetFailure::Unavailable);
-
-    let unconfirmed = soma_api::egress::recover(&mut facade, std::slice::from_ref(&id));
-    assert_eq!(unconfirmed, vec![id.clone()]);
-    assert!(facade.egress.open, "the host did not answer the first deny");
-
-    assert!(soma_api::egress::close_expired(&mut facade, Instant::now()).is_empty());
-    assert_eq!(facade.egress.requests, vec![CLOSED, CLOSED]);
-    assert!(!facade.egress.open, "the sweep closed the window");
 }

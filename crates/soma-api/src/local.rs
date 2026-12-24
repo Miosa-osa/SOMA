@@ -64,6 +64,10 @@ impl SandboxFacade for LocalFacade {
         self.runtime.machine_hosting() == soma_local::MachineHosting::OutlivesProcess
     }
 
+    fn holds_egress_windows(&self) -> bool {
+        self.runtime.holds_egress_windows()
+    }
+
     fn launch(
         &mut self,
         request: LaunchMachineRequest,

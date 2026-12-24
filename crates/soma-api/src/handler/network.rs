@@ -129,8 +129,9 @@ fn open<F: SandboxFacade + ?Sized>(
     };
     // Held until the answer is recorded, so no close or expiry is recorded across this open.
     let turn = turn(instance_id);
-    if owed(instance_id) {
-        // The deny owed since a restart or a failed close comes first: it may be open now.
+    if owed(instance_id) || windows().lapsed(instance_id) {
+        // The deny owed since a restart or a failed close comes first: it may be open now. So
+        // does the deny of a window that has run out and that the sweep has not shut yet.
         turn.deny(facade).map_err(refusal)?;
     }
     // Recorded before the host is asked, so a window whose answer is lost is still closed.
@@ -160,6 +161,9 @@ fn open<F: SandboxFacade + ?Sized>(
                 false,
             ));
         }
+        // It ran out between the deny above and here, so it has not been denied: nothing is
+        // opened over it, and the sweep, or the next request, denies it first.
+        Opening::Lapsed(_) => return Err(refusal(EgressSetFailure::Unavailable)),
     }
     let asked = EgressSetRequest {
         open: true,

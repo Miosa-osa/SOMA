@@ -8,7 +8,9 @@ use soma::{GenerationId, InstanceId, MachineName, OperationId};
 use soma_local::CheckpointReceipt;
 
 use crate::{
+    admission::TurnUse,
     runner::{
+        ids::SandboxId,
         keys::Principal,
         public_wire::{self, PlatformError},
         sandboxes::Reach,
@@ -100,10 +102,14 @@ impl Runner {
         let Some(instance_id) = id.instance_id() else {
             return RunnerResponse::platform(&PlatformError::sandbox_not_found());
         };
+        // A checkpoint asks the machine's host, behind whatever command it is running.
+        let backend = match self.admitted(principal, &instance_id, TurnUse::Work) {
+            Ok(backend) => backend,
+            Err(refused) => return *refused,
+        };
         let target = instance_id.clone();
         let operation = op_id.clone();
-        let result = self
-            .backend
+        let result = backend
             .call(move |facade| facade.checkpoint(&target, &operation))
             .await;
         match result {
@@ -173,7 +179,11 @@ impl Runner {
         match outcome {
             Ok((Ok(()), call)) => {
                 timing.call = call;
-                self.checkpoints.remove(checkpoint_id.as_str());
+                self.checkpoints.remove(
+                    &principal.key.tenant_id,
+                    &instance_id,
+                    checkpoint_id.as_str(),
+                );
                 let encoded = public_wire::encode(&DeleteCheckpointResponse {
                     checkpoint_id: &checkpoint_id,
                     deleted: true,
@@ -204,8 +214,18 @@ impl Runner {
         raw_sandbox_id: Option<&str>,
         body: &[u8],
     ) -> Result<(InstanceId, GenerationId), Box<RunnerResponse>> {
-        if let Some(entry) = self.checkpoints.get(checkpoint_id.as_str()) {
-            // Another tenant's, or another project's: the same answer as one that is not there.
+        // Only this tenant's own entries are looked at. Another tenant that gave a checkpoint
+        // the same id leaves this lookup as it would be without it, and so falls through to
+        // the body below instead of answering for a checkpoint that is not its own.
+        let named = raw_sandbox_id
+            .and_then(SandboxId::parse)
+            .and_then(|sandbox| sandbox.instance_id());
+        let tenant = &principal.key.tenant_id;
+        if let Some(entry) = self
+            .checkpoints
+            .get(tenant, named.as_ref(), checkpoint_id.as_str())
+        {
+            // Another project's: the same answer as one that is not there.
             if !entry.answers_to(&principal.key) {
                 return Err(Box::new(checkpoint_not_found()));
             }

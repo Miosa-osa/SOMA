@@ -40,6 +40,8 @@ pub enum Mode {
     Succeed,
     NotFound,
     Conflict,
+    /// The record is between two states: a launch or a teardown has not finished.
+    BetweenStates,
     /// Another operation still held the sandbox when the facade stopped waiting for it.
     TurnBusy,
     /// The backend holds no machine a later call could address, which is what a macOS host does.
@@ -94,6 +96,8 @@ pub struct FakeFacade {
     pub volume_calls: Vec<String>,
     /// The volume attachment the last launch carried.
     pub launched_volume: Option<soma::VolumeAttachment>,
+    /// Whether each launch asked the engine for the eco CPU tier, in order.
+    pub launched_eco: Vec<bool>,
     /// The volume the host answers that this Instance owns.
     pub owned: Option<soma_api::volumes::OwnedVolume>,
     /// Every volume operation the routes asked for, by name.
@@ -147,6 +151,7 @@ impl FakeFacade {
             binding: None,
             volume_calls: Vec::new(),
             launched_volume: None,
+            launched_eco: Vec::new(),
             owned: None,
             volume_operations: Vec::new(),
             volume_bound: None,
@@ -224,6 +229,7 @@ impl FakeFacade {
             Mode::Succeed | Mode::Lost | Mode::ShutDownByGuest => Ok(()),
             Mode::NotFound => Err(ManagedFailure::State(ManagedStateError::MachineNotFound)),
             Mode::Conflict => Err(ManagedFailure::State(ManagedStateError::OperationConflict)),
+            Mode::BetweenStates => Err(ManagedFailure::State(ManagedStateError::RecoveryRequired)),
             Mode::TurnBusy => Err(ManagedFailure::StateStore(
                 soma::StateStoreFailureKind::Conflict,
             )),
@@ -259,6 +265,13 @@ pub fn call(facade: &mut FakeFacade, raw: &str) -> (u16, serde_json::Value) {
 #[must_use]
 pub fn identified(method: &str, path: &str, body: &str) -> String {
     request_with_headers(method, path, "x-soma-tenant: soma-platform\r\n", body)
+}
+
+/// Builds a raw HTTP request from the platform that states the API version it was written for.
+#[must_use]
+pub fn stating(version: &str, method: &str, path: &str, body: &str) -> String {
+    let headers = format!("x-soma-tenant: soma-platform\r\nsoma-api-version: {version}\r\n");
+    request_with_headers(method, path, &headers, body)
 }
 
 /// Builds a raw HTTP request carrying the identity of one named tenant.

@@ -9,6 +9,19 @@
 )]
 use super::*;
 
+/// Chunks for one streaming command and the gate between its first chunk and the rest.
+pub(in crate::runner::service) struct StreamScript {
+    pub(in crate::runner::service) chunks: Vec<(soma::OutputChannel, Vec<u8>)>,
+    pub(in crate::runner::service) gate: std::sync::mpsc::Receiver<()>,
+}
+
+impl Fake {
+    /// Waits as a call does that asks a machine's host while it is busy with a command.
+    fn ask_host(&self) {
+        std::thread::sleep(*self.0.host_delay.lock().expect("delay"));
+    }
+}
+
 fn lifecycle() -> LifecycleOutcome {
     let receipt: ExecutionReceipt = serde_json::from_str(RECEIPT).expect("receipt");
     LifecycleOutcome {
@@ -41,6 +54,7 @@ impl SandboxFacade for Fake {
         request: soma_local::EgressSetRequest,
     ) -> Result<soma_local::EgressSetOutcome, soma_local::EgressSetFailure> {
         self.0.egress_calls.lock().expect("calls").push(request);
+        self.ask_host();
         match self.0.egress_script.lock().expect("script").pop_front() {
             Some(scripted) => scripted,
             None => Ok(soma_local::EgressSetOutcome {
@@ -82,14 +96,17 @@ impl SandboxFacade for Fake {
         &mut self,
         request: InspectMachineRequest,
     ) -> Result<SandboxSnapshot, ManagedFailure> {
+        self.ask_host();
         Ok(self.0.fake_inspect(&request, lifecycle().receipt))
     }
 
     fn pause(&mut self, instance_id: &soma::InstanceId) -> Result<(), soma_local::PauseFailure> {
+        self.ask_host();
         self.0.fake_pause(instance_id, true)
     }
 
     fn resume(&mut self, instance_id: &soma::InstanceId) -> Result<(), soma_local::ResumeFailure> {
+        self.ask_host();
         self.0.fake_pause(instance_id, false)
     }
 
@@ -162,6 +179,7 @@ impl SandboxFacade for Fake {
 
     fn file(&mut self, request: FileMachineRequest) -> Result<FileOutcome, ManagedFailure> {
         use crate::runner::files::guest::GuestFiles as _;
+        std::thread::sleep(*self.0.file_delay.lock().expect("delay"));
         let operation = request.operation().clone();
         let name = operation.name();
         let answer = self.0.guest.lock().expect("guest").perform(operation)?;
@@ -239,6 +257,7 @@ impl SandboxStorage for Fake {
         instance: &soma::InstanceId,
         operation: &soma::OperationId,
     ) -> Result<soma_local::CheckpointReceipt, soma_local::CheckpointFailure> {
+        self.ask_host();
         self.0.fake_checkpoint(instance, operation)
     }
 

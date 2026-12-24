@@ -1,0 +1,93 @@
+//! A sandbox's, and a tenant's, share of the facade pool on the public runner.
+//!
+//! A command, a file call, a terminal call and a stop each wait for the one turn at their
+//! sandbox's machine, and hold a pooled facade while they wait. An inspection, a pause, a resume,
+//! a checkpoint, a tunnel's dial and an egress open or close take no turn, but each asks the
+//! machine's host, which answers one request at a time: behind a running command they wait just
+//! as long, holding a facade just the same. The runner leases from the pool the loopback
+//! listener leases from, so it counts all of those calls against the listener's own
+//! [`TurnAdmission`](crate::admission::TurnAdmission): without that, one long command and enough
+//! file reads, or pauses, behind it at one sandbox would hold every facade on the host, and
+//! every other tenant, the reaper and the egress sweep would be refused.
+//!
+//! The reaper and the egress sweep are the runner's own work and take no tenant's place. Each
+//! asks the host about one sandbox at a time, so each holds one facade at most.
+
+use soma::InstanceId;
+
+use crate::{
+    admission::TurnUse,
+    envelope::ApiError,
+    http::{request::Request, server::admit::turn_use},
+    route::resolve,
+    runner::{backend::Backend, keys::Principal, public_wire::PlatformError},
+};
+
+use super::{Runner, RunnerResponse};
+
+/// How long a caller refused for its sandbox's share is told to wait: about one short call.
+const SANDBOX_RETRY_MS: u64 = 200;
+/// How long a caller refused for its tenant's share is told to wait.
+const TENANT_RETRY_MS: u64 = 1_000;
+
+impl Runner {
+    /// The backend one turn-taking call of `principal`'s tenant at `instance` is made on, or the
+    /// refusal it is answered with before any facade is leased.
+    ///
+    /// Every facade call of the request goes through the backend this returns, which is what
+    /// holds the places: see [`Backend::admitted`].
+    pub(super) fn admitted(
+        &self,
+        principal: &Principal,
+        instance: &InstanceId,
+        turn_use: TurnUse,
+    ) -> Result<Backend, Box<RunnerResponse>> {
+        self.backend
+            .admitted(&principal.key.tenant_id, instance, turn_use)
+            .map_err(|busy| Box::new(RunnerResponse::platform(&over_share(&busy))))
+    }
+
+    /// The backend a request for the loopback handler is served on: one with a place taken when
+    /// the listener would take one for the same request, and the runner's own otherwise.
+    pub(super) fn admitted_for(
+        &self,
+        principal: &Principal,
+        request: &Request,
+    ) -> Result<Backend, Box<RunnerResponse>> {
+        match resolve(request).ok().as_ref().and_then(turn_use) {
+            Some((instance, turn_use)) => self.admitted(principal, instance, turn_use),
+            None => Ok(self.backend.clone()),
+        }
+    }
+}
+
+/// The platform error for a call over its sandbox's share (`429`) or its tenant's (`503` on the
+/// loopback listener).
+///
+/// Both are `429` here, as every admission refusal of the runner is. Neither is `runtime_busy`
+/// with `Retry-After: 0`, which tells the SDK to try the next runner at once: the sandbox lives
+/// on this one, so the call would only come straight back.
+fn over_share(busy: &ApiError) -> PlatformError {
+    if busy.status() == 429 {
+        PlatformError::new(
+            429,
+            "SANDBOX_BUSY",
+            "this sandbox already has as many calls waiting for it as it may; retry when one ends",
+            true,
+        )
+        .with_retry_after_ms(SANDBOX_RETRY_MS)
+    } else {
+        PlatformError::new(
+            429,
+            "TENANT_BUSY",
+            "this tenant already has as many calls in flight on this runner as it may; retry \
+             when one ends",
+            true,
+        )
+        .with_retry_after_ms(TENANT_RETRY_MS)
+    }
+}
+
+#[cfg(test)]
+#[path = "turn_tests.rs"]
+mod tests;

@@ -95,13 +95,18 @@ impl Runner {
             }
         };
         timing.wait = waited;
-        let Prepared { id, owner, request } = match self.prepare_command(principal, &id, body) {
+        let Prepared {
+            id,
+            owner,
+            request,
+            backend,
+        } = match self.prepare_command(principal, &id, body) {
             Ok(prepared) => prepared,
             Err(response) => return *response,
         };
         let (sender, events) = mpsc::channel(STREAM_BUFFER);
         let run = Run {
-            backend: self.backend.clone(),
+            backend,
             sandboxes: Arc::clone(&self.sandboxes),
             journal: self.journal.clone(),
             sender,

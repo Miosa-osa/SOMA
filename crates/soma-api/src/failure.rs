@@ -5,6 +5,10 @@ use soma::{
 
 use crate::envelope::ApiError;
 
+mod answering;
+
+pub use answering::{Answering, IN_PROGRESS_SINCE};
+
 /// Translates a facade managed failure into an HTTP refusal.
 ///
 /// Every code and message here is copied from the CLI's failure table rather than reworded, so
@@ -228,14 +232,18 @@ fn state_error(kind: ManagedStateError) -> ApiError {
         // was left unfinished. That is neither absence nor a settled refusal, so it has its own
         // code and is retryable; a caller that reads it as final would release a sandbox that
         // is about to exist. A destroy is what ends a launch nothing will finish (ADR 0091).
-        ManagedStateError::RecoveryRequired => ApiError::new(
+        ManagedStateError::RecoveryRequired if answering::since_in_progress() => ApiError::new(
             409,
             "operation_in_progress",
             "the sandbox is between states: a launch, a command or a teardown has not finished; \
              ask again, or destroy the sandbox to abandon it",
             true,
         ),
-        ManagedStateError::MachineAlreadyExists
+        // The same condition for a caller that stated an API version before the code existed,
+        // or none, and outside any request: it is answered as that version answered it, with
+        // the settled refusals.
+        ManagedStateError::RecoveryRequired
+        | ManagedStateError::MachineAlreadyExists
         | ManagedStateError::MachineStopped
         | ManagedStateError::OperationConflict
         | ManagedStateError::ReplayCapacityReached => ApiError::new(

@@ -6,6 +6,11 @@
 //! own key table, exactly as if the client had called it directly, so forwarding grants
 //! nothing: the forwarding runner is only a pipe. A request that arrived forwarded is never
 //! forwarded again.
+//!
+//! A forward that fails before the request left this runner is answered `421`, and the client
+//! goes to the owner itself. One that fails after the request was sent is reported as such, and
+//! the service answers `421` for it only when asking twice does what asking once does: the owner
+//! may have started what was asked, and a client told to go to the owner asks for it again.
 
 use std::{
     collections::HashMap,
@@ -47,6 +52,17 @@ const RELAYED_HEADERS: [&str; 7] = [
     "x-miosa-soma-server-tti-us",
 ];
 
+/// What became of one forwarded request.
+pub enum Forwarded {
+    /// The owner's answer.
+    Answered(Box<RunnerResponse>),
+    /// Nothing was sent: no such runner is configured, or it could not be reached. The owner
+    /// has not seen the request, so the caller may send it there itself.
+    NotSent,
+    /// The request was sent and no answer came back, so the owner may or may not have acted.
+    Unanswered,
+}
+
 /// The other runners of the region, by host tag.
 pub struct Peers {
     peers: HashMap<char, Peer>,
@@ -84,11 +100,14 @@ impl Peers {
         Ok(Self { peers })
     }
 
-    /// Passes `request` to the runner holding `tag` and returns its answer, or `None` when no
-    /// such runner is configured or it cannot be reached.
-    pub async fn forward(&self, tag: char, request: &RunnerRequest) -> Option<RunnerResponse> {
-        let peer = self.peers.get(&tag)?;
-        let mut sender = peer.sender().await?;
+    /// Passes `request` to the runner holding `tag` and says what became of it.
+    pub async fn forward(&self, tag: char, request: &RunnerRequest) -> Forwarded {
+        let Some(peer) = self.peers.get(&tag) else {
+            return Forwarded::NotSent;
+        };
+        let Some(mut sender) = peer.sender().await else {
+            return Forwarded::NotSent;
+        };
         // The query is part of the request: a file read names its path there.
         let uri = match &request.query {
             Some(query) => format!("{}?{query}", request.path),
@@ -101,11 +120,14 @@ impl Peers {
         if let Some(authorization) = &request.authorization {
             outgoing = outgoing.header(http::header::AUTHORIZATION, authorization);
         }
-        let outgoing = outgoing.body(Full::new(request.body.clone())).ok()?;
+        let Ok(outgoing) = outgoing.body(Full::new(request.body.clone())) else {
+            return Forwarded::NotSent;
+        };
         let Ok(response) = sender.send_request(outgoing).await else {
-            // The link is gone; the next request reconnects.
+            // The link is gone; the next request reconnects. The link was live when the request
+            // was handed to it, so the owner may have received it before the link broke.
             peer.link.lock().await.take();
-            return None;
+            return Forwarded::Unanswered;
         };
         let status = response.status().as_u16();
         let headers = RELAYED_HEADERS
@@ -139,7 +161,7 @@ impl Peers {
                 }
             }
         });
-        Some(RunnerResponse {
+        Forwarded::Answered(Box::new(RunnerResponse {
             status,
             headers,
             body: Vec::new(),
@@ -147,7 +169,7 @@ impl Peers {
             journal: None,
             tunnel: None,
             complete: Some(complete),
-        })
+        }))
     }
 }
 

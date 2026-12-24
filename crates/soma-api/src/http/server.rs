@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-mod admit;
+pub(crate) mod admit;
 mod tunnelled;
 mod waiting_read;
 
@@ -212,7 +212,7 @@ fn serve_connection<M, F>(
                 &reader,
                 &request,
                 open_facade,
-                tunnels,
+                (tunnels, admission.turns()),
                 (&instance_id, port),
             );
             return;

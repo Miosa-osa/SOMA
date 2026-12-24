@@ -24,17 +24,17 @@ use crate::{
 /// rather than of the forwarding under test. Holding the listeners until both configurations are
 /// built narrows that window to the instant before the runner binds, which is as close as a test
 /// can come to reserving a port the runner binds for itself.
-struct ReservedPorts {
-    listeners: Vec<TcpListener>,
-    ports: [u16; RESERVED],
+pub(crate) struct ReservedPorts {
+    pub(crate) listeners: Vec<TcpListener>,
+    pub(crate) ports: [u16; RESERVED],
 }
 
 /// How many ports this test needs: host `3`'s, host `a`'s, and one nothing answers for.
-const RESERVED: usize = 3;
+pub(crate) const RESERVED: usize = 3;
 
 impl ReservedPorts {
     /// Reserves three loopback ports.
-    fn take() -> Self {
+    pub(crate) fn take() -> Self {
         let listeners: Vec<TcpListener> = (0..RESERVED)
             .map(|_| TcpListener::bind("127.0.0.1:0").expect("reserve a port"))
             .collect();
@@ -63,7 +63,7 @@ impl ReservedPorts {
 /// the one test CA). Given back, host `b`'s port was once taken by another test's runner, whose
 /// key table did not hold this test's key, so the call for `b`'s sandbox was authenticated there
 /// and came back `401` instead of `421` (SOMA#154).
-fn hold_unreachable(listener: TcpListener) {
+pub(crate) fn hold_unreachable(listener: TcpListener) {
     listener.set_nonblocking(true).expect("nonblocking");
     let listener = tokio::net::TcpListener::from_std(listener).expect("an async listener");
     tokio::spawn(async move {
@@ -73,7 +73,7 @@ fn hold_unreachable(listener: TcpListener) {
     });
 }
 
-fn runner_config(
+pub(crate) fn runner_config(
     control_plane: SocketAddr,
     tag: char,
     private: u16,

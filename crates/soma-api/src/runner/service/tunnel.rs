@@ -14,6 +14,7 @@
 use std::time::Duration;
 
 use crate::{
+    admission::TurnUse,
     runner::{keys::Principal, public_wire::PlatformError, sandboxes::Unavailable},
     tunnel::{Refusal, TunnelSlot, UPGRADE_TOKEN},
 };
@@ -92,16 +93,23 @@ impl Runner {
         let Some(instance_id) = id.instance_id() else {
             return RunnerResponse::platform(&PlatformError::sandbox_not_found());
         };
+        // The dial asks the machine's host, behind whatever command it is running, so it takes
+        // one of the sandbox's places for as long as it holds a facade. The tunnel holds neither.
+        let backend = match self.admitted(principal, &instance_id, TurnUse::Work) {
+            Ok(backend) => backend,
+            Err(refused) => return *refused,
+        };
         let slot = match self.tunnels.admit(&id.to_string(), port) {
             Ok(slot) => slot,
             Err(refused) => return refusal(Refusal::from(refused)),
         };
         let dialled = {
             let instance_id = instance_id.clone();
-            self.backend
+            backend
                 .call(move |facade| facade.tunnel(&instance_id, port))
                 .await
         };
+        drop(backend);
         match dialled {
             Ok((Ok(stream), call)) => {
                 timing.call = call;

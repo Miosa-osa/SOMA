@@ -75,7 +75,8 @@ impl Runner {
             Ok((Ok(_), _)) => return not_found(),
             Ok((Err(_), _)) | Err(_) => return RunnerResponse::runtime_busy(),
         }
-        let (op_id, checkpoint_id, image, shape) = match self.parse_fork_body(body) {
+        let (op_id, checkpoint_id, image, shape) = match self.parse_fork_body(tenant, &source, body)
+        {
             Ok(parsed) => parsed,
             Err(response) => return *response,
         };
@@ -136,6 +137,8 @@ impl Runner {
 
     fn parse_fork_body(
         &self,
+        tenant: &str,
+        source: &soma::InstanceId,
         body: &[u8],
     ) -> Result<(OperationId, OperationId, OciImage, MachineShape), Box<RunnerResponse>> {
         let Ok(body) = serde_json::from_slice::<ForkBody>(body) else {
@@ -146,7 +149,9 @@ impl Runner {
                 ),
             )));
         };
-        let retained = self.checkpoints.get(body.checkpoint_id.as_str());
+        let retained = self
+            .checkpoints
+            .get(tenant, Some(source), body.checkpoint_id.as_str());
         let op_id = match body.operation_id {
             Some(op) => op,
             None => operation_id(None).map_err(|_| Box::new(RunnerResponse::runtime_busy()))?,

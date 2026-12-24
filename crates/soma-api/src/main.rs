@@ -44,7 +44,7 @@ fn main() {
 fn start_runner(
     config: RunnerConfig,
     pool: &FacadePool<LocalFacade>,
-    terminal_waits: soma_api::admission::TerminalWaits,
+    admission: &CreateAdmission,
 ) -> Result<(), i32> {
     let Some(lease) = pool.acquire_timeout(POOL_WAIT_TIMEOUT) else {
         eprintln!("soma-api: the local sandbox runtime could not be opened");
@@ -68,9 +68,10 @@ fn start_runner(
             .map(|lease| Box::new(lease) as Box<dyn SandboxFacade>)
             .ok_or_else(runtime_busy)
     });
-    // One bound for both surfaces: they lease from the same pool, so a read waiting in a guest
-    // counts the same whichever listener it arrived on.
-    let backend = runner::Backend::new(opener).with_terminal_waits(terminal_waits);
+    // One set of bounds for both surfaces: they lease from the same pool, so a call waiting for
+    // a sandbox's turn, or a read waiting in a guest, counts the same whichever listener it
+    // arrived on.
+    let backend = runner::Backend::new(opener).sharing(admission);
     runner::spawn_on(config, backend)
         .map(drop)
         .map_err(|error| {
@@ -159,7 +160,7 @@ fn run() -> i32 {
     // for one a previous process left open.
     let egress_sweep = recover_egress(pool.clone());
     if let Some(config) = runner_config
-        && let Err(code) = start_runner(config, &pool, admission.terminal_waits().clone())
+        && let Err(code) = start_runner(config, &pool, &admission)
     {
         return code;
     }
@@ -241,6 +242,10 @@ fn start_record_sweep(pool: FacadePool<LocalFacade>) -> bool {
 
 /// Asks every sandbox on the host to deny its egress, which closes the windows a previous
 /// process left open, and waits for the answers before anything is served.
+///
+/// A runtime that can hold no window is asked nothing and waited for not at all. On one that
+/// can, a sandbox that never confirms delays the start by the whole of
+/// [`EGRESS_RECOVERY_PATIENCE`].
 fn recover_egress(pool: FacadePool<LocalFacade>) -> soma_api::egress::Sweep {
     let sweep = soma_api::egress::Sweep::new(move || {
         pool.acquire_timeout(POOL_WAIT_TIMEOUT)

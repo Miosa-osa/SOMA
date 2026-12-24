@@ -3,8 +3,10 @@ use std::{sync::Arc, time::Instant};
 use soma::{CommandContext, DirectCommand, ExecuteMachineRequest, ExecutionLimits, ManagedFailure};
 
 use crate::{
+    admission::TurnUse,
     failure::managed_error,
     runner::{
+        backend::Backend,
         ids::SandboxId,
         journal::{Entry, EntryKind},
         keys::Principal,
@@ -29,6 +31,8 @@ pub(super) struct Prepared {
     pub(super) id: SandboxId,
     pub(super) owner: Owner,
     pub(super) request: ExecuteMachineRequest,
+    /// The backend the command runs on: one that holds its sandbox's and its tenant's place.
+    pub(super) backend: Backend,
 }
 
 impl Runner {
@@ -58,16 +62,17 @@ impl Runner {
             }
         };
         timing.wait = waited;
-        let Prepared { id, owner, request } = match self.prepare_command(principal, &id, body) {
+        let Prepared {
+            id,
+            owner,
+            request,
+            backend,
+        } = match self.prepare_command(principal, &id, body) {
             Ok(prepared) => prepared,
             Err(response) => return *response,
         };
         let started = Instant::now();
-        let (backend, sandboxes, slot) = (
-            self.backend.clone(),
-            Arc::clone(&self.sandboxes),
-            id.clone(),
-        );
+        let (sandboxes, slot) = (Arc::clone(&self.sandboxes), id.clone());
         // The command and the release of its slot run to their end even if this request is
         // dropped while the command runs (see [`detached`]).
         let work = async move {
@@ -137,10 +142,26 @@ impl Runner {
                 return Err(refuse(RunnerResponse::platform(&error), Some(&owner)));
             }
         };
+        // A command holds a facade for as long as it runs, so it takes its tenant's place
+        // before one is leased, and gives its slot back when the tenant has none left.
+        let unaddressed =
+            || Box::new(RunnerResponse::platform(&PlatformError::sandbox_not_found()));
+        let admitted = id
+            .instance_id()
+            .ok_or_else(unaddressed)
+            .and_then(|instance| self.admitted(principal, &instance, TurnUse::Work));
+        let backend = match admitted {
+            Ok(backend) => backend,
+            Err(refused) => {
+                self.sandboxes.release(id);
+                return Err(refuse(*refused, Some(&owner)));
+            }
+        };
         Ok(Prepared {
             id: id.clone(),
             owner,
             request,
+            backend,
         })
     }
 }

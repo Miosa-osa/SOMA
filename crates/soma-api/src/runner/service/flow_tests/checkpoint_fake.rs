@@ -10,6 +10,11 @@ use crate::facade::{LifecycleOutcome, SandboxSnapshot};
 
 use super::Engine;
 
+/// A checkpoint is one sandbox's: two sandboxes may each hold one under the same id.
+fn stored(instance: &soma::InstanceId, checkpoint: &soma::OperationId) -> String {
+    format!("{}/{}", instance.as_str(), checkpoint.as_str())
+}
+
 impl Engine {
     pub(super) fn fake_inspect(
         &self,
@@ -75,7 +80,7 @@ impl Engine {
         self.checkpoints
             .lock()
             .expect("checkpoints")
-            .insert(operation.as_str().to_owned(), receipt.clone());
+            .insert(stored(instance, operation), receipt.clone());
         Ok(receipt)
     }
 
@@ -89,13 +94,13 @@ impl Engine {
             return Err(soma_local::CheckpointFailure::Unsupported);
         }
         let mut guard = self.checkpoints.lock().expect("checkpoints");
-        let Some(existing) = guard.get(checkpoint.as_str()) else {
+        let Some(existing) = guard.get(&stored(instance, checkpoint)) else {
             return Err(soma_local::CheckpointFailure::NotFound);
         };
-        if existing.instance_id != *instance || existing.state_digest != state_digest.as_str() {
+        if existing.state_digest != state_digest.as_str() {
             return Err(soma_local::CheckpointFailure::CaptureRefused);
         }
-        guard.remove(checkpoint.as_str());
+        guard.remove(&stored(instance, checkpoint));
         Ok(())
     }
 
@@ -113,8 +118,7 @@ impl Engine {
             .checkpoints
             .lock()
             .expect("checkpoints")
-            .get(checkpoint.as_str())
-            .is_some_and(|receipt| receipt.instance_id == *source);
+            .contains_key(&stored(source, checkpoint));
         if !exists {
             return Err(ManagedFailure::State(
                 soma::ManagedStateError::MachineNotFound,

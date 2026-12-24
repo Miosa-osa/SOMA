@@ -1,9 +1,18 @@
 use std::{
+    fmt::Write as _,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-use crate::{admission::TerminalWaits, envelope::ApiError, facade::SandboxFacade};
+use sha2::{Digest, Sha256};
+use soma::InstanceId;
+
+use crate::{
+    admission::{CreateAdmission, TerminalWaits, TurnAdmission, TurnPermit, TurnUse},
+    envelope::ApiError,
+    facade::SandboxFacade,
+    tenant::{MAX_TENANT_BYTES, identify},
+};
 
 /// Opens one facade for one request: in production a lease from the preopened pool the loopback
 /// service also draws from, in tests a fake.
@@ -31,6 +40,9 @@ pub struct CallTiming {
 pub struct Backend {
     opener: FacadeOpener,
     terminal_waits: TerminalWaits,
+    turns: TurnAdmission,
+    /// The place every call on this backend holds until its lease is back in the pool.
+    turn: Option<Arc<TurnPermit>>,
 }
 
 impl Backend {
@@ -39,18 +51,56 @@ impl Backend {
         Self {
             opener,
             terminal_waits: TerminalWaits::default(),
+            turns: TurnAdmission::default(),
+            turn: None,
         }
     }
 
-    /// Counts this backend's waiting terminal reads against `waits`.
+    /// Counts this backend's turn-taking calls and waiting terminal reads against `admission`.
     ///
-    /// The service hands over the bound its loopback listener uses, because both surfaces lease
-    /// from one pool and the bound is on that pool. A backend left with its own bound allows what
-    /// a pool of the default size does.
+    /// The service hands over the bounds its loopback listener uses, because both surfaces lease
+    /// from one pool and the bounds are on that pool. A backend left with its own bounds allows
+    /// what a pool of the default size does.
     #[must_use]
-    pub fn with_terminal_waits(mut self, waits: TerminalWaits) -> Self {
-        self.terminal_waits = waits;
+    pub fn sharing(mut self, admission: &CreateAdmission) -> Self {
+        self.terminal_waits = admission.terminal_waits().clone();
+        self.turns = admission.turns().clone();
         self
+    }
+
+    /// This backend with one of `instance`'s places, and one of `tenant_id`'s, taken for it.
+    ///
+    /// A command, a file call and a terminal call each wait for the one turn at their sandbox's
+    /// machine while holding a facade, and a call that asks the machine's host waits behind them
+    /// the same way, so each is made on the backend this returns. The places
+    /// are held by every call made on it, not by the request that asked: a call runs on to its
+    /// end after its request has gone away, and its facade is leased for as long. They are given
+    /// back when the last such call has returned its lease and the returned backend is dropped.
+    ///
+    /// # Errors
+    ///
+    /// Returns the listener's own refusals, without leasing anything: a retryable `429
+    /// sandbox_busy` when the sandbox has as many such calls as it may, and a retryable `503
+    /// runtime_busy` when the tenant has.
+    pub fn admitted(
+        &self,
+        tenant_id: &str,
+        instance: &InstanceId,
+        turn_use: TurnUse,
+    ) -> Result<Self, ApiError> {
+        // A tenant id is whatever the control plane names it, which need not be an identity the
+        // loopback service would accept. Its digest always is, and names the same tenant.
+        let mut name = String::from("t");
+        for byte in Sha256::digest(tenant_id.as_bytes()) {
+            let _written = write!(name, "{byte:02x}");
+        }
+        name.truncate(MAX_TENANT_BYTES);
+        let tenant = identify(Some(&name))?;
+        let turn = self.turns.try_admit(&tenant, instance, turn_use)?;
+        Ok(Self {
+            turn: Some(Arc::new(turn)),
+            ..self.clone()
+        })
     }
 
     /// The bound on terminal reads that wait inside a guest while holding a facade.
@@ -84,8 +134,12 @@ impl Backend {
         call: impl FnOnce(&mut dyn SandboxFacade) -> R + Send + 'static,
     ) -> tokio::task::JoinHandle<Result<(R, CallTiming), Busy>> {
         let opener = Arc::clone(&self.opener);
+        let turn = self.turn.clone();
         let queued = Instant::now();
         tokio::task::spawn_blocking(move || {
+            // Declared before the lease so that it is dropped after it on every path: the place
+            // is free only once the facade it accounts for is back in the pool.
+            let _turn = turn;
             let mut facade = opener().map_err(|_| Busy)?;
             let leased = Instant::now();
             let result = call(facade.as_mut());

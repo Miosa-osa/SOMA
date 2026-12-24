@@ -10,6 +10,10 @@ impl SandboxFacade for FakeFacade {
         self.hosts_addressable_sandboxes
     }
 
+    fn holds_egress_windows(&self) -> bool {
+        self.egress.windows == egress::Windows::Possible
+    }
+
     fn resize(
         &mut self,
         _instance_id: &soma::InstanceId,
@@ -48,6 +52,7 @@ impl SandboxFacade for FakeFacade {
         request: LaunchMachineRequest,
     ) -> Result<LifecycleOutcome, ManagedFailure> {
         self.launched_volume = request.volume().cloned();
+        self.launched_eco.push(request.eco_cpu());
         self.egress.windowed = request.windowed_egress();
         if self.swept_while_launching {
             soma_api::retention::TerminalRecords::release(self, request.instance_id())

@@ -59,7 +59,12 @@ impl Runner {
             vec![(TENANT_HEADER.to_owned(), PLATFORM_TENANT.to_owned())],
             body.to_vec(),
         );
-        match self.served(request).await {
+        // Counted exactly as the loopback listener counts the same request, before any facade.
+        let backend = match self.admitted_for(principal, &request) {
+            Ok(backend) => backend,
+            Err(refused) => return *refused,
+        };
+        match self.served(&backend, request).await {
             Ok((response, call)) => {
                 timing.call = call;
                 RunnerResponse::new(response.status, response.body)
@@ -88,7 +93,7 @@ impl Runner {
                     eprintln!(
                         "soma-api: runner listing skipped {} unreadable record(s): {}",
                         listing.unreadable().len(),
-                        super::unreadable_ids(listing.unreadable())
+                        super::recovery::unreadable_ids(listing.unreadable())
                     );
                 }
                 let entries: Vec<_> = listing

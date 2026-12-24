@@ -4,9 +4,21 @@ use std::collections::VecDeque;
 
 use soma_local::{EgressSetFailure, EgressSetOutcome, EgressSetRequest};
 
+/// Whether the host's backend can hold an egress window.
+#[derive(Default, PartialEq, Eq)]
+pub enum Windows {
+    /// As the KVM backend with hosted machines: a sandbox may hold one.
+    #[default]
+    Possible,
+    /// As any other backend: no sandbox holds one, and none can confirm a deny.
+    Never,
+}
+
 /// The egress of the sandbox the double serves, as a host that holds its bundle answers.
 #[derive(Default)]
 pub struct EgressFake {
+    /// Whether a sandbox of this host can hold a window at all.
+    pub windows: Windows,
     /// Whether the last launch asked for a network whose egress can be opened later.
     pub windowed: bool,
     /// Whether the rules now permit egress.
@@ -15,6 +27,8 @@ pub struct EgressFake {
     pub failures: VecDeque<EgressSetFailure>,
     /// Every change the routes asked the host for, in order.
     pub requests: Vec<EgressSetRequest>,
+    /// A host that answers every change without applying it, as one whose rules did not move.
+    pub stuck: bool,
     /// What happens elsewhere in the service while the host works on the next change.
     pub meanwhile: Option<Box<dyn FnOnce() + Send>>,
 }
@@ -30,6 +44,13 @@ impl EgressFake {
         }
         if !self.windowed {
             return Err(EgressSetFailure::NotWindowed);
+        }
+        if self.stuck {
+            return Ok(EgressSetOutcome {
+                open: self.open,
+                dns: self.open,
+                changed: false,
+            });
         }
         let changed = self.open != request.open;
         self.open = request.open;

@@ -12,7 +12,7 @@ use crate::{
     admission::PolledRead,
     handler::handle,
     http::{request::Request, response::Response},
-    runner::backend::{Busy, CallTiming},
+    runner::backend::{Backend, Busy, CallTiming},
 };
 
 use super::Runner;
@@ -22,22 +22,23 @@ use super::Runner;
 mod tests;
 
 impl Runner {
-    /// Answers `request` from the loopback handler, on one lease or on several in turn.
+    /// Answers `request` from the loopback handler, on one lease of `backend` or on several in
+    /// turn.
     ///
     /// The timing of a polled read is the sum of its polls, so the sleeps between them are in
     /// neither segment: no facade was waited for or held during them.
-    pub(super) async fn served(&self, request: Request) -> Result<(Response, CallTiming), Busy> {
+    pub(super) async fn served(
+        &self,
+        backend: &Backend,
+        request: Request,
+    ) -> Result<(Response, CallTiming), Busy> {
         let Some(polled) = PolledRead::of(&request) else {
-            return self
-                .backend
-                .call(move |facade| handle(facade, &request))
-                .await;
+            return backend.call(move |facade| handle(facade, &request)).await;
         };
-        if let Some(waiting) = self.backend.terminal_waits().try_wait() {
+        if let Some(waiting) = backend.terminal_waits().try_wait() {
             // The place is given back when the call ends, not when this request does: a caller
             // that goes away leaves its read waiting in the guest with the facade still held.
-            return self
-                .backend
+            return backend
                 .call(move |facade| {
                     let _waiting = waiting;
                     handle(facade, &request)
@@ -48,10 +49,7 @@ impl Runner {
         let mut spent = CallTiming::default();
         loop {
             let poll = polled.request().clone();
-            let (response, call) = self
-                .backend
-                .call(move |facade| handle(facade, &poll))
-                .await?;
+            let (response, call) = backend.call(move |facade| handle(facade, &poll)).await?;
             spent.pool += call.pool;
             spent.exec += call.exec;
             match polled.pause_after(&response, started) {

@@ -44,6 +44,8 @@ pub use scope::ownerless;
 /// unidentified caller learns only that it is unidentified, and cannot use the difference between
 /// a 404 and a 405 to map the service's surface.
 pub fn handle<F: SandboxFacade + ?Sized>(facade: &mut F, request: &Request) -> Response {
+    // Held to the end: a failure is worded for the API version this request stated.
+    let _answering = crate::failure::Answering::request(request);
     match identify(request.header(TENANT_HEADER))
         .and_then(|tenant| resolve(request).map(|route| (tenant, route)))
     {

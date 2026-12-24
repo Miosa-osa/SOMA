@@ -1,7 +1,6 @@
 //! `PUT fs/raw?path=...`: raw binary streaming upload (`application/octet-stream`), zero
 //! multipart boundary scanning.
 
-use soma::InstanceId;
 use tokio::sync::mpsc::Receiver;
 
 use crate::runner::{
@@ -48,7 +47,7 @@ impl Runner {
             filename,
         };
         let staged = match self
-            .on_guest(&held.instance_id, move |guest| Staged::begin(guest, target))
+            .on_guest(&held, move |guest| Staged::begin(guest, target))
             .await
         {
             Ok(staged) => staged,
@@ -58,16 +57,15 @@ impl Runner {
         };
         let mut writing = Writing::new(destination, staged);
         let outcome = if let Some(chunks) = request.streamed.as_ref().and_then(StreamedBody::take) {
-            self.receive_raw_stream(&held.instance_id, chunks, &mut writing)
-                .await
+            self.receive_raw_stream(&held, chunks, &mut writing).await
         } else {
-            self.receive_raw_slice(&held.instance_id, &request.body, &mut writing)
+            self.receive_raw_slice(&held, &request.body, &mut writing)
                 .await
         };
         let published = match outcome {
-            Ok(()) => self.publish(&held.instance_id, writing).await,
+            Ok(()) => self.publish(&held, writing).await,
             Err(failed) => {
-                self.abort(&held.instance_id, writing).await;
+                self.abort(&held, writing).await;
                 Err(failed)
             }
         };
@@ -81,7 +79,7 @@ impl Runner {
 
     async fn receive_raw_stream(
         &self,
-        instance_id: &InstanceId,
+        held: &Hold<'_>,
         mut chunks: Receiver<BodyChunk>,
         writing: &mut Writing,
     ) -> Result<(), Failed> {
@@ -94,7 +92,9 @@ impl Runner {
             }
             writing.pending.extend_from_slice(&chunk);
             while writing.pending.len() >= TRANSFER {
-                writing.start_flush(&self.backend, instance_id).await?;
+                writing
+                    .start_flush(&held.backend, &held.instance_id)
+                    .await?;
             }
         }
         Ok(())
@@ -102,7 +102,7 @@ impl Runner {
 
     async fn receive_raw_slice(
         &self,
-        instance_id: &InstanceId,
+        held: &Hold<'_>,
         bytes: &[u8],
         writing: &mut Writing,
     ) -> Result<(), Failed> {
@@ -112,7 +112,9 @@ impl Runner {
         for slice in bytes.chunks(TRANSFER) {
             writing.pending.extend_from_slice(slice);
             while writing.pending.len() >= TRANSFER {
-                writing.start_flush(&self.backend, instance_id).await?;
+                writing
+                    .start_flush(&held.backend, &held.instance_id)
+                    .await?;
             }
         }
         Ok(())

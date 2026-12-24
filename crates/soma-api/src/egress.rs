@@ -16,6 +16,7 @@
 //! either listener accepts a request every sandbox on the host is recorded as owed a deny and
 //! asked for it: a window that was open is closed, and a sandbox that holds none answers that it
 //! has nothing to change. A sandbox that does not answer stays owed, and the sweep keeps asking.
+//! A host whose backend can hold no window is not asked: nothing there is owed a deny.
 //! Between the end of one process and the start of the next nothing closes a window; the host's
 //! broker holds no timer of its own.
 
@@ -120,17 +121,22 @@ impl Turn {
     /// A sandbox that holds no bundle has nothing open, and one that is gone has nothing at all,
     /// so both end the record. Any other failure leaves a window recorded and due now, whether
     /// or not one was on record: the caller must treat the egress as possibly open, and the
-    /// sweep asks again.
+    /// sweep asks again. An answer that the egress is still open is such a failure, and is
+    /// returned as [`EgressSetFailure::FlipFailed`]: an outcome returned here always says denied.
     ///
     /// # Errors
     ///
-    /// Returns the host's own failure.
+    /// Returns the host's own failure, or `FlipFailed` for a host that answered without denying.
     pub fn deny<F: SandboxFacade + ?Sized>(
         &self,
         facade: &mut F,
     ) -> Result<EgressSetOutcome, EgressSetFailure> {
         let instance_id = &self.instance_id;
-        let answer = facade.set_egress(instance_id, CLOSED);
+        let answer = match facade.set_egress(instance_id, CLOSED) {
+            // The host answered, and what it answered is that the rules still permit egress.
+            Ok(outcome) if outcome.open => Err(EgressSetFailure::FlipFailed),
+            answer => answer,
+        };
         match answer {
             Ok(_) => {
                 // Only a sandbox that holds a bundle confirms a deny, and only one created
@@ -211,34 +217,15 @@ fn close_due<F: SandboxFacade + ?Sized>(facade: &mut F, instance_id: &InstanceId
     ))
 }
 
-/// Closes every window that has run out by `now`, and returns those the host did not confirm.
-pub fn close_expired<F: SandboxFacade + ?Sized>(facade: &mut F, now: Instant) -> Vec<InstanceId> {
-    WINDOWS
-        .expired(now)
-        .into_iter()
-        .filter(|instance_id| close_due(facade, instance_id) == Some(false))
-        .collect()
+/// Records each of `instances` as owed a deny, as the first act after a restart. A sandbox this
+/// process holds a window on is left alone: that window has a timer.
+fn owe_all(instances: &[InstanceId]) {
+    for instance_id in instances {
+        let _fresh = owe(instance_id);
+    }
 }
 
-/// Records each of `instances` as owed a deny, as the first act after a restart, and returns the
-/// ones recorded. A sandbox this process holds a window on is left alone: that window has a
-/// timer.
-fn owe_all(instances: &[InstanceId]) -> Vec<InstanceId> {
-    instances
-        .iter()
-        .filter(|instance_id| owe(instance_id) || owed(instance_id))
-        .cloned()
-        .collect()
-}
-
-/// Asks each of `instances` to deny, as the first act after a restart, and returns the ones the
-/// host did not confirm. Those stay recorded and due, so the sweep keeps asking.
-pub fn recover<F: SandboxFacade + ?Sized>(
-    facade: &mut F,
-    instances: &[InstanceId],
-) -> Vec<InstanceId> {
-    owe_all(instances)
-        .into_iter()
-        .filter(|instance_id| close_due(facade, instance_id) == Some(false))
-        .collect()
+/// Whether any window is due at this instant: a deny still owed, or a window that ran out.
+fn any_due() -> bool {
+    !WINDOWS.expired(Instant::now()).is_empty()
 }

@@ -40,6 +40,10 @@ struct State {
     /// Live sandbox counts per tenant. Kept outside the entries so that neither a snapshot nor
     /// a policy change forgets sandboxes that are running.
     counters: HashMap<String, Arc<AtomicI64>>,
+    /// The scopes the feed last stated for each key, which an upsert that states none keeps.
+    stated: HashMap<[u8; 32], Scopes>,
+    /// The revoked keys whose stated scopes are still remembered, oldest first.
+    revoked: std::collections::VecDeque<[u8; 32]>,
 }
 
 /// A feed event the table could not accept, which ends the feed connection.
@@ -141,38 +145,17 @@ impl KeyTable {
                     .take()
                     .ok_or(FeedViolation::UnopenedSnapshot)?;
                 state.live = staged;
+                state.forget_unlisted_scopes();
                 state.resync_required = false;
                 state.loaded = true;
             }
-            FeedEvent::KeyUpsert {
-                key_hash,
-                key_id,
-                tenant_id,
-                user_id,
-                projects,
-                scopes,
-                rate_per_s,
-                ..
-            } => {
+            FeedEvent::KeyUpsert { key_hash, .. } => {
                 let hash = decode_sha256_hex(key_hash).ok_or(FeedViolation::MalformedKeyHash)?;
-                let record = KeyRecord {
-                    key_id: key_id.clone(),
-                    tenant_id: tenant_id.clone(),
-                    user_id: user_id.clone(),
-                    projects: projects.to_projects(),
-                    scopes: scopes.clone(),
-                    rate_per_second: *rate_per_s,
-                };
-                state.target().upsert_key(hash, record);
+                state.upsert_key(hash, event);
             }
             FeedEvent::KeyRevoke { key_hash, .. } => {
                 let hash = decode_sha256_hex(key_hash).ok_or(FeedViolation::MalformedKeyHash)?;
-                // A revoke reaches the live table even mid-snapshot: the snapshot being built may
-                // have listed the key first, and the live table must not serve it until it ends.
-                state.live.keys.remove(&hash);
-                if let Some(staging) = state.staging.as_mut() {
-                    staging.keys.remove(&hash);
-                }
+                state.revoke_key(&hash);
             }
             FeedEvent::TenantPolicy {
                 tenant_id,

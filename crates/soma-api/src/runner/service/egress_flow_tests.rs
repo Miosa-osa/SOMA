@@ -8,7 +8,9 @@ use soma_local::{EgressSetFailure, EgressSetOutcome};
 
 use super::flow_tests::{Engine, body_of, call, created_id, runner};
 
+mod lapsed;
 mod lifetime;
+mod turn;
 
 const WINDOWED: &str = r#"{"network":{"egress":"denied","windowed":true}}"#;
 

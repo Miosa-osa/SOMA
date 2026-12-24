@@ -38,6 +38,7 @@ use crate::{
 mod checkpoint_fake;
 mod fake;
 mod read;
+pub(super) use fake::StreamScript;
 pub(super) use read::{body_of, created_id, reap_until_destroyed, timing_of};
 
 const RECEIPT: &str = include_str!("../../../tests/fixtures/receipt.json");
@@ -58,6 +59,11 @@ pub(super) struct Engine {
     pub(super) restore_names: Mutex<Vec<Option<soma::MachineName>>>,
     /// How long each command takes, for tests of commands that outlast the idle timeout.
     pub(super) exec_delay: Mutex<Duration>,
+    /// How long each guest file operation takes, as one waiting for its sandbox's turn would.
+    pub(super) file_delay: Mutex<Duration>,
+    /// How long the machine's host takes to answer a pause, a resume, a checkpoint, an
+    /// inspection or an egress change, as one that is busy with a command would.
+    pub(super) host_delay: Mutex<Duration>,
     /// How long each terminal call takes, as a long `read` with `wait_ms` would.
     pub(super) terminal_delay: Mutex<Duration>,
     /// Makes every terminal open and silent: a read waits as long as it asked to, as it would
@@ -92,12 +98,6 @@ pub(super) struct Engine {
     pub(super) forks: AtomicUsize,
 }
 
-/// Chunks for one streaming command and the gate between its first chunk and the rest.
-pub(super) struct StreamScript {
-    pub(super) chunks: Vec<(soma::OutputChannel, Vec<u8>)>,
-    pub(super) gate: std::sync::mpsc::Receiver<()>,
-}
-
 struct Fake(Arc<Engine>);
 
 /// A runner whose table holds `TOKEN` for `TENANT` with the given scope and cap.
@@ -109,8 +109,8 @@ pub(super) fn runner(engine: &Arc<Engine>, projects: &str, max_concurrent: &str)
     runner_on(backend, projects, max_concurrent)
 }
 
-/// A runner leasing from a real pool of `workers` facades, with the bound on waiting terminal
-/// reads the service gives a pool that size, as the service starts its own runner.
+/// A runner leasing from a real pool of `workers` facades, sharing the bounds the service gives
+/// a pool that size with its loopback listener, as the service starts its own runner.
 pub(super) fn pooled_runner(engine: &Arc<Engine>, workers: usize) -> Runner {
     let pool = crate::pool::FacadePool::open(workers, || Ok::<_, ()>(Fake(Arc::clone(engine))))
         .expect("open the pool");
@@ -120,8 +120,9 @@ pub(super) fn pooled_runner(engine: &Arc<Engine>, workers: usize) -> Runner {
             .map(|lease| Box::new(lease) as Box<dyn SandboxFacade>)
             .ok_or_else(|| ApiError::new(503, "runtime_busy", "no facade is free", true))
     };
-    let waits = crate::admission::TerminalWaits::for_workers(workers);
-    let backend = Backend::new(Arc::new(opener)).with_terminal_waits(waits);
+    let creates = std::num::NonZeroUsize::new(workers).expect("a pool has a worker");
+    let admission = crate::CreateAdmission::new(creates).with_workers(workers);
+    let backend = Backend::new(Arc::new(opener)).sharing(&admission);
     runner_on(backend, r#""*""#, "null")
 }
 
@@ -151,6 +152,16 @@ pub(super) async fn call(
     path: &str,
     body: &str,
 ) -> RunnerResponse {
+    call_as(runner, TOKEN, method, path, body).await
+}
+
+pub(super) async fn call_as(
+    runner: &Runner,
+    token: &str,
+    method: http::Method,
+    path: &str,
+    body: &str,
+) -> RunnerResponse {
     let (path, query) = path
         .split_once('?')
         .map_or((path, None), |(path, query)| (path, Some(query.to_owned())));
@@ -159,7 +170,7 @@ pub(super) async fn call(
             method,
             path: path.to_owned(),
             query,
-            authorization: Some(format!("Bearer {TOKEN}")),
+            authorization: Some(format!("Bearer {token}")),
             body: Bytes::from(body.to_owned()),
             received: Instant::now(),
             forwarded: false,

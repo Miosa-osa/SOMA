@@ -146,9 +146,9 @@ impl Runner {
         instance: &soma::InstanceId,
         checkpoint_id: Option<&str>,
     ) -> Result<Placement, ()> {
+        let tenant = &principal.key.tenant_id;
         let retained = checkpoint_id
-            .and_then(|checkpoint| self.checkpoints.get(checkpoint))
-            .filter(|entry| entry.instance_id == *instance);
+            .and_then(|checkpoint| self.checkpoints.get(tenant, Some(instance), checkpoint));
         if retained
             .as_ref()
             .is_some_and(|entry| !entry.answers_to(&principal.key))

@@ -53,6 +53,8 @@ mod restore;
 mod routing;
 #[cfg(test)]
 mod scope_tests;
+#[cfg(test)]
+mod second_tenant;
 mod shell;
 #[cfg(test)]
 mod size_tests;
@@ -65,6 +67,7 @@ mod timing;
 #[cfg(test)]
 mod transfer_tests;
 mod tunnel;
+mod turn;
 mod upload;
 mod waiting_read;
 
@@ -102,15 +105,6 @@ pub const MAX_BODY_BYTES: usize = crate::http::request::MAX_BODY_BYTES;
 /// The tenant label a sandbox carries in the state store, so ownership survives a restart.
 const TENANT_LABEL_PREFIX: &str = "t-";
 
-/// The identities of the records a listing could not decode, for the operator's log.
-fn unreadable_ids(records: &[soma::UnreadableRecord]) -> String {
-    records
-        .iter()
-        .map(|record| record.instance_id().as_str())
-        .collect::<Vec<_>>()
-        .join(",")
-}
-
 /// The public runner: routing, admission, and the facade calls behind each route.
 pub struct Runner {
     config: Arc<RunnerConfig>,
@@ -118,6 +112,7 @@ pub struct Runner {
     sandboxes: Arc<Sandboxes>,
     checkpoints: CheckpointIndex,
     windows: Arc<Windows>,
+    egress_turns: Arc<egress::EgressTurns>,
     limiter: RateLimiter,
     backend: Backend,
     journal: Journal,
@@ -154,6 +149,7 @@ impl Runner {
             sandboxes: Arc::new(sandboxes),
             checkpoints: CheckpointIndex::default(),
             windows: Arc::default(),
+            egress_turns: Arc::default(),
             limiter: RateLimiter::new(),
             config,
             backend,

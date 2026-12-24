@@ -38,6 +38,15 @@ pub trait SandboxFacade: SandboxStorage {
     /// what stops `create` returning 201 for a sandbox that is already gone.
     fn hosts_addressable_sandboxes(&self) -> bool;
 
+    /// Whether a sandbox on this facade's host can hold an egress window at all.
+    ///
+    /// `false` is a statement that [`Self::set_egress`] can confirm nothing here because there
+    /// is nothing to deny, so the start owes no sandbox a deny. A facade that cannot tell
+    /// answers `true`.
+    fn holds_egress_windows(&self) -> bool {
+        true
+    }
+
     /// Creates one durably managed sandbox.
     ///
     /// # Errors

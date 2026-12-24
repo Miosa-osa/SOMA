@@ -156,6 +156,22 @@ fn a_sandbox_with_its_share_of_requests_waiting_refuses_the_next_but_can_still_b
     let refused = exchange(&address, &command);
     assert_eq!(status(&refused), 429, "{refused}");
     assert!(refused.contains(r#""code":"sandbox_busy""#), "{refused}");
+    // None of these takes the sandbox's turn, but each asks the machine's host, which answers
+    // nothing else while a command runs: each waits on a facade as a command behind it does.
+    let upgrade = "x-soma-tenant: soma-platform\r\nconnection: Upgrade\r\nupgrade: soma-tunnel";
+    for hosted in [
+        identified("POST", &format!("{path}/pause"), ""),
+        identified("POST", &format!("{path}/resume"), ""),
+        identified("POST", &format!("{path}/checkpoints"), ""),
+        identified("GET", &path, ""),
+        identified("POST", &format!("{path}/network/egress"), ""),
+        identified("DELETE", &format!("{path}/network/egress/w1"), ""),
+        // `Host` in this case, so `exchange` does not put a `connection: close` before it.
+        format!("GET {path}/tunnel/8080 HTTP/1.1\r\nHost: localhost\r\n{upgrade}\r\n\r\n"),
+    ] {
+        let refused = exchange(&address, &hosted);
+        assert_eq!(status(&refused), 429, "{hosted}: {refused}");
+    }
     let stopped = exchange(&address, &identified("POST", &format!("{path}/stop"), ""));
     assert_eq!(status(&stopped), 200, "{stopped}");
     let destroyed = exchange(&address, &identified("DELETE", &path, ""));
