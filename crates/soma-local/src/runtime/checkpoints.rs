@@ -193,59 +193,6 @@ impl LocalRuntime {
             .map_err(|_| CheckpointFailure::Unconfirmed)
     }
 
-    /// Whether `instance` currently has at least one published checkpoint on this host.
-    pub(super) fn has_published_checkpoints(&self, instance: &soma::InstanceId) -> bool {
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-        {
-            if self.host_directory.is_none() {
-                return false;
-            }
-            crate::backend::published_checkpoints(instance)
-                .is_ok_and(|published| !published.is_empty())
-        }
-        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-        {
-            let _ = (self, instance);
-            false
-        }
-    }
-
-    /// Discards every checkpoint a destroyed Instance published, naming each one that stays.
-    pub(super) fn discard_checkpoints_of(&self, instance: &soma::InstanceId) {
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-        {
-            match crate::backend::published_checkpoints(instance) {
-                Ok(published) => {
-                    for (checkpoint, digest) in published {
-                        if let Err(failure) =
-                            self.discard_checkpoint(instance, &checkpoint, &digest)
-                        {
-                            eprintln!(
-                                "soma: checkpoint {} of destroyed {} was not discarded: {failure:?}",
-                                checkpoint.as_str(),
-                                instance.as_str()
-                            );
-                        }
-                    }
-                }
-                Err(failure) => eprintln!(
-                    "soma: checkpoints of destroyed {} were not listed: {failure:?}",
-                    instance.as_str()
-                ),
-            }
-            if let Err(failure) = self.finish_checkpoint_discards(instance) {
-                eprintln!(
-                    "soma: a discarded checkpoint of destroyed {} was not removed: {failure:?}",
-                    instance.as_str()
-                );
-            }
-        }
-        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-        {
-            let _ = (self, instance);
-        }
-    }
-
     /// Releases a published checkpoint by its exact sandbox, operation and state digest.
     ///
     /// # Errors

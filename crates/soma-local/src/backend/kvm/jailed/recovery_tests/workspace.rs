@@ -76,7 +76,10 @@ fs.writeFileSync('/root/soma-disposable-proof', 'ephemeral');
 ",
         ],
     );
-    assert_eq!(first.release(false).unwrap(), soma::CleanupMethod::Graceful);
+    assert_eq!(
+        first.release(false, Some(&anchors)).unwrap(),
+        soma::CleanupMethod::Graceful
+    );
     assert!(!PathBuf::from(format!("/proc/{first_pid}")).exists());
 
     // The managed path performs the same offline e2fsck before Start.
@@ -102,7 +105,7 @@ process.stdout.write(fs.readFileSync('/workspace/soma-persistence-proof'));
     );
     assert_eq!(read, b"workspace persisted");
     assert_eq!(
-        second.release(false).unwrap(),
+        second.release(false, Some(&anchors)).unwrap(),
         soma::CleanupMethod::Graceful
     );
     eprintln!(

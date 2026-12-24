@@ -49,6 +49,14 @@ impl Held {
         }
     }
 
+    /// The cgroup leaf of the jail holding this machine, until that jail is proven gone.
+    pub(super) fn jail_leaf(&self) -> Option<String> {
+        match self {
+            Self::Resident(_) => None,
+            Self::Jailed(jailed) => jailed.leaf(),
+        }
+    }
+
     /// Runs one bounded command on the machine, wherever it is.
     pub(super) fn execute(
         &mut self,
@@ -168,14 +176,23 @@ impl Held {
     ///
     /// A forced release ends the machine immediately. A graceful release reports whether the
     /// guest acknowledged shutdown.
+    ///
+    /// # Errors
+    ///
+    /// Gives the machine back when its jail could not be proven gone. It answers no request
+    /// from then on, and releasing it again tries the teardown again.
     pub(super) fn release(
         self,
         instance: &InstanceId,
         forced: bool,
-    ) -> Result<CleanupMethod, BackendFailureKind> {
+        anchors: Option<&super::jailed::Anchors>,
+    ) -> Result<CleanupMethod, Self> {
         match self {
             Self::Resident(session) => Ok(release_resident(session, instance, forced)),
-            Self::Jailed(jailed) => jailed.release(forced),
+            Self::Jailed(mut jailed) => match jailed.release(forced, anchors) {
+                Ok(method) => Ok(method),
+                Err(_) => Err(Self::Jailed(jailed)),
+            },
         }
     }
 }

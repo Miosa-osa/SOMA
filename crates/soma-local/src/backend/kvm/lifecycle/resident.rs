@@ -10,7 +10,7 @@ use crate::backend::kvm::KvmBackend;
 
 use super::super::evidence::command_status;
 use super::super::network::Released;
-use super::{COMMAND_CEILING, Force, Live, Ran, lookup};
+use super::{COMMAND_CEILING, Force, Ran, lookup};
 
 impl KvmBackend {
     /// Runs one bounded command over the authenticated session this process holds.
@@ -146,31 +146,34 @@ impl KvmBackend {
     ) -> Result<CleanupEvidence, BackendFailureKind> {
         // Cleanup is idempotent, but an Instance this Backend never owned is a different fact
         // from one it owned and released.
-        let Some(live) = self.take_live(instance) else {
+        let Some(mut live) = self.take_live(instance) else {
             return self.release_unowned(instance);
         };
-        let Live {
-            held, mut egress, ..
-        } = live;
         super::super::scratch_volume::remove(instance);
-        let method = held
-            .release(instance, matches!(force, Force::Immediately))
-            .ok();
+        let forced = matches!(force, Force::Immediately);
+        let released = live.held.release(instance, forced, self.jail.as_ref());
         // The lease is released whether or not the guest shut down cleanly. A machine that is
         // gone has no use for a namespace, a TAP, an address lease, or a port mapping, and
         // leaving them behind is the failure that compounds fastest across many sandboxes.
-        let network = match egress.release() {
+        let network = match live.egress.release() {
             Released::Complete => CleanupDisposition::Complete,
             Released::NothingHeld => CleanupDisposition::NotOwned,
             // The broker was asked and could not confirm, so this process must not claim it did.
             Released::Incomplete => CleanupDisposition::Incomplete,
         };
-        let Some(method) = method else {
-            // Only a jail that could not be proven killed, reaped and removed ends here, so the
-            // worker, its memory and its volume lock may still exist. The Host keeps its record
-            // of the Instance: releasing it would hand the pool slot and the capacity to another
-            // launch and erase the one durable trace of a teardown nobody proved (SOMA#218).
-            return Err(BackendFailureKind::CleanupFailure);
+        let method = match released {
+            Ok(method) => method,
+            Err(unproven) => {
+                // Only a jail that could not be proven killed, reaped and removed ends here, so
+                // the worker, its memory and its volume lock may still exist. This Backend keeps
+                // the Instance, as a machine that answers nothing, and the Host keeps its record:
+                // the next cleanup finds it here and tries the teardown again, where finding
+                // nothing would release the pool slot and the capacity to another launch and
+                // erase the one durable trace of a teardown nobody proved (SOMA#218).
+                live.held = unproven;
+                self.live = Some(live);
+                return Err(BackendFailureKind::CleanupFailure);
+            }
         };
         // The machine is gone, so the Host must stop owning the Instance that named it. A
         // record left behind is a leak only reconciliation could find, and an ownership the
@@ -190,6 +193,25 @@ impl KvmBackend {
         .with_method(method))
     }
 
+    /// Releases an Instance that no machine host answers for.
+    ///
+    /// A process still in the host's live cgroup, or a jail a host left unproven, is a machine
+    /// nobody can address; calling it released would let a second one take its identity. A host
+    /// on its way out is given time to leave, a forced cleanup ends one that does not, and a
+    /// recorded jail is reclaimed. What cannot be proven gone fails the cleanup, every time it
+    /// is asked for.
+    pub(in crate::backend::kvm) fn release_unserved(
+        &mut self,
+        directory: &std::path::Path,
+        instance: &InstanceId,
+        forced: bool,
+    ) -> Result<CleanupEvidence, BackendFailureKind> {
+        if !super::super::host::gone(directory, instance, forced, self.jail.as_ref()) {
+            return Err(BackendFailureKind::CleanupFailure);
+        }
+        self.release_unowned(instance)
+    }
+
     /// Ends what can be ended for an Instance this process holds no machine for.
     ///
     /// Every disposition stays `NotOwned` because that is what happened: this process held no
@@ -199,7 +221,13 @@ impl KvmBackend {
         &mut self,
         instance: &InstanceId,
     ) -> Result<CleanupEvidence, BackendFailureKind> {
-        self.ownership.release(instance)?;
+        // An ownership the Host could not prove ended is not a cleanup of anything.
+        if !self.ownership.release(instance)? {
+            return Err(BackendFailureKind::CleanupFailure);
+        }
         Ok(lookup::not_owned_evidence())
     }
 }
+
+#[cfg(test)]
+mod unproven_tests;

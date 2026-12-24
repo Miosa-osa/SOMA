@@ -149,8 +149,13 @@ pub(super) const fn force_for(forced: bool) -> Force {
     }
 }
 
-pub(super) fn release(backend: &mut KvmBackend, instance: &InstanceId, force: Force) -> Answer {
-    match backend.cleanup_resident(instance, force) {
+pub(super) fn release(
+    backend: &mut KvmBackend,
+    instance: &InstanceId,
+    force: Force,
+    socket: &std::path::Path,
+) -> Answer {
+    match super::jail_record::release(backend, instance, force, socket) {
         Ok(evidence) => Answer::Cleaned { evidence },
         Err(kind) => Answer::Refused(kind.into()),
     }

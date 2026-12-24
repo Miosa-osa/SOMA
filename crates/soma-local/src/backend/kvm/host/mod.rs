@@ -18,6 +18,7 @@ pub(super) mod channel;
 mod client_launch;
 mod command;
 mod control;
+pub(in crate::backend::kvm) mod jail_record;
 mod live_cgroup;
 mod reaper;
 mod serve;
@@ -84,6 +85,26 @@ pub(super) struct Executed {
     pub(super) status: CommandStatus,
     pub(super) stdout: Vec<u8>,
     pub(super) stderr: Vec<u8>,
+}
+
+/// Whether nothing is left on this host of an Instance no host answers for.
+///
+/// Its host's own cgroup leaf is waited for and removed as [`vacate`] says, the jail an earlier
+/// host recorded and could not prove gone is reclaimed with `jail`, and the socket name a killed
+/// host left is removed. `false` is a release that must be asked for again: a process of the
+/// Instance, or a jail it was held in, may still be there.
+pub(super) fn gone(
+    directory: &Path,
+    instance: &InstanceId,
+    forced: bool,
+    jail: Option<&super::jailed::Anchors>,
+) -> bool {
+    let socket = channel::socket_path(directory, instance);
+    if !vacate(directory, instance, forced) || !jail_record::settled(&socket, jail) {
+        return false;
+    }
+    channel::forget_abandoned(&socket);
+    true
 }
 
 /// Why an operation against a hosted Instance produced no answer.

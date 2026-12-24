@@ -70,8 +70,8 @@ fn an_abandoned_socket_stays_silent_while_another_process_still_holds_it() {
         "a host that is gone must not answer through a copy another process still holds"
     );
     assert!(
-        !socket.exists(),
-        "a socket no process answers on must not survive the lookup that found it"
+        channel::bind(&socket).is_ok(),
+        "and the name is free for the next host of this Instance"
     );
 }
 

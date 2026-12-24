@@ -89,6 +89,19 @@ impl LocalRuntime {
         crate::egress::set_egress_machine(directory, instance, request)
     }
 
+    /// Whether a Machine this runtime hosts can hold an egress bundle that
+    /// [`Self::set_egress_machine`] changes.
+    ///
+    /// Only the KVM backend launches a windowed Machine, and only one hosted outside this
+    /// process is reached by that call. Where this is `false` no egress window can be open, and
+    /// `set_egress_machine` confirms nothing for any Instance.
+    #[must_use]
+    pub fn holds_egress_windows(&self) -> bool {
+        cfg!(all(target_os = "linux", target_arch = "x86_64"))
+            && self.backend_kind == soma::BackendKind::LinuxKvm
+            && self.host_directory.is_some()
+    }
+
     /// Makes every stop, destroy and suspension of this runtime give up, with the durable store's
     /// `Conflict`, when another operation still holds the Machine once it has waited `wait`.
     ///
@@ -122,7 +135,9 @@ impl LocalRuntime {
     /// When the Instance has retained published checkpoints, this stops the VM (releasing CPU,
     /// RAM, and network) while preserving the durable owner record and checkpoint artifacts so
     /// checkpoints remain forkable until explicitly deleted. Otherwise, the Instance is destroyed
-    /// and any orphan checkpoints are discarded.
+    /// and any orphan checkpoints are discarded. When the checkpoints cannot be listed, nothing
+    /// is stopped or destroyed and the store is answered as unavailable, so the request can be
+    /// sent again.
     ///
     /// Either way a command the Machine is running is not waited for: the stop that keeps the
     /// checkpoints releases the machine under it exactly as the destroy would.
@@ -131,7 +146,9 @@ impl LocalRuntime {
         request: DestroyMachineRequest,
     ) -> Result<MachineDestroy, ManagedFailure> {
         let instance = request.instance_id().clone();
-        if self.has_published_checkpoints(&instance) {
+        // Asked before anything is ended: a listing that failed refuses the destroy, because
+        // going on would end for good an Instance whose checkpoints may be on this host.
+        if self.has_published_checkpoints(&instance)? {
             let stop = StopMachineRequest::new(request.operation_id().clone(), instance);
             let stopped = self.engine.stop_machine(stop.ending_commands())?;
             return Ok(MachineDestroy::from_stop(stopped));

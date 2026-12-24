@@ -38,7 +38,7 @@ use crate::{LocalFailure, LocalFailureKind};
 
 use super::clock::OperationClocks;
 pub(super) use checkpoint::retention::retains_stopped_checkpoint;
-pub(crate) use checkpoint::retention::{published_checkpoints, published_receipts};
+pub(crate) use checkpoint::retention::{has_published, published_checkpoints, published_receipts};
 pub use checkpoint::{CheckpointArtifact, CheckpointExport, ImportRefusal, ImportStage};
 pub(crate) use checkpoint::{
     discard_checkpoint, finish_discards, import_cold_workspace, install_import, open_export,

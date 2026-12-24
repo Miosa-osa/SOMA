@@ -17,6 +17,8 @@ use soma::{
 };
 use std::path::PathBuf;
 
+use crate::backend::kvm::lifecycle::LaunchTuning;
+
 /// The largest line either side will read, so neither can spend the other's memory.
 pub(super) const MAX_LINE_BYTES: u64 = 64 << 20;
 
@@ -122,6 +124,42 @@ pub(super) struct LaunchWire {
     /// machine asked to stay is never held by a host that would reap it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) keep_alive: bool,
+}
+
+impl LaunchWire {
+    /// Writes the tuning of a launch into its frame.
+    ///
+    /// Every option is named here and read back by [`Self::tuning`], so one that a launch was
+    /// admitted with cannot be left behind on the way to the host that builds the machine.
+    pub(super) const fn carry(&mut self, tuning: LaunchTuning) {
+        let LaunchTuning {
+            ephemeral_writeback,
+            huge_pages,
+            dedicated_cpu,
+            eco_cpu,
+            keep_alive,
+            // Decided by the process that admitted the launch.
+            require_prepared: _,
+        } = tuning;
+        self.ephemeral_writeback = ephemeral_writeback;
+        self.huge_pages = huge_pages;
+        self.dedicated_cpu = dedicated_cpu;
+        self.eco_cpu = eco_cpu;
+        self.keep_alive = keep_alive;
+    }
+
+    /// The tuning the frame carries, for the host that builds the machine.
+    pub(super) const fn tuning(&self) -> LaunchTuning {
+        LaunchTuning {
+            ephemeral_writeback: self.ephemeral_writeback,
+            huge_pages: self.huge_pages,
+            dedicated_cpu: self.dedicated_cpu,
+            eco_cpu: self.eco_cpu,
+            keep_alive: self.keep_alive,
+            // Decided by the process that admitted the launch.
+            require_prepared: false,
+        }
+    }
 }
 
 /// What a launch established, whichever side performed it.

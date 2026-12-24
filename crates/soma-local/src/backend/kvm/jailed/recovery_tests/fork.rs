@@ -100,9 +100,9 @@ fn sealed_forks_keep_independent_identities_memory_and_disks() {
         assert_eq!(fork.1, parent_sample.1);
     }
     assert!(a.2 >= 1_000_000 && b.2 < 1_000_000 && source.2 < 1_000_000);
-    for machine in [*source_worker, worker_a, worker_b] {
+    for mut machine in [*source_worker, worker_a, worker_b] {
         assert_eq!(
-            machine.release(false).unwrap(),
+            machine.release(false, Some(&anchors)).unwrap(),
             soma::CleanupMethod::Graceful
         );
     }

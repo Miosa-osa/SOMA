@@ -7,7 +7,9 @@
 //!
 //! It ends by releasing. Every path out of the serve loop passes through cleanup, so a client
 //! that vanished, a host that was told to shut down, and a listener that failed all leave the
-//! same thing behind: no machine, no overlay head, no lease, and no socket.
+//! same thing behind: no machine, no overlay head, no lease, and no socket. The one thing a host
+//! may leave is the record of a jail its release could not prove gone ([`jail_record`]), which is
+//! what the next release of the Instance, finding no host, reclaims the jail from.
 
 mod guest_end;
 mod idle;
@@ -26,12 +28,12 @@ use soma::BackendFailureKind;
 
 use crate::backend::kvm::{
     KvmBackend, held,
-    lifecycle::{Force, LaunchExtras, LaunchTuning},
+    lifecycle::{Force, LaunchExtras},
     prepared,
 };
 
 use super::{
-    Launched, channel,
+    Launched, channel, jail_record,
     wire::{Answer, Call, LaunchWire, Ready},
 };
 
@@ -57,20 +59,35 @@ pub(super) fn serve_machine(
     // Claimed: leave the API unit's control group, so stopping or restarting the API does not kill
     // this machine. The Instance socket is already bound, so a restarted API finds it by identity.
     let joined = super::live_cgroup::join(&instance);
+    // A jail an earlier host of this Instance could not prove gone may still hold its worker,
+    // its memory and its volume lock, and the record of it is all that says so. It is reclaimed
+    // before this host builds anything, and a launch over one that will not go is refused.
+    if !jail_record::settled(socket, backend.jail.as_ref()) {
+        channel::unbind(socket, listener);
+        return refuse(BackendFailureKind::ResourceConflict);
+    }
     let mut launched = match launch(&mut backend, request, prepared) {
         Ok(launched) => launched,
         Err(kind) => {
-            let _ignored = std::fs::remove_file(socket);
+            channel::unbind(socket, listener);
             return refuse(kind);
         }
     };
     launched.live_cgroup = joined.report();
-    if channel::write_line(&mut io::stdout(), &Ready::Launched(launched)).is_err() {
-        // The client is gone and will never address this Instance, so the machine it asked for
-        // must not outlive the answer it never received.
-        let _ignored = backend.cleanup_resident(&instance, Force::Immediately);
-        let _ignored = std::fs::remove_file(socket);
-        return REFUSED;
+    // A machine whose jail cannot be written down is not kept: nothing could reclaim the jail
+    // once this host is gone. A client that is gone will never address this Instance, so the
+    // machine it asked for must not outlive the answer it never received either.
+    let recorded = jail_record::note(socket, &backend, &instance).is_ok();
+    let answered =
+        recorded && channel::write_line(&mut io::stdout(), &Ready::Launched(launched)).is_ok();
+    if !answered {
+        let _ignored = jail_record::release(&mut backend, &instance, Force::Immediately, socket);
+        channel::unbind(socket, listener);
+        return if recorded {
+            REFUSED
+        } else {
+            refuse(BackendFailureKind::Unavailable)
+        };
     }
     // The caller still owns a lease until its durable commit. A subsequent retry can now
     // contact this host by Instance socket if the caller exits without committing.
@@ -110,15 +127,7 @@ fn launch(
                     )
                 }),
                 resume: request.resume.clone(),
-                tuning: LaunchTuning {
-                    ephemeral_writeback: request.ephemeral_writeback,
-                    huge_pages: request.huge_pages,
-                    dedicated_cpu: request.dedicated_cpu,
-                    eco_cpu: request.eco_cpu,
-                    keep_alive: request.keep_alive,
-                    // Decided by the process that admitted the launch.
-                    require_prepared: false,
-                },
+                tuning: request.tuning(),
             },
         )
         .map_err(|failure| failure.kind())
@@ -162,15 +171,13 @@ fn answer_until_released(
             if !reboot {
                 let _ignored = std::fs::write(guest_end::shutdown_marker(socket), b"");
             }
-            // The machine is gone; what it held on this host is released either way.
-            let _ignored = backend.cleanup_resident(instance, Force::Immediately);
-            if reboot && guest_end::relaunch(backend, request, prepared).is_ok() {
+            if guest_ended(backend, socket, (request, prepared), reboot) {
                 worker_pid = backend.worker_pid(instance);
                 guest_end::watch(socket.to_path_buf(), worker_pid);
                 idle::stamp(&activity, started);
                 continue;
             }
-            let _ignored = std::fs::remove_file(socket);
+            channel::unbind(socket, listener);
             held::finish_released();
             return RELEASED;
         }
@@ -206,13 +213,14 @@ fn answer_until_released(
             forced,
         } = &call
         {
-            let answer = requests::release(backend, instance_id, requests::force_for(*forced));
+            let force = requests::force_for(*forced);
+            let answer = requests::release(backend, instance_id, force, socket);
             let released = matches!(answer, Answer::Cleaned { .. });
             let _ignored = channel::write_line(&mut stream, &answer);
             if released {
                 // Release the address before the old host confirms EOF. The same Instance can
                 // bind immediately after this exchange, and only one host owns its pathname.
-                let _ignored = std::fs::remove_file(socket);
+                channel::unbind(socket, listener);
                 // The caller waits for this connection to close. It closes here, once the guest
                 // can no longer run, rather than when the VM's memory has been returned.
                 drop(stream);
@@ -234,10 +242,33 @@ fn answer_until_released(
     }
     // Nothing more is coming, so this host releases what it still holds rather than keeping a
     // machine alive that no process can reach.
-    let _ignored = backend.cleanup_resident(instance, Force::Immediately);
-    let _ignored = std::fs::remove_file(socket);
+    let _ignored = jail_record::release(backend, instance, Force::Immediately, socket);
+    channel::unbind(socket, listener);
     held::finish_released();
     RELEASED
+}
+
+/// Releases the machine its guest ended, and answers whether a restart started it again.
+///
+/// What the machine held on this host is released either way. A restart starts it again only
+/// over a release that was proven, and only as a machine whose jail is written down: otherwise
+/// this host leaves, and the record it leaves is what the jail is reclaimed from.
+fn guest_ended(
+    backend: &mut KvmBackend,
+    socket: &Path,
+    (request, prepared): (&LaunchWire, &prepared::PreparedGeneration),
+    reboot: bool,
+) -> bool {
+    let instance = &request.instance_id;
+    let released = jail_record::release(backend, instance, Force::Immediately, socket);
+    if !reboot || released.is_err() || guest_end::relaunch(backend, request, prepared).is_err() {
+        return false;
+    }
+    if jail_record::note(socket, backend, instance).is_ok() {
+        return true;
+    }
+    let _ignored = jail_record::release(backend, instance, Force::Immediately, socket);
+    false
 }
 
 /// Reports a launch that never produced a machine, on the one stream the client is reading.

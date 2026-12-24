@@ -130,7 +130,9 @@ fn a_sealed_worker_recovers_a_published_checkpoint_after_reaping_the_source() {
             b"require('node:fs').writeFileSync('/root/restore-rehearsal', 'later')",
         ],
     );
-    let cleanup = original.release(false).expect("clean shutdown");
+    let cleanup = original
+        .release(false, Some(&anchors))
+        .expect("clean shutdown");
     assert_eq!(cleanup, soma::CleanupMethod::Graceful);
     assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
 
@@ -160,7 +162,9 @@ fn a_sealed_worker_recovers_a_published_checkpoint_after_reaping_the_source() {
         b"saved"
     );
     assert_eq!(
-        recovered.release(false).expect("reap recovered guest"),
+        recovered
+            .release(false, Some(&anchors))
+            .expect("reap recovered guest"),
         soma::CleanupMethod::Graceful
     );
     assert!(!std::path::Path::new(&format!("/proc/{recovered_pid}")).exists());

@@ -21,6 +21,7 @@ mod pause;
 mod primed;
 mod primed_build;
 mod pty;
+mod release;
 mod restore_inputs;
 mod workspace;
 
@@ -29,14 +30,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use soma::{BackendFailureKind, CleanupMethod, InstanceId};
+use soma::{BackendFailureKind, InstanceId};
 use soma_guest::LaunchNetwork;
 use soma_jail::{JailHandle, ProbeReport};
 use soma_vmm::control::{Outcome, Request};
 use soma_vmm::sandbox::{ActivationChannel, PendingActivation};
 use soma_vmm::{
     ContractVersion, DeclaredDevices, DiskBytes, Generation, GenerationId, HotplugBytes,
-    InstanceId as VmmInstanceId, Launch, MachineSpec, MemoryBytes, OperationId, Stop, VcpuCount,
+    InstanceId as VmmInstanceId, Launch, MachineSpec, MemoryBytes, OperationId, VcpuCount,
 };
 
 pub(super) use anchors::Anchors;
@@ -68,6 +69,8 @@ pub(super) struct Jailed {
     attestation: ProbeReport,
     /// Set once an exchange ended without a certain answer.
     pub(super) poisoned: bool,
+    /// What a release left behind when it could not prove the jail gone, for the next one.
+    unproven: Option<release::Unproven>,
 }
 
 /// Everything one jailed launch is built from.
@@ -175,6 +178,7 @@ impl Jailed {
                 .map_err(|_| BackendFailureKind::WorkloadRejected)?,
             attestation: outcome::UNATTESTED,
             poisoned: false,
+            unproven: None,
         };
         jailed.attestation = jailed.admit(anchors, launching.instance)?;
         let mut declared = DeclaredDevices::new(devices.overlay(), devices.net());
@@ -191,48 +195,6 @@ impl Jailed {
             workspace.publish()?;
         }
         Ok(jailed)
-    }
-
-    /// Releases the machine, and proves the jail is gone.
-    ///
-    /// A graceful stop asks the worker to stop its machine and waits for the receipt. Either
-    /// way the jail is reconciled afterwards, so the process, its cgroup leaf, and its empty
-    /// root are removed rather than left for something else to find.
-    pub(super) fn release(mut self, forced: bool) -> Result<CleanupMethod, BackendFailureKind> {
-        let method = if forced || self.poisoned {
-            None
-        } else {
-            self.ask_the_guest_to_leave()
-        };
-        let disposition = self.reconcile();
-        match (method, disposition) {
-            (_, false) => Err(BackendFailureKind::CleanupFailure),
-            (Some(method), true) => Ok(method),
-            (None, true) => Ok(CleanupMethod::Forced),
-        }
-    }
-
-    fn ask_the_guest_to_leave(&mut self) -> Option<CleanupMethod> {
-        let operation = OperationId::new(fresh16()).ok()?;
-        let request = Request::Stop(Stop::new(operation, self.instance));
-        let reply = self.control.ask(&request, STOP_CEILING).ok()?;
-        let acknowledged = outcome::stopped(&reply)?;
-        // The worker leaves once its Machine proved cleanup, so nothing is left to shut down.
-        let _ignored = self.control.tell(&Request::Shutdown(0));
-        Some(if acknowledged {
-            CleanupMethod::Graceful
-        } else {
-            CleanupMethod::GracefulThenForced
-        })
-    }
-
-    /// Kills, reaps, and removes the jail, and reports whether nothing is left.
-    fn reconcile(&mut self) -> bool {
-        let Some(handle) = self.handle.take() else {
-            return true;
-        };
-        let (disposition, _evidence) = handle.reconcile(Instant::now() + RECONCILE_CEILING);
-        disposition.is_released()
     }
 
     /// A handle over a control socket whose far end a test plays, with no jail behind it.
@@ -258,6 +220,7 @@ impl Jailed {
                 },
             },
             poisoned: false,
+            unproven: None,
         }
     }
 
@@ -270,7 +233,9 @@ impl Jailed {
 impl Drop for Jailed {
     /// A dropped handle must not leave a jailed machine running.
     fn drop(&mut self) {
-        let _ignored = self.reconcile();
+        if let Some(handle) = self.handle.take() {
+            let _ignored = handle.reconcile(Instant::now() + RECONCILE_CEILING);
+        }
     }
 }
 

@@ -5,7 +5,7 @@
 //! the same thing on both sides of a process boundary. None of it needs KVM, which is the point:
 //! these are the paths a caller reaches when the machine is exactly what is missing.
 
-use std::{io::BufReader, os::unix::net::UnixListener};
+use std::io::BufReader;
 
 use soma::{BackendFailureKind, GenerationId, InstanceId, MachineShape, OperationId};
 
@@ -53,21 +53,6 @@ fn an_instance_with_no_host_is_absent_rather_than_broken() {
     assert!(
         channel::connect(directory.path(), &instance(ONE)).is_err(),
         "nothing serves this Instance, so no connection may be reported"
-    );
-}
-
-#[test]
-fn a_socket_nothing_answers_on_is_removed_by_the_lookup_that_finds_it() {
-    let directory = tempfile::tempdir().expect("a temporary directory");
-    let socket = channel::socket_path(directory.path(), &instance(ONE));
-    // A host that was killed leaves its socket behind; the next lookup must not report it as one.
-    abandoned::abandon(UnixListener::bind(&socket).expect("a socket to abandon"));
-    assert!(socket.exists(), "the abandoned socket exists to begin with");
-
-    assert!(channel::connect(directory.path(), &instance(ONE)).is_err());
-    assert!(
-        !socket.exists(),
-        "a socket no process answers on must not survive the lookup that found it"
     );
 }
 
@@ -287,5 +272,6 @@ fn a_hosted_windowed_launch_is_only_served_attached_to_a_bundle() {
 }
 
 mod abandoned;
+mod naming;
 mod streaming;
 mod tuning;

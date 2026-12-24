@@ -26,6 +26,8 @@ use super::{ResumeRequest, SuspensionFailure, store::create_private};
 const MAX_MARK_BYTES: u64 = 4096;
 /// The line after a mark whose launch produced an Instance.
 const RAN: &[u8] = b"ran\n";
+/// The line after a mark whose launch was sent again over an attempt nothing could settle.
+const UNSURE: &[u8] = b"unsure\n";
 
 /// The resume a claimed Suspension is being launched for.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -37,6 +39,11 @@ pub(crate) struct Mark {
     /// after the mark, so writing it can never damage what it is added to.
     #[serde(skip)]
     pub(crate) ran: bool,
+    /// Whether the same resume was sent again while nothing said what its earlier attempt had
+    /// done. A record written by the repeat tells of the repeat alone, so from then on no record
+    /// that says a launch never ran says it of this mark. A line of its own, as `ran` is.
+    #[serde(skip)]
+    pub(crate) unsure: bool,
 }
 
 impl Mark {
@@ -45,6 +52,7 @@ impl Mark {
             operation_id: request.operation_id.clone(),
             instance_id: request.instance_id.clone(),
             ran: false,
+            unsure: false,
         }
     }
 
@@ -96,8 +104,16 @@ impl Claim {
             .next()
             .and_then(|line| line.strip_suffix(b"\n"))
             .and_then(|line| serde_json::from_slice::<Mark>(line).ok());
-        let ran = lines.next() == Some(RAN);
-        Ok(mark.map(|mark| Mark { ran, ..mark }))
+        let (mut ran, mut unsure) = (false, false);
+        for line in lines {
+            ran |= line == RAN;
+            unsure |= line == UNSURE;
+        }
+        Ok(mark.map(|mark| Mark {
+            ran,
+            unsure,
+            ..mark
+        }))
     }
 
     /// Writes down the resume about to launch, durably.
@@ -115,6 +131,13 @@ impl Claim {
     pub(crate) fn mark_ran(&mut self) -> std::io::Result<()> {
         self.file.seek(SeekFrom::End(0))?;
         self.file.write_all(RAN)?;
+        self.file.sync_all()
+    }
+
+    /// Notes, durably, that the marked resume is being sent again over an attempt of unknown end.
+    pub(crate) fn mark_unsure(&mut self) -> std::io::Result<()> {
+        self.file.seek(SeekFrom::End(0))?;
+        self.file.write_all(UNSURE)?;
         self.file.sync_all()
     }
 

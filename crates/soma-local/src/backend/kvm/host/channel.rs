@@ -5,13 +5,14 @@
 //! than a registry that could disagree with the processes that exist.
 
 use std::{
-    fs,
+    fs::{self, File},
     io::{BufRead, ErrorKind, Read as _, Write},
     os::unix::{
-        fs::PermissionsExt as _,
+        fs::{MetadataExt as _, PermissionsExt as _},
         net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard, PoisonError},
 };
 
 use serde::{Serialize, de::DeserializeOwned};
@@ -53,38 +54,118 @@ pub(super) fn prepare_directory(directory: &Path) -> Result<(), ()> {
     fs::set_permissions(directory, fs::Permissions::from_mode(PRIVATE)).map_err(|_| ())
 }
 
-/// Binds the host's socket, refusing rather than replacing one something already answers on.
-pub(super) fn bind(socket: &Path) -> Result<UnixListener, ()> {
-    if socket.exists() {
-        match UnixStream::connect(socket) {
-            // Nothing listens, so the file is the remains of a host that is gone.
-            Err(error) if error.kind() == ErrorKind::ConnectionRefused => {
-                fs::remove_file(socket).map_err(|_| ())?;
-            }
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            // A host answers, or this process could not find out whether one does.
-            Ok(_) | Err(_) => return Err(()),
-        }
+/// Whether `socket` is the remains of a host that is gone; `false` when no socket is there.
+///
+/// Only those two answers leave the name free: there is no socket, or the kernel says no process
+/// listens on the one that exists.
+///
+/// # Errors
+///
+/// A host answers, or this process could not find out whether one does.
+fn abandoned(socket: &Path) -> Result<bool, ()> {
+    match UnixStream::connect(socket) {
+        Err(error) if error.kind() == ErrorKind::ConnectionRefused => Ok(true),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Ok(_) | Err(_) => Err(()),
     }
-    let listener = UnixListener::bind(socket).map_err(|_| ())?;
-    fs::set_permissions(socket, fs::Permissions::from_mode(PRIVATE)).map_err(|_| ())?;
-    Ok(listener)
 }
 
-/// Connects to the host serving `instance`, clearing a socket nothing listens on.
+/// The sockets this process bound, by the file each name resolved to when it was bound.
+fn bound() -> MutexGuard<'static, Vec<(PathBuf, u64, u64)>> {
+    static BOUND: Mutex<Vec<(PathBuf, u64, u64)>> = Mutex::new(Vec::new());
+    BOUND.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Runs `work` while this caller alone may bind or unlink a socket name in `socket`'s directory.
+///
+/// A name is replaced or removed in two steps, a look and an unlink, and a second host between
+/// them would have its fresh socket unlinked by the first. The lock is on the directory, as the
+/// live cgroup root's is, so no lock file outlives an Instance. It is held for a connect that is
+/// refused at once, an unlink and a bind, or for the rename or unlink of the record of a jail
+/// that is kept beside a socket.
+pub(super) fn alone_in_directory<T>(socket: &Path, work: impl FnOnce() -> T) -> Result<T, ()> {
+    let directory = File::open(socket.parent().ok_or(())?).map_err(|_| ())?;
+    directory.lock().map_err(|_| ())?;
+    Ok(work())
+}
+
+/// Binds the host's socket, refusing rather than replacing one something already answers on.
+///
+/// A name left by another process is unlinked only here and in [`forget_abandoned`], and in both
+/// under the directory's lock with the look that justified it: of any number of hosts started for
+/// one Instance, one binds and the rest find it answering.
+pub(super) fn bind(socket: &Path) -> Result<UnixListener, ()> {
+    // Asked once without the lock, so a live host too busy to accept delays this caller alone.
+    abandoned(socket)?;
+    alone_in_directory(socket, || {
+        if abandoned(socket)? {
+            fs::remove_file(socket).map_err(|_| ())?;
+        }
+        let listener = UnixListener::bind(socket).map_err(|_| ())?;
+        fs::set_permissions(socket, fs::Permissions::from_mode(PRIVATE)).map_err(|_| ())?;
+        let named = fs::symlink_metadata(socket).map_err(|_| ())?;
+        let mut bound = bound();
+        bound.retain(|(path, ..)| path != socket);
+        bound.push((socket.to_path_buf(), named.dev(), named.ino()));
+        Ok(listener)
+    })?
+}
+
+/// Removes the name of the socket this process bound and still holds, if the name is still it.
+///
+/// A host removes its name when it stops serving. By then another host may hold the name, when
+/// this one's listener was shut down or its name already removed, and unlinking by name would
+/// cut a running machine off from every caller. A name this process did not bind, or one that
+/// resolves to another file now, is left alone. The listener the caller still holds keeps the
+/// file it bound in existence, so no later socket can have been given the same file identity.
+pub(super) fn unbind(socket: &Path, _held: &UnixListener) {
+    let _ignored = alone_in_directory(socket, || {
+        let mut bound = bound();
+        let Some(at) = bound.iter().position(|(path, ..)| path == socket) else {
+            return;
+        };
+        let (_, dev, ino) = bound.swap_remove(at);
+        if fs::symlink_metadata(socket).is_ok_and(|now| now.dev() == dev && now.ino() == ino) {
+            let _ignored = fs::remove_file(socket);
+        }
+    });
+}
+
+/// Removes a socket name that nothing listens on, for an Instance that is being released.
+///
+/// A host that was killed never removed its name, and no host binds the name of a released
+/// Instance again, so without this the name would stay in the directory for good. It is the look
+/// and unlink [`bind`] does, under the same lock, so the name of a host that bound in the meantime
+/// answers and is left alone.
+pub(super) fn forget_abandoned(socket: &Path) {
+    let _ignored = alone_in_directory(socket, || {
+        if abandoned(socket) == Ok(true) {
+            let _ignored = fs::remove_file(socket);
+        }
+    });
+}
+
+/// Connects to the host serving `instance`.
 ///
 /// Only two answers prove that nothing here serves this Instance: there is no socket, or the
 /// kernel says no process listens on the one that exists. Any other failure is this process's own,
-/// such as a full descriptor table, and says nothing about the host: the name stays, because it is
-/// the only way to reach a machine that may well be running.
+/// such as a full descriptor table, and says nothing about the host.
+///
+/// The name is never removed here, whatever the answer. Between this caller's refused connect and
+/// its unlink a new host can bind the same name, and the unlink would then remove the only way to
+/// reach a running machine. A name nothing listens on answers every later lookup the same way.
+/// The next host to bind it replaces it, and the release of its Instance removes it, each under
+/// the directory's lock ([`forget_abandoned`]).
 pub(super) fn connect(directory: &Path, instance: &InstanceId) -> Result<UnixStream, HostFailure> {
     let socket = socket_path(directory, instance);
     match UnixStream::connect(&socket) {
         Ok(stream) => Ok(stream),
-        Err(error) if error.kind() == ErrorKind::NotFound => Err(HostFailure::Absent),
-        Err(error) if error.kind() == ErrorKind::ConnectionRefused => {
-            // Leaving it behind would make every later lookup report a host that is not there.
-            let _ignored = fs::remove_file(&socket);
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::NotFound | ErrorKind::ConnectionRefused
+            ) =>
+        {
             Err(HostFailure::Absent)
         }
         Err(_) => Err(HostFailure::Refused(BackendFailureKind::Unavailable)),

@@ -20,6 +20,69 @@ trap 'trap "" TERM
 while :; do sleep 3600 & wait "$!"; done
 "#;
 
+/// The CPU shares of an eco container: half of Docker's default of 1024 (ADR 0092).
+///
+/// Docker gives every container the same shares whatever its `--cpus`, so half the default is
+/// half the share of any other container on a contended host, and nothing on an idle one.
+const ECO_CPU_SHARES: &str = "512";
+
+/// What one `docker create` is built from.
+struct Create<'a> {
+    name: &'a str,
+    instance: &'a str,
+    vcpus: u16,
+    memory_mib: u64,
+    eco_cpu: bool,
+    network_mode: &'a str,
+    image: &'a str,
+}
+
+/// The arguments of the `docker create` for one launch.
+///
+/// A launch of any tier but eco is created exactly as before the tier existed. The dedicated
+/// tier changes nothing here: a container's `--cpus` is already a hard limit with no burst.
+fn create_arguments(create: &Create<'_>) -> Vec<String> {
+    let mut args = vec![
+        "create".to_owned(),
+        // The image is the one resolution inspected, by its immutable identity.
+        "--pull".to_owned(),
+        "never".to_owned(),
+        "--name".to_owned(),
+        create.name.to_owned(),
+        "--label".to_owned(),
+        format!("com.miosa.soma.instance={}", create.instance),
+        "--cpus".to_owned(),
+        create.vcpus.to_string(),
+        "--memory".to_owned(),
+        format!("{}m", create.memory_mib),
+    ];
+    if create.eco_cpu {
+        args.extend(["--cpu-shares".to_owned(), ECO_CPU_SHARES.to_owned()]);
+    }
+    args.extend(
+        [
+            "--pids-limit",
+            "256",
+            "--read-only",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--tmpfs",
+            "/tmp:rw,nosuid,nodev,size=64m",
+            "--network",
+            create.network_mode,
+            "--entrypoint",
+            "/bin/sh",
+            create.image,
+            "-c",
+            INIT_SCRIPT,
+        ]
+        .map(str::to_owned),
+    );
+    args
+}
+
 impl DockerBackend {
     pub(in crate::backend) fn launch(
         &mut self,
@@ -41,38 +104,15 @@ impl DockerBackend {
         let name = container_name(request.instance_id());
         let network_mode = network_mode(request.shape().capabilities().network_policy())
             .ok_or_else(|| self.failure(operation, BackendFailureKind::Unsupported))?;
-        let memory = format!("{}m", request.shape().memory_mib());
-        let cpus = request.shape().vcpu_count().to_string();
-        let args = vec![
-            "create".to_owned(),
-            // The image is the one resolution inspected, by its immutable identity.
-            "--pull".to_owned(),
-            "never".to_owned(),
-            "--name".to_owned(),
-            name.clone(),
-            "--label".to_owned(),
-            format!("com.miosa.soma.instance={}", request.instance_id().as_str()),
-            "--cpus".to_owned(),
-            cpus,
-            "--memory".to_owned(),
-            memory,
-            "--pids-limit".to_owned(),
-            "256".to_owned(),
-            "--read-only".to_owned(),
-            "--cap-drop".to_owned(),
-            "ALL".to_owned(),
-            "--security-opt".to_owned(),
-            "no-new-privileges".to_owned(),
-            "--tmpfs".to_owned(),
-            "/tmp:rw,nosuid,nodev,size=64m".to_owned(),
-            "--network".to_owned(),
-            network_mode.to_owned(),
-            "--entrypoint".to_owned(),
-            "/bin/sh".to_owned(),
-            prepared.image.clone(),
-            "-c".to_owned(),
-            INIT_SCRIPT.to_owned(),
-        ];
+        let args = create_arguments(&Create {
+            name: &name,
+            instance: request.instance_id().as_str(),
+            vcpus: request.shape().vcpu_count(),
+            memory_mib: request.shape().memory_mib(),
+            eco_cpu: request.eco_cpu(),
+            network_mode,
+            image: &prepared.image,
+        });
         let created = command_owned(&args, CONTROL_TIMEOUT, CONTROL_OUTPUT_LIMIT);
         if !created.succeeded() {
             return Err(self.failure(operation, BackendFailureKind::GuestFailure));
@@ -102,5 +142,44 @@ impl DockerBackend {
             effective_network(network_mode),
             LaunchTimes::new(admitted, launched, ready),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Create, create_arguments};
+
+    fn create(eco_cpu: bool) -> Vec<String> {
+        create_arguments(&Create {
+            name: "soma-one",
+            instance: "0123456789abcdef0123456789abcdef",
+            vcpus: 2,
+            memory_mib: 512,
+            eco_cpu,
+            network_mode: "none",
+            image: "sha256:feed",
+        })
+    }
+
+    #[test]
+    fn an_eco_container_is_created_with_half_the_default_cpu_shares_and_no_other_is_changed() {
+        let shared = create(false);
+        assert!(
+            !shared.iter().any(|argument| argument == "--cpu-shares"),
+            "a launch of another tier is created as before the tier existed: {shared:?}"
+        );
+        let eco = create(true);
+        let at = eco
+            .iter()
+            .position(|argument| argument == "--cpu-shares")
+            .expect("an eco launch states its shares");
+        assert_eq!(eco[at + 1], "512");
+        // The option sits among the options, before the image and the command it runs.
+        let image = eco.iter().position(|a| a == "sha256:feed").expect("image");
+        assert!(at < image);
+        let mut without = eco.clone();
+        without.drain(at..at + 2);
+        assert_eq!(without, shared, "and the tier changes nothing else");
+        assert_eq!(&shared[7..11], ["--cpus", "2", "--memory", "512m"]);
     }
 }

@@ -52,6 +52,15 @@ impl KvmBackend {
             .and_then(|live| live.held.worker_pid())
     }
 
+    /// The cgroup leaf of the jail holding `instance`'s machine, whether or not the machine
+    /// still answers, until that jail is proven gone.
+    pub(in crate::backend::kvm) fn jail_leaf(&self, instance: &InstanceId) -> Option<String> {
+        self.live
+            .as_ref()
+            .filter(|live| &live.instance == instance)
+            .and_then(|live| live.held.jail_leaf())
+    }
+
     pub(in crate::backend::kvm) fn running_for(
         &mut self,
         instance: &InstanceId,

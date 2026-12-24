@@ -67,6 +67,22 @@ pub(crate) fn published_receipts(
     }
 }
 
+/// Whether `instance` has a published checkpoint, for a destroy that must keep its record if so.
+///
+/// An unreadable store, or an entry of this Instance that cannot be read, is a failure and never
+/// "none": the caller is about to destroy what the checkpoints are restored from.
+pub(crate) fn has_published(instance: &InstanceId) -> Result<bool, CheckpointFailure> {
+    match configured_root() {
+        Ok(root) => has_published_in(&root, instance),
+        Err(CheckpointFailure::Unsupported) => Ok(false),
+        Err(failure) => Err(failure),
+    }
+}
+
+fn has_published_in(root: &Path, instance: &InstanceId) -> Result<bool, CheckpointFailure> {
+    published_in(root, instance).map(|published| !published.is_empty())
+}
+
 fn published_in(
     root: &Path,
     instance: &InstanceId,
@@ -123,14 +139,20 @@ fn visit_in(
     for result in fs::read_dir(root).map_err(|_| CheckpointFailure::Storage)? {
         let entry = result.map_err(|_| CheckpointFailure::Storage)?;
         let file_name = entry.file_name();
-        let name = file_name.to_str().ok_or(CheckpointFailure::Storage)?;
-        if name.starts_with(".staging-") || name.starts_with(".discarded-") {
+        let name = file_name.to_str();
+        if name.is_some_and(|name| name.starts_with(".staging-") || name.starts_with(".discarded-"))
+        {
             continue;
         }
-        let (instance, operation) = name.split_once('.').ok_or(CheckpointFailure::Storage)?;
-        if filter.is_some_and(|filter| filter.as_str() != instance) {
+        let split = name.and_then(|name| name.split_once('.'));
+        // The filter comes before any judgement of the name. An entry that is not this Instance's,
+        // whatever it is, says nothing of what this Instance published and must not fail its
+        // listing; one filed under this Instance is held to every rule below.
+        if filter.is_some_and(|filter| split.map(|(instance, _)| instance) != Some(filter.as_str()))
+        {
             continue;
         }
+        let (instance, operation) = split.ok_or(CheckpointFailure::Storage)?;
         let instance = InstanceId::new(instance).map_err(|_| CheckpointFailure::Storage)?;
         let operation = OperationId::new(operation).map_err(|_| CheckpointFailure::Storage)?;
         if !entry
@@ -148,95 +170,4 @@ fn visit_in(
 }
 
 #[cfg(test)]
-mod tests {
-    use std::{fs, os::unix::fs::PermissionsExt as _};
-
-    use soma::{GenerationId, InstanceId, OperationId};
-
-    use super::published_in;
-
-    fn publish(root: &std::path::Path, instance: &str, operation: &str, digest: &str) {
-        let directory = root.join(format!("{instance}.{operation}"));
-        fs::create_dir(&directory).expect("publication");
-        let receipt = serde_json::json!({
-            "instance_id": instance,
-            "checkpoint_id": operation,
-            "generation_id": format!("sha256:{}", "1".repeat(64)),
-            "state_digest": digest,
-            "memory_digest": format!("sha256:{}", "2".repeat(64)),
-            "memory_bytes": 4096,
-            "overlay_bytes": 0,
-            "overlay_digest": null,
-        });
-        fs::write(
-            directory.join("receipt.json"),
-            serde_json::to_vec(&receipt).expect("receipt"),
-        )
-        .expect("receipt written");
-        // Published checkpoints are private, and the reader refuses anything else.
-        fs::set_permissions(
-            directory.join("receipt.json"),
-            fs::Permissions::from_mode(0o600),
-        )
-        .expect("private receipt");
-        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).expect("private dir");
-    }
-
-    #[test]
-    fn a_listing_holds_each_published_receipt_and_refuses_one_filed_under_another_name() {
-        let root = tempfile::tempdir().expect("root");
-        let mine = InstanceId::new("a".repeat(32)).expect("instance");
-        let digest = format!("sha256:{}", "3".repeat(64));
-        publish(root.path(), mine.as_str(), &"d".repeat(32), &digest);
-        publish(root.path(), mine.as_str(), &"c".repeat(32), &digest);
-        publish(root.path(), &"b".repeat(32), &"e".repeat(32), &digest);
-
-        let listed = super::receipts_in(root.path(), &mine, true).expect("listed");
-        let ids: Vec<&str> = listed.iter().map(|r| r.checkpoint_id.as_str()).collect();
-        assert_eq!(ids, ["c".repeat(32), "d".repeat(32)]);
-        assert!(listed.iter().all(|r| r.state_digest == digest));
-
-        let misfiled = root
-            .path()
-            .join(format!("{}.{}", mine.as_str(), "f".repeat(32)));
-        fs::rename(
-            root.path()
-                .join(format!("{}.{}", "b".repeat(32), "e".repeat(32))),
-            misfiled,
-        )
-        .expect("a publication moved under another name");
-        assert_eq!(
-            super::receipts_in(root.path(), &mine, true),
-            Err(crate::CheckpointFailure::Storage),
-        );
-    }
-
-    #[test]
-    fn a_destroyed_instance_finds_every_checkpoint_it_published_and_no_other() {
-        let root = tempfile::tempdir().expect("root");
-        let mine = "a".repeat(32);
-        let other = "b".repeat(32);
-        let digest = |n: &str| format!("sha256:{}", n.repeat(64));
-        publish(root.path(), &mine, &"c".repeat(32), &digest("3"));
-        publish(root.path(), &mine, &"d".repeat(32), &digest("4"));
-        publish(root.path(), &other, &"e".repeat(32), &digest("5"));
-        fs::create_dir(root.path().join(".staging-0123")).expect("a stage is skipped");
-
-        let mut found =
-            published_in(root.path(), &InstanceId::new(&mine).expect("instance")).expect("listed");
-        found.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
-        assert_eq!(
-            found,
-            vec![
-                (
-                    OperationId::new("c".repeat(32)).expect("op"),
-                    GenerationId::new(digest("3")).expect("digest")
-                ),
-                (
-                    OperationId::new("d".repeat(32)).expect("op"),
-                    GenerationId::new(digest("4")).expect("digest")
-                ),
-            ]
-        );
-    }
-}
+mod tests;

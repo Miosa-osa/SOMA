@@ -102,6 +102,31 @@ fn one_resume_at_a_time_holds_a_suspension_and_an_interrupted_one_is_remembered(
     ));
 }
 
+/// What a resume notes about its mark has to outlive the process that noted it: the next one
+/// reads a repeat's own failure as saying nothing of the attempt before it only if it can see
+/// that there was one.
+#[test]
+fn a_mark_remembers_that_its_resume_was_sent_again_over_an_unsettled_attempt() {
+    let root = tempfile::tempdir().expect("root");
+    let id = sealed(root.path(), 5, now_unix() + 600);
+    let suspensions = Suspensions::at(root.path());
+    let request = resume(id, 'a');
+
+    let mut claim = suspensions.claim_for(&request).expect("the resume");
+    claim.write(&Mark::of(&request)).expect("marked");
+    let fresh = claim.mark().expect("read").expect("a mark");
+    assert!(!fresh.unsure && !fresh.ran);
+    claim.mark_unsure().expect("noted");
+    drop(claim);
+
+    let mut left = suspensions.interrupted();
+    let (mut claim, mark) = left.pop().expect("the interrupted resume");
+    assert!(mark.is_for(&request) && mark.unsure && !mark.ran);
+    claim.mark_ran().expect("ran");
+    let both = claim.mark().expect("read").expect("a mark");
+    assert!(both.unsure && both.ran);
+}
+
 #[test]
 fn a_resume_asked_to_stay_launches_a_machine_that_is_kept() {
     let root = tempfile::tempdir().expect("root");

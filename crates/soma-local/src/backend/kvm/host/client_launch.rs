@@ -203,7 +203,7 @@ fn handshake(
     prepared: &PreparedGeneration,
     shape: &MachineShape,
 ) -> Result<Launched, BackendFailureKind> {
-    let request = LaunchWire {
+    let mut request = LaunchWire {
         socket: context.socket,
         // The volume's host path, certified by the store before the launch was admitted; the
         // file itself never crosses this wire.
@@ -227,12 +227,14 @@ fn handshake(
         skip_warm: context.skip_warm,
         windowed: context.windowed,
         resume: context.resume.map(Path::to_path_buf),
-        ephemeral_writeback: context.tuning.ephemeral_writeback,
-        huge_pages: context.tuning.huge_pages,
-        dedicated_cpu: context.tuning.dedicated_cpu,
-        eco_cpu: context.tuning.eco_cpu,
-        keep_alive: context.tuning.keep_alive,
+        // Written by `carry` below, the one place that names every tuning option.
+        ephemeral_writeback: false,
+        huge_pages: false,
+        dedicated_cpu: false,
+        eco_cpu: false,
+        keep_alive: false,
     };
+    request.carry(context.tuning);
     // Taken as late as it can be, because time before this point is time this launch spent
     // reaching the process that will build it, and a child can only time what happens after the
     // launch arrives. Only the socket's own carry is left uncounted, which between two processes

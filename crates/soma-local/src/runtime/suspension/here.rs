@@ -1,6 +1,6 @@
 //! The suspension lifecycle on the KVM host, where the store is.
 
-use soma::{LaunchSettlement, MachineLaunch, ManagedFailure, TerminalStatus, WorkloadEvidence};
+use soma::{LaunchSettlement, MachineLaunch, ManagedFailure, TerminalStatus};
 
 use super::super::LocalRuntime;
 use crate::{
@@ -82,9 +82,22 @@ impl LocalRuntime {
         // The same resume asked for again takes up its own launch, which the engine replays or
         // finishes. Any other first needs to know that no Instance came of the earlier one.
         let repeated = earlier.as_ref().is_some_and(|mark| mark.is_for(request));
-        if let Some(mark) = earlier.filter(|mark| mark.ran || !mark.is_for(request)) {
+        // Whether nothing can have run from this Suspension before the launch below.
+        let mut first = true;
+        if let Some(mark) = earlier {
+            let takes_up = repeated && !mark.ran;
             match self.launched(&mark) {
                 Launched::No => {}
+                Launched::Yes if takes_up => first = false,
+                Launched::Unsettled if takes_up => {
+                    // Written before the repeat can leave a record of its own: that record will
+                    // tell of the repeat, and must never be read as telling of the attempt
+                    // before it.
+                    if !mark.unsure {
+                        claim.mark_unsure().map_err(store)?;
+                    }
+                    first = false;
+                }
                 Launched::Yes => {
                     suspensions
                         .destroy_claimed(claim)
@@ -103,7 +116,9 @@ impl LocalRuntime {
         let launch = match self.engine.launch_machine(opened.launch(request)) {
             Ok(launch) => launch,
             Err(failure) => {
-                if left_nothing(&failure, repeated) {
+                // Only the failure of a launch nothing came before says the Suspension is whole.
+                // After an attempt of unknown end, only a machine settles the resume.
+                if first && left_nothing(&failure) {
                     claim.clear().map_err(store)?;
                 }
                 return Err(failure.into());
@@ -127,42 +142,55 @@ impl LocalRuntime {
     }
 
     /// Reads from the Instance's own record whether the marked launch produced it.
-    ///
-    /// The record is written before the launch and stays until the Instance is released, so none
-    /// at all means the launch never began. One that ended says which by what it ended from: a
-    /// launch that failed ended without an Instance, and the Suspension it was given is whole.
-    /// A record of any other launch of the same identity says nothing of the marked one, so the
-    /// Suspension is kept and stays busy until that record is released.
     fn launched(&mut self, mark: &Mark) -> Launched {
         if mark.ran {
             return Launched::Yes;
         }
-        match self
+        let record = self
             .engine
-            .launch_settlement(&mark.instance_id, &mark.operation_id)
-        {
-            Ok(LaunchSettlement::Ran) => Launched::Yes,
-            Ok(LaunchSettlement::NoRecord | LaunchSettlement::NeverRan) => Launched::No,
-            // Unread, in flight, another launch's record, or a failed launch that still holds
-            // something on this host.
-            Ok(LaunchSettlement::Unsettled) | Err(_) => Launched::Unsettled,
-        }
+            .launch_settlement(&mark.instance_id, &mark.operation_id);
+        settled(mark, record.ok())
     }
 }
 
-/// Whether a failed launch is known to have left no Instance behind it.
+/// What a mark and its Instance's record, when one could be read, say of the marked launch.
 ///
-/// `repeated` says an earlier attempt at the same resume came before, in which case a refusal that
-/// never reached a launch says nothing about what that attempt left.
-fn left_nothing(failure: &ManagedFailure, repeated: bool) -> bool {
+/// The mark is written before the launch and cleared when the launch is known to have left
+/// nothing, so a mark that is still there belongs to a launch nobody saw the end of. Only its
+/// record can then say the Suspension is whole, and only one way: the launch's own failure ended
+/// it with its cleanup complete, and no earlier attempt of the same resume went unsettled before
+/// that record was written.
+///
+/// No record at all does not say it. The launch may never have been admitted, or it ran, was left
+/// launching by a publishing write that failed, was destroyed, and had its record released, and
+/// nothing tells those apart. A record left launching, or destroyed while launching, does not say
+/// whether its machine ran, and a record of any other launch of the same identity says nothing of
+/// the marked one. For all of those the Suspension is kept and answers every other resume as busy
+/// until the same resume is sent again and produces a machine, or the Suspension is destroyed or
+/// expires (ADR 0105).
+fn settled(mark: &Mark, record: Option<LaunchSettlement>) -> Launched {
+    match record {
+        _ if mark.ran => Launched::Yes,
+        Some(LaunchSettlement::Ran) => Launched::Yes,
+        Some(LaunchSettlement::NeverRan) if !mark.unsure => Launched::No,
+        Some(
+            LaunchSettlement::NeverRan | LaunchSettlement::NoRecord | LaunchSettlement::Unsettled,
+        )
+        | None => Launched::Unsettled,
+    }
+}
+
+/// Whether the failure of a launch that nothing came before left no Instance behind it.
+///
+/// A launch that began and failed says so with a failed receipt whose cleanup is complete. Any
+/// other failure refused the launch before it was admitted.
+fn left_nothing(failure: &ManagedFailure) -> bool {
     match failure {
         ManagedFailure::Operation(failure) => {
             let receipt = failure.receipt();
-            receipt.terminal_status() == &TerminalStatus::Failed
-                && receipt.cleanup().is_complete()
-                && (!repeated || matches!(receipt.workload(), WorkloadEvidence::Resolved { .. }))
+            receipt.terminal_status() == &TerminalStatus::Failed && receipt.cleanup().is_complete()
         }
-        _ => !repeated,
+        _ => true,
     }
 }
 
@@ -171,3 +199,6 @@ fn busy() -> SuspensionFailure {
         soma::BackendFailureKind::ResourceConflict,
     ))
 }
+
+#[cfg(test)]
+mod tests;

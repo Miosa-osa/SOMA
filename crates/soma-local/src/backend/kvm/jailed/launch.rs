@@ -224,6 +224,7 @@ impl Jailed {
             instance,
             attestation,
             poisoned: false,
+            unproven: None,
         }
     }
 
