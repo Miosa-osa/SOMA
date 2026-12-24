@@ -108,16 +108,30 @@ fn reap(selector: libc::pid_t, until: Instant, mut before_each_pass: impl FnMut(
 /// Lists every process identifier in `/proc` other than this process and init.
 #[must_use]
 pub fn other_pids() -> Vec<i32> {
+    other_pids_unless(&|| false).unwrap_or_default()
+}
+
+/// As [`other_pids`], for a caller with a time bound: `expired` is asked before each entry of
+/// the listing, which is as long as the guest makes it, and the first true answer ends the
+/// listing with `None`.
+#[must_use]
+pub fn other_pids_unless(expired: &dyn Fn() -> bool) -> Option<Vec<i32>> {
     let own = i32::try_from(std::process::id()).unwrap_or(INIT_PID);
-    fs::read_dir("/proc")
-        .map(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok())
-                .filter(|pid| *pid > INIT_PID && *pid != own)
-                .collect()
-        })
-        .unwrap_or_default()
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return Some(Vec::new());
+    };
+    let mut pids = Vec::new();
+    for entry in entries.filter_map(Result::ok) {
+        if expired() {
+            return None;
+        }
+        let pid = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse().ok());
+        pids.extend(pid.filter(|pid: &i32| *pid > INIT_PID && *pid != own));
+    }
+    Some(pids)
 }
 
 #[cfg(test)]

@@ -18,11 +18,20 @@
 //! deadline. A process the child left in its own group with a pipe still open (see
 //! [`super::writers`]) is the command still writing, so the loop reads on until that process
 //! lets go or the deadline ends the command as a timeout.
+//!
+//! The moment the group is found to hold no pipe, the pipes are counted once more and that
+//! count is owed in the same way. No member can write after it, so whatever any member wrote,
+//! at any time before it let go, is delivered before the command ends, however slow the sink
+//! and however the last write and the last check fell. Bytes still unread at the deadline make
+//! the command a timeout, never a clean exit with output missing.
+//!
+//! That count is of the whole pipe, and a pipe does not say who wrote a byte. A holder outside
+//! the group that wrote during the [`EXIT_DRAIN`] wait therefore has up to one pipe capacity
+//! of its output delivered as well, charged to the allowance and bounded by the deadline like
+//! the rest; ADR 0106 records what that can do to the status.
 
 #![allow(unsafe_code)]
 
-use std::fs::File;
-use std::io::{ErrorKind, Read as _};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::process::{ChildStderr, ChildStdout};
 use std::time::{Duration, Instant};
@@ -32,18 +41,12 @@ use crate::output::OutputBudget;
 use crate::pid1;
 
 use super::lapse::{Lapse, lapse};
+use super::source::{Source, Stream};
 use super::writers::Pipes;
-use super::{EXIT_DRAIN, KILL_GRACE, OutputSink, RESIDENT_OUTPUT_BYTES, SinkFault, TIMEOUT_DRAIN};
+use super::{EXIT_DRAIN, KILL_GRACE, OutputSink, RESIDENT_OUTPUT_BYTES, TIMEOUT_DRAIN};
 
 /// Upper bound on one `poll` wait so a lost wake-up cannot stall the loop.
 const POLL_CEILING_MILLIS: libc::c_int = 250;
-
-/// The one stream identity carried alongside each source.
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Stream {
-    Stdout,
-    Stderr,
-}
 
 /// What the bounded loop observed.
 pub(super) struct Streamed {
@@ -53,13 +56,6 @@ pub(super) struct Streamed {
     pub(super) stdout_bytes: u64,
     pub(super) stderr_bytes: u64,
     pub(super) kill_by: Instant,
-}
-
-struct Source {
-    file: File,
-    stream: Stream,
-    /// Bytes that were in the pipe when the child was seen to have exited and are not read yet.
-    owed: usize,
 }
 
 /// Streams admitted output into `sink` until both pipes close, the child behind `exit` has
@@ -94,6 +90,8 @@ pub(super) fn stream(
     // that would be readable forever and turn the drain into a spin.
     let mut exit = exit.map(AsRawFd::as_raw_fd);
     let mut exited = false;
+    // Whether the group was found to hold no pipe and what it left has been counted as owed.
+    let mut let_go = false;
     // No drain, whatever started it, may run later than this: the report has a deadline too.
     let last_drain = deadline + TIMEOUT_DRAIN;
     while !sources.is_empty() {
@@ -102,12 +100,22 @@ pub(super) fn stream(
         let timeout = match wait_millis(observed.kill_by) {
             Some(timeout) => timeout,
             None if killed => break,
-            None => match lapse(exited, owed(&sources), deadline, || {
-                pipes.held_in(process_group)
+            None => match lapse(exited, owed(&sources), let_go, deadline, || {
+                pipes.held_in(process_group, last_drain)
             }) {
                 Lapse::Done => break,
                 // Those bytes are already in the pipes, so they are read without waiting.
                 Lapse::ReadOn => 0,
+                Lapse::LetGo => {
+                    // Counted after the group was found to hold nothing, never before: a
+                    // member cannot write once it has no pipe, so every byte the group wrote
+                    // is in this count, and a count taken earlier could miss its last write.
+                    // Bytes of a holder outside the group are in it too: nothing tells them
+                    // apart, and a member that wrote and went leaves no trace to decide by.
+                    let_go = true;
+                    sources.iter_mut().for_each(Source::count_owed);
+                    continue;
+                }
                 Lapse::WaitOn => {
                     observed.kill_by = (Instant::now() + EXIT_DRAIN).min(deadline);
                     continue;
@@ -130,9 +138,7 @@ pub(super) fn stream(
             exited = true;
             // A pipe is first in, first out and only this loop reads it, so everything the
             // child wrote is within the bytes pending now, whoever else still holds the pipe.
-            for source in &mut sources {
-                source.owed = source.pending();
-            }
+            sources.iter_mut().for_each(Source::count_owed);
             if !killed {
                 observed.kill_by = observed.kill_by.min(Instant::now() + EXIT_DRAIN);
             }
@@ -177,7 +183,7 @@ fn kill(observed: &mut Streamed, process_group: i32, drain: Duration, last_drain
     observed.kill_by = (Instant::now() + drain).min(last_drain);
 }
 
-const fn readable(fd: RawFd) -> libc::pollfd {
+pub(super) const fn readable(fd: RawFd) -> libc::pollfd {
     libc::pollfd {
         fd,
         events: libc::POLLIN,
@@ -202,98 +208,4 @@ fn poll(fds: &mut [libc::pollfd], timeout: libc::c_int) -> bool {
     // values, each holding a descriptor this loop owns for the duration of the call.
     let ready = unsafe { libc::poll(fds.as_mut_ptr(), count, timeout) };
     ready > 0
-}
-
-impl Source {
-    fn new(fd: OwnedFd, stream: Stream) -> Self {
-        set_nonblocking(fd.as_raw_fd());
-        Self {
-            file: File::from(fd),
-            stream,
-            owed: 0,
-        }
-    }
-
-    /// Bytes waiting in the pipe right now; zero when the kernel will not say.
-    fn pending(&self) -> usize {
-        let mut count: libc::c_int = 0;
-        // SAFETY: `FIONREAD` writes one `int` through the pointer to the live local, on a
-        // descriptor this source owns.
-        let result = unsafe { libc::ioctl(self.file.as_raw_fd(), libc::FIONREAD, &raw mut count) };
-        if result == 0 {
-            usize::try_from(count).unwrap_or(0)
-        } else {
-            0
-        }
-    }
-
-    fn pollfd(&self) -> libc::pollfd {
-        readable(self.file.as_raw_fd())
-    }
-
-    /// Reads at most this stream's share of the reserved room and delivers the admitted prefix.
-    ///
-    /// `ready` is the number of streams the current pass found readable, so the share always
-    /// leaves room for the other readable stream in the same pass.
-    fn admit(
-        &mut self,
-        buffer: &mut [u8; RESIDENT_OUTPUT_BYTES],
-        ready: usize,
-        budget: &mut OutputBudget,
-        sink: &mut impl OutputSink,
-        observed: &mut Streamed,
-    ) -> Result<bool, SinkFault> {
-        let room = budget.room().div_ceil(ready).max(1).min(budget.room());
-        let Some(read) = self.read(&mut buffer[..room]) else {
-            return Ok(false);
-        };
-        if read == 0 {
-            return Ok(true);
-        }
-        let reservation = budget.reserve(read);
-        if reservation.admitted > 0 {
-            let chunk = &buffer[..reservation.admitted];
-            let delivered = u64::try_from(chunk.len()).unwrap_or(0);
-            match self.stream {
-                Stream::Stdout => {
-                    sink.stdout(chunk)?;
-                    observed.stdout_bytes = observed.stdout_bytes.saturating_add(delivered);
-                }
-                Stream::Stderr => {
-                    sink.stderr(chunk)?;
-                    observed.stderr_bytes = observed.stderr_bytes.saturating_add(delivered);
-                }
-            }
-        }
-        observed.limit_hit |= reservation.reached_limit;
-        Ok(true)
-    }
-
-    /// Reads and drops bytes after the group was killed so a blocked writer can die.
-    fn discard(&mut self, buffer: &mut [u8; RESIDENT_OUTPUT_BYTES]) -> bool {
-        self.read(buffer).is_some()
-    }
-
-    /// Returns the byte count, or `None` when the pipe reached its end or failed.
-    fn read(&mut self, destination: &mut [u8]) -> Option<usize> {
-        match self.file.read(destination) {
-            Ok(0) => None,
-            Ok(count) => {
-                self.owed = self.owed.saturating_sub(count);
-                Some(count)
-            }
-            Err(error)
-                if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
-            {
-                Some(0)
-            }
-            Err(_) => None,
-        }
-    }
-}
-
-fn set_nonblocking(fd: RawFd) {
-    // SAFETY: `fcntl` with `F_SETFL` takes one integer flag word and only changes the file
-    // status flags of the descriptor this loop owns.
-    unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) };
 }

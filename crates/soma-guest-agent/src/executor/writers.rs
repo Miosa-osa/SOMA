@@ -16,11 +16,19 @@
 //!
 //! `/proc` is not read in one step, so "nobody holds a pipe" is only believed from a pass in
 //! which no member was seen to go (see [`held`]).
+//!
+//! The table is as large as the guest makes it, and a member can have as many threads and
+//! descriptors as its limits allow, so a reading has a time bound of its own: the caller's,
+//! which is the last moment any drain of the command may run to. The bound is asked about
+//! before every entry of every listing (a process, a thread, a descriptor), so a reading that
+//! reaches it starts nothing more and answers "still held", which at that moment ends the
+//! command as a timeout. What can run past the bound is the one read already under way.
 
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
+use std::time::Instant;
 
 use crate::descendants;
 use crate::processes;
@@ -60,7 +68,8 @@ enum Holding {
 
 /// The process table as one pass reads it.
 trait Table {
-    fn pids(&self) -> Vec<i32>;
+    /// Every other process, or `None` when the reading's bound cut the listing short.
+    fn pids(&self) -> Option<Vec<i32>>;
     fn row(&self, pid: i32, group: i32) -> Row;
     fn holding(&self, pid: i32) -> Holding;
 }
@@ -87,15 +96,27 @@ impl Pipes {
     ///
     /// The caller has seen the group's leader exit. The process table is read at most
     /// [`PASSES`] times per call, so the caller asks at most once per drain interval and never
-    /// per chunk.
-    pub(super) fn held_in(&self, process_group: i32) -> bool {
-        held(process_group, self)
+    /// per chunk. No read starts at or after `until`: the answer is then `true`, unproven.
+    pub(super) fn held_in(&self, process_group: i32, until: Instant) -> bool {
+        let expired = || Instant::now() >= until;
+        let reading = Reading {
+            pipes: self,
+            expired: &expired,
+        };
+        held(process_group, &reading, &expired)
     }
 
     /// Whether any descriptor listed in `directory` is one of these pipes; `None` when the
-    /// listing could not be read to its end.
-    fn listed_in(&self, directory: &Path) -> Option<bool> {
+    /// listing could not be read to its end. A listing not yet read to its end when the
+    /// reading has `expired` counts as holding one.
+    fn listed_in(&self, directory: &Path, expired: &dyn Fn() -> bool) -> Option<bool> {
+        if expired() {
+            return Some(true);
+        }
         for entry in fs::read_dir(directory).ok()? {
+            if expired() {
+                return Some(true);
+            }
             // A descriptor closed since it was listed has no link left and holds nothing.
             let Ok(link) = fs::read_link(entry.ok()?.path()) else {
                 continue;
@@ -122,15 +143,35 @@ impl Pipes {
 /// believed only if a second listing shows no member the first did not. What is left unseen is
 /// such a child that itself forked and went before that second listing, twice over inside one
 /// pass; closing that needs the group stopped while it is read.
-fn held(group: i32, table: &impl Table) -> bool {
+///
+/// `expired` says whether the reading's time is up, and is asked before every row, member and
+/// listing. No read starts once it has answered true. A reading cut short there has proven
+/// nothing, so it answers as held.
+fn held(group: i32, table: &impl Table, expired: &dyn Fn() -> bool) -> bool {
     let mut seen_gone = vec![group];
     for _ in 0..PASSES {
+        if expired() {
+            return true;
+        }
+        let Some(mut listed) = table.pids() else {
+            return true;
+        };
+        // Sorted so that `joined` finds a pid without walking a guest-sized list for each.
+        listed.sort_unstable();
         // Every group is read before any descriptor, so the listing is as fresh as it can be
         // when a member is found gone.
-        let listed = table.pids();
-        let rows: Vec<Row> = listed.iter().map(|pid| table.row(*pid, group)).collect();
+        let mut rows = Vec::with_capacity(listed.len());
+        for pid in &listed {
+            if expired() {
+                return true;
+            }
+            rows.push(table.row(*pid, group));
+        }
         let mut gone = Vec::new();
         for (pid, row) in listed.iter().zip(rows) {
+            if expired() {
+                return true;
+            }
             let holding = match row {
                 Row::Outside => continue,
                 Row::Gone => Holding::Gone,
@@ -144,7 +185,7 @@ fn held(group: i32, table: &impl Table) -> bool {
         }
         let settled = gone.iter().all(|pid| seen_gone.contains(pid));
         seen_gone.append(&mut gone);
-        if settled && !joined(group, &listed, table) {
+        if settled && !joined(group, &listed, table, expired) {
             return false;
         }
     }
@@ -152,18 +193,26 @@ fn held(group: i32, table: &impl Table) -> bool {
     true
 }
 
-/// Whether the group has a member now that `listed` does not name.
-fn joined(group: i32, listed: &[i32], table: &impl Table) -> bool {
-    table
-        .pids()
-        .into_iter()
-        .filter(|pid| !listed.contains(pid))
-        .any(|pid| table.row(pid, group) == Row::Member)
+/// Whether the group has a member now that the sorted `listed` does not name, or the reading
+/// `expired` before this second listing could show that it has none.
+fn joined(group: i32, listed: &[i32], table: &impl Table, expired: &dyn Fn() -> bool) -> bool {
+    let Some(now) = table.pids() else {
+        return true;
+    };
+    now.into_iter().any(|pid| {
+        expired() || (listed.binary_search(&pid).is_err() && table.row(pid, group) == Row::Member)
+    })
 }
 
-impl Table for Pipes {
-    fn pids(&self) -> Vec<i32> {
-        descendants::other_pids()
+/// One reading of the guest's process table for a command's pipes, until it has `expired`.
+struct Reading<'a> {
+    pipes: &'a Pipes,
+    expired: &'a dyn Fn() -> bool,
+}
+
+impl Table for Reading<'_> {
+    fn pids(&self) -> Option<Vec<i32>> {
+        descendants::other_pids_unless(self.expired)
     }
 
     fn row(&self, pid: i32, group: i32) -> Row {
@@ -177,21 +226,23 @@ impl Table for Pipes {
     }
 
     fn holding(&self, pid: i32) -> Holding {
-        let threads = running_threads(pid);
+        // A thread listing the time ran out on has proven nothing, here and below.
+        let Some(threads) = running_threads(pid, self.expired) else {
+            return Holding::Held;
+        };
         // The descriptors of a process are read through its first thread. When that thread
         // has exited and others run on, the process row reads as a zombie and that listing is
         // empty, so each running thread is asked instead.
-        let listings: Vec<String> = if threads.contains(&pid) {
-            vec![format!("/proc/{pid}/fd")]
+        let first = [pid];
+        let asked: &[i32] = if threads.contains(&pid) {
+            &first
         } else {
-            threads
-                .iter()
-                .map(|thread| format!("/proc/{pid}/task/{thread}/fd"))
-                .collect()
+            &threads
         };
-        let mut complete = !listings.is_empty();
-        for listing in listings {
-            match self.listed_in(Path::new(&listing)) {
+        let mut complete = !asked.is_empty();
+        for thread in asked {
+            let listing = format!("/proc/{pid}/task/{thread}/fd");
+            match self.pipes.listed_in(Path::new(&listing), self.expired) {
                 Some(true) => return Holding::Held,
                 Some(false) => {}
                 None if denied(&listing) => return Holding::Held,
@@ -200,10 +251,10 @@ impl Table for Pipes {
         }
         // A listing is only the whole of a process's descriptors if the process was still
         // running when it ended: the listing of one that is exiting just stops.
-        if complete && !running_threads(pid).is_empty() {
-            Holding::Free
-        } else {
-            Holding::Gone
+        match complete.then(|| running_threads(pid, self.expired)) {
+            Some(None) => Holding::Held,
+            Some(Some(still)) if !still.is_empty() => Holding::Free,
+            _ => Holding::Gone,
         }
     }
 }
@@ -217,21 +268,32 @@ fn denied(listing: &str) -> bool {
 }
 
 /// The threads of `pid` that have not exited; empty when the process has gone or only waits to
-/// be collected.
-fn running_threads(pid: i32) -> Vec<i32> {
+/// be collected, and `None` when the reading `expired` with threads still to look at.
+fn running_threads(pid: i32, expired: &dyn Fn() -> bool) -> Option<Vec<i32>> {
     let Ok(entries) = fs::read_dir(format!("/proc/{pid}/task")) else {
-        return Vec::new();
+        return Some(Vec::new());
     };
-    entries
-        .filter_map(Result::ok)
-        .filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok())
-        .filter(|thread| {
-            fs::read_to_string(format!("/proc/{pid}/task/{thread}/stat"))
-                .ok()
-                .and_then(|stat| processes::parse(*thread, &stat))
-                .is_some_and(|row| !row.zombie)
-        })
-        .collect()
+    let mut running = Vec::new();
+    for entry in entries.filter_map(Result::ok) {
+        if expired() {
+            return None;
+        }
+        let Some(thread) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse().ok())
+        else {
+            continue;
+        };
+        if fs::read_to_string(format!("/proc/{pid}/task/{thread}/stat"))
+            .ok()
+            .and_then(|stat| processes::parse(thread, &stat))
+            .is_some_and(|row| !row.zombie)
+        {
+            running.push(thread);
+        }
+    }
+    Some(running)
 }
 
 #[cfg(test)]

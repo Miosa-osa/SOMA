@@ -48,4 +48,8 @@ pub use window::{MAX_OUTPUT_WINDOW_BYTES, MAX_REPLY_BYTES, OutputStream, OutputW
 /// a worker that states another; see [`WorkerIdentity`]. The number names the packet layout in
 /// `--version` and in the compatibility table of `docs/product/reference/versioning.md`, and it
 /// changes whenever a packet's layout does.
-pub const CONTROL_PROTOCOL_VERSION: u16 = 3;
+///
+/// Version 4 is version 3 with three more file requests: a directory listing from a cursor
+/// (`ReadDirectoryFrom`), a directory made with a mode and its parents (`MakeDirectoryWith`),
+/// and a whole-file replacement (`Replace`), whose bytes travel raw after the request header.
+pub const CONTROL_PROTOCOL_VERSION: u16 = 4;

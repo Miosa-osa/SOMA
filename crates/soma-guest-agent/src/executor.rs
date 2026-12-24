@@ -34,6 +34,7 @@ mod exit;
 mod lapse;
 mod pipes;
 mod rlimit;
+mod source;
 mod wait;
 mod writers;
 
@@ -58,7 +59,10 @@ pub const TIMEOUT_DRAIN: Duration = Duration::from_millis(100);
 ///
 /// "Whoever else" is a process outside the command's group. One the command left inside its
 /// group with a pipe open (`sh -c 'worker & echo started'`) is still the command writing: it is
-/// read from for as long as it holds the pipe, and looked for once per this interval.
+/// read from for as long as it holds the pipe, and looked for once per this interval. What the
+/// pipes hold when the group is first found to hold none is the last of the command's output
+/// and is delivered in full under the same two limits. That is everything in the pipes at that
+/// moment, so up to one pipe capacity written by a process outside the group goes with it.
 pub const EXIT_DRAIN: Duration = Duration::from_millis(100);
 /// Longest the reap that ends a command waits for what it killed to leave the process table.
 ///

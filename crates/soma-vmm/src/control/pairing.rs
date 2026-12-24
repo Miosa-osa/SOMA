@@ -210,6 +210,12 @@ mod tests {
             ..worker.clone()
         };
         assert_eq!(newer.paired_with(Some(COMMIT)), Err(PairingError::Protocol));
+        // A worker from before the file requests of version 4 does not know them.
+        let older = WorkerIdentity {
+            protocol: 3,
+            ..worker.clone()
+        };
+        assert_eq!(older.paired_with(Some(COMMIT)), Err(PairingError::Protocol));
         let other_release = WorkerIdentity {
             release: "0.0.1".to_owned(),
             ..worker

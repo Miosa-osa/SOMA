@@ -4,7 +4,8 @@ use std::time::{Duration, Instant};
 
 use soma_guest::TerminalStatus;
 
-use super::{command, group_is_gone, run};
+use super::{SlowCountingSink, command, group_is_gone, run};
+use crate::executor::{EXIT_DRAIN, execute};
 
 #[test]
 fn output_written_in_the_group_after_the_command_exited_is_delivered() {
@@ -21,6 +22,65 @@ fn output_written_in_the_group_after_the_command_exited_is_delivered() {
     assert_eq!(completion.status, TerminalStatus::Exited(0));
     assert_eq!(sink.stdout, b"started\nlate\n");
     assert!(group_is_gone(completion.process_group));
+}
+
+#[test]
+fn output_a_group_member_left_in_the_pipe_before_it_went_is_delivered_to_a_slow_sink() {
+    // The shell exits at once with nothing left in the pipe. A writer it left in its group
+    // fills most of the pipe 300 ms later and is gone within a millisecond, while the sink
+    // takes about half a second to accept that much. The check that follows finds nobody
+    // holding the pipe; when that alone ended the command, it reported a zero exit with all
+    // but the first few chunks of the writer's output missing.
+    const WRITTEN: u64 = 60_000 + 8;
+    let mut sink = SlowCountingSink::new(Duration::from_millis(30));
+    let started = Instant::now();
+    let completion = execute(
+        &command(
+            "/bin/sh",
+            &[
+                "-c",
+                "(/bin/sleep 0.3; /usr/bin/head -c 60000 /dev/zero) & echo started",
+            ],
+            10_000,
+            1 << 20,
+        ),
+        &mut sink,
+    )
+    .expect("executor");
+    let elapsed = started.elapsed();
+
+    assert_eq!(completion.status, TerminalStatus::Exited(0));
+    assert_eq!((sink.stdout, completion.stdout_bytes), (WRITTEN, WRITTEN));
+    assert!(
+        elapsed > Duration::from_millis(300) + EXIT_DRAIN * 2,
+        "the delivery must outlast the holder check for this to prove anything: {elapsed:?}"
+    );
+    assert!(group_is_gone(completion.process_group));
+}
+
+#[test]
+fn output_left_in_the_pipe_at_the_deadline_makes_the_command_a_timeout() {
+    // The same writer, with a deadline the sink cannot meet: the output is incomplete, and a
+    // zero exit would say it is not.
+    let mut sink = SlowCountingSink::new(Duration::from_millis(60));
+    let started = Instant::now();
+    let completion = execute(
+        &command(
+            "/bin/sh",
+            &[
+                "-c",
+                "(/bin/sleep 0.2; /usr/bin/head -c 60000 /dev/zero) & echo started",
+            ],
+            600,
+            1 << 20,
+        ),
+        &mut sink,
+    )
+    .expect("executor");
+
+    assert_eq!(completion.status, TerminalStatus::TimedOut);
+    assert!(sink.stdout < 60_008);
+    assert!(started.elapsed() < Duration::from_secs(5));
 }
 
 #[test]

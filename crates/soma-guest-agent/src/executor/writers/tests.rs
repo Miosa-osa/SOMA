@@ -9,9 +9,28 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{Holding, PASSES, Pipes, Row, Table, held};
+use super::{Holding, PASSES, Pipes, Reading, Row, Table, held};
 
 const GROUP: i32 = 40;
+
+mod bound;
+
+/// A bound no reading in these tests reaches.
+fn later() -> Instant {
+    Instant::now() + Duration::from_secs(60)
+}
+
+/// The clock of a reading whose time is never up.
+fn never() -> bool {
+    false
+}
+
+fn reading(pipes: &Pipes) -> Reading<'_> {
+    Reading {
+        pipes,
+        expired: &never,
+    }
+}
 
 /// A process table that shows one scripted set of rows per pass and repeats the last.
 struct Scripted {
@@ -42,9 +61,9 @@ impl Scripted {
 }
 
 impl Table for Scripted {
-    fn pids(&self) -> Vec<i32> {
+    fn pids(&self) -> Option<Vec<i32>> {
         self.read.set(self.read.get() + 1);
-        self.pass().iter().map(|row| row.0).collect()
+        Some(self.pass().iter().map(|row| row.0).collect())
     }
 
     fn row(&self, pid: i32, _group: i32) -> Row {
@@ -64,13 +83,13 @@ fn a_pass_in_which_a_member_went_is_not_believed_and_the_next_one_finds_its_chil
         vec![(41, Row::Member, Holding::Gone)],
         vec![(42, Row::Member, Holding::Held)],
     ]);
-    assert!(held(GROUP, &through_descriptors));
+    assert!(held(GROUP, &through_descriptors, &never));
     // The same, with 41 gone before even its group could be read.
     let through_the_row = Scripted::new(vec![
         vec![(41, Row::Gone, Holding::Gone)],
         vec![(42, Row::Member, Holding::Held)],
     ]);
-    assert!(held(GROUP, &through_the_row));
+    assert!(held(GROUP, &through_the_row, &never));
     // 41 stayed, forked 42 after the listing, and closed its own copy before it was read.
     let without_going = Scripted::new(vec![
         vec![(41, Row::Member, Holding::Free)],
@@ -79,7 +98,7 @@ fn a_pass_in_which_a_member_went_is_not_believed_and_the_next_one_finds_its_chil
             (42, Row::Member, Holding::Held),
         ],
     ]);
-    assert!(held(GROUP, &without_going));
+    assert!(held(GROUP, &without_going, &never));
 }
 
 #[test]
@@ -90,7 +109,7 @@ fn what_was_already_gone_ends_the_wait_and_a_group_that_never_settles_does_not()
         (41, Row::Member, Holding::Free),
         (7, Row::Outside, Holding::Held),
     ]]);
-    assert!(!held(GROUP, &leader));
+    assert!(!held(GROUP, &leader, &never));
     assert_eq!(
         leader.read.get(),
         2,
@@ -98,7 +117,7 @@ fn what_was_already_gone_ends_the_wait_and_a_group_that_never_settles_does_not()
     );
     // A zombie nobody collects is seen gone twice and then stops counting.
     let zombie = Scripted::new(vec![vec![(41, Row::Member, Holding::Gone)]]);
-    assert!(!held(GROUP, &zombie));
+    assert!(!held(GROUP, &zombie, &never));
     assert_eq!(
         zombie.read.get(),
         3,
@@ -116,7 +135,7 @@ fn what_was_already_gone_ends_the_wait_and_a_group_that_never_settles_does_not()
             })
             .collect(),
     );
-    assert!(held(GROUP, &churn));
+    assert!(held(GROUP, &churn, &never));
     assert_eq!(churn.read.get(), PASSES);
 }
 
@@ -148,10 +167,10 @@ fn a_pipe_is_told_by_its_link_text_and_a_file_named_like_one_is_not_a_pipe() {
         .expect("spawn");
     let other_pid = i32::try_from(other.id()).expect("pid");
 
-    let held_by_holder = pipes.holding(holder_pid);
-    let held_by_other = pipes.holding(other_pid);
-    let in_holders_group = pipes.held_in(holder_pid);
-    let in_others_group = pipes.held_in(other_pid);
+    let held_by_holder = reading(&pipes).holding(holder_pid);
+    let held_by_other = reading(&pipes).holding(other_pid);
+    let in_holders_group = pipes.held_in(holder_pid, later());
+    let in_others_group = pipes.held_in(other_pid, later());
     for child in [&mut holder, &mut other] {
         child.kill().expect("kill");
         child.wait().expect("reap");
@@ -162,7 +181,7 @@ fn a_pipe_is_told_by_its_link_text_and_a_file_named_like_one_is_not_a_pipe() {
     assert!(in_holders_group);
     assert!(!in_others_group);
     // Reaped, so neither has a thread left to hold anything.
-    assert_eq!(pipes.holding(holder_pid), Holding::Gone);
+    assert_eq!(reading(&pipes).holding(holder_pid), Holding::Gone);
 }
 
 extern "C" fn idle(_: *mut c_void) -> *mut c_void {
@@ -220,8 +239,8 @@ fn a_process_whose_first_thread_has_exited_still_holds_what_its_other_threads_do
         thread::sleep(Duration::from_millis(5));
     }
     let row = state();
-    let holding = pipes.holding(pid);
-    let in_group = pipes.held_in(pid);
+    let holding = reading(&pipes).holding(pid);
+    let in_group = pipes.held_in(pid, later());
     // SAFETY: `kill` and `waitpid` on the child forked above, which this test alone collects;
     // a null status pointer is allowed.
     unsafe {

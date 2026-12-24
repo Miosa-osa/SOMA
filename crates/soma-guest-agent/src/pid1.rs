@@ -2,9 +2,11 @@
 //!
 //! As init, the kernel ignores every signal with default disposition, so the agent installs no
 //! terminal signal handlers and no shell.
-//! Orphan reaping is explicit and runs on the one thread that waits on the agent's own
-//! children, so no wait races another. A child the agent still waits on is registered with
-//! [`crate::held`], and the reap steps around it, because a `waitpid(-1)` that collected it
+//! Orphan reaping is explicit. Two threads do it: the one that runs commands and waits on the
+//! agent's own children, and the power thread, which reaps while it ends the machine for a
+//! request from inside the guest (`power::end`). What keeps a reap on either from racing a
+//! wait is [`crate::held`], not the thread it runs on: a child the agent still waits on is
+//! registered there, and the reap steps around it, because a `waitpid(-1)` that collected it
 //! would take the exit status its owner is waiting for.
 //!
 //! The reap runs when a command ends and, through [`reap_due`], about once a second in every
@@ -77,9 +79,8 @@ pub fn poweroff() -> ! {
 
 /// Reaps every already-exited orphan as PID 1 and returns the number reaped.
 ///
-/// Callers must be the thread that waits on the agent's own children, and every such child
-/// still awaited must be registered with [`crate::held`]: it is not an orphan and is left to
-/// its owner.
+/// Any thread may call this. Every child of the agent that is still awaited must be registered
+/// with [`crate::held`]: it is not an orphan and is left to its owner.
 pub fn reap_orphans() -> usize {
     if !is_pid1() {
         return 0;
