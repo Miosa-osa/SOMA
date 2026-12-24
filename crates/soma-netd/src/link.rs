@@ -137,6 +137,18 @@ pub(crate) fn set_address(
     )
 }
 
+/// Reads the IPv4 address of one link.
+pub(crate) fn address(socket: &OwnedFd, name: &str) -> Result<Ipv4Addr, Error> {
+    let mut req = ifreq(name, [0; IFREQ_DATA]);
+    // SAFETY: `SIOCGIFADDR` writes one `sockaddr_in` into the supplied valid `struct ifreq`.
+    let result = unsafe { libc::ioctl(socket.as_raw_fd(), libc::SIOCGIFADDR, &raw mut req) };
+    if result != 0 {
+        return Err(Error::kernel(Step::GetAddress));
+    }
+    let [_, _, _, _, a, b, c, d, ..] = req.data;
+    Ok(Ipv4Addr::new(a, b, c, d))
+}
+
 /// Reads whether the link is administratively up.
 pub(crate) fn is_up(socket: &OwnedFd, name: &str) -> Result<bool, Error> {
     let mut req = ifreq(name, [0; IFREQ_DATA]);
@@ -257,6 +269,7 @@ mod tests {
                 errno: libc::ENODEV
             }
         );
+        assert_eq!(address(&socket, "lo"), Ok(Ipv4Addr::LOCALHOST));
         assert!(list_links().expect("links").iter().any(|name| name == "lo"));
     }
 }

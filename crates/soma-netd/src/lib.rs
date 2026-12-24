@@ -18,6 +18,13 @@ mod ids;
 mod ingress;
 mod intent;
 mod ipam;
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(
+        dead_code,
+        reason = "only the broker, which is Linux only, uses all of it"
+    )
+)]
 mod ledger;
 mod profile;
 mod protected;

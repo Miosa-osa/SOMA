@@ -115,8 +115,37 @@ A file that anything else places in the ledger directory after the first lookup 
   As first built a repeat on the same connection was never read, and one on a new connection waited behind the first until that ended, so a stuck teardown gathered one waiting thread for each repeat.
 - A release asked again after the first one ended is answered with what came of it.
 
+### A bundle a previous process assigned
+
+After a broker restart only the ledger names a live bundle.
+A release was always answered from its unreleased record, and a guest dial and an egress change are answered from it now too.
+As first built both were refused as not assigned until the sandbox was relaunched: a tunnel answered a 404 that is not retryable, and an egress change `409 egress_not_active`.
+
+- The record's owner and Instance are checked exactly as the lost assignment's were, and a released record is refused as not assigned.
+- The record does not say whether the bundle was activated, so the kernel is asked.
+  Forwarding is off when a bundle is prepared and is switched on only by an authenticated activation, so a bundle whose namespace does not forward is refused as not activated, protocol code 16.
+- That also refuses a bundle whose base the start could not render and whose forwarding it switched off instead: such a sandbox has no tunnel and no egress change until it is relaunched.
+- A bundle recorded under another operator profile than the one the broker serves now is answered too.
+  Its lease index may name another address there, so the address is read from the bundle's TAP, and the index is used only when the TAP is gone with its machine.
+  The base that a start renders again takes the address from the same place.
+  A later change renders the sandbox rules with the protected ranges and resolvers served now, while the host table keeps the uplink and protected ranges the bundle was prepared with.
+  So after a change of the uplink an opened window carries no traffic until the sandbox is relaunched.
+- The broker does not know which rules a previous process left, so its first change of such a bundle is always applied.
+  From then on it remembers what it put in force, and neither the retry of a start nor `Reconcile` takes that window for one nobody asked for.
+- An activation and a replayed claim are still refused after a restart, because the challenge and the TAP descriptor went with the process.
+
+### A claim whose TAP never arrives
+
+- The client answers a claim whose TAP this process had no descriptor left for with the reply and no TAP, and the launch then gives the bundle back.
+- A claim whose reply was lost or late is asked for once more on a new connection, for at most 10 seconds a step, and the broker answers it with the same bundle.
+- A broker that does not answer the repeat, or that restarted in between, keeps the bundle it had assigned until something names it.
+  As first built every such claim left its bundle held.
+
 ## Consequences
 
+- A lease index no bundle could be built on is tried again only after every other one.
+  A prepared bundle a start has not reaped still holds its addresses and routes, and as first built the index it holds was the next one tried, so every new bundle could be refused until it was gone.
+- A temporary file a killed broker left in the ledger directory is neither read as a record nor taken for the record being written when a process id is used again.
 - A release that waits is not durable: a broker that stops before its turn leaves the bundle assigned in the ledger, and so does a teardown that ran and was not complete.
   A peer that still holds the bundle asks again; for a failed Launch nobody does, and the bundle stays until something names it.
 - The permits are not given in order of arrival, so under a steady stream of releases one of them can wait long after it was answered.
@@ -134,6 +163,7 @@ A file that anything else places in the ledger directory after the first lookup 
   Closing that needs the port read back from the kernel's translation table, which is not done.
 - The first publishing claim after a start reads every unreleased assignment that has no `.ports` file, once, and is refused if one of them cannot be read.
 - If a release record is linked but its directory sync fails, the replay finds it already present and recycles nothing.
+  The replay syncs the directory before it answers, and stays incomplete while that fails; as first built it was answered complete at once, so a power loss could bring the assignment back.
   The lease index then stays reserved until the next broker restart.
 - Reconciliation still does not report a missing or extra publication table, because that needs a new drift code in the protocol.
 - A caller that publishes ports must treat protocol code 16 with the reason `published endpoints unowned` as a refusal to retry, and may still claim without publications.
@@ -168,6 +198,14 @@ The authors of the later changes reported these tests as passing without privile
   Without privilege its teardown fails step by step, so it shows that the teardown gets its turn and not that it removes anything.
 - `a_wildcard_publication_translates_only_what_is_addressed_to_the_host` reads the generated rules; it does not show what the kernel does with them.
 - `a_short_name_is_answered_from_the_names_the_ledger_wrote_after_one_listing` and `a_released_record_is_kept_while_any_object_of_its_bundle_remains` cover the index and the prune decision.
+
+- `a_bundle_a_previous_process_assigned_is_its_owners_to_dial_and_change` covers the owner, Instance and release checks after a restart, up to the entry of the namespace.
+- `a_restarted_daemon_dials_and_changes_a_bundle_the_previous_one_activated` in the live suite carries a dial, an open and a close through the kernel after a restart.
+  The daemon in it serves another lease plan and one more protected range than the broker that activated the bundle.
+  It passed in a private network namespace of a development container with `CAP_NET_ADMIN`, not in the pinned live-test image.
+- `an_index_no_bundle_could_be_built_on_is_tried_after_every_other`, `a_file_left_by_a_killed_broker_is_neither_a_record_nor_in_the_way_of_one` and `a_release_record_that_is_not_durable_is_not_answered_as_present` cover the three ledger and lease rules above.
+- `a_claim_that_no_machine_can_use_is_given_back` covers a claim without its TAP, one whose control message was cut short, and one whose first reply was lost, against a stand-in for the broker.
+  None of it was run on KVM.
 
 The order of the descriptor limit and the rebind inside `serve` is one line and was checked by reading, because `serve` needs privilege.
 The release of a bundle the ledger no longer names is not tested, because its path lists links and tables in the kernel.

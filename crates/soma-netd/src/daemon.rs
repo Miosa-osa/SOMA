@@ -81,8 +81,8 @@ use teardown::release_request;
 
 use crate::{
     Accepted, Assigned, Broker, BundleId, Capability, CleanupGeneration, ControlAuthority,
-    ControlListener, Error, InstanceId, MAX_FRAME, OperationId, PeerIdentity, Reply, Request, Step,
-    SterileBundle, error_code,
+    ControlListener, Error, InstanceId, MAX_FRAME, NetworkIntent, OperationId, PeerIdentity, Reply,
+    Request, Step, SterileBundle, error_code,
 };
 
 /// Connections served at once; one more is closed so a flood cannot exhaust threads.
@@ -115,6 +115,8 @@ struct Maps {
     pending: BTreeSet<(InstanceId, OperationId)>,
     /// Slots a request holds out of `assigned` while it does kernel work on them.
     busy: BTreeSet<Slot>,
+    /// The intent in force on each bundle a previous process assigned whose egress this one changed.
+    earlier: BTreeMap<Slot, NetworkIntent>,
     /// Releases being served, by slot and the user that asked, until each has run to its end.
     releasing: BTreeSet<(Slot, u32)>,
 }
@@ -359,11 +361,7 @@ fn handle(
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let window_open = |bundle: crate::BundleId, generation: crate::CleanupGeneration| {
-                state
-                    .maps()
-                    .assigned
-                    .get(&(bundle, generation))
-                    .is_some_and(|owned| owned.assigned.current.egress().forwards())
+                state.window_open((bundle, generation))
             };
             let reconciled = crate::reconcile::reconcile_with(&state.broker, &window_open);
             Some(match reconciled {

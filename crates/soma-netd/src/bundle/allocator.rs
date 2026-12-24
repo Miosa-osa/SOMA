@@ -43,6 +43,16 @@ impl Allocator {
     /// Makes a verified-released lease index and conntrack zone available again.
     pub(super) fn recycle(&mut self, lease_index: u32, zone: ConntrackZone) {
         self.ipam.recycle(lease_index);
+        self.free_zone(zone);
+    }
+
+    /// Hands back what a bundle could not be built with; its index is used after every other.
+    pub(super) fn set_aside(&mut self, lease_index: u32, zone: ConntrackZone) {
+        self.ipam.set_aside(lease_index);
+        self.free_zone(zone);
+    }
+
+    fn free_zone(&mut self, zone: ConntrackZone) {
         if zone.get() < self.next_zone && !self.free_zones.contains(&zone.get()) {
             self.free_zones.push(zone.get());
         }
@@ -99,6 +109,17 @@ impl super::Broker {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.reserve_into(&mut allocator)
+    }
+
+    /// Hands back what a bundle could not be built with.
+    ///
+    /// What stood in the way may be an object of a bundle not yet reaped that holds the same
+    /// addresses, so every other index is tried before this one.
+    pub(super) fn set_aside(&self, lease_index: u32, zone: ConntrackZone) {
+        self.allocator
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_aside(lease_index, zone);
     }
 
     fn reserve_into(&self, allocator: &mut Allocator) -> Result<usize, Error> {

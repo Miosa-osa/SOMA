@@ -198,3 +198,63 @@ fn a_release_marker_an_interrupted_prune_left_alone_is_removed_by_the_next() {
         "a pruned bundle's short name is free for a new bundle"
     );
 }
+
+/// A process id is used again after a reboot, and a file a killed broker left half written is
+/// neither the record being written nor one to be read.
+#[test]
+fn a_file_left_by_a_killed_broker_is_neither_a_record_nor_in_the_way_of_one() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ledger = Ledger::open(dir.path()).expect("ledger");
+    let first = record(4, 33);
+    let assigned = ledger.path(first.bundle, first.generation, "assigned");
+    let released = ledger.path(first.bundle, first.generation, "released");
+    let pid = std::process::id();
+    for path in [&assigned, &released] {
+        let name = path.file_name().expect("name").to_string_lossy();
+        for stale in [format!(".tmp-{pid}-{name}"), format!(".tmp-{pid}-0-{name}")] {
+            fs::write(dir.path().join(stale), b"SOMA").expect("stale");
+        }
+    }
+
+    assert_eq!(ledger.unreleased(), Ok(Vec::new()));
+    assert_eq!(
+        ledger.record_assignment(&first),
+        Ok(RecordOutcome::Recorded)
+    );
+    assert_eq!(
+        ledger.record_release(first.bundle, first.generation),
+        Ok(ReleaseOutcome::Recorded)
+    );
+    assert!(released.exists(), "the release is on record");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_release_record_that_is_not_durable_is_not_answered_as_present() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ledger = Ledger::open(dir.path()).expect("ledger");
+    let first = record(4, 33);
+    ledger.record_assignment(&first).expect("recorded");
+    ledger.refuse_sync(true);
+    for _ in 0..2 {
+        assert!(
+            ledger
+                .record_release(first.bundle, first.generation)
+                .is_err()
+        );
+    }
+    ledger.refuse_sync(false);
+    assert_eq!(
+        ledger.record_release(first.bundle, first.generation),
+        Ok(ReleaseOutcome::AlreadyPresent)
+    );
+}
+
+#[cfg(unix)]
+impl Ledger {
+    /// Makes every directory sync fail, or lets them through again.
+    pub(crate) fn refuse_sync(&self, refuse: bool) {
+        let ordering = std::sync::atomic::Ordering::Relaxed;
+        self.sync.refuse.store(refuse, ordering);
+    }
+}

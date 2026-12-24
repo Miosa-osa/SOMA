@@ -15,6 +15,9 @@ use std::{fs::File, io, path::Path};
 pub(super) struct DirectorySync {
     state: std::sync::Mutex<SyncState>,
     done: std::sync::Condvar,
+    /// Stands in for a directory the kernel fails to sync.
+    #[cfg(test)]
+    pub(super) refuse: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Debug, Default)]
@@ -47,6 +50,12 @@ impl DirectorySync {
             let covers = state.issued;
             drop(state);
             let outcome = File::open(root).and_then(|directory| directory.sync_all());
+            #[cfg(test)]
+            let outcome = if self.refuse.load(std::sync::atomic::Ordering::Relaxed) {
+                Err(io::Error::other("refused"))
+            } else {
+                outcome
+            };
             state = self
                 .state
                 .lock()

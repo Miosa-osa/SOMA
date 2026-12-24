@@ -37,6 +37,8 @@ The same policy could already be stated in `shape.capabilities`, and the broker'
 - `POST /v1/sandboxes/{instance}/network/egress` opens a window.
 - `DELETE /v1/sandboxes/{instance}/network/egress/{window}` closes it.
 - `GET /v1/sandboxes/{instance}/network` reads the service's record.
+  That record ends with the sandbox, on a stop, a destroy and a suspension.
+  A suspension lets go of the identity before it seals the memory, so when it answers the service drops the record only if no create has written it since: a sandbox created meanwhile keeps its own, and the timer of its window with it.
 
 The window table is `runner::windows::Windows`, made generic over the identity a service knows a sandbox by.
 The loopback listener keeps one table for the process in `crates/soma-api/src/egress.rs`, keyed by Instance id.
@@ -115,6 +117,12 @@ A runtime that can hold no window owes no deny: one whose backend is not KVM, on
 There the service lists nothing, asks nothing, and does not wait.
 While a sandbox is owed a deny, an open on it asks for the deny first and is refused if the host does not confirm it, a close under any window id asks for it, and `GET .../network` does not show it as a window.
 `soma-api` does not start when the sweep's thread cannot be started.
+
+A restart of `soma-netd` is another matter: it closes every window at its own start and forgets the assignments.
+A window can be opened and closed after it, because the broker answers from its ledger ([ADR 0083](0083-network-ledger-retention-and-port-records.md)).
+As first built every change after it was refused `egress_not_active`, which is documented as retryable, until the sandbox was relaunched.
+This also holds when the operator changed the broker's profile meanwhile, except that after a change of the uplink an opened window carries no traffic until the sandbox is relaunched.
+A bundle whose rules that start could not restore, and whose forwarding it switched off instead, is still refused so.
 
 ### Refusals
 

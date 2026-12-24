@@ -37,7 +37,7 @@ pub(crate) mod unrestored;
 
 use crate::{
     AssignmentRecord, Broker, BundleId, BundleNames, CleanupGeneration, Error, Ledger,
-    PortReservation, PublishedPort, SandboxRuleset, ingress, namespace::NetNamespace, nft, sysctl,
+    PortReservation, SandboxRuleset, ingress, namespace::NetNamespace, nft, sysctl,
 };
 
 /// What a start did with the bundles it found.
@@ -102,21 +102,9 @@ pub(crate) fn close(broker: &Broker, record: &AssignmentRecord) -> Closed {
 fn restore_one(broker: &Broker, record: &AssignmentRecord) -> Result<(), Error> {
     let short = record.bundle.short_hex();
     let names = BundleNames::new(&short);
-    let lease = broker
-        .profile()
-        .leases()
-        .lease(record.lease_index)
-        .ok_or(Error::InvalidState("lease index"))?;
-    // A record whose resolved ports are unknown renders without them: the base still denies
-    // egress, which is what this restore is for.
-    let published = (broker.ledger().resolved_ports(record))
-        .and_then(|ports| {
-            let publications = record.intent.publications().iter().zip(ports);
-            publications
-                .map(|(publication, port)| ingress::mapping(publication, port, lease.guest()))
-                .collect::<Result<Vec<PublishedPort>, Error>>()
-        })
-        .unwrap_or_default();
+    let namespace = NetNamespace::open(&broker.namespace_dir().join(&short))?;
+    let lease = broker.lease_of(record, &names, &namespace)?;
+    let published = broker.published_of(record, lease);
     let ruleset = SandboxRuleset {
         names: &names,
         lease,
@@ -127,7 +115,6 @@ fn restore_one(broker: &Broker, record: &AssignmentRecord) -> Result<(), Error> 
         connect_ports: broker.connect_ports().ranges(),
     }
     .render();
-    let namespace = NetNamespace::open(&broker.namespace_dir().join(&short))?;
     namespace.within(move || nft::apply(&ruleset))?;
     namespace.within(nft::flush_all)?;
     nft::flush_zone(record.zone)

@@ -16,7 +16,12 @@ use std::time::Duration;
 
 use soma_supervise::TERMINATION_GRACE;
 
-use crate::{Assigned, Broker, EgressClass, Error, SandboxRuleset, nft};
+use crate::{
+    Assigned, Broker, BundleNames, ConntrackZone, EgressClass, Error, Lease, NetworkIntent,
+    PublishedPort, SandboxRuleset, namespace::NetNamespace, nft,
+};
+
+use super::Recovered;
 
 /// The longest [`Broker::set_egress`] takes.
 ///
@@ -35,6 +40,16 @@ pub struct EgressChange {
     pub dns: bool,
     /// Whether the ruleset differs from before the call.
     pub changed: bool,
+}
+
+/// What one bundle's sandbox ruleset is rendered from and applied to, whoever assigned it.
+struct Rules<'a> {
+    names: &'a BundleNames,
+    namespace: &'a NetNamespace,
+    lease: Lease,
+    guest_mac: [u8; 6],
+    zone: ConntrackZone,
+    published: &'a [PublishedPort],
 }
 
 impl Broker {
@@ -58,6 +73,54 @@ impl Broker {
         if !assigned.active {
             return Err(Error::InvalidState("egress before activation"));
         }
+        let bundle = &assigned.bundle;
+        let rules = Rules {
+            names: &bundle.names,
+            namespace: &bundle.namespace,
+            lease: bundle.leases.guest,
+            guest_mac: bundle.macs.guest,
+            zone: bundle.zone,
+            published: &assigned.published,
+        };
+        self.change(&rules, &mut assigned.current, true, egress, dns)
+    }
+
+    /// Sets the egress class and DNS state of a bundle a previous process activated.
+    ///
+    /// `current` is what this process knows to be in force, or the recorded base when it has
+    /// changed nothing yet. `known` says which: rules a previous process may have left are
+    /// always replaced, so an unknown state is never answered as the one asked for.
+    ///
+    /// # Errors
+    ///
+    /// As [`Broker::set_egress`].
+    pub(crate) fn set_recovered_egress(
+        &self,
+        bundle: &Recovered,
+        current: &mut NetworkIntent,
+        known: bool,
+        egress: EgressClass,
+        dns: bool,
+    ) -> Result<EgressChange, Error> {
+        let rules = Rules {
+            names: &bundle.names,
+            namespace: &bundle.namespace,
+            lease: bundle.lease,
+            guest_mac: bundle.guest_mac,
+            zone: bundle.zone,
+            published: &bundle.published,
+        };
+        self.change(&rules, current, known, egress, dns)
+    }
+
+    fn change(
+        &self,
+        rules: &Rules<'_>,
+        current: &mut NetworkIntent,
+        known: bool,
+        egress: EgressClass,
+        dns: bool,
+    ) -> Result<EgressChange, Error> {
         let resolvers = if dns {
             let resolvers = self.profile.resolvers().to_vec();
             if resolvers.is_empty() {
@@ -67,10 +130,10 @@ impl Broker {
         } else {
             Vec::new()
         };
-        let next = assigned.current.with_egress(egress, resolvers)?;
+        let next = current.with_egress(egress, resolvers)?;
         let closing = !next.egress().forwards();
-        let changed = next != assigned.current;
-        if !changed && !closing {
+        let changed = next != *current;
+        if known && !changed && !closing {
             return Ok(EgressChange {
                 egress,
                 dns,
@@ -78,23 +141,20 @@ impl Broker {
             });
         }
         let ruleset = SandboxRuleset {
-            names: &assigned.bundle.names,
-            lease: assigned.bundle.leases.guest,
-            guest_mac: assigned.bundle.macs.guest,
+            names: rules.names,
+            lease: rules.lease,
+            guest_mac: rules.guest_mac,
             intent: &next,
             protected: self.profile.protected(),
-            published: &assigned.published,
+            published: rules.published,
             connect_ports: self.connect_ports.ranges(),
         }
         .render();
-        assigned
-            .bundle
-            .namespace
-            .within(move || nft::apply(&ruleset))?;
-        assigned.current = next;
+        rules.namespace.within(move || nft::apply(&ruleset))?;
+        *current = next;
         if closing {
-            assigned.bundle.namespace.within(nft::flush_all)?;
-            nft::flush_zone(assigned.bundle.zone)?;
+            rules.namespace.within(nft::flush_all)?;
+            nft::flush_zone(rules.zone)?;
         }
         Ok(EgressChange {
             egress,

@@ -15,6 +15,8 @@
 //! released from its durable record, and only to the peer that record names.
 //! A record that is already released is answered from the record alone: its kernel objects were
 //! verified gone when the release was written, so anything carrying those names now is not its.
+//! That record is made durable before the answer, because the release that wrote it may have failed
+//! to.
 //! Only the release that writes the release record recycles the lease and the zone.
 //! The host endpoints a start bound again for a bundle are given up by every release of it that
 //! is answered complete, because the request that wrote the record may have been answered
@@ -179,8 +181,15 @@ fn release_recorded(
     }
     let operation = (entry.record.instance, entry.record.operation);
     if entry.released {
+        // The marker may be one whose directory sync failed. Until it is durable a power loss
+        // could bring the assignment back, so the release is not complete.
+        if let Err(error) = state.broker.ledger().sync() {
+            eprintln!("soma-netd: release incomplete: its record is not durable: {error}");
+            return Ok(false);
+        }
         // Nothing in the kernel is touched: names are the short form of the identity, and a
         // lease index or zone this record once held may belong to a newer bundle now.
+        state.maps().earlier.remove(&slot);
         state.forget(operation);
         state.recovered().released(slot);
         return Ok(true);
@@ -189,6 +198,7 @@ fn release_recorded(
     let evidence = release_record(&state.broker, &entry.record);
     log_release(&entry.record, &evidence);
     if evidence.complete {
+        state.maps().earlier.remove(&slot);
         state.forget(operation);
         // The translations are verified gone, so the endpoints a start bound again for them
         // have nothing left to stand for, whichever request wrote the release record.

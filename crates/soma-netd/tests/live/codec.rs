@@ -5,6 +5,9 @@
 
 use std::net::Ipv4Addr;
 
+/// The `virtio_net_hdr_v1` the TAP carries before every frame.
+pub const VNET_HEADER: usize = 12;
+
 pub fn ethernet(destination: [u8; 6], source: [u8; 6], ethertype: u16) -> Vec<u8> {
     let mut frame = Vec::with_capacity(1518);
     frame.extend_from_slice(&destination);

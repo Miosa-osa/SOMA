@@ -1,17 +1,15 @@
 //! One network assignment, held for the life of the Instance it was leased to.
 
-use soma::BackendFailureKind;
 use soma_guest::{ActivationReceipt, LaunchNetwork};
 use soma_kvm::x86_64::NetworkAttachment;
 use soma_netd::{
-    BrokerClient, BundleId, CleanupGeneration, ClientError, InstanceId, NetworkIntent, OperationId,
-    Reply, Request,
+    BrokerClient, BundleId, CleanupGeneration, ClientError, InstanceId, Reply, Request,
 };
 
-use super::super::identity::LaunchIdentity;
-use super::{Released, kind_for};
+use super::Released;
 use soma_vmm::sandbox::PendingActivation;
 
+mod claim;
 mod egress;
 
 /// One assignment held for the life of one Instance.
@@ -77,56 +75,6 @@ impl Settled {
 const ACTIVATION_PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl Lease {
-    /// Claims one bundle from the broker listening at `socket`.
-    pub(super) fn claim(
-        socket: &std::path::Path,
-        intent: &NetworkIntent,
-        identity: LaunchIdentity,
-    ) -> Result<Self, BackendFailureKind> {
-        // An unreachable broker is the same condition as an unconfigured one.
-        let connection = BrokerClient::connect(socket).map_err(kind_for)?;
-        let instance =
-            InstanceId::new(identity.instance).map_err(|_| BackendFailureKind::WorkloadRejected)?;
-        let request = Request::Claim {
-            instance,
-            operation: OperationId::new(identity.operation)
-                .map_err(|_| BackendFailureKind::WorkloadRejected)?,
-            vsock_cid: identity.guest_cid,
-            intent: intent.clone(),
-        };
-        let (reply, descriptor) = connection.call(&request).map_err(kind_for)?;
-        let Reply::Claimed {
-            bundle,
-            generation,
-            launch,
-            activation,
-        } = reply
-        else {
-            return Err(BackendFailureKind::Unavailable);
-        };
-        // A claim the broker answered without transferring the frame path would leave a lease
-        // no machine can use, so it is refused here and released by the drop below.
-        let tap = descriptor.ok_or(BackendFailureKind::Unavailable)?;
-        let launch = decode_launch(&launch).ok_or(BackendFailureKind::Unavailable)?;
-        Ok(Self {
-            socket: socket.to_path_buf(),
-            connection,
-            instance,
-            bundle,
-            generation,
-            launch,
-            activation: PendingActivation {
-                challenge: activation,
-                generation: generation.get(),
-                intent: intent.digest().0,
-            },
-            tap: Some(std::fs::File::from(tap)),
-            released: false,
-            asked: false,
-            settled: std::sync::Arc::default(),
-        })
-    }
-
     /// Sends one request, reconnecting once when the broker closed an idle connection.
     ///
     /// The broker drops a connection that stays silent, and a sandbox is silent on it for its
@@ -289,11 +237,6 @@ impl Drop for Lease {
     fn drop(&mut self) {
         let _released = self.release();
     }
-}
-
-/// Rebuilds the launch-page network values from the exact bytes the broker replied with.
-fn decode_launch(bytes: &[u8; 35]) -> Option<LaunchNetwork> {
-    LaunchNetwork::from_bytes(bytes).ok()
 }
 
 #[cfg(test)]

@@ -79,7 +79,9 @@ impl BrokerClient {
     ///
     /// A transferred TAP arrives non-blocking: a VMM device thread reads it inline, so a
     /// blocking descriptor would stall every other device behind one absent frame, and leaving
-    /// that to each caller would make the stall a matter of who remembered.
+    /// that to each caller would make the stall a matter of who remembered. A descriptor this
+    /// process had no room for is lost, and the reply then comes without one: the assignment is
+    /// the caller's, and only the reply names it.
     ///
     /// An exchange that did not complete ends the connection, so an answer that arrives late is
     /// never read as the answer to the next request, and the broker sees that nobody waits.
@@ -116,19 +118,24 @@ impl BrokerClient {
         // second; every other outcome, a refused claim included, is the reply alone. So the
         // first packet is classified by whether it carried a descriptor rather than by what was
         // asked for, and a refusal is never mistaken for a transfer.
-        let (payload, descriptor) = self.receive()?;
-        let (payload, descriptor) = match descriptor {
-            Some(descriptor) => {
+        let (payload, carried) = self.receive()?;
+        let (payload, descriptor) = match carried {
+            Carried::Nothing => (payload, None),
+            carried => {
                 let header = TransferHeader::decode(&payload).map_err(|_| ClientError::Protocol)?;
                 let (reply, stray) = self.receive()?;
-                if stray.is_some() {
+                if !matches!(stray, Carried::Nothing) {
                     return Err(ClientError::Protocol);
                 }
                 names_the_same_assignment(&reply, &header)?;
-                set_nonblocking(&descriptor, true)?;
-                (reply, Some(descriptor))
+                match carried {
+                    Carried::One(descriptor) => {
+                        set_nonblocking(&descriptor, true)?;
+                        (reply, Some(descriptor))
+                    }
+                    _ => (reply, None),
+                }
             }
-            None => (payload, None),
         };
         match Reply::decode(&payload).map_err(|_| ClientError::Protocol)? {
             Reply::Failed(code) => Err(ClientError::Refused(code)),
@@ -171,7 +178,7 @@ impl BrokerClient {
     }
 
     /// Receives one packet, and the single descriptor it may carry.
-    fn receive(&self) -> Result<(Vec<u8>, Option<OwnedFd>), ClientError> {
+    fn receive(&self) -> Result<(Vec<u8>, Carried), ClientError> {
         let mut payload = [0_u8; MAX_FRAME + MAX_HEADER + 1];
         let mut control = [0_u8; 128];
         let mut iov = libc::iovec {
@@ -195,17 +202,28 @@ impl BrokerClient {
         if received <= 0 {
             return Err(ClientError::Protocol);
         }
-        let descriptors = collect(&message);
-        // A control message the kernel had to truncate may have dropped a descriptor this
-        // process would then never close, so the packet is refused rather than trusted.
-        if message.msg_flags & (libc::MSG_CTRUNC | libc::MSG_TRUNC) != 0 || descriptors.len() > 1 {
+        let mut descriptors = collect(&message);
+        let lost = message.msg_flags & libc::MSG_CTRUNC != 0;
+        if message.msg_flags & libc::MSG_TRUNC != 0 || (descriptors.len() > 1 && !lost) {
             return Err(ClientError::Protocol);
         }
-        Ok((
-            payload[..received as usize].to_vec(),
-            descriptors.into_iter().next(),
-        ))
+        // The kernel cuts the control message short when this process can hold no more
+        // descriptors. Whatever it did deliver is closed rather than trusted.
+        let carried = if lost {
+            Carried::Lost
+        } else {
+            descriptors.pop().map_or(Carried::Nothing, Carried::One)
+        };
+        Ok((payload[..received as usize].to_vec(), carried))
     }
+}
+
+/// What came with one packet.
+enum Carried {
+    Nothing,
+    One(OwnedFd),
+    /// A descriptor was sent and this process could not take it.
+    Lost,
 }
 
 /// Requires the claim reply to name the exact assignment the descriptor packet named.

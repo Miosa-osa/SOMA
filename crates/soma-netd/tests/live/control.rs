@@ -34,10 +34,13 @@ pub fn current_group() -> u32 {
 ///
 /// No bundle is prepared, so the authorization proof creates and leaks no kernel object.
 pub fn broker_on(state: &Path, socket: &Path, authority: ControlAuthority) {
-    let state = state.to_path_buf();
+    serving(super::broker(state, 16), socket, authority);
+}
+
+/// The same for a broker the caller opened.
+pub fn serving(broker: soma_netd::Broker, socket: &Path, authority: ControlAuthority) {
     let path = socket.to_path_buf();
     thread::spawn(move || {
-        let broker = super::broker(&state, 16);
         let _ = serve(broker, &path, 0, authority);
     });
     let deadline = Instant::now() + PATIENCE;

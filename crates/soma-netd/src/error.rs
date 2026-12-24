@@ -99,6 +99,7 @@ pub enum Step {
     GetFlags,
     SetFlags,
     SetAddress,
+    GetAddress,
     SetNetmask,
     AddRoute,
     Netlink,

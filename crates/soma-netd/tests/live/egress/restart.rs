@@ -4,12 +4,16 @@
 //! The new broker puts each bundle claimed with no egress back to its base and leaves a bundle
 //! whose base allows egress alone, and reconcile reports an open ruleset with no recorded window.
 
-use soma_netd::{EgressClass, activate, broker_owner, release};
+use soma_netd::{
+    Assigned, BrokerClient, ClientError, ControlAuthority, EgressClass, Error, Reply, Request,
+    activate, broker_owner, error_code, release,
+};
 
 use super::{GATEWAY_WAIT, bring_up, sandbox_flows};
 use crate::live::{
     self,
     checks::{PROBE, transfer_tap},
+    control::{Client, current_group, serving},
     frames::SynOutcome,
     session, world,
 };
@@ -120,4 +124,80 @@ fn reconcile_reports_an_open_ruleset_nobody_recorded_and_accepts_one_that_is_rec
     );
     drop(guest);
     assert!(release(&broker, assigned).complete);
+}
+
+#[test]
+#[ignore = "requires CAP_NET_ADMIN inside the pinned privileged container"]
+fn a_restarted_daemon_dials_and_changes_a_bundle_the_previous_one_activated() {
+    live::require_privilege();
+    let _world = world::World::build();
+    let state = tempfile::tempdir().expect("state dir");
+    let first = live::broker(state.path(), 16);
+    let (assigned, mut guest) = bring_up(&first, 0xe8, true);
+    let (sleeping, sleeping_guest) = bring_up(&first, 0xe9, false);
+
+    let socket = state.path().join("run").join("broker.sock");
+    let owner = broker_owner();
+    let authority =
+        ControlAuthority::new(owner, current_group(), &[owner], &[]).expect("authority");
+    // Its operator changed the profile meanwhile, which changes nothing for a bundle that lives.
+    serving(
+        live::reconfigured_broker(state.path(), 16),
+        &socket,
+        authority,
+    );
+    let change = |of: &Assigned, egress| {
+        let record = of.record();
+        let client = Client::connect(&socket);
+        client.send(&Request::SetEgress {
+            instance: record.instance,
+            bundle: record.bundle,
+            generation: record.generation,
+            egress,
+            dns: false,
+        });
+        client.reply().expect("answered")
+    };
+    let dial = |of: &Assigned| {
+        let record = of.record();
+        let client = BrokerClient::connect(&socket).expect("connected");
+        client.connect_guest(record.instance, record.bundle, record.generation, 9223)
+    };
+
+    for open in [true, false] {
+        let egress = if open {
+            EgressClass::PublicInternet
+        } else {
+            EgressClass::Denied
+        };
+        let answered = change(&assigned, egress);
+        assert!(
+            matches!(answered, Reply::EgressSet { open: now, changed: true, .. } if now == open),
+            "{answered:?}"
+        );
+        assert_eq!(
+            guest.tcp_syn(world::PUBLIC_ADDRESS, world::PUBLIC_PORT, PROBE) == SynOutcome::SynAck,
+            open
+        );
+    }
+    std::thread::scope(|scope| {
+        let dialing = scope.spawn(|| dial(&assigned));
+        assert!(guest.accept_syn(9223, GATEWAY_WAIT).is_some());
+        dialing
+            .join()
+            .expect("joined")
+            .expect("the guest is dialed");
+    });
+
+    // One that was never activated is still neither dialed nor opened.
+    let inactive = error_code(&Error::InvalidState(""));
+    assert_eq!(dial(&sleeping).err(), Some(ClientError::Refused(inactive)));
+    assert_eq!(
+        change(&sleeping, EgressClass::PublicInternet),
+        Reply::Failed(inactive)
+    );
+
+    drop((guest, sleeping_guest));
+    assert!(release(&first, assigned).complete);
+    assert!(release(&first, sleeping).complete);
 }

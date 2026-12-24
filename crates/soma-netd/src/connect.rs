@@ -25,7 +25,7 @@ use std::{
     time::Duration,
 };
 
-use crate::{Assigned, Broker, Error, Step};
+use crate::{Assigned, Broker, Error, Lease, Step, namespace::NetNamespace};
 
 /// The guest ports a broker may dial: the live browser's control and view ports.
 const BROWSER_PORTS: RangeInclusive<u16> = 9223..=9224;
@@ -104,15 +104,33 @@ impl Broker {
         if !assigned.is_active() {
             return Err(Error::InvalidState("bundle is not activated"));
         }
+        let bundle = assigned.bundle();
+        self.plan(bundle.namespace(), bundle.leases().guest, port)
+    }
+
+    /// The same for a bundle a previous process activated.
+    pub(crate) fn recovered_plan(
+        &self,
+        bundle: &crate::bundle::Recovered,
+        port: u16,
+    ) -> Result<ConnectPlan, Error> {
+        self.plan(&bundle.namespace, bundle.lease, port)
+    }
+
+    fn plan(
+        &self,
+        namespace: &NetNamespace,
+        lease: Lease,
+        port: u16,
+    ) -> Result<ConnectPlan, Error> {
         if !self.connect_ports().permits(port) {
             return Err(Error::Unauthorized("connect port"));
         }
-        let guest = assigned.bundle().leases().guest.guest();
         // The namespace is held open from here, while the assignment is known to be alive, so a
         // plan outliving its bundle can only ever dial inside the namespace it was made for.
         Ok(ConnectPlan {
-            namespace: crate::namespace::NetNamespace::open(assigned.bundle().namespace().path())?,
-            address: SocketAddr::V4(SocketAddrV4::new(guest, port)),
+            namespace: NetNamespace::open(namespace.path())?,
+            address: SocketAddr::V4(SocketAddrV4::new(lease.guest(), port)),
         })
     }
 }
@@ -120,7 +138,7 @@ impl Broker {
 /// One checked dial into one bundle's guest.
 #[derive(Debug)]
 pub struct ConnectPlan {
-    namespace: crate::namespace::NetNamespace,
+    namespace: NetNamespace,
     address: SocketAddr,
 }
 

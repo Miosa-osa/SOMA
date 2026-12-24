@@ -2,7 +2,8 @@
 //!
 //! The checks are the assignment's own, the same ones a guest dial makes: the owner is the
 //! authenticated peer that claimed the bundle and the Instance must be the one the ledger bound
-//! to it. The assignment is taken out of the map for the change, as activation does, and a
+//! to it. A bundle a previous process assigned is checked against its unreleased ledger record.
+//! The assignment is taken out of the map for the change, as activation does, and a
 //! change that finds another request working on the bundle waits for it, as a release does.
 //!
 //! A client stops waiting after a while and then asks for a deny on another connection. That
@@ -15,9 +16,15 @@ use std::{
     time::Duration,
 };
 
-use crate::{Error, PeerIdentity, Reply, Request, error_code};
+use crate::{
+    AssignmentRecord, EgressChange, EgressClass, Error, PeerIdentity, Reply, Request, error_code,
+};
 
-use super::{State, connect::authorize, teardown::HOLD_PATIENCE};
+use super::{
+    Slot, State,
+    connect::{authorize, recorded},
+    teardown::HOLD_PATIENCE,
+};
 
 /// The longest the broker takes to answer one egress change it has begun to serve: the wait for
 /// another request working on the bundle, and then the change.
@@ -51,8 +58,12 @@ pub(super) fn set_egress(
     let mut owned = match state.hold(slot, peer.uid(), HOLD_PATIENCE) {
         Ok(Some(owned)) => owned,
         Ok(None) => {
+            let result = recorded(state, slot, peer, instance).and_then(|record| {
+                still_wanted(connection, egress)?;
+                set_recorded(state, &record, egress, dns)
+            });
             state.settle(slot);
-            return Reply::Failed(error_code(&Error::NotAssigned));
+            return answer(slot, result);
         }
         // Still being worked on. The code of an invalid state says that the bundle is not
         // active, which a caller may read as closed, and this one may be open.
@@ -68,12 +79,45 @@ pub(super) fn set_egress(
         instance,
     )
     .and_then(|()| {
-        if egress.forwards() && hung_up(connection) {
-            return Err(Error::Protocol("the peer that asked to open is gone"));
-        }
+        still_wanted(connection, egress)?;
         state.broker.set_egress(&mut owned.assigned, egress, dns)
     });
     state.own(owned);
+    answer(slot, result)
+}
+
+/// Changes the egress of a bundle only the ledger names, as every live one is after a restart.
+///
+/// The caller holds the slot, so no release and no retry of a start works on the bundle. What
+/// this process put in force is kept until the bundle is released: it is what a later change
+/// starts from, and what tells the retry and `Reconcile` that the window is one asked for.
+fn set_recorded(
+    state: &State,
+    record: &AssignmentRecord,
+    egress: EgressClass,
+    dns: bool,
+) -> Result<EgressChange, Error> {
+    let slot = (record.bundle, record.generation);
+    let bundle = state.broker.recovered(record)?;
+    let earlier = state.maps().earlier.get(&slot).cloned();
+    let known = earlier.is_some();
+    let mut current = earlier.unwrap_or_else(|| record.intent.clone());
+    let result = (state.broker).set_recovered_egress(&bundle, &mut current, known, egress, dns);
+    // A first change that failed leaves the state unknown, so the next one is applied again.
+    if known || result.is_ok() {
+        state.maps().earlier.insert(slot, current);
+    }
+    result
+}
+
+fn still_wanted(connection: &OwnedFd, egress: EgressClass) -> Result<(), Error> {
+    if egress.forwards() && hung_up(connection) {
+        return Err(Error::Protocol("the peer that asked to open is gone"));
+    }
+    Ok(())
+}
+
+fn answer((bundle, generation): Slot, result: Result<EgressChange, Error>) -> Reply {
     match result {
         Ok(change) => Reply::EgressSet {
             bundle,

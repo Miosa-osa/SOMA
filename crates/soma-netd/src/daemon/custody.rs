@@ -31,7 +31,7 @@ pub(super) enum Earlier {
     Held,
     /// A request is working on the slot, or is claiming under the record's identity.
     Busy,
-    /// This process assigned the bundle; it is not a previous process's.
+    /// This process assigned the bundle or gave it the egress it has; it is not to be put back.
     Ours,
 }
 
@@ -72,8 +72,8 @@ impl State {
         Some(owned)
     }
 
-    /// Takes a slot for a release or an egress change by `peer` once no other request is working on it, whether or
-    /// not this process holds its assignment.
+    /// Takes a slot for a release or an egress change by `peer` once no other request is working
+    /// on it, whether or not this process holds its assignment.
     ///
     /// Only one request at a time holds a slot, so two releases of one bundle, or a release
     /// and an activation, can never both tear it down and both recycle its lease.
@@ -116,13 +116,25 @@ impl State {
         let slot = (record.bundle, record.generation);
         let identity = (record.instance, record.operation);
         let mut maps = self.maps();
-        if maps.assigned.contains_key(&slot) || maps.operations.get(&identity) == Some(&slot) {
+        if maps.assigned.contains_key(&slot)
+            || maps.earlier.contains_key(&slot)
+            || maps.operations.get(&identity) == Some(&slot)
+        {
             Earlier::Ours
         } else if maps.pending.contains(&identity) || !maps.busy.insert(slot) {
             Earlier::Busy
         } else {
             Earlier::Held
         }
+    }
+
+    /// Whether this process opened the egress a bundle has now, whoever assigned the bundle.
+    pub(super) fn window_open(&self, slot: Slot) -> bool {
+        let maps = self.maps();
+        let held = maps.assigned.get(&slot);
+        held.map(|owned| &owned.assigned.current)
+            .or_else(|| maps.earlier.get(&slot))
+            .is_some_and(|current| current.egress().forwards())
     }
 
     /// Ends the work on a slot that was not given back with [`State::own`].

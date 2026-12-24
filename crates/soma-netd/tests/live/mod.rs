@@ -17,8 +17,8 @@ pub mod world;
 use std::{net::Ipv4Addr, path::Path};
 
 use soma_netd::{
-    Broker, BundleId, CleanupGeneration, InstanceId, InterfaceName, NetNamespace, NetworkProfile,
-    OperationId, SubnetPlan,
+    Broker, BundleId, Cidr, CleanupGeneration, InstanceId, InterfaceName, NetNamespace,
+    NetworkProfile, OperationId, SubnetPlan,
 };
 
 /// Fails the test with an explicit prerequisite message when the process cannot create
@@ -52,8 +52,26 @@ pub fn profile() -> NetworkProfile {
 }
 
 pub fn broker(state: &Path, limit: u32) -> Broker {
+    broker_with(profile(), state, limit)
+}
+
+/// A broker whose operator changed the lease plan and a protected range since the last one.
+pub fn reconfigured_broker(state: &Path, limit: u32) -> Broker {
+    let profile = NetworkProfile::new(
+        InterfaceName::new(world::UPLINK).expect("uplink"),
+        SubnetPlan::new(Ipv4Addr::new(10, 210, 0, 0), 16).expect("leases"),
+        SubnetPlan::new(Ipv4Addr::new(10, 201, 0, 0), 16).expect("transit"),
+        vec![world::DECLARED_RESOLVER],
+        &[world::HOST_ADDRESS.into()],
+        &[Cidr::v4(Ipv4Addr::new(198, 51, 100, 0), 24).expect("range")],
+    )
+    .expect("profile");
+    broker_with(profile, state, limit)
+}
+
+fn broker_with(profile: NetworkProfile, state: &Path, limit: u32) -> Broker {
     Broker::open(
-        profile(),
+        profile,
         state,
         CleanupGeneration::new(1).expect("generation"),
         limit,

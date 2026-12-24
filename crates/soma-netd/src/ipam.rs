@@ -6,7 +6,7 @@
 //! Indices are never reused inside one allocator generation, so a released lease cannot be
 //! handed to a later Instance until the broker deliberately starts a new generation.
 
-use std::net::Ipv4Addr;
+use std::{collections::VecDeque, net::Ipv4Addr};
 
 use sha2::{Digest, Sha256};
 
@@ -77,6 +77,16 @@ pub struct Lease {
 }
 
 impl Lease {
+    /// The lease whose gateway is `gateway`, or none when no `/30` has it as its first address.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn behind(gateway: Ipv4Addr, index: u32) -> Option<Self> {
+        let bits = gateway.to_bits();
+        (bits % 4 == 1).then(|| Self {
+            network: Ipv4Addr::from_bits(bits - 1),
+            index,
+        })
+    }
+
     /// Returns the allocator index.
     #[must_use]
     pub const fn index(self) -> u32 {
@@ -127,6 +137,8 @@ pub struct Ipam {
     limit: u32,
     /// Indices handed back after a verified release, reused before a fresh one is cut.
     free: Vec<u32>,
+    /// Indices a bundle could not be built on, tried again only when no other is left.
+    aside: VecDeque<u32>,
 }
 
 impl Ipam {
@@ -152,6 +164,7 @@ impl Ipam {
             next: 0,
             limit,
             free: Vec::new(),
+            aside: VecDeque::new(),
         })
     }
 
@@ -161,7 +174,8 @@ impl Ipam {
         self.generation
     }
 
-    /// Allocates a lease pair: a recycled index first, otherwise the next unused one.
+    /// Allocates a lease pair: a recycled index first, otherwise the next unused one, and last
+    /// the one set aside longest ago.
     ///
     /// # Errors
     ///
@@ -169,13 +183,11 @@ impl Ipam {
     pub fn allocate(&mut self) -> Result<LeasePair, Error> {
         let index = if let Some(index) = self.free.pop() {
             index
-        } else {
-            if self.next >= self.limit {
-                return Err(Error::PoolExhausted);
-            }
-            let index = self.next;
+        } else if self.next < self.limit {
             self.next += 1;
-            index
+            self.next - 1
+        } else {
+            self.aside.pop_front().ok_or(Error::PoolExhausted)?
         };
         let guest = self.leases.lease(index).ok_or(Error::PoolExhausted)?;
         let transit = self.transit.lease(index).ok_or(Error::PoolExhausted)?;
@@ -187,9 +199,25 @@ impl Ipam {
     /// The caller must only recycle an index whose bundle the broker verified gone, because the
     /// next holder is given the same addresses.
     pub fn recycle(&mut self, index: u32) {
-        if index < self.next && !self.free.contains(&index) {
+        if self.outstanding(index) {
             self.free.push(index);
         }
+    }
+
+    /// Hands back an index a bundle could not be built on, behind every other.
+    ///
+    /// An address or a route of a bundle this broker does not know, such as a prepared one a
+    /// start has not reaped, may be what stood in the way, and it would again.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn set_aside(&mut self, index: u32) {
+        if self.outstanding(index) {
+            self.aside.push_back(index);
+        }
+    }
+
+    /// Whether an index was handed out and not handed back.
+    fn outstanding(&self, index: u32) -> bool {
+        index < self.next && !self.free.contains(&index) && !self.aside.contains(&index)
     }
 
     /// Starts a new generation, allowing released indices to be reused.
@@ -206,6 +234,7 @@ impl Ipam {
         self.generation = CleanupGeneration::new(next)?;
         self.next = 0;
         self.free.clear();
+        self.aside.clear();
         Ok(self.generation)
     }
 }
@@ -237,91 +266,4 @@ pub struct MacPair {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::BTreeSet;
-
-    use super::*;
-
-    fn plan(third: u8) -> SubnetPlan {
-        SubnetPlan::new(Ipv4Addr::new(10, third, 0, 0), 16).expect("plan")
-    }
-
-    #[test]
-    fn leases_are_consecutive_slash_30s_with_gateway_then_guest() {
-        let lease = plan(200).lease(3).expect("in range");
-        assert_eq!(lease.cidr().to_string(), "10.200.0.12/30");
-        assert_eq!(lease.host(), Ipv4Addr::new(10, 200, 0, 13));
-        assert_eq!(lease.guest(), Ipv4Addr::new(10, 200, 0, 14));
-        assert_eq!(lease.prefix_length(), 30);
-        assert_eq!(plan(200).capacity(), 16_384);
-        assert!(plan(200).lease(16_384).is_none());
-        assert_eq!(
-            SubnetPlan::new(Ipv4Addr::new(10, 0, 0, 0), 30).expect_err("too small"),
-            Error::InvalidProfile("plan prefix length")
-        );
-    }
-
-    #[test]
-    fn allocator_is_bounded_and_never_reuses_inside_a_generation() {
-        let generation = CleanupGeneration::new(1).expect("nonzero");
-        let mut ipam = Ipam::new(plan(200), plan(201), generation, 2).expect("ipam");
-        let first = ipam.allocate().expect("first");
-        let second = ipam.allocate().expect("second");
-        assert_eq!(first.guest.index(), 0);
-        assert_eq!(second.guest.index(), 1);
-        assert_eq!(second.transit.host(), Ipv4Addr::new(10, 201, 0, 5));
-        assert_eq!(
-            ipam.allocate().expect_err("exhausted"),
-            Error::PoolExhausted
-        );
-        assert_eq!(ipam.next_generation().expect("bump").get(), 2);
-        assert_eq!(
-            ipam.allocate()
-                .expect("reuse in new generation")
-                .guest
-                .index(),
-            0
-        );
-        assert_eq!(
-            Ipam::new(plan(200), plan(201), generation, 0).expect_err("zero"),
-            Error::InvalidProfile("lease limit")
-        );
-    }
-
-    #[test]
-    fn a_recycled_index_is_reused_and_a_live_one_is_not_handed_out_twice() {
-        let generation = CleanupGeneration::new(1).expect("nonzero");
-        let mut ipam = Ipam::new(plan(200), plan(201), generation, 2).expect("ipam");
-        let first = ipam.allocate().expect("first");
-        let second = ipam.allocate().expect("second");
-        assert_eq!(ipam.allocate().expect_err("full"), Error::PoolExhausted);
-        ipam.recycle(first.guest.index());
-        // Recycling twice or recycling an index never handed out must not mint a duplicate.
-        ipam.recycle(first.guest.index());
-        ipam.recycle(99);
-        let third = ipam.allocate().expect("recycled");
-        assert_eq!(third.guest.index(), first.guest.index());
-        assert_eq!(
-            ipam.allocate().expect_err("full again"),
-            Error::PoolExhausted
-        );
-        assert_ne!(third.guest.index(), second.guest.index());
-    }
-
-    #[test]
-    fn macs_are_locally_administered_unicast_and_unique_per_bundle() {
-        let mut seen = BTreeSet::new();
-        for index in 1..=512_u32 {
-            let mut bytes = [0; 16];
-            bytes[..4].copy_from_slice(&index.to_be_bytes());
-            let macs = derive_macs(BundleId::new(bytes).expect("nonzero"));
-            assert_eq!(macs.guest[0] & 0b11, 0b10);
-            assert_eq!(macs.tap[0] & 0b11, 0b10);
-            assert_ne!(macs.guest, macs.tap);
-            assert!(seen.insert(macs.guest), "guest MAC collision at {index}");
-            assert!(seen.insert(macs.tap), "tap MAC collision at {index}");
-        }
-        let bundle = BundleId::new([7; 16]).expect("nonzero");
-        assert_eq!(derive_macs(bundle), derive_macs(bundle));
-    }
-}
+mod tests;

@@ -26,7 +26,9 @@ mod allocator;
 mod egress;
 pub(crate) use egress::CHANGE_CEILING;
 pub use egress::EgressChange;
+pub(crate) use recovered::Recovered;
 mod prepare;
+mod recovered;
 mod types;
 
 use allocator::Allocator;
@@ -176,7 +178,7 @@ impl Broker {
                 let torn =
                     release::teardown(&names, zone, &self.ns_dir.join(&short), None, Vec::new());
                 if torn.complete {
-                    self.recycle(leases.guest.index(), zone);
+                    self.set_aside(leases.guest.index(), zone);
                 }
                 Err(error)
             }

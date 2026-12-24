@@ -187,13 +187,16 @@ fn a_start_binds_published_ports_again_and_every_complete_release_gives_them_up(
     );
 
     // The release that tore the bundle down wrote its record but could not make it durable, so
-    // it was answered incomplete. This is its replay.
-    state
-        .broker
-        .ledger()
-        .record_release(slot.0, slot.1)
-        .expect("release record");
+    // it was answered incomplete. Its replay is answered the same way until it is durable.
     let peer = PeerIdentity::new(published.owner, 0, 1);
+    let ledger = state.broker.ledger();
+    ledger.refuse_sync(true);
+    assert!(ledger.record_release(slot.0, slot.1).is_err());
+    assert_eq!(
+        release::asked(&state, peer, slot),
+        Reply::Released { complete: false }
+    );
+    ledger.refuse_sync(false);
     assert_eq!(
         release::asked(&state, peer, slot),
         Reply::Released { complete: true }

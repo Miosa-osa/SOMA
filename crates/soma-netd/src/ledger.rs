@@ -118,7 +118,8 @@ impl Ledger {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NotAssigned`] when no assignment exists.
+    /// Returns [`Error::NotAssigned`] when no assignment exists, or [`Error::Kernel`] at
+    /// [`Step::LedgerWrite`] when the record cannot be written or made durable.
     pub fn record_release(
         &self,
         bundle: BundleId,
@@ -131,10 +132,29 @@ impl Ledger {
         match self.publish(&path, b"released\n") {
             Ok(()) => Ok(ReleaseOutcome::Recorded),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                // The call that linked it may have failed to make it durable.
+                self.sync()?;
                 Ok(ReleaseOutcome::AlreadyPresent)
             }
             Err(error) => Err(Error::io(Step::LedgerWrite, &error)),
         }
+    }
+
+    /// Makes every record linked so far durable.
+    pub(crate) fn sync(&self) -> Result<(), Error> {
+        self.commit()
+            .map_err(|error| Error::io(Step::LedgerWrite, &error))
+    }
+
+    #[cfg(unix)]
+    fn commit(&self) -> io::Result<()> {
+        self.sync.commit(&self.root)
+    }
+
+    #[cfg(not(unix))]
+    #[allow(clippy::unused_self, clippy::unnecessary_wraps)]
+    fn commit(&self) -> io::Result<()> {
+        Ok(())
     }
 
     /// Looks up one bundle and generation.
@@ -182,6 +202,10 @@ impl Ledger {
         {
             let entry = entry.map_err(|error| Error::io(Step::LedgerRead, &error))?;
             let name = entry.file_name().to_string_lossy().into_owned();
+            // A name with a leading dot is a write that never became a record.
+            if name.starts_with('.') {
+                continue;
+            }
             if let Some(stem) = name.strip_suffix(".assigned") {
                 names.push(stem.to_owned());
             }
@@ -203,24 +227,26 @@ impl Ledger {
     }
 
     fn publish(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        let temp = self.root.join(format!(
-            ".tmp-{}-{}",
-            std::process::id(),
-            path.file_name()
-                .map(|n| n.to_string_lossy())
-                .unwrap_or_default()
-        ));
-        let result = write_temp(&temp, bytes).and_then(|()| fs::hard_link(&temp, path));
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let mut attempt = 0_u32;
+        let (temp, written) = loop {
+            let temp = self
+                .root
+                .join(format!(".tmp-{}-{attempt}-{name}", std::process::id()));
+            match write_temp(&temp, bytes) {
+                // A file a broker that was killed left under this process id. It says nothing
+                // about the record, so another name is written instead.
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => attempt += 1,
+                written => break (temp, written),
+            }
+        };
+        let result = written.and_then(|()| fs::hard_link(&temp, path));
         let _ = fs::remove_file(&temp);
         result?;
         // The record exists from here on, whether or not the directory sync below succeeds.
         self.names.created(path);
         self.recorded.created(path);
-        #[cfg(unix)]
-        {
-            self.sync.commit(&self.root)?;
-        }
-        Ok(())
+        self.commit()
     }
 }
 

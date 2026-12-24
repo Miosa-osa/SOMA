@@ -1,4 +1,4 @@
-use super::*;
+use super::{claim::decode_launch, *};
 
 /// The broker's reply is the launch page, so the two must carry the same values.
 ///

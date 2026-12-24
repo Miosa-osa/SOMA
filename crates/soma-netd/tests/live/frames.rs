@@ -15,7 +15,7 @@ use std::{
 
 use soma_guest::LaunchNetwork;
 
-use super::codec::{checksum, ethernet, ethertype, transport_checksum};
+use super::codec::{VNET_HEADER, checksum, ethernet, ethertype, transport_checksum};
 
 mod flow;
 mod inbound;
@@ -240,9 +240,10 @@ impl Guest {
     }
 
     fn send(&self, frame: &[u8]) {
-        // SAFETY: `frame` is a valid buffer for its full length; a failed write is reported
+        let packet = [&[0; VNET_HEADER], frame].concat();
+        // SAFETY: `packet` is a valid buffer for its full length; a failed write is reported
         // by the probe timing out.
-        let _ = unsafe { libc::write(self.tap.as_raw_fd(), frame.as_ptr().cast(), frame.len()) };
+        let _ = unsafe { libc::write(self.tap.as_raw_fd(), packet.as_ptr().cast(), packet.len()) };
     }
 
     fn recv_until(&self, deadline: Instant) -> Option<Vec<u8>> {
@@ -271,6 +272,7 @@ impl Guest {
                 return None;
             }
             buffer.truncate(read as usize);
+            buffer.drain(..VNET_HEADER.min(buffer.len()));
             if self.answer_arp(&buffer) {
                 continue;
             }

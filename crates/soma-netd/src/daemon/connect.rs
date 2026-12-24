@@ -4,15 +4,17 @@
 //! not of anything the request says: the owner is the authenticated peer that claimed the
 //! bundle, the Instance must be the one the ledger bound to it, the destination is that
 //! bundle's own guest, and the port must be on the broker's allowlist.
+//! A bundle a previous process assigned is held by its unreleased ledger record alone, and the
+//! same checks are made against that.
 
 use std::os::fd::{AsFd, OwnedFd};
 
 use crate::{
-    BundleId, CleanupGeneration, Error, InstanceId, PeerIdentity, Reply, TransferHeader,
-    error_code, send_tap,
+    AssignmentRecord, BundleId, CleanupGeneration, Error, InstanceId, PeerIdentity, Reply,
+    TransferHeader, error_code, send_tap,
 };
 
-use super::State;
+use super::{Slot, State};
 
 pub(super) fn connect(
     state: &State,
@@ -21,27 +23,30 @@ pub(super) fn connect(
     target: (InstanceId, BundleId, CleanupGeneration, u16),
 ) -> Reply {
     let (instance, bundle, generation, port) = target;
+    let slot = (bundle, generation);
     // Looked up and checked under the lock; the dial itself, which can wait for the guest,
     // runs after it is released so a slow guest never delays a claim.
-    let (plan, header) = {
-        let maps = state.maps();
-        let Some(owned) = maps.assigned.get(&(bundle, generation)) else {
-            return Reply::Failed(error_code(&Error::NotAssigned));
-        };
+    let live = state.maps().assigned.get(&slot).map(|owned| {
         let record = owned.assigned.record();
-        if let Err(error) = authorize(owned.peer, peer.uid(), record.instance, instance) {
-            return Reply::Failed(error_code(&error));
-        }
-        let plan = match state.broker.connect_plan(&owned.assigned, port) {
-            Ok(plan) => plan,
-            Err(error) => return Reply::Failed(error_code(&error)),
-        };
-        let header = TransferHeader {
-            bundle: record.bundle,
-            generation: record.generation,
-            intent: record.intent_digest,
-        };
-        (plan, header)
+        authorize(owned.peer, peer.uid(), record.instance, instance)?;
+        let plan = state.broker.connect_plan(&owned.assigned, port)?;
+        Ok((plan, record.intent_digest))
+    });
+    // The ledger is read, and a namespace entered, with no lock held.
+    let planned = live.unwrap_or_else(|| {
+        let record = recorded(state, slot, peer, instance)?;
+        let bundle = state.broker.recovered(&record)?;
+        let plan = state.broker.recovered_plan(&bundle, port)?;
+        Ok((plan, record.intent_digest))
+    });
+    let (plan, intent) = match planned {
+        Ok(planned) => planned,
+        Err(error) => return Reply::Failed(error_code(&error)),
+    };
+    let header = TransferHeader {
+        bundle,
+        generation,
+        intent,
     };
     let socket = match plan.dial() {
         Ok(socket) => socket,
@@ -51,6 +56,31 @@ pub(super) fn connect(
         Ok(()) => Reply::Connected { bundle, generation },
         Err(error) => Reply::Failed(error_code(&error)),
     }
+}
+
+/// The unreleased ledger record of a bundle this process holds no assignment for, if `peer`
+/// claimed it for `instance`.
+///
+/// Every live bundle is such a one after a broker restart. The record names the owner as the
+/// lost assignment did, so it is asked the same questions, and a released one is refused as a
+/// bundle nobody holds.
+pub(super) fn recorded(
+    state: &State,
+    slot: Slot,
+    peer: PeerIdentity,
+    instance: InstanceId,
+) -> Result<AssignmentRecord, Error> {
+    let entry = state.broker.ledger().lookup(slot.0, slot.1)?;
+    if entry.released {
+        return Err(Error::NotAssigned);
+    }
+    authorize(
+        entry.record.owner,
+        peer.uid(),
+        entry.record.instance,
+        instance,
+    )?;
+    Ok(entry.record)
 }
 
 /// Whether this peer may dial the guest of an assignment claimed by `owner` for `bound`.
