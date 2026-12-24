@@ -14,6 +14,10 @@ use std::{
 
 use crate::{Cidr, Error, Step};
 
+mod routes;
+
+pub(crate) use routes::routed_leases;
+
 const IFNAMSIZ: usize = 16;
 const IFREQ_DATA: usize = 24;
 const ARPHRD_ETHER: u16 = 1;
@@ -180,11 +184,16 @@ pub(crate) fn set_up(socket: &OwnedFd, name: &str, up: bool) -> Result<(), Error
     )
 }
 
-/// Adds one IPv4 route to `destination` through `gateway`; a `/0` destination is the default.
+/// Adds one IPv4 route to `destination` through `gateway` on the link `device`; a `/0`
+/// destination is the default.
+///
+/// The link is named because the kernel would otherwise take the first one that reaches the
+/// gateway, and another bundle's link may carry the same addresses.
 pub(crate) fn add_route(
     socket: &OwnedFd,
     destination: Cidr,
     gateway: Ipv4Addr,
+    device: &str,
 ) -> Result<(), Error> {
     let Cidr::V4(network, prefix) = destination else {
         return Err(Error::Unimplemented("ipv6 route"));
@@ -194,6 +203,8 @@ pub(crate) fn add_route(
     } else {
         u32::MAX << (32 - u32::from(prefix))
     });
+    // NUL-terminated, and as long as the most the kernel copies from the pointer.
+    let mut device = ifreq(device, [0; IFREQ_DATA]).name;
     let mut route = RouteEntry {
         pad1: 0,
         dst: [0; 16],
@@ -206,7 +217,7 @@ pub(crate) fn add_route(
         class: 0,
         pad4: [0; 3],
         metric: 0,
-        dev: std::ptr::null_mut(),
+        dev: device.as_mut_ptr().cast(),
         mtu: 0,
         window: 0,
         irtt: 0,
@@ -215,7 +226,8 @@ pub(crate) fn add_route(
     route.genmask.copy_from_slice(&inet_data(mask)[..16]);
     route.gateway.copy_from_slice(&inet_data(gateway)[..16]);
     // SAFETY: `SIOCADDRT` reads exactly one `struct rtentry`; `route` is a valid local with
-    // the 120-byte x86_64 layout asserted by the tests and a null device pointer.
+    // the 120-byte x86_64 layout asserted by the tests. The kernel copies `IFNAMSIZ - 1` bytes
+    // from `dev`, which points at the `IFNAMSIZ` bytes of `device`, a local that outlives the call.
     let result = unsafe { libc::ioctl(socket.as_raw_fd(), libc::SIOCADDRT, &raw const route) };
     if result == 0 {
         Ok(())

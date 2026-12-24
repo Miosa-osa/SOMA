@@ -46,8 +46,9 @@ impl Egress {
     /// # Errors
     ///
     /// Returns [`BackendFailureKind::Unsupported`] when the request needs egress and this host
-    /// has no reachable broker, and [`BackendFailureKind::WorkloadRejected`] when the broker
-    /// refuses the stated policy.
+    /// has no reachable broker, [`BackendFailureKind::WorkloadRejected`] when the broker
+    /// refuses the stated policy, [`BackendFailureKind::CapacityExhausted`] when it has no lease
+    /// left, and [`BackendFailureKind::Unavailable`] when it failed at its own work.
     pub(super) fn claim(
         configuration: Option<&BrokerConfiguration>,
         policy: &NetworkPolicy,
@@ -229,68 +230,18 @@ const fn kind_for(error: ClientError) -> BackendFailureKind {
     match error {
         // No broker is the same condition as no broker configured: an operator fact.
         ClientError::Unreachable => BackendFailureKind::Unsupported,
-        // The broker answered, so the host is capable; the exchange did not complete.
-        ClientError::Protocol => BackendFailureKind::Unavailable,
+        // The exchange did not complete, or the broker failed at its own work: a missing privilege
+        // (5), the kernel (6), a tool (7), the ledger (8, 10), the transfer (13), or a state that
+        // has to settle first (16). Another request would have met the same.
+        ClientError::Protocol | ClientError::Refused(5..=8 | 10 | 13 | 16) => {
+            BackendFailureKind::Unavailable
+        }
+        // Every lease of the host is taken, so another host may serve the same request.
+        ClientError::Refused(3) => BackendFailureKind::CapacityExhausted,
         // The broker refused what this request asked for.
         ClientError::Refused(_) => BackendFailureKind::WorkloadRejected,
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn identity() -> LaunchIdentity {
-        let instance = soma::InstanceId::new("89db112753324c3e890ef78b74381aa5").expect("instance");
-        LaunchIdentity::derive(&instance).expect("identity")
-    }
-
-    /// A request that asked for nothing is answered with nothing, not with a lease attempt.
-    #[test]
-    fn a_request_for_no_egress_never_reaches_a_broker() {
-        let identity = identity();
-        for policy in [NetworkPolicy::isolated(), NetworkPolicy::runtime_default()] {
-            let mut egress =
-                Egress::claim(None, &policy, identity, (true, false)).expect("no egress requested");
-            assert!(matches!(egress, Egress::Declined));
-            assert!(egress.attachment(false).is_none());
-            assert!(egress.pending_activation().is_none());
-            assert_eq!(egress.release(), Released::NothingHeld);
-            // The guest still repairs an interface, so it is still given launch values, and they
-            // name the identifier this machine was built with.
-            let launch = egress.launch(identity).expect("link-down values");
-            assert_eq!(launch.vsock_cid(), identity.guest_cid);
-        }
-    }
-
-    /// A request that needs egress on a host with no broker is refused, never quietly served.
-    #[test]
-    fn egress_without_a_broker_is_unsupported_rather_than_a_placeholder() {
-        let policy = NetworkPolicy::new(
-            EgressPolicy::PublicInternet,
-            soma::DnsPolicy::System,
-            Vec::new(),
-        )
-        .expect("policy");
-        assert_eq!(
-            Egress::claim(None, &policy, identity(), (true, false)).err(),
-            Some(BackendFailureKind::Unsupported)
-        );
-    }
-
-    /// A windowed machine on a host with no broker is refused: serving it as the bundle-free
-    /// denied machine would hide that it can never be opened.
-    #[test]
-    fn a_windowed_machine_without_a_broker_is_unsupported_not_declined() {
-        let denied = NetworkPolicy::isolated();
-        assert_eq!(
-            Egress::claim(None, &denied, identity(), (true, true)).err(),
-            Some(BackendFailureKind::Unsupported)
-        );
-        // The same request unwindowed is the bundle-free denied machine it always was.
-        assert!(matches!(
-            Egress::claim(None, &denied, identity(), (true, false)),
-            Ok(Egress::Declined)
-        ));
-    }
-}
+mod tests;

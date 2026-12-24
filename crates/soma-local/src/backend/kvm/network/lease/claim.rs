@@ -35,8 +35,8 @@ impl Lease {
         };
         let (connection, (reply, descriptor)) = match connection.call(&request) {
             // The broker may hold a bundle for this claim that no reply named. It answers the
-            // same claim with the same bundle, so it is asked once more. A broker that does not
-            // answer that either, or restarted since, keeps what it had assigned.
+            // same claim with the same bundle, or gives that one back first if it restarted since,
+            // so it is asked once more. One that does not answer that either keeps it.
             Err(ClientError::Protocol) => {
                 drop(connection);
                 BrokerClient::connect_within(socket, REPLAY_PATIENCE)

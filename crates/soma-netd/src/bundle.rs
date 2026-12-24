@@ -16,10 +16,9 @@ use soma_guest::{ActivationChallenge, LaunchNetwork};
 
 use crate::connect::ConnectPorts;
 use crate::{
-    AssignmentRecord, BundleId, BundleNames, CleanupGeneration, ConntrackZone, DnsPlan, Error,
-    InstanceId, Ipam, Ledger, NetworkIntent, NetworkProfile, OperationId, PortReservation,
-    PublishedPort, RecordOutcome, SandboxRuleset, Step, derive_macs, ingress,
-    namespace::NetNamespace, nft, release, sysctl,
+    AssignmentRecord, BundleId, CleanupGeneration, ConntrackZone, DnsPlan, Error, InstanceId, Ipam,
+    Ledger, NetworkIntent, NetworkProfile, OperationId, PortReservation, PublishedPort,
+    RecordOutcome, SandboxRuleset, Step, ingress, namespace::NetNamespace, nft, sysctl,
 };
 
 mod allocator;
@@ -146,43 +145,15 @@ impl Broker {
 
     /// Prepares one sterile bundle; any failure tears down what was built.
     ///
+    /// Addresses a link of the host already routes, such as those of a bundle a previous process
+    /// left behind, are passed over.
+    ///
     /// # Errors
     ///
     /// Returns the first typed failure after rollback.
     pub fn prepare(&self, id: BundleId) -> Result<SterileBundle, Error> {
         let (leases, zone) = self.take_leases()?;
-        let names = BundleNames::new(&id.short_hex());
-        let short = id.short_hex();
-        let namespace = match NetNamespace::create(&self.ns_dir, &short) {
-            Ok(namespace) => namespace,
-            Err(error) => {
-                // Nothing was built, so the addresses and zone are free again.
-                self.recycle(leases.guest.index(), zone);
-                return Err(error);
-            }
-        };
-        match prepare::build(self, &names, &namespace, leases, zone, id) {
-            Ok((tap, ruleset)) => Ok(SterileBundle {
-                id,
-                generation: self.generation(),
-                names,
-                namespace,
-                tap,
-                leases,
-                macs: derive_macs(id),
-                zone,
-                ruleset,
-            }),
-            Err(error) => {
-                drop(namespace);
-                let torn =
-                    release::teardown(&names, zone, &self.ns_dir.join(&short), None, Vec::new());
-                if torn.complete {
-                    self.set_aside(leases.guest.index(), zone);
-                }
-                Err(error)
-            }
-        }
+        prepare::attempt(self, id, leases, zone)
     }
 
     /// Atomically assigns one sterile bundle to an Instance.

@@ -69,7 +69,8 @@ Two of those failures used to leave the broker serving in a state it took for se
 - A bundle claimed with no egress whose base ruleset could not be rendered again, and whose forwarding could not be switched off either, keeps any window the previous process opened.
   So does every such bundle when the start cannot read the ledger.
   The prune thread tries those again every five seconds until each is closed or released.
-  Only bundles a previous process assigned are tried: this process cannot change the egress of one it did not assign, so no window of its own is closed by the retry.
+  Only bundles a previous process assigned are tried, and of those none whose egress this process has changed.
+  This process remembers each such change until the bundle is released, so the retry closes no window this process opened.
   The start's restore ran before the control socket was bound; the retry runs beside requests.
   It therefore takes the bundle's slot before it touches the bundle, as a release does, and never waits for one: a bundle a request is working on is left for the next pass.
   Once it holds the slot it asks the ledger again, and does not touch a bundle released since it listed it, whose conntrack zone may be another bundle's by then.
@@ -132,19 +133,51 @@ As first built both were refused as not assigned until the sandbox was relaunche
   So after a change of the uplink an opened window carries no traffic until the sandbox is relaunched.
 - The broker does not know which rules a previous process left, so its first change of such a bundle is always applied.
   From then on it remembers what it put in force, and neither the retry of a start nor `Reconcile` takes that window for one nobody asked for.
-- An activation and a replayed claim are still refused after a restart, because the challenge and the TAP descriptor went with the process.
+- An activation is still refused after a restart, because the challenge and the TAP descriptor went with the process.
+- A claim asked again after a restart is answered with another bundle, once the earlier one is given back.
+  The broker finds the earlier one by the Instance and the operation the claim names, among the records that were unreleased when it first read the ledger.
+  Another user is refused as not authorized, and a claim with another context identifier or intent as a mismatch, as for any replay.
+  The peer never learned of the earlier bundle, or it would not ask, so nothing uses it.
+  One that forwards was activated, and the claim is then refused, protocol code 16, because a machine may run on it.
+  The claim is also refused, and the earlier bundle kept, when that cannot be read from the kernel or the bundle cannot be verified gone, so one operation never holds two bundles.
+  An earlier version of this record said a replayed claim was refused after a restart.
+  In fact it was given a second bundle, and the first stayed assigned.
 
 ### A claim whose TAP never arrives
 
 - The client answers a claim whose TAP this process had no descriptor left for with the reply and no TAP, and the launch then gives the bundle back.
 - A claim whose reply was lost or late is asked for once more on a new connection, for at most 10 seconds a step, and the broker answers it with the same bundle.
-- A broker that does not answer the repeat, or that restarted in between, keeps the bundle it had assigned until something names it.
+- A broker that does not answer the repeat keeps the bundle it had assigned until something names it.
+  One that restarted in between gives that bundle back when the repeat reaches it, as described above.
   As first built every such claim left its bundle held.
+
+### What a refused claim is to the caller
+
+`kind_for` in `crates/soma-local/src/backend/kvm/network.rs` turns the broker's protocol code into the failure of a launch.
+
+- Codes 5 to 8, 10, 13 and 16 are the broker's own failures: privilege, kernel, tool, ledger, transfer, and a state that has to settle first.
+  They are `BackendFailureKind::Unavailable`.
+- Code 3, no lease left, is `BackendFailureKind::CapacityExhausted`.
+- Every other code refuses what the request asked for and is `BackendFailureKind::WorkloadRejected`.
+  Before, every code was, so a caller was told that a sound request was wrong.
+
+The loopback listener answers the first two as `503 backend_unavailable` and `503 capacity_exhausted`, where it answered `400 workload_rejected`.
+A runner create that waits for its sandbox and named a network only the broker can give still answers a failure of the broker with the final `409 egress_unavailable`.
+It answered the same when no lease was left, and now answers that with the retryable `503 SOMA_FAST_LANE_UNAVAILABLE`.
+A runner create that answers early reports both as that `503`, as it did before.
 
 ## Consequences
 
 - A lease index no bundle could be built on is tried again only after every other one.
   A prepared bundle a start has not reaped still holds its addresses and routes, and as first built the index it holds was the next one tried, so every new bundle could be refused until it was gone.
+- Before a bundle is built, the broker reads the host's routes and passes over every index whose lease or transit network is already routed to some link.
+  Each free index is looked at once, and when every one is taken the pool is exhausted, protocol code 3.
+  Before, the claim that found the pool empty was refused once for each stale bundle it met.
+  The `EEXIST` those claims met came only when the stale bundle had its lease route.
+  One left by a build that was killed before it added that route, or by a broker with another lease plan, let the new bundle be built with its return route on the stale link.
+- The routes of a bundle name their own link, so no other link with the same addresses can take them.
+  An address left on a link that is down has no route and does not stand in the way.
+  A failed build is the claim's failure at once.
 - A temporary file a killed broker left in the ledger directory is neither read as a record nor taken for the record being written when a process id is used again.
 - A release that waits is not durable: a broker that stops before its turn leaves the bundle assigned in the ledger, and so does a teardown that ran and was not complete.
   A peer that still holds the bundle asks again; for a failed Launch nobody does, and the bundle stays until something names it.
@@ -206,9 +239,15 @@ The authors of the later changes reported these tests as passing without privile
 - `an_index_no_bundle_could_be_built_on_is_tried_after_every_other`, `a_file_left_by_a_killed_broker_is_neither_a_record_nor_in_the_way_of_one` and `a_release_record_that_is_not_durable_is_not_answered_as_present` cover the three ledger and lease rules above.
 - `a_claim_that_no_machine_can_use_is_given_back` covers a claim without its TAP, one whose control message was cut short, and one whose first reply was lost, against a stand-in for the broker.
   None of it was run on KVM.
+- `addresses_a_previous_process_left_routed_are_given_out_only_once_they_are_free` and `a_route_no_wider_than_a_lease_takes_the_lease_it_is_in` cover which index is passed over, with route tables written by the tests.
+- `a_claim_a_previous_process_assigned_is_not_given_a_second_bundle_beside_the_first` covers the checks of a claim asked again after a restart.
+- `only_a_refusal_of_the_request_itself_is_a_rejected_workload` covers what a protocol code becomes.
+- `a_restarted_broker_builds_beside_a_stale_pool_and_answers_a_claim_with_one_bundle` in the live suite builds a bundle beside four stale ones, one of them without its lease route, and one assigned one, and then replays the claim of the assigned one through a restarted daemon.
+  It passed with the rest of the live suite in private network, mount and process namespaces of a development container, not in the pinned live-test image.
+  The build that passed over four taken indices took about 0.04 seconds there, which is no measurement of a production host.
 
 The order of the descriptor limit and the rebind inside `serve` is one line and was checked by reading, because `serve` needs privilege.
 The release of a bundle the ledger no longer names is not tested, because its path lists links and tables in the kernel.
-The live suite, which needs network administration rights, was not run, so the pruning thread's kernel listing and the recycling rule are still not exercised.
+The live suite, which needs network administration rights, was not run for the retention change, so the pruning thread's kernel listing and the recycling rule are still not exercised.
 The author of this record did not rerun the tests.
 Nothing was run on KVM.

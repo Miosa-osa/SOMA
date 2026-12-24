@@ -7,6 +7,8 @@
 //! A replay that changes any bound field is a mismatch rather than a second lease, and a
 //! replay from another peer identity is refused, so one operation can never hold two network
 //! identities.
+//! A bundle a previous process assigned to the same claim is given back before another is taken: the
+//! claim is asked again only when no reply named that bundle, and its TAP went with the process.
 
 use std::{
     fs::File,
@@ -15,13 +17,17 @@ use std::{
 };
 
 use crate::{
-    Assigned, Broker, BundleId, Error, InstanceId, NetworkIntent, OperationId, PeerIdentity, Reply,
-    Step, bundle::AssignFailure, error_code, release, release_sterile, send_tap,
+    Assigned, AssignmentRecord, Broker, BundleId, Error, InstanceId, NetworkIntent, OperationId,
+    PeerIdentity, Reply, Step, bundle::AssignFailure, error_code, release, release_sterile,
+    send_tap,
 };
 
 use std::time::{Duration, Instant};
 
+mod earlier;
+
 use super::{Maps, Owned, State};
+use earlier::settle_earlier;
 
 /// How long a claim waits for an earlier copy of itself before it is refused as in flight.
 const CLAIM_PATIENCE: Duration = Duration::from_secs(5);
@@ -72,6 +78,11 @@ pub(super) fn claim(
         }
     }
     let abandon = |state: &State| state.abandon(identity);
+    if let Err(error) = settle_earlier(state, peer, request) {
+        eprintln!("soma-netd: claim refused: a previous process assigned it a bundle: {error}");
+        abandon(state);
+        return Reply::Failed(error_code(&error));
+    }
     let bundle = match state.take_bundle() {
         Some(bundle) => bundle,
         None => match fresh_id(&state.broker).and_then(|id| state.broker.prepare(id)) {
@@ -122,6 +133,22 @@ pub(super) fn claim(
     }
 }
 
+/// Whether `peer` may replay the claim `owner` made and `record` names.
+fn replays(
+    record: &AssignmentRecord,
+    owner: u32,
+    peer: PeerIdentity,
+    (vsock_cid, intent): (u32, &NetworkIntent),
+) -> Result<(), Error> {
+    if owner != peer.uid() {
+        return Err(Error::Unauthorized("assignment owner"));
+    }
+    if record.vsock_cid != vsock_cid || record.intent_digest != intent.digest() {
+        return Err(Error::ReplayMismatch);
+    }
+    Ok(())
+}
+
 /// Answers a claim whose Instance and operation this broker already assigned.
 fn replay(
     maps: &Maps,
@@ -136,14 +163,13 @@ fn replay(
     let Some(owned) = maps.assigned.get(&key) else {
         return Reply::Failed(error_code(&Error::NotAssigned));
     };
-    if owned.peer != peer.uid() {
-        return Reply::Failed(error_code(&Error::Unauthorized("assignment owner")));
-    }
-    let record = owned.assigned.record();
-    if record.vsock_cid != vsock_cid || record.intent_digest != intent.digest() {
-        return Reply::Failed(error_code(&Error::ReplayMismatch));
-    }
-    match deliver_descriptor(connection, &owned.assigned) {
+    let allowed = replays(
+        owned.assigned.record(),
+        owned.peer,
+        peer,
+        (vsock_cid, intent),
+    );
+    match allowed.and_then(|()| deliver_descriptor(connection, &owned.assigned)) {
         Ok(reply) => reply,
         Err(error) => Reply::Failed(error_code(&error)),
     }

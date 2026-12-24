@@ -4,18 +4,54 @@ use std::os::fd::{AsFd, OwnedFd};
 
 use sha2::{Digest, Sha256};
 
-use super::Broker;
+use super::{Broker, SterileBundle};
 use crate::{
     BundleId, BundleNames, Cidr, ConntrackZone, Error, HostRuleset, LeasePair, SandboxRuleset,
     derive_macs, link,
     namespace::NetNamespace,
-    netlink, nft, sysctl,
+    netlink, nft, release, sysctl,
     tap::{self, TapSpec},
 };
 
 /// The digest that decides whether an assignment may reuse the committed ruleset.
 pub(super) fn ruleset_digest(text: &str) -> [u8; 32] {
     Sha256::digest(text.as_bytes()).into()
+}
+
+/// Builds one sterile bundle on the addresses it is given, or tears down what was built.
+pub(super) fn attempt(
+    broker: &Broker,
+    id: BundleId,
+    leases: LeasePair,
+    zone: ConntrackZone,
+) -> Result<SterileBundle, Error> {
+    let short = id.short_hex();
+    let names = BundleNames::new(&short);
+    let namespace = NetNamespace::create(&broker.ns_dir, &short)
+        .inspect_err(|_| broker.set_aside(leases, zone))?;
+    match build(broker, &names, &namespace, leases, zone, id) {
+        Ok((tap, ruleset)) => Ok(SterileBundle {
+            id,
+            generation: broker.generation(),
+            names,
+            namespace,
+            tap,
+            leases,
+            macs: derive_macs(id),
+            zone,
+            ruleset,
+        }),
+        Err(error) => {
+            drop(namespace);
+            let pin = broker.ns_dir.join(&short);
+            let torn = release::teardown(&names, zone, &pin, None, Vec::new());
+            // What is left of it keeps its addresses, and reconciliation reports it.
+            if torn.complete {
+                broker.set_aside(leases, zone);
+            }
+            Err(error)
+        }
+    }
 }
 
 /// Builds every kernel object of one sterile bundle and returns the TAP descriptor and the
@@ -26,7 +62,7 @@ pub(super) fn ruleset_digest(text: &str) -> [u8; 32] {
 /// ruleset rendered for the prewarm intent; then the host veth address and the host zone and
 /// masquerade table. The links stay down and forwarding stays off until activation, so the
 /// ruleset admitting public egress cannot carry a packet before then.
-pub(super) fn build(
+fn build(
     broker: &Broker,
     names: &BundleNames,
     namespace: &NetNamespace,
@@ -81,6 +117,7 @@ pub(super) fn build(
             &socket,
             Cidr::V4(std::net::Ipv4Addr::UNSPECIFIED, 0),
             leases.transit.host(),
+            &veth_name,
         )?;
         Ok(tap)
     })?;
@@ -92,7 +129,12 @@ pub(super) fn build(
         leases.transit.prefix_length(),
     )?;
     link::set_up(&socket, &names.host_veth, true)?;
-    link::add_route(&socket, leases.guest.cidr(), leases.transit.guest())?;
+    link::add_route(
+        &socket,
+        leases.guest.cidr(),
+        leases.transit.guest(),
+        &names.host_veth,
+    )?;
     nft::apply(
         &HostRuleset {
             names,

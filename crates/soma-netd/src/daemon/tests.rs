@@ -118,6 +118,7 @@ fn no_socket(_: &PortPublication, _: u16) -> Result<PortReservation, Error> {
     })
 }
 
+mod claim;
 mod egress;
 mod release;
 mod restore;

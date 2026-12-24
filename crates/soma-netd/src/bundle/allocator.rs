@@ -1,8 +1,14 @@
 //! The addresses and conntrack zones every bundle draws from.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{ConntrackZone, Error, Ipam, LeasePair};
+use crate::{
+    BundleId, Cidr, CleanupGeneration, ConntrackZone, Error, InstanceId, Ipam, LeasePair,
+    OperationId, link,
+};
+
+/// The bundle each Instance and Launch operation held when this process started.
+type Earlier = BTreeMap<(InstanceId, OperationId), (BundleId, CleanupGeneration)>;
 
 /// The lease and conntrack-zone counters, behind one lock so concurrent preparation cannot
 /// hand two bundles the same addresses.
@@ -13,6 +19,8 @@ pub(super) struct Allocator {
     free_zones: Vec<u16>,
     /// Whether what the ledger still names as assigned was taken out of circulation.
     reserved: bool,
+    /// Whose those were. A bundle this process assigns is never added.
+    earlier: Earlier,
 }
 
 impl Allocator {
@@ -23,12 +31,30 @@ impl Allocator {
             next_zone: 1,
             free_zones: Vec::new(),
             reserved: false,
+            earlier: Earlier::new(),
         }
     }
 
-    /// Takes one lease pair and one conntrack zone, or neither.
-    fn take(&mut self) -> Result<(LeasePair, ConntrackZone), Error> {
-        let leases = self.ipam.allocate()?;
+    /// Takes one lease pair no link routes yet and one conntrack zone, or neither.
+    ///
+    /// Each free index is looked at once at most, and one that is `routed` goes behind the others.
+    fn take(&mut self, routed: &BTreeSet<Cidr>) -> Result<(LeasePair, ConntrackZone), Error> {
+        let held = |pair: LeasePair| {
+            routed.contains(&pair.guest.cidr()) || routed.contains(&pair.transit.cidr())
+        };
+        let mut passed_over = Vec::new();
+        let found = loop {
+            match self.ipam.allocate() {
+                Ok(pair) if held(pair) => {
+                    passed_over.push(pair.guest.index());
+                }
+                found => break found,
+            }
+        };
+        for index in passed_over {
+            self.ipam.set_aside(index);
+        }
+        let leases = found?;
         let zone = if let Some(zone) = self.free_zones.pop() {
             zone
         } else if let Some(next) = self.next_zone.checked_add(1) {
@@ -47,7 +73,7 @@ impl Allocator {
     }
 
     /// Hands back what a bundle could not be built with; its index is used after every other.
-    pub(super) fn set_aside(&mut self, lease_index: u32, zone: ConntrackZone) {
+    fn set_aside(&mut self, lease_index: u32, zone: ConntrackZone) {
         self.ipam.set_aside(lease_index);
         self.free_zone(zone);
     }
@@ -111,24 +137,45 @@ impl super::Broker {
         self.reserve_into(&mut allocator)
     }
 
-    /// Hands back what a bundle could not be built with.
+    /// The bundle a previous process assigned to this Instance and operation, released since or
+    /// not.
     ///
-    /// What stood in the way may be an object of a bundle not yet reaped that holds the same
-    /// addresses, so every other index is tried before this one.
-    pub(super) fn set_aside(&self, lease_index: u32, zone: ConntrackZone) {
+    /// # Errors
+    ///
+    /// Returns the ledger's read failure while no read of it has succeeded yet.
+    pub(crate) fn assigned_before(
+        &self,
+        identity: (InstanceId, OperationId),
+    ) -> Result<Option<(BundleId, CleanupGeneration)>, Error> {
+        let mut allocator = self
+            .allocator
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !allocator.reserved {
+            self.reserve_into(&mut allocator)?;
+        }
+        Ok(allocator.earlier.get(&identity).copied())
+    }
+
+    /// Hands back the addresses and zone of a bundle that could not be built and is verified gone.
+    pub(super) fn set_aside(&self, leases: LeasePair, zone: ConntrackZone) {
         self.allocator
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .set_aside(lease_index, zone);
+            .set_aside(leases.guest.index(), zone);
     }
 
     fn reserve_into(&self, allocator: &mut Allocator) -> Result<usize, Error> {
         let mut leases = BTreeSet::new();
         let mut zones = BTreeSet::new();
+        let mut earlier = Earlier::new();
         for record in self.ledger.unreleased()? {
             leases.insert(record.lease_index);
             zones.insert(record.zone.get());
+            let slot = (record.bundle, record.generation);
+            earlier.insert((record.instance, record.operation), slot);
         }
+        allocator.earlier = earlier;
         allocator.reserve(&leases, &zones);
         Ok(leases.len())
     }
@@ -139,10 +186,15 @@ impl super::Broker {
     /// start could not read the ledger reads it again here, and until that succeeds every
     /// bundle is refused: an index or zone a live bundle holds could otherwise be given twice.
     ///
+    /// A prepared bundle of a previous process is in no record and holds its addresses until a
+    /// start has reaped it, so an index the host already routes to some link is passed over. The
+    /// routes are read before the lock: one added since is of a bundle that holds its own index.
+    ///
     /// # Errors
     ///
-    /// Returns the ledger's read failure, or the allocator's refusal.
+    /// Returns the ledger's or the route table's read failure, or the allocator's refusal.
     pub(super) fn take_leases(&self) -> Result<(LeasePair, ConntrackZone), Error> {
+        let routed = link::routed_leases()?;
         let mut allocator = self
             .allocator
             .lock()
@@ -150,7 +202,7 @@ impl super::Broker {
         if !allocator.reserved {
             self.reserve_into(&mut allocator)?;
         }
-        allocator.take()
+        allocator.take(&routed)
     }
 }
 
@@ -183,71 +235,4 @@ impl super::Broker {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::net::Ipv4Addr;
-
-    use super::*;
-    use crate::{CleanupGeneration, SubnetPlan};
-
-    fn allocator() -> Allocator {
-        let plan = |third| SubnetPlan::new(Ipv4Addr::new(10, third, 0, 0), 16).expect("plan");
-        let generation = CleanupGeneration::new(2).expect("generation");
-        Allocator::new(Ipam::new(plan(200), plan(201), generation, 64).expect("ipam"))
-    }
-
-    #[test]
-    fn a_restarted_broker_never_hands_out_what_an_assigned_bundle_still_holds() {
-        let mut allocator = allocator();
-        let held_leases = BTreeSet::from([0, 3, 7]);
-        let held_zones = BTreeSet::from([1, 4]);
-        allocator.reserve(&held_leases, &held_zones);
-        let mut leases = BTreeSet::new();
-        let mut zones = BTreeSet::new();
-        for _ in 0..20 {
-            let (pair, zone) = allocator.take().expect("take");
-            assert!(
-                leases.insert(pair.guest.index()),
-                "an index is handed out once"
-            );
-            zones.insert(zone.get());
-        }
-        assert!(leases.is_disjoint(&held_leases), "{leases:?}");
-        assert!(zones.is_disjoint(&held_zones), "{zones:?}");
-        assert!(
-            leases.contains(&1) && leases.contains(&2),
-            "free indices are still used"
-        );
-    }
-
-    /// A start that cannot read the ledger knows no live lease, so it hands out none.
-    #[test]
-    fn no_bundle_is_given_addresses_until_the_assigned_ones_are_reserved() {
-        let root = tempfile::tempdir().expect("state");
-        let broker = crate::Broker::for_test(root.path());
-        let unreadable = root.path().join("ledger").join("00-00000001.assigned");
-        std::fs::write(&unreadable, b"not a record").expect("write");
-        assert!(
-            broker.reserve_assigned().is_err(),
-            "the start cannot read it"
-        );
-        assert!(broker.take_leases().is_err(), "nothing is handed out");
-
-        // The ledger can be read again, and names a bundle holding index 7 and zone 8.
-        std::fs::remove_file(&unreadable).expect("remove");
-        let live = crate::ledger::test_record(4, 33);
-        broker.ledger().record_assignment(&live).expect("assigned");
-        for _ in 0..12 {
-            let (pair, zone) = broker.take_leases().expect("take");
-            assert_ne!(pair.guest.index(), live.lease_index);
-            assert_ne!(zone, live.zone);
-        }
-    }
-
-    #[test]
-    fn nothing_held_reserves_nothing() {
-        let mut allocator = allocator();
-        allocator.reserve(&BTreeSet::new(), &BTreeSet::new());
-        let (pair, zone) = allocator.take().expect("take");
-        assert_eq!((pair.guest.index(), zone.get()), (0, 1));
-    }
-}
+mod tests;

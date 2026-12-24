@@ -14,7 +14,7 @@ use soma::{DnsPolicy, EgressPolicy, NetworkPolicy};
 use soma_netd::{ControlAuthority, NetNamespace, NetworkIntent, Reply, Request, broker_owner};
 
 use super::{
-    control::{Client, broker_on, current_group},
+    control::{Client, broker_on, current_group, serving},
     ids, profile,
 };
 
@@ -198,4 +198,82 @@ fn a_peer_that_stops_reading_its_replies_is_disconnected_rather_than_served_fore
         matches!(survivor.reply(), Some(Reply::Failed(_))),
         "the broker did not survive the delivery pressure"
     );
+}
+
+/// A broker that ended left a pool nothing names, which holds the first addresses, and a claim it
+/// assigned and never answered.
+#[test]
+#[ignore = "requires CAP_NET_ADMIN inside the pinned privileged container"]
+fn a_restarted_broker_builds_beside_a_stale_pool_and_answers_a_claim_with_one_bundle() {
+    super::require_privilege();
+    let state = tempfile::tempdir().expect("state dir");
+    let run = tempfile::tempdir().expect("run dir");
+    let socket = run.path().join("host").join("broker.sock");
+    let pins = state.path().join("ns");
+    let first = super::broker(state.path(), 16);
+    let Request::Claim {
+        instance,
+        operation,
+        vsock_cid,
+        intent,
+    } = claim(0xe7, 9)
+    else {
+        unreachable!("a claim");
+    };
+    let unanswered = first.prepare(ids(0x71).0).expect("prepared");
+    let unanswered = first
+        .assign(
+            unanswered,
+            instance,
+            operation,
+            &intent,
+            (vsock_cid, broker_owner()),
+        )
+        .map_err(|failure| failure.error)
+        .expect("assigned");
+    let lost = unanswered.record().bundle;
+    for seed in 0x72..0x76 {
+        drop(first.prepare(ids(seed).0).expect("pooled"));
+    }
+    drop((unanswered, first));
+    // One of the pool's builds was killed before it routed its lease: only its transit is taken.
+    let route = |arguments: &[&str]| {
+        let done = std::process::Command::new("ip")
+            .arg("route")
+            .args(arguments)
+            .output()
+            .expect("ip");
+        assert!(done.status.success(), "{arguments:?}: {done:?}");
+        String::from_utf8(done.stdout).expect("text")
+    };
+    route(&["del", "10.200.0.4/30"]);
+
+    let second = super::broker(state.path(), 16);
+    assert_eq!(second.reserve_assigned(), Ok(1));
+    let started = Instant::now();
+    let built = second
+        .prepare(ids(0x77).0)
+        .expect("a bundle is built although the first addresses are taken");
+    println!("built beside a stale pool in {:?}", started.elapsed());
+    let (lease, link) = (built.leases().guest, built.id().short_hex());
+    assert_eq!(lease.index(), 5, "every index of the pool is passed over");
+    let routed = route(&["show", "10.200.0.20/30"]);
+    assert!(routed.contains(&format!("dev sv{link}")), "{routed}");
+    assert!(soma_netd::release_sterile(&second, built, Vec::new()).complete);
+
+    serving(second, &socket, lifecycle());
+    assert_eq!(pins_settle_at(&pins, 1), 1, "the pool is reaped");
+    let client = Client::connect(&socket);
+    client.send(&claim(0xe7, 9));
+    let Some(Reply::Claimed {
+        bundle, generation, ..
+    }) = claimed(&client)
+    else {
+        panic!("the replayed claim was refused");
+    };
+    assert_ne!(bundle, lost);
+    assert_eq!(NetNamespace::list(&pins).expect("pins").len(), 1);
+    client.send(&Request::Release { bundle, generation });
+    assert_eq!(claimed(&client), Some(Reply::Released { complete: true }));
+    assert_eq!(pins_settle_at(&pins, 0), 0, "nothing is left behind");
 }

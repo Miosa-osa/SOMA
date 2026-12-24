@@ -116,6 +116,7 @@ pub enum Step {
     RecvMsg,
     Clock,
     ListLinks,
+    ListRoutes,
     Connect,
 }
 

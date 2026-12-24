@@ -34,8 +34,8 @@ use std::{
 };
 
 use crate::{
-    BundleNames, Error, PeerIdentity, Reply, error_code, release, release::nothing_remains,
-    release_record,
+    AssignmentRecord, BundleNames, Error, PeerIdentity, Reply, error_code, release,
+    release::nothing_remains, release_record,
 };
 
 use super::{Owned, Slot, State, custody::IN_FLIGHT, deliver, operation_of, pacing::Permit};
@@ -194,21 +194,31 @@ fn release_recorded(
         state.recovered().released(slot);
         return Ok(true);
     }
-    let _turn = asker.turn(state);
-    let evidence = release_record(&state.broker, &entry.record);
-    log_release(&entry.record, &evidence);
+    Ok(tear_down_recorded(state, &entry.record, &asker.turn(state)))
+}
+
+/// Tears down the bundle of an unreleased `record` this process holds no assignment for, and
+/// answers whether that is verified complete. The caller holds the bundle's slot.
+pub(super) fn tear_down_recorded(
+    state: &State,
+    record: &AssignmentRecord,
+    _turn: &Permit<'_>,
+) -> bool {
+    let slot = (record.bundle, record.generation);
+    let evidence = release_record(&state.broker, record);
+    log_release(record, &evidence);
     if evidence.complete {
         state.maps().earlier.remove(&slot);
-        state.forget(operation);
+        state.forget((record.instance, record.operation));
         // The translations are verified gone, so the endpoints a start bound again for them
         // have nothing left to stand for, whichever request wrote the release record.
         state.recovered().released(slot);
     }
     if evidence.recyclable {
         // This is the release that wrote the record, so it is the one that recycles.
-        state.recycle(&entry.record);
+        state.recycle(record);
     }
-    Ok(evidence.complete)
+    evidence.complete
 }
 
 /// Answers a release of a bundle the ledger does not name.
@@ -235,7 +245,7 @@ fn release_unrecorded(state: &State, slot: Slot) -> Result<bool, Error> {
 }
 
 /// Says why a release was not verified complete; reconciliation owns what is left.
-fn log_release(record: &crate::AssignmentRecord, evidence: &crate::ReleaseEvidence) {
+fn log_release(record: &AssignmentRecord, evidence: &crate::ReleaseEvidence) {
     if let Some(usage) = evidence.usage {
         // The veth the counters lived on is gone, so this is the last time they can be reported.
         crate::snapshot::note_released(record, usage);
