@@ -7,9 +7,11 @@ mod network;
 
 use network::NetworkInput;
 
-/// The isolation backend. `auto` and `local` use what the server's operator chose. A backend the
-/// operator did not allow is refused; `docker` is a container on a shared kernel rather than a VM,
-/// and always needs the operator to have started the server with it.
+/// The isolation backend. `auto` and `local` use what the server's operator chose, and when the
+/// operator chose none they mean a virtual machine: KVM on Linux, the Apple VM on macOS. They never
+/// mean Docker here, unlike the `soma` command line's `auto` on macOS. A backend the operator did
+/// not allow is refused; `docker` is a container on a shared kernel rather than a VM, and always
+/// needs the operator to have started the server with it.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum BackendInput {

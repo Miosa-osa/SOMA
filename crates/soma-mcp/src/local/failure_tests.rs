@@ -27,3 +27,20 @@ fn a_cleanup_that_timed_out_is_a_cleanup_failure() {
         RuntimeFailureKind::CleanupIncomplete
     );
 }
+
+/// The identical stop succeeds after a stop that found an interrupted command, so only a stop
+/// may send that failure again. Whether a mapped failure is retryable is this answer and nothing
+/// else for the `Internal` kind an interruption maps to.
+#[test]
+fn only_a_stop_may_resend_after_an_interrupted_command() {
+    assert_eq!(
+        map_run_failure_kind(RunFailureKind::Interrupted),
+        RuntimeFailureKind::Internal
+    );
+    assert!(stop_clears(RunFailureKind::Interrupted));
+    assert!(!clears_on_its_own(RunFailureKind::Interrupted));
+    assert!(!stop_clears(RunFailureKind::ObservationMismatch));
+    assert!(!stop_clears(RunFailureKind::StateStore {
+        kind: StateStoreFailureKind::Corrupt
+    }));
+}

@@ -39,6 +39,8 @@ fn run() -> i32 {
         );
         return ProcessExit::Success.code();
     }
+    // Every process of this binary, the machine host included, holds workers of this build only.
+    soma_local::declare_build(&soma_version::build!());
     let format = requested_format(&arguments);
     let cli = match Cli::try_parse_from(&arguments) {
         Ok(cli) => cli,

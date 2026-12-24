@@ -103,7 +103,7 @@ mod backend;
 mod failure;
 
 use self::backend::{request_backend, selection};
-use self::failure::{map_managed_failure, map_run_failure, map_store_failure};
+use self::failure::{map_managed_failure, map_run_failure, map_stop_failure, map_store_failure};
 
 fn invoke_runtime(
     runtime: &mut LocalRuntime,
@@ -193,7 +193,7 @@ fn invoke_runtime(
             runtime
                 .stop_machine(request.into_facade())
                 .map(|outcome| ended_result(instance, outcome.receipt()).map(RuntimeResponse::Stop))
-                .map_err(|failure| map_managed_failure(&failure))?
+                .map_err(|failure| map_stop_failure(&failure))?
         }
         RuntimeRequest::Destroy(request) => {
             let instance = request.instance_id().clone();

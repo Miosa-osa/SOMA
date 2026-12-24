@@ -14,13 +14,30 @@ use super::{Execution, success::command_status};
 #[path = "failure/local.rs"]
 mod local;
 pub(super) use local::{local_failure, not_hosted};
+#[path = "failure/listing.rs"]
+mod listing;
+pub(super) use listing::listing_failure;
+#[path = "failure/stop.rs"]
+mod stop;
+pub(super) use stop::stop_failure;
+#[cfg(test)]
+use stop::stop_failure_details;
 
 pub(super) fn run_failure(
     command: &'static str,
     instance_id: soma::InstanceId,
     failure: &RunFailure,
 ) -> Execution {
-    let (body, exit) = failure_details(failure.kind());
+    operation_failure(command, instance_id, failure, failure_details)
+}
+
+fn operation_failure(
+    command: &'static str,
+    instance_id: soma::InstanceId,
+    failure: &RunFailure,
+    details: fn(RunFailureKind) -> (FailureBody, ProcessExit),
+) -> Execution {
+    let (body, exit) = details(failure.kind());
     let result = failure.output().and_then(|output| {
         command_status(*failure.receipt().terminal_status()).map(|status| {
             ResultBody::Command(CommandReport {
@@ -81,41 +98,6 @@ pub(super) fn managed_failure(
                 },
             )
         }
-    }
-}
-
-/// Reports a failure from an operation that names no Instance.
-///
-/// An enumeration is the only one. It reads the store and asks the backend what it can reach, so
-/// the failures it can produce are the store's; an operation failure carries a receipt for one
-/// Instance, which an enumeration never asked about, and reaching this with one would mean the
-/// engine answered about a sandbox that was not part of the question.
-pub(super) fn listing_failure(command: &'static str, failure: &ManagedFailure) -> Execution {
-    match failure {
-        ManagedFailure::StateStore(kind) => Execution {
-            response: Response::failure(command, state_store_body(*kind)),
-            exit: ProcessExit::Software,
-        },
-        ManagedFailure::State(state) => {
-            let (body, exit) = managed_state_details(*state);
-            Execution {
-                response: Response::failure(command, body),
-                exit,
-            }
-        }
-        ManagedFailure::Backend(_)
-        | ManagedFailure::Operation(_)
-        | ManagedFailure::ReplayUnavailable(_) => Execution {
-            response: Response::failure(
-                command,
-                FailureBody::new(
-                    "internal_error",
-                    "the listing reported a failure that names one sandbox",
-                    false,
-                ),
-            ),
-            exit: ProcessExit::Software,
-        },
     }
 }
 
@@ -185,7 +167,7 @@ pub(super) fn backend_failure_details(
         return local::cleanup_incomplete();
     }
     match kind {
-        BackendFailureKind::Unsupported => (
+        BackendFailureKind::Unsupported | BackendFailureKind::PreparedNotOffered => (
             FailureBody::new(
                 "unsupported_backend",
                 "backend operation is unsupported",
@@ -193,7 +175,9 @@ pub(super) fn backend_failure_details(
             ),
             ProcessExit::UnsupportedBackend,
         ),
-        BackendFailureKind::Unavailable | BackendFailureKind::CapacityExhausted => (
+        BackendFailureKind::Unavailable
+        | BackendFailureKind::CapacityExhausted
+        | BackendFailureKind::PreparedPoolShort => (
             FailureBody::new(
                 "backend_unavailable",
                 "backend capability is unavailable",

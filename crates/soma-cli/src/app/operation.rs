@@ -11,7 +11,9 @@ use crate::{
 
 use super::{
     Execution,
-    failure::{listing_failure, local_failure, managed_failure, not_hosted, run_failure},
+    failure::{
+        listing_failure, local_failure, managed_failure, not_hosted, run_failure, stop_failure,
+    },
     resize::resize,
     success::{command_success, ended_success, machine_success},
 };
@@ -91,7 +93,7 @@ fn dispatch(
             request,
         } => match runtime.stop_machine(request) {
             Ok(outcome) => ended_success(command, instance_id, outcome.receipt()),
-            Err(failure) => managed_failure(command, instance_id, &failure),
+            Err(failure) => stop_failure(command, instance_id, &failure),
         },
         PreparedOperation::File {
             instance_id,

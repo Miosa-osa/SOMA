@@ -119,7 +119,10 @@ const fn checkpoint_failure(error: soma_local::CheckpointFailure) -> ProcessExit
     use soma_local::CheckpointFailure;
     match error {
         CheckpointFailure::NotFound => ProcessExit::NotFound,
-        CheckpointFailure::CaptureRefused => ProcessExit::Conflict,
+        CheckpointFailure::CaptureRefused
+        | CheckpointFailure::Paused
+        | CheckpointFailure::MemoryPlugged
+        | CheckpointFailure::VolumeNotAttached => ProcessExit::Conflict,
         CheckpointFailure::Unsupported => ProcessExit::CapabilityUnavailable,
         CheckpointFailure::Unconfirmed => ProcessExit::CleanupUncertain,
         CheckpointFailure::Storage => ProcessExit::BackendFailure,

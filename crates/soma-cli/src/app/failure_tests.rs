@@ -11,7 +11,10 @@ use soma_local::{LocalFailureKind, MachineHosting};
 
 use crate::exit::ProcessExit;
 
-use super::{backend_failure_details, failure_details, local_failure, managed_failure, not_hosted};
+use super::{
+    backend_failure_details, failure_details, local_failure, managed_failure, not_hosted,
+    stop_failure_details,
+};
 
 const INSTANCE: &str = "22222222222222222222222222222222";
 
@@ -135,6 +138,28 @@ fn an_interrupted_command_is_neither_retryable_nor_a_guest_exit() {
 
     assert!(!body.retryable);
     assert_ne!(exit, ProcessExit::GuestNonzero);
+}
+
+/// A stop that finds the interrupted command leaves an ended Instance the identical stop then
+/// records as stopped, so it is the one operation whose interruption may be sent again.
+#[test]
+fn a_stop_that_found_an_interrupted_command_may_be_sent_again() {
+    let (body, exit) = stop_failure_details(RunFailureKind::Interrupted);
+
+    assert_eq!(body.code, "guest_interrupted");
+    assert!(body.retryable);
+    assert_eq!(exit, ProcessExit::BackendFailure);
+
+    // Nothing else a stop reports is changed by who asked.
+    for kind in [
+        RunFailureKind::CleanupIncomplete,
+        RunFailureKind::ObservationMismatch,
+    ] {
+        let (stop, _) = stop_failure_details(kind);
+        let (other, _) = failure_details(kind);
+        assert_eq!(stop.code, other.code);
+        assert!(!stop.retryable);
+    }
 }
 
 /// Every backend addresses its machine by Instance identity from a process that need not be the

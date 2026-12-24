@@ -18,6 +18,12 @@ struct Arguments {
     state_root: Option<PathBuf>,
 
     /// The only backend tool calls may use. Docker is refused unless it is named here.
+    ///
+    /// Without it, a call that leaves the backend open on macOS gets an Apple virtual machine.
+    /// That differs from `soma --backend auto`, which picks Docker there when its daemon answers,
+    /// so a sandbox `soma` launched on Docker that way is reached only with `--backend docker`.
+    /// A sandbox launched here through an open call on macOS is an Apple virtual machine, and
+    /// `soma` reaches it with `--backend macos` whenever Docker's daemon answers.
     #[arg(long, value_enum, value_name = "BACKEND")]
     backend: Option<Backend>,
 }
@@ -64,6 +70,8 @@ async fn main() {
         );
         return;
     }
+    // Every process of this binary, the machine host included, holds workers of this build only.
+    soma_local::declare_build(&soma_version::build!());
     let mut invocation = std::env::args_os().skip(1);
     if invocation.next().as_deref() == Some(std::ffi::OsStr::new(MACHINE_HOST)) {
         let socket = invocation.next().unwrap_or_default();

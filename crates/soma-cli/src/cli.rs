@@ -33,6 +33,12 @@ pub struct Cli {
     pub format: OutputFormat,
 
     /// Runtime backend. Auto selects the supported local isolation engine.
+    ///
+    /// On Apple Silicon macOS auto is Docker when its daemon answers and the Apple virtual
+    /// machine otherwise. `soma-mcp` never picks Docker for an open choice, so a sandbox launched
+    /// here on Docker is reached from it only when it was started with `--backend docker`. A
+    /// sandbox `soma-mcp` launched through an open choice there is an Apple virtual machine, and
+    /// is reached from here with `--backend macos` whenever Docker's daemon answers.
     #[arg(long, global = true, value_enum, default_value = "auto")]
     pub backend: BackendSelection,
 

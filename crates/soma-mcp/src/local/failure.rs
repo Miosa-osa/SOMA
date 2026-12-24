@@ -13,6 +13,30 @@ use crate::{RuntimeFailure, RuntimeFailureKind};
 use super::{receipt, terminal_status};
 
 pub(super) fn map_run_failure(failure: &RunFailure) -> RuntimeFailure {
+    map_operation_failure(failure, clears_on_its_own)
+}
+
+/// Maps a failed stop, which differs from every other operation in one answer.
+pub(super) fn map_stop_failure(failure: &ManagedFailure) -> RuntimeFailure {
+    match failure {
+        ManagedFailure::Operation(failure) => map_operation_failure(failure, stop_clears),
+        other => map_managed_failure(other),
+    }
+}
+
+/// Whether a failed stop could succeed when the identical stop is sent again.
+///
+/// A stop that finds a command whose process died releases the sandbox and reports the
+/// interruption without recording itself. What it leaves is an ended Instance with its cleanup
+/// complete, and the identical stop records that as stopped.
+const fn stop_clears(kind: RunFailureKind) -> bool {
+    matches!(kind, RunFailureKind::Interrupted) || clears_on_its_own(kind)
+}
+
+fn map_operation_failure(
+    failure: &RunFailure,
+    clears: fn(RunFailureKind) -> bool,
+) -> RuntimeFailure {
     let kind = map_run_failure_kind(failure.kind());
     let Ok(receipt) = receipt(failure.receipt()) else {
         return RuntimeFailure::new(RuntimeFailureKind::Internal);
@@ -31,7 +55,7 @@ pub(super) fn map_run_failure(failure: &RunFailure) -> RuntimeFailure {
     } else {
         RuntimeFailure::with_receipt(kind, receipt)
     };
-    if clears_on_its_own(failure.kind()) {
+    if clears(failure.kind()) {
         mapped
     } else {
         mapped.permanent()
@@ -41,7 +65,8 @@ pub(super) fn map_run_failure(failure: &RunFailure) -> RuntimeFailure {
 /// Whether what failed could be gone the next time the identical request is sent.
 ///
 /// An interrupted command was recovered by releasing its sandbox, and evidence that broke the
-/// contract is a defect, so neither is changed by asking again.
+/// contract is a defect, so neither is changed by asking again. A stop is the exception for the
+/// first of them, and [`stop_clears`] says why.
 const fn clears_on_its_own(kind: RunFailureKind) -> bool {
     match kind {
         RunFailureKind::Interrupted | RunFailureKind::ObservationMismatch => false,
@@ -109,10 +134,12 @@ const fn map_run_failure_kind(kind: RunFailureKind) -> RuntimeFailureKind {
         }
         | RunFailureKind::CleanupIncomplete => RuntimeFailureKind::CleanupIncomplete,
         RunFailureKind::Backend { kind, .. } => match kind {
-            BackendFailureKind::Unsupported => RuntimeFailureKind::Unsupported,
-            BackendFailureKind::Unavailable | BackendFailureKind::CapacityExhausted => {
-                RuntimeFailureKind::Unavailable
+            BackendFailureKind::Unsupported | BackendFailureKind::PreparedNotOffered => {
+                RuntimeFailureKind::Unsupported
             }
+            BackendFailureKind::Unavailable
+            | BackendFailureKind::CapacityExhausted
+            | BackendFailureKind::PreparedPoolShort => RuntimeFailureKind::Unavailable,
             BackendFailureKind::ResourceConflict
             | BackendFailureKind::SandboxPaused
             | BackendFailureKind::CheckpointIncompatible => RuntimeFailureKind::Conflict,
