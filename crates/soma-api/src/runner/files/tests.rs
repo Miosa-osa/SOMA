@@ -5,6 +5,7 @@
 //! what a request reaching a real sandbox gets; the HTTP route and the sandbox addressing around
 //! it are proved through `Runner::handle` in the service's own tests.
 
+mod appends;
 mod memory;
 mod moves;
 mod reads;

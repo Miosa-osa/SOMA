@@ -12,6 +12,8 @@ use soma_local::{BackendSelection, LocalRuntimeConfig};
 
 #[path = "main/options.rs"]
 mod options;
+#[path = "main/sizing.rs"]
+mod sizing;
 
 use options::Options;
 
@@ -170,7 +172,7 @@ fn run() -> i32 {
     if restored > 0 {
         eprintln!("soma-api: automatic sizing restored for {restored} sandbox(es)");
     }
-    start_autosize(pool.clone());
+    sizing::start(&pool);
     if !start_record_sweep(pool.clone(), config.state_root()) || !start_egress_sweep(egress_sweep) {
         return 71;
     }
@@ -219,17 +221,6 @@ fn report_ownerless(pool: &FacadePool<LocalFacade>) {
             }
         }
         Err(_) => eprintln!("soma-api: WARNING: sandbox owners could not be checked at start"),
-    }
-}
-
-/// Starts the automatic sizing controller on facades leased from the request pool.
-fn start_autosize(pool: FacadePool<LocalFacade>) {
-    let started = soma_api::autosize::spawn(move || {
-        pool.acquire_timeout(POOL_WAIT_TIMEOUT)
-            .map(|lease| Box::new(lease) as Box<dyn SandboxFacade>)
-    });
-    if started.is_err() {
-        eprintln!("soma-api: automatic sizing could not start");
     }
 }
 

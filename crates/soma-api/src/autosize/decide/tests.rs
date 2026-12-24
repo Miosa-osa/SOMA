@@ -91,19 +91,125 @@ fn memory_shrinks_after_a_calm_run_to_what_is_used_with_room() {
 
 #[test]
 fn memory_that_stays_high_but_does_not_rise_never_grows() {
-    // Host readings keep every page ever touched: a full but steady guest is not short.
+    // Host readings keep every page ever touched: a full but steady guest at rest is not short.
     let mut calm = Calm::default();
     for _ in 0..40 {
         assert_ne!(
-            memory(&POLICY, &sample(1.5, 2, 4000, 4096), &mut calm).map(|mb| mb > 4096),
+            memory(&POLICY, &sample(0.1, 2, 4000, 4096), &mut calm).map(|mb| mb > 4096),
             Some(true)
         );
     }
     assert_eq!(
-        memory(&POLICY, &sample(1.5, 2, 4200, 4096), &mut calm),
+        memory(&POLICY, &sample(0.1, 2, 4200, 4096), &mut calm),
         None,
         "a rise of under half a block is noise"
     );
+    // Nor is one at work that has room left for a rise to show.
+    for _ in 0..40 {
+        assert_eq!(
+            memory(&POLICY, &sample(1.5, 2, 3700, 4096), &mut calm),
+            None
+        );
+    }
+}
+
+/// A machine as the host sees it: its guest never gives a page it touched back, except with the
+/// block that is unplugged.
+struct Machine {
+    total: u64,
+    touched: u64,
+    calm: Calm,
+}
+
+impl Machine {
+    /// `readings` in a row with the guest needing `need` and keeping `cpu` processors busy.
+    fn runs(&mut self, readings: u32, need: u64, cpu: f64) {
+        let size = |memory_mb| Size {
+            cpu_limit: 4,
+            booted_cpu: 4,
+            memory_mb,
+            booted_mb: 4096,
+            ceiling_mb: 32768,
+        };
+        for _ in 0..readings {
+            self.touched = self.touched.max(need).min(self.total);
+            let sample = sample(cpu, 4, self.touched, self.total);
+            let policy = Policy {
+                min_cpu: 4,
+                ..POLICY
+            };
+            if let (_, Some(next)) = next(&policy, &size(self.total), &sample, &mut self.calm) {
+                self.total = next;
+            }
+        }
+    }
+}
+
+#[test]
+fn a_guest_that_was_shrunk_until_it_was_full_grows_for_its_next_build() {
+    let mut machine = Machine {
+        total: 4096,
+        touched: 500,
+        calm: Calm::default(),
+    };
+    machine.runs(2, 1000, 1.0);
+    machine.runs(40, 12000, 1.0);
+    assert!(machine.total >= 12000, "{}", machine.total);
+    machine.runs(400, 800, 0.05);
+    assert_eq!((machine.total, machine.touched), (4096, 4096));
+
+    machine.runs(20, 12000, 1.0);
+    assert!(machine.total >= 12000, "{}", machine.total);
+}
+
+#[test]
+fn a_full_guest_at_work_that_needs_no_more_is_grown_one_step_and_no_further() {
+    let mut machine = Machine {
+        total: 4096,
+        touched: 4096,
+        calm: Calm::default(),
+    };
+    machine.runs(1000, 4096, 1.0);
+    assert_eq!(machine.total, 5120);
+
+    // One whose guest plugs nothing is not asked at every reading.
+    let mut calm = Calm::default();
+    let asked = (0..REFUSED_READINGS)
+        .filter(|_| memory(&POLICY, &sample(1.0, 4, 4096, 4096), &mut calm).is_some())
+        .count();
+    assert_eq!(asked, 1);
+}
+
+#[test]
+fn a_range_that_ends_between_two_blocks_is_served_up_to_the_last_whole_one() {
+    let policy = Policy {
+        min_cpu: 1,
+        max_cpu: 9,
+        min_memory_mb: 2047,
+        max_memory_mb: 5001,
+    };
+    let size = Size {
+        cpu_limit: 4,
+        booted_cpu: 4,
+        memory_mb: 2048,
+        booted_mb: 1025,
+        ceiling_mb: 8193,
+    };
+    let mut calm = Calm {
+        baseline_mb: Some(0),
+        ..Calm::default()
+    };
+    let full = sample(3.0, 4, 4000, 4097);
+    assert_eq!(next(&policy, &size, &full, &mut calm).1, Some(5001));
+    let policy = Policy {
+        max_memory_mb: 5000,
+        ..policy
+    };
+    calm.baseline_mb = Some(0);
+    assert_eq!(next(&policy, &size, &full, &mut calm), (None, Some(4999)));
+    // There it stays, and nothing is asked for again.
+    let full = sample(3.0, 4, 4990, 4999);
+    assert_eq!(next(&policy, &size, &full, &mut calm), (None, None));
 }
 
 #[test]

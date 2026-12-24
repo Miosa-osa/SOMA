@@ -18,9 +18,11 @@ pub fn iso8601_micros(at: SystemTime) -> String {
 
 /// Formats whole seconds since the epoch the way Elixir's `DateTime.from_unix!/1` followed by
 /// `DateTime.to_iso8601/1` renders them: no fractional digits and a `Z`.
+///
+/// Total over `u64`, because a guest states the seconds and a [`SystemTime`] cannot hold them all.
 #[must_use]
 pub fn iso8601_seconds(seconds: u64) -> String {
-    let (date, time, _) = parts(UNIX_EPOCH + std::time::Duration::from_secs(seconds));
+    let (date, time) = date_and_time(seconds);
     format!("{date}T{time}Z")
 }
 
@@ -28,7 +30,11 @@ fn parts(at: SystemTime) -> (String, String, u32) {
     // An instant before 1970 is a broken host clock; it is rendered as the epoch rather than
     // failing a response or a journal line over it.
     let since_epoch = at.duration_since(UNIX_EPOCH).unwrap_or_default();
-    let total_seconds = since_epoch.as_secs();
+    let (date, time) = date_and_time(since_epoch.as_secs());
+    (date, time, since_epoch.subsec_micros())
+}
+
+fn date_and_time(total_seconds: u64) -> (String, String) {
     let days = total_seconds / 86_400;
     let of_day = total_seconds % 86_400;
     let (year, month, day) = civil_from_days(days);
@@ -40,7 +46,6 @@ fn parts(at: SystemTime) -> (String, String, u32) {
             (of_day % 3_600) / 60,
             of_day % 60
         ),
-        since_epoch.subsec_micros(),
     )
 }
 
@@ -90,6 +95,8 @@ mod tests {
     fn formats_whole_seconds_without_a_fraction() {
         assert_eq!(iso8601_seconds(0), "1970-01-01T00:00:00Z");
         assert_eq!(iso8601_seconds(1_790_960_645), "2026-10-02T17:04:05Z");
+        // A guest may state any of them; adding this one to a `SystemTime` panics.
+        assert_eq!(iso8601_seconds(u64::MAX), "584554051223-11-09T07:00:15Z");
     }
 
     #[test]

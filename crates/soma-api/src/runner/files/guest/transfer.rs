@@ -5,8 +5,19 @@
 //! it fills a temporary sibling, sets the sibling's mode, and renames it over the target, which
 //! is what the platform's guest daemon does too, so a concurrent reader sees the old file or the
 //! new one and never a mixture. A write that fails part way removes its sibling.
+//!
+//! Adding to an existing file is the one exception. Its other writers hold the file itself, so a
+//! copy renamed over it, or cutting it back after a failure, would take the file from under them.
+//! It is written in place, and a failure that may have left part of it there is
+//! [`Stop::PartlyAppended`], which no caller is told to retry.
+//!
+//! It is written from the size the file had when the append began, because the guest's write names
+//! an offset. What another process adds after that is overwritten, for as far as the append reaches.
 
-use soma::{FileAnswer, FileKind, FileOperation, FileRefusal};
+use soma::{
+    BackendFailureKind, FileAnswer, FileKind, FileOperation, FileRefusal, ManagedFailure,
+    ManagedStateError,
+};
 
 use super::{GuestFiles, Stop, ask, kind_of, staged::Staged, stat};
 use crate::runner::files::path::GuestPath;
@@ -118,16 +129,18 @@ pub(crate) fn write(
     contents: &[u8],
     how: Written,
 ) -> Result<u64, Stop> {
-    let existing = if how.append || how.mode.is_some() {
+    if how.append {
+        match stat(guest, path) {
+            Ok(found) => return append(guest, path, found.size, contents),
+            Err(Stop::Refused(FileRefusal::NotFound)) => {}
+            Err(stop) => return Err(stop),
+        }
+    }
+    let existing = if how.mode.is_some() && !how.append {
         kind_of(guest, path)?
     } else {
         None
     };
-    if how.append && existing.is_some() {
-        let start = stat(guest, path)?.size;
-        write_ranges(guest, path, start, contents, false)?;
-        return Ok(start.saturating_add(len(contents)));
-    }
     // The mode applies to a file this write brings into being, as the platform's contract says;
     // replacing an existing file leaves it at the default, as the platform's guest daemon does.
     let mode = match (existing, how.mode) {
@@ -137,32 +150,72 @@ pub(crate) fn write(
     if existing == Some(FileKind::Directory) {
         return Err(Stop::Refused(FileRefusal::WrongKind));
     }
-    replace(guest, path, contents, mode)?;
-    Ok(len(contents))
-}
-
-/// Fills a temporary sibling, sets its mode, and renames it over `path`.
-fn replace(
-    guest: &mut dyn GuestFiles,
-    path: &GuestPath,
-    contents: &[u8],
-    mode: u32,
-) -> Result<(), Stop> {
     let mut staged = Staged::begin(guest, path.clone())?;
     let published = staged
         .append(guest, contents)
-        .and_then(|()| staged.publish(guest, mode));
+        .and_then(|()| staged.settle(guest, mode))
+        .and_then(|()| {
+            staged.publish(guest).map_err(|stop| match stop {
+                // A guest that refuses the rename did not do it.
+                Stop::Refused(_) => stop,
+                // Only here may the target hold the content, and the same append would add to it.
+                _ if how.append && !never_asked(&stop) => Stop::PartlyAppended,
+                _ => stop,
+            })
+        });
     if published.is_err() {
         staged.discard(guest);
     }
-    published.map(|_| ())
+    published
 }
 
-/// Writes `contents` from `start` in transfers, creating the file with the first one when asked.
-pub(super) fn write_ranges(
+/// Adds `contents` to the existing file at `path`, which was `start` bytes long.
+fn append(
     guest: &mut dyn GuestFiles,
     path: &GuestPath,
     start: u64,
+    contents: &[u8],
+) -> Result<u64, Stop> {
+    let mut end = start;
+    // A write of no bytes opens the file as every other one does and adds nothing, so a file that
+    // cannot be written to is refused here, with its cause and certainly unchanged.
+    write_ranges(guest, path, &mut end, &[], false)?;
+    // The guest writes one transfer as many records and opens the file for each, so a refusal from
+    // here on, whatever its cause, may follow records that were written.
+    match write_ranges(guest, path, &mut end, contents, false) {
+        Ok(()) => Ok(end),
+        Err(stop) if end == start && never_asked(&stop) => Err(stop),
+        Err(_) => Err(Stop::PartlyAppended),
+    }
+}
+
+/// Whether an operation that stopped this way is known not to have reached the guest.
+const fn never_asked(stop: &Stop) -> bool {
+    match stop {
+        Stop::Failed(ManagedFailure::Backend(kind)) => matches!(
+            kind,
+            BackendFailureKind::MachineBusy
+                | BackendFailureKind::SandboxPaused
+                | BackendFailureKind::ResourceConflict
+                | BackendFailureKind::Unsupported
+        ),
+        // An operation conflict is the engine finding that the backend, which was asked, answered
+        // about another operation.
+        Stop::Failed(ManagedFailure::State(ManagedStateError::OperationConflict))
+        | Stop::Refused(_)
+        | Stop::Unexpected
+        | Stop::PartlyAppended => false,
+        // The engine's own record refused the operation before any backend was asked.
+        Stop::Failed(_) => true,
+    }
+}
+
+/// Writes `contents` from `offset` in transfers, creating the file with the first one when asked,
+/// and moves `offset` past each transfer the guest confirmed.
+pub(super) fn write_ranges(
+    guest: &mut dyn GuestFiles,
+    path: &GuestPath,
+    offset: &mut u64,
     contents: &[u8],
     create: bool,
 ) -> Result<(), Stop> {
@@ -171,17 +224,16 @@ pub(super) fn write_ranges(
         // An empty file is still one write, so it is created.
         chunks.push(&[]);
     }
-    let mut offset = start;
     for (index, chunk) in chunks.iter().enumerate() {
         let operation = FileOperation::WriteRange {
             path: bytes_of(path),
-            offset,
+            offset: *offset,
             create: create && index == 0,
             shorten: false,
             bytes: chunk.to_vec(),
         };
         match ask(guest, operation)? {
-            FileAnswer::Written { .. } => offset = offset.saturating_add(len(chunk)),
+            FileAnswer::Written { .. } => *offset = offset.saturating_add(len(chunk)),
             _ => return Err(Stop::Unexpected),
         }
     }

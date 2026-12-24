@@ -5,7 +5,28 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::pump_blocking;
+use super::{pump, pump_blocking};
+
+/// The client end holds what it was handed until it is flushed, as a TLS end does with what its
+/// socket did not take. The guest then waits for an answer, so nothing else would push it out.
+#[tokio::test]
+async fn the_last_bytes_of_a_message_reach_a_client_whose_end_buffers() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let (mut client, client_end) = tokio::io::duplex(1024);
+    let (mut guest, guest_end) = tokio::net::UnixStream::pair().expect("pair");
+    let tunnel = tokio::spawn(async move {
+        let client_end = tokio::io::BufStream::new(client_end);
+        pump(client_end, guest_end, Duration::from_secs(30), || {}).await;
+    });
+    guest.write_all(b"ready").await.expect("guest writes");
+    let mut got = [0_u8; 5];
+    tokio::time::timeout(Duration::from_secs(10), client.read_exact(&mut got))
+        .await
+        .expect("the message arrives while the tunnel is open")
+        .expect("read");
+    assert_eq!(&got, b"ready");
+    tunnel.abort();
+}
 
 #[test]
 fn the_blocking_pump_ends_when_the_guest_ends_and_reports_every_byte() {

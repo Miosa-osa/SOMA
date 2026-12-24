@@ -1,4 +1,4 @@
-//! Writing a file: the atomic replacement, appending, modes, and the refusals of a write body.
+//! Writing a file: the atomic replacement, modes, and the refusals of a write body.
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::json;
@@ -127,27 +127,6 @@ fn a_mode_applies_only_to_a_file_the_write_creates() {
         Some(0o644),
         "as the platform's daemon replaces it"
     );
-}
-
-#[test]
-fn an_append_adds_to_an_existing_file_and_creates_a_missing_one() {
-    let mut guest = MemoryGuest::default();
-    guest.seed_file("/var/log/app.log", b"one\n");
-    let (status, body) = write(
-        &mut guest,
-        &json!({"path": "/var/log/app.log", "content": "two\n", "append": true}),
-    );
-    assert_eq!(
-        (status, body["file"]["size_bytes"].as_u64()),
-        (201, Some(8))
-    );
-    assert_eq!(guest.file("/var/log/app.log"), Some(&b"one\ntwo\n"[..]));
-
-    write(
-        &mut guest,
-        &json!({"path": "/var/log/fresh.log", "content": "a", "append": true}),
-    );
-    assert_eq!(guest.file("/var/log/fresh.log"), Some(&b"a"[..]));
 }
 
 #[test]

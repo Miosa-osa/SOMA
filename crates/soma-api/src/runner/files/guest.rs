@@ -64,6 +64,9 @@ pub(crate) enum Stop {
     Failed(ManagedFailure),
     /// The guest answered with something this operation never answers with.
     Unexpected,
+    /// An append stopped where part of it may already be in the file, whatever stopped it, so
+    /// sending it again could add those bytes twice.
+    PartlyAppended,
 }
 
 /// What a stat reports.

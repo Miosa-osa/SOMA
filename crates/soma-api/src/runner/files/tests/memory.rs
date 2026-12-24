@@ -33,9 +33,13 @@ pub(crate) struct MemoryGuest {
     pub(crate) refuse_renames: Option<FileRefusal>,
     /// Refuses every write of bytes with this cause once its file exists, as a full disk does.
     pub(crate) refuse_bytes: Option<FileRefusal>,
+    /// How many bytes of a write refused by `refuse_bytes` land first, as the records before the
+    /// refused one do.
+    pub(crate) bytes_that_land: usize,
     /// The most entries one listing returns before it says more remain.
     pub(crate) listing_limit: Option<usize>,
-    /// The facade failure every operation answers with, as an unreachable sandbox would.
+    /// The facade failure every operation answers with, as an unreachable sandbox would, once
+    /// `answers_left` has run out when that is set.
     pub(crate) unreachable: Option<ManagedFailure>,
     /// How many more operations are answered before the sandbox becomes unreachable.
     pub(crate) answers_left: Option<usize>,
@@ -202,16 +206,17 @@ impl MemoryGuest {
 impl GuestFiles for MemoryGuest {
     fn perform(&mut self, operation: FileOperation) -> Result<FileAnswer, ManagedFailure> {
         self.log.push(operation.name());
-        if let Some(left) = self.answers_left.as_mut() {
-            if *left == 0 {
-                self.unreachable = Some(ManagedFailure::Backend(
-                    soma::BackendFailureKind::Unavailable,
-                ));
-            } else {
+        let failure = match self.answers_left.as_mut() {
+            None => self.unreachable.clone(),
+            Some(0) => Some(self.unreachable.clone().unwrap_or(ManagedFailure::Backend(
+                soma::BackendFailureKind::Unavailable,
+            ))),
+            Some(left) => {
                 *left -= 1;
+                None
             }
-        }
-        if let Some(failure) = self.unreachable.clone() {
+        };
+        if let Some(failure) = failure {
             return Err(failure);
         }
         Ok(self.answer(&operation).unwrap_or_else(FileAnswer::Refused))

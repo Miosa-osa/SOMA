@@ -172,8 +172,11 @@ impl Hold {
         let written = match file.flush_tail(&self.backend, &self.instance_id).await {
             Ok(()) => {
                 let mut staged = file.staged.clone();
-                self.on_guest(move |guest| staged.publish(guest, UPLOADED_MODE))
-                    .await
+                self.on_guest(move |guest| {
+                    staged.settle(guest, UPLOADED_MODE)?;
+                    staged.publish(guest)
+                })
+                .await
             }
             Err(failed) => Err(failed),
         };

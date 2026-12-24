@@ -3,6 +3,13 @@
 //! Pure, so every rule is a test. It grows at once when the guest is short and shrinks only after
 //! the guest has stayed well under its size for a while, so a build that pauses between steps does
 //! not lose the room it is about to need again.
+//!
+//! Memory use is what the host sees the guest has touched. While there is room left, a rise says
+//! that the guest needs more. A guest that has touched all it has shows no rise, whatever it
+//! needs, so then its work decides: one that is computing is given one step, and one at rest is
+//! only holding what it once used. A step it does not touch leaves room, where the first rule
+//! holds again, so a guest that merely holds page cache is not grown twice. One that goes on
+//! filling its page cache looks like one that needs memory, and may grow to its maximum.
 
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +20,42 @@ pub struct Policy {
     pub max_cpu: u16,
     pub min_memory_mb: u64,
     pub max_memory_mb: u64,
+}
+
+/// The device changes memory in blocks of this size, counted from what the machine booted with.
+const BLOCK_MB: u64 = 2;
+
+/// The size a machine has, and what it can have.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Size {
+    pub(super) cpu_limit: u16,
+    pub(super) booted_cpu: u16,
+    pub(super) memory_mb: u64,
+    pub(super) booted_mb: u64,
+    pub(super) ceiling_mb: u64,
+}
+
+impl Size {
+    /// The nearest total not above `mb` that the machine can have.
+    fn fit(&self, mb: u64) -> u64 {
+        let plugged = mb.min(self.ceiling_mb).saturating_sub(self.booted_mb);
+        self.booted_mb + plugged / BLOCK_MB * BLOCK_MB
+    }
+
+    /// The part of `policy` the machine can have. A range is kept as its owner set it, and one
+    /// that ends between two blocks or past what the machine has is served up to there.
+    fn within(&self, policy: &Policy) -> Policy {
+        let booted = self.booted_cpu.max(1);
+        let max_memory_mb = self.fit(policy.max_memory_mb);
+        Policy {
+            min_cpu: policy.min_cpu.min(booted),
+            max_cpu: policy.max_cpu.min(booted),
+            min_memory_mb: self
+                .fit(policy.min_memory_mb.saturating_add(BLOCK_MB - 1))
+                .min(max_memory_mb),
+            max_memory_mb,
+        }
+    }
 }
 
 /// One reading of a running sandbox.
@@ -47,20 +90,39 @@ pub struct Calm {
     /// one (it held every block). A host reading does not fall when the guest frees memory, so the
     /// wait also ends on its own.
     pub refused: u32,
+    /// The size the last growth started from, kept until the next reading shows whether the guest
+    /// took any of it.
+    pub grow_from_mb: Option<u64>,
+    /// Readings left before a full guest is grown again, after it took nothing of the last growth.
+    pub untaken: u32,
 }
 
 /// Readings in a row (at the controller's two-second interval: thirty seconds) before anything
 /// shrinks.
 pub const CALM_READINGS: u32 = 15;
-/// Readings (two minutes) before a shrink the guest refused is asked again.
+/// Readings (two minutes) before a shrink or a growth the guest refused is asked again.
 pub const REFUSED_READINGS: u32 = 60;
 /// Memory is changed in whole blocks of this size.
 pub const MEMORY_STEP_MB: u64 = 512;
 
-/// The next size, or `None` for a dimension that stays as it is.
-#[must_use]
-pub fn next(policy: &Policy, sample: &Sample, calm: &mut Calm) -> (Option<u16>, Option<u64>) {
-    (cpu(policy, sample, calm), memory(policy, sample, calm))
+/// Processors kept busy, whatever the sandbox may use, from which its guest counts as at work: a
+/// single process that fills the memory of a sandbox with many processors keeps one busy.
+const WORKING_CPU: f64 = 0.5;
+
+/// What a machine of `size` is asked to change to, or `None` for a dimension that stays as it is.
+pub(super) fn next(
+    policy: &Policy,
+    size: &Size,
+    sample: &Sample,
+    calm: &mut Calm,
+) -> (Option<u16>, Option<u64>) {
+    let policy = size.within(policy);
+    (
+        cpu(&policy, sample, calm).filter(|count| *count != sample.cpu_limit),
+        memory(&policy, sample, calm)
+            .map(|mb| size.fit(mb))
+            .filter(|mb| *mb != sample.memory_total_mb),
+    )
 }
 
 fn cpu(policy: &Policy, sample: &Sample, calm: &mut Calm) -> Option<u16> {
@@ -103,20 +165,39 @@ fn memory(policy: &Policy, sample: &Sample, calm: &mut Calm) -> Option<u64> {
     if calm.shrink_from_mb.take().is_some_and(|from| total >= from) {
         calm.refused = REFUSED_READINGS;
     }
+    calm.untaken = calm.untaken.saturating_sub(1);
+    if calm.grow_from_mb.take().is_some_and(|from| total <= from) {
+        calm.untaken = REFUSED_READINGS;
+    }
     if rising || used + MEMORY_STEP_MB / 2 < baseline {
         calm.refused = 0;
     }
     let wanted = round_up(used.saturating_mul(8) / 5).clamp(floor, ceiling);
+    let limit = f64::from(sample.cpu_limit.max(1));
+    let working = sample.cpu_used >= (limit * 0.35).min(WORKING_CPU);
+    // The room left is less than a rise, so none can be seen.
+    let full = used + MEMORY_STEP_MB / 2 > total;
+    let quarter = (total / 4).max(MEMORY_STEP_MB);
     // Growing waits for nothing and starts early: memory can fill faster than one reading apart,
     // and a guest that runs out kills what it is building.
-    if used * 100 >= total * 65 && total < ceiling && rising {
+    let grown = if rising {
+        Some(wanted.max(round_up(total + 1)))
+    } else if full && working && calm.untaken == 0 {
+        Some(round_up(total + quarter))
+    } else {
+        None
+    };
+    if let Some(grown) = grown
+        && used * 100 >= total * 65
+        && total < ceiling
+    {
         calm.memory = 0;
         calm.baseline_mb = None;
-        return Some(wanted.max(round_up(total + 1)).min(ceiling));
+        calm.grow_from_mb = Some(total);
+        return Some(grown.min(ceiling));
     }
-    let limit = f64::from(sample.cpu_limit.max(1));
     let low = used * 100 < total * 45;
-    let idle = sample.cpu_used < limit * 0.35 && !rising;
+    let idle = !working && !rising;
     if (low || idle) && total > floor && calm.refused == 0 {
         calm.memory += 1;
         if calm.memory >= CALM_READINGS {
@@ -124,11 +205,10 @@ fn memory(policy: &Policy, sample: &Sample, calm: &mut Calm) -> Option<u64> {
             // A guest reading says what is used, so the size goes straight to it with room. A host
             // reading cannot tell freed memory from used, so the size steps down a quarter at a
             // time and the guest gives back only blocks nothing holds.
-            let step = (total / 4).max(MEMORY_STEP_MB);
             let target = if low {
                 wanted
             } else {
-                (total.saturating_sub(step) / MEMORY_STEP_MB * MEMORY_STEP_MB).max(floor)
+                (total.saturating_sub(quarter) / MEMORY_STEP_MB * MEMORY_STEP_MB).max(floor)
             };
             let next = Some(target).filter(|next| *next + MEMORY_STEP_MB <= total);
             if next.is_some() {

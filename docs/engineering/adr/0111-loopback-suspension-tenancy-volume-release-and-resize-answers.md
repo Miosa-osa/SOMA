@@ -11,6 +11,13 @@ The loopback listener changed four answers while defects were fixed, and no reco
 - A resize that applied nothing answered as a success, and a resize sent twice was applied twice.
 - Autosize answered `404 machine_not_found` for a stopped sandbox the host still held, so its range could be neither read nor turned off.
 
+An independent review later found that automatic sizing had no record of its own and did not do what its code said.
+
+- It grew memory only after use had risen by 256 MiB, which a guest that has already touched nearly all it has cannot show, so such a guest was never grown.
+- One thread asked every sandbox's machine host in turn, so one that ran a long command or hung held up all the others.
+- Every reading counted as use of the sandbox, so an abandoned one with a range never reached the idle ceiling.
+- It took the time between two readings from the host's date, and a maximum that is no whole number of memory blocks was refused by the device each time it was asked for.
+
 ## Decision
 
 ### A Suspension answers to its tenant
@@ -71,11 +78,43 @@ For a stopped sandbox the host still holds, `GET /v1/sandboxes/{instance}/autosi
 `PUT` with a range answers `409 sandbox_not_running`, because a range is checked and defaulted against the running machine.
 A sandbox the host does not hold is still `404 machine_not_found`, and one that could not be reached is still `503 resize_unavailable`.
 
+### How automatic sizing reads and changes a sandbox
+
+`crates/soma-api/src/autosize` holds the rules.
+
+- Each sandbox is read by a thread of its own, every two seconds, and one whose last reading is not finished is left out, so a busy or hung machine host holds up only its own sandbox.
+- Use is read from the process that holds the machine, in `/proc`, and from nowhere else.
+  The fallback that read the guest's own counters through a file operation is removed: it waited behind commands and counted as use.
+  A sandbox whose process the service cannot see is not sized, and `problem` says that its usage could not be read.
+- The machine host is asked for the size at the first reading, after a `PATCH .../resources` or a suspension of the same service, and otherwise about every 30 seconds.
+  From the moment such a change is sent, the size stated before it is dropped and nothing is decided until the host has stated the size again, so automatic sizing does not undo what the owner just set.
+  A size that is only 30 seconds old stays in use while the host is busy.
+- The machine host answers one caller at a time, so a sandbox is not resized while it runs a command.
+  A change that is due waits up to 10 seconds for the host and is decided again at the next reading, so it is usually made when that command ends.
+  A guest that needs more memory within one long command than it has when the command begins is not helped.
+  The rise in its memory is measured from the first reading of that command, also when changes were refused meanwhile, so the growth is still made when it ends.
+  Work left running in the background by a command that returned is no command, and the sandbox is resized while it runs.
+- Neither a reading of a sandbox's size, by `GET .../resources` and `GET .../autosize` too, nor a change made by automatic sizing counts as use of the sandbox.
+  A `PATCH .../resources` still does.
+  A sandbox that nobody uses therefore ends at the 30 minute idle ceiling although it has a range, unless it was created with `keep_alive` ([ADR 0079](0079-keep-alive-and-jailed-host-liveness.md)).
+  A machine host started by an earlier build counts them as before until the sandbox is launched again.
+- Memory that rises is grown as before.
+  A guest with less than 256 MiB untouched shows no rise, so it is grown by a quarter, and by 512 MiB at least, while it keeps half a processor busy or 35 percent of a smaller limit.
+  A guest that does not touch the added memory has room again and is not grown further, and one that plugs none of it is asked again after two minutes.
+  The same measure of a guest at work now decides when idle memory is taken back.
+- A range that ends between two of the device's 2 MiB blocks, or past what the machine has, is served up to the last whole block, and is shown as its owner set it.
+
+The host sees which memory a guest touched and not what it needs.
+A guest that goes on reading new files fills added memory with page cache and may be grown to its maximum.
+
+`LocalRuntime::automatic_resizer` in `soma-local` gives the service a `Resizer`, which holds none of the runtime, so a waiting request occupies no worker of the service.
+
 ## Compatibility
 
 `resize_not_applied` and `sandbox_not_running` are new error codes on existing routes.
 They were added in the round that made the API minor 1.18, and `docs/product/reference/api-surface.md` describes them.
 The narrowing of who may resume or discard a Suspension is a narrowing under that document's compatibility rule, made within major 1 for the same reason as the gates of [ADR 0115](0115-platform-only-host-routes-and-admission-refusals.md): the listener is reached only through a trusted caller that states the tenant.
+That automatic sizing no longer keeps an unused sandbox alive changes no route, field or code, and holds for every API version, because the idle ceiling was always documented and `keep_alive` is the way past it.
 The surface digest covers routes and request fields and not error codes, so it is unchanged by them.
 The `429 sandbox_busy` to a keyed change sent beside another is sent whatever version the request states: it is a retryable refusal the route's admission already used, where the request waited before.
 The refusals of a volume attach and of the other volume routes that ADR 0053 records use codes those routes already answered, and are not gated either.
@@ -103,6 +142,12 @@ The authors of the changes reported these tests as passing against a route doubl
 `an_attach_in_flight_authorizes_nothing_until_the_host_accepts_it` and `ending_a_sandbox_leaves_a_volume_that_is_not_the_callers_alone` in `crates/soma-api/tests/volume_claim.rs` cover the ownership of a volume.
 `a_failure_beside_a_create_of_the_same_sandbox_keeps_its_owner` in the same file covers an attach and a create that fail while another create of the same identity is at work.
 `a_failed_attach_keeps_the_owner_another_attached_volume_relies_on` in the same file covers an attach that fails beside another attach for the same identity, or after one: the identity keeps its owner while a volume of that tenant is bound to it, or while the host does not say.
+
+`a_hung_sandbox_holds_up_no_other_and_a_busy_one_is_changed_once_it_is_free` in `crates/soma-api/tests/autosize_controller.rs` covers the readings beside a busy and a hung host, against scripted machines.
+`a_guest_that_was_shrunk_until_it_was_full_grows_for_its_next_build`, `a_full_guest_at_work_that_needs_no_more_is_grown_one_step_and_no_further` and `a_range_that_ends_between_two_blocks_is_served_up_to_the_last_whole_one` cover the decision over simulated readings.
+`nothing_is_decided_from_a_size_its_owner_changed_while_the_host_is_busy` in `crates/soma-api/tests/autosize_owners_size.rs` covers a `PATCH` before, beside and after what automatic sizing asks, and `a_rise_in_memory_is_measured_from_the_first_reading_of_a_command_that_refuses_a_change` the rise.
+`reading_a_size_and_sizing_by_itself_are_no_use_of_a_machine` covers what counts as use.
+`scripts/autosize-proof.sh` puts its loads in the background for the reason above, and was not run after that change.
 
 No test was found for the two `409` answers of a resize.
 The author of this record did not rerun the tests.

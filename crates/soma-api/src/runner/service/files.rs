@@ -133,6 +133,7 @@ pub(super) fn stopped(call: FileCall, stop: Stop) -> RunnerResponse {
         Stop::Refused(refusal) => refused(&files::refusal(call, refusal)),
         // The sandbox itself could not be reached: the same answer every per-sandbox route gives.
         Stop::Failed(failure) => RunnerResponse::platform(&outcome::failure_error(&failure)),
+        Stop::PartlyAppended => refused(&FileError::partly_appended()),
         Stop::Unexpected => {
             eprintln!(
                 "soma-api: runner file call {} got an answer it never gets",

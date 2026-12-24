@@ -28,9 +28,11 @@ impl MemoryGuest {
             }
             Some(Node::File { .. }) => {}
         }
-        if let Some(refusal) = self.refuse_bytes.filter(|_| !bytes.is_empty()) {
-            return Err(refusal);
-        }
+        let refusal = self.refuse_bytes.filter(|_| !bytes.is_empty());
+        let bytes = match refusal {
+            Some(_) => &bytes[..self.bytes_that_land.min(bytes.len())],
+            None => bytes,
+        };
         let Some(Node::File { bytes: held, .. }) = self.nodes.get_mut(path) else {
             unreachable!("the file was just found or made");
         };
@@ -39,6 +41,9 @@ impl MemoryGuest {
             held.resize(start + bytes.len(), 0);
         }
         held[start..start + bytes.len()].copy_from_slice(bytes);
+        if let Some(refusal) = refusal {
+            return Err(refusal);
+        }
         if shorten {
             held.truncate(start + bytes.len());
         }

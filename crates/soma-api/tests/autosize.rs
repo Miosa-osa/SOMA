@@ -8,9 +8,36 @@
 mod support;
 
 use soma::{BackendKind, InstanceId, SandboxEntry, SandboxLiveness, SandboxPhase};
-use soma_api::autosize::{Policy, remember_in, set, tick, view};
-use soma_local::{CpuResize, DimensionState, MemoryResize, ResizeOutcome, ResizeRequest};
+use soma_api::autosize::{Machines, Policy, remember_in, set, view};
+use soma_api::facade::SandboxFacade as _;
+use soma_local::{
+    CpuResize, DimensionState, MemoryResize, ResizeFailure, ResizeOutcome, ResizeRequest,
+};
 use support::{Call, FIXTURE_INSTANCE_ID, FakeFacade, Mode, call, identified, stating};
+
+/// The machines behind a facade, as the controller asks them.
+struct Behind<'a>(std::sync::Mutex<&'a mut FakeFacade>);
+
+impl Machines for Behind<'_> {
+    fn resize(
+        &self,
+        instance: &InstanceId,
+        request: ResizeRequest,
+    ) -> Result<ResizeOutcome, ResizeFailure> {
+        self.0
+            .lock()
+            .expect("one at a time")
+            .resize(instance, request)
+    }
+
+    fn holds(&self, instance: &InstanceId) -> Option<bool> {
+        self.0.lock().expect("one at a time").holds(instance).ok()
+    }
+}
+
+fn tick(facade: &mut FakeFacade, instance: &InstanceId) {
+    soma_api::autosize::tick(&Behind(std::sync::Mutex::new(facade)), instance);
+}
 
 #[test]
 fn a_range_is_kept_while_the_host_holds_the_stopped_sandbox_and_dropped_after() {

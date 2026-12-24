@@ -130,6 +130,16 @@ impl FileError {
         )
     }
 
+    /// An append that stopped with an unknown part of its content in the file.
+    pub(crate) fn partly_appended() -> Self {
+        Self::new(
+            422,
+            "FS_OPERATION_FAILED",
+            "write failed: part of the content may have been added to the file; read the file \
+             before sending any of it again",
+        )
+    }
+
     /// The guest was reached and declined `operation`, for the cause it named.
     pub(crate) fn refused(operation: &str, refusal: FileRefusal) -> Self {
         match refusal {

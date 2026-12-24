@@ -54,6 +54,12 @@ impl LocalFacade {
     pub fn serves_network(&self, policy: &soma::NetworkPolicy) -> bool {
         self.runtime.serves_network(policy)
     }
+
+    /// What the automatic sizing reads and changes sandboxes with, apart from this facade.
+    #[must_use]
+    pub fn automatic_resizer(&self) -> soma_local::Resizer {
+        self.runtime.automatic_resizer()
+    }
 }
 
 mod storage;

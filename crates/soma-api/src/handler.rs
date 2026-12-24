@@ -180,7 +180,15 @@ fn resources<F: SandboxFacade + ?Sized>(
         let owners_size = request
             .memory_mb
             .and_then(|size| suspension::at_work::OwnersSize::asked(instance_id, size));
+        if change {
+            // Before the request too: the host answers callers in order, so a change the automatic
+            // sizing decided meanwhile would follow this one and replace it.
+            crate::autosize::size_changed(instance_id);
+        }
         let resized = facade.resize(instance_id, request);
+        if change {
+            crate::autosize::size_changed(instance_id);
+        }
         if let Some(owners_size) = owners_size {
             owners_size.answered(&resized);
         }

@@ -214,7 +214,9 @@ where
         match from.read(&mut buffer).await {
             Ok(0) | Err(_) => break,
             Ok(read) => {
-                if to.write_all(&buffer[..read]).await.is_err() {
+                // A TLS end holds what its socket did not take until it is flushed, and the next
+                // write may be a request away.
+                if to.write_all(&buffer[..read]).await.is_err() || to.flush().await.is_err() {
                     return;
                 }
                 clock.mark();

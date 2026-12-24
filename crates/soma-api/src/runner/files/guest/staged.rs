@@ -37,20 +37,20 @@ impl Staged {
             return Ok(());
         }
         let create = self.written == 0;
-        write_ranges(guest, &self.temporary, self.written, bytes, create)?;
-        self.written = self
-            .written
-            .saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
-        Ok(())
+        write_ranges(guest, &self.temporary, &mut self.written, bytes, create)
     }
 
-    /// Gives the sibling `mode` and renames it over the target; returns the file's size.
-    pub(crate) fn publish(&mut self, guest: &mut dyn GuestFiles, mode: u32) -> Result<u64, Stop> {
+    /// Makes the sibling ready to publish: it exists, also when no byte was written, with `mode`.
+    pub(crate) fn settle(&mut self, guest: &mut dyn GuestFiles, mode: u32) -> Result<(), Stop> {
         if self.written == 0 {
             // An empty file is still a file: the sibling is created with no bytes in it.
-            write_ranges(guest, &self.temporary, 0, &[], true)?;
+            write_ranges(guest, &self.temporary, &mut self.written, &[], true)?;
         }
-        set_mode(guest, &self.temporary, mode)?;
+        set_mode(guest, &self.temporary, mode)
+    }
+
+    /// Renames the sibling over the target, the one step that changes it; returns the file's size.
+    pub(crate) fn publish(&self, guest: &mut dyn GuestFiles) -> Result<u64, Stop> {
         rename(guest, &self.temporary, &self.target)?;
         Ok(self.written)
     }

@@ -20,12 +20,27 @@ What was missing was the platform's contract on the runner, and a way to move a 
 2. The path policy is the platform's: a relative path starts at `/home/user`; a `..` segment, a nul byte, and `~` are refused; what remains must lie under `/home`, `/workspace`, `/tmp`, `/var/log`, `/var/lib`, `/opt`, or `/usr/local` and outside `/etc`, `/proc`, `/sys`, and `/dev`.
    The guest is sent the normalized absolute path, so the bytes it acts on name the path the policy approved.
    The check is on the text, as on the platform; the sandbox boundary remains the machine, and a symbolic link inside it reaches nothing a command in it could not.
-3. Every write is published atomically, as the platform's guest daemon publishes one: the bytes fill a temporary sibling (`.soma-write-<random>`), the sibling gets its mode (`0644`, or the requested mode for a file the write creates), and one rename puts it over the target.
+3. Every write but an append to an existing file is published atomically, as the platform's guest daemon publishes one: the bytes fill a temporary sibling (`.soma-write-<random>`), the sibling gets its mode (`0644`, or the requested mode for a file the write creates), and one rename puts it over the target.
    A write that stops part way removes its sibling and leaves the target as it was, also an upload whose client went away.
    The upload runs to its end without the request, so one whose whole body had arrived is published.
    It asks for that removal whatever part of the write failed, also when no byte is known to have reached the sibling.
    As first built, a write whose first transfer failed after the guest had created the sibling, and an empty upload that could not be published, left the sibling behind.
    The removal is one request to the guest, and a guest that does not answer it, or a runner with no worker free to send it, keeps the sibling.
+   A write with `append` to an existing file adds to the file in place, one transfer of at most 4 MiB at a time, and is not atomic.
+   Its other writers hold the same file, so a copy renamed over it, or cutting it back after a failure, would take the file from under them.
+   It is not safe beside another writer either.
+   The guest's write names an offset, so the append writes from the size the file had when it began, and overwrites what another process adds after that, for as far as the append reaches.
+   The size is that of the path itself, which the guest reports as 0 for a symbolic link, so an append to a link writes over the start of the file it names.
+   Adding at the end whatever the end then is needs an append mode in the guest's write request, which is not built.
+   An append that stops where part of its content may be in the file is answered `422 FS_OPERATION_FAILED`, which is not a refusal to retry, with a message that says to read the file first.
+   That covers every failure after the first transfer, and every failure of the first one but a call that was never sent to the guest.
+   A refusal by the guest is covered whatever its cause: one transfer is many records, the guest opens the path for each, and a file renamed away between two of them is refused as not found after the first was written.
+   So that a path that cannot be written to still keeps its own answer, the append first writes no bytes to it, which opens the file and changes nothing.
+   An append that is known to have added nothing keeps the answer of its cause, so `429 SANDBOX_BUSY` still means that nothing was done.
+   An append to a missing file creates it as any other write does, and has the same `422` only when the outcome of the rename that publishes the file is unknown.
+   One that stopped before the rename, or whose rename the guest refused, left the target as it was and keeps its own answer.
+   As first built, a later transfer's failure was answered as that failure, `429 SANDBOX_BUSY` or `502 AGENT_UNAVAILABLE` among them, both retryable, and a retry added the first part twice.
+   The code is one this route already sent, and the runner's public routes carry no API version, so it is not gated.
 4. A JSON read or write moves at most 32 MiB, as several 4 MiB transfers; a larger file is refused `413 FILE_TOO_LARGE` with the route that moves it.
    Only an admitted key may send a JSON write body that large, because the transport reads a body before the request is authenticated.
 5. An upload is streamed.
@@ -49,3 +64,7 @@ What was missing was the platform's contract on the runner, and a way to move a 
 - `an_upload_whose_request_is_dropped_leaves_no_sibling_in_the_guest` covers both upload routes against a fake guest, and `an_undeclared_upload_reset_without_an_error_does_not_replace_the_file` a raw upload over HTTP/2 and TLS.
   The check of a declared length has no test of its own.
 - `a_write_whose_first_bytes_are_refused_leaves_no_sibling` and `an_empty_upload_that_cannot_be_published_leaves_no_sibling_in_the_guest` cover the two failures decision 3 names, against the same fake guest; nothing was run on KVM.
+- A modification time is the guest's word.
+  The guest protocol admits at most `i64::MAX` seconds, the most a kernel counts, and an outcome with a later one is refused as malformed; formatting it is defined for every `u64`.
+  As first built, neither held, and a guest that stated a larger one aborted the runner, because release builds abort on a panic.
+- `an_append_that_may_have_landed_in_part_is_not_answered_as_one_to_retry`, `an_append_refused_inside_a_transfer_is_not_answered_as_having_added_nothing`, `an_append_that_creates_its_file_is_unsafe_to_retry_only_from_the_rename_on`, `formats_whole_seconds_without_a_fraction` and `a_modification_time_no_kernel_reports_is_refused` cover these; nothing was run on KVM.
