@@ -250,7 +250,44 @@ Where this cut differs from the decision and the gates below, stated so nobody r
 - A jailed machine refuses.
 - A seal that fails after the Instance has ended is `SuspensionFailure::Unsealed`, and `SuspensionFailure::Store` now means only that the store could not be read or written.
   Both were `Store`, so the service could not tell a sandbox that runs on from one that has ended; it still answers both `500 suspension_store_failed`.
-- Expiry is checked when a Suspension is opened, not swept by a durable operation; there is no store ceiling at admission; the one-hour gap run and the secret-redelivery gate have not been run.
+- Only an expiry, a member that does not verify or is not there, a resume that ran or an explicit discard destroys a Suspension.
+  Every other failure to open one, such as a full disk under the plaintext or a Host key that cannot be read, leaves it to be resumed again.
+  That includes one whose header does not decode or whose own sealed key is lost, which no resume can open: it is kept and every resume fails.
+  One without its key goes at its expiry or when its owner discards it.
+  One whose header does not decode names neither, so only the platform can discard it.
+  As first built a member file that was not there was answered as a Suspension that is not held, while it was kept with its key.
+  As first built, any failed read or write of a member destroyed the Suspension and its key, so a resume on a full disk lost it.
+- A path the store cannot look up is never read as a Suspension that is gone.
+  As first built the sweep did so, and removed the key.
+- An identity that is already sealed is refused, and its Suspension and key are left as they are.
+- The Host key is read, or made on first use, before the machine is asked to end, so a Host whose key cannot be used refuses the suspension and the sandbox runs on.
+  A key that is there and torn is never replaced, because nothing says that it sealed nothing; an operator removes it.
+  Opening a Suspension never makes a Host key.
+- The room is checked by the process that holds the machine, before its guest is told anything, because the private head has no name and only that process can see what it holds.
+  A machine is not asked to end unless the staged and the sealed members are expected to fit together on the filesystem of the staging directory, on which the store is too.
+  Guest memory is counted twice at its full size, staged and sealed; which of its pages are zero is not looked for, although neither copy writes a chunk of zeros.
+  The head is counted by the 1 MiB chunks in which its file holds data, because the seal, and staging where it copies, write such a chunk whole; its block count would say too little for a head of scattered blocks.
+  It is counted once for the seal, and once more where staging copies it; where that decides, the head is cloned into a nameless file to learn whether staging will clone it.
+  A quarter of the memory is added for each of those writes and once for the head, for what the guest flushes before it parks, and 32 MiB for the machine state and the filesystem.
+  That quarter is the limit the guest agent sets for dirty pages, or more than the kernel's own fifth; a guest can raise the limit, so the estimate is no strict bound.
+  A sandbox of 1 GiB whose 10 GiB disk holds 1 GiB needs about 3.5 GiB free where the head is cloned and 4.8 GiB where it is copied.
+  As first built nothing was checked, and a disk that filled during the read or the seal cost the sandbox and all its state.
+- A shortage is answered as `SuspensionFailure::Store` with nothing changed, and the machine host's log says how much was needed and how much was free.
+  In the `Backend` contract it is a suspension that fails with `CapacityExhausted`, which, like `MachineBusy`, puts the record back to active.
+  The suspend call to the machine host says that its caller knows this: a caller built before does not, would end the machine on it, and is answered as for a machine that cannot be suspended.
+  A machine host started by an earlier build checks no room, so its sandbox can still be lost to a full disk until it is launched again.
+  The room is not reserved, so a disk that other writers fill meanwhile still loses the sandbox.
+- The processor profile is read with the Host key, and a Host that cannot read it refuses.
+  As first built a failed read was sealed as the profile of no processor, and the Suspension could never be resumed; during a resume it was answered as another Host.
+- A Suspension is published with its header in it, so a directory without one is what an interrupted destruction left, and the sweep finishes it.
+  As first built such a directory stayed with its key, its owner was told that it was gone, and it kept every Generation of the Host from being pruned.
+- A discard of an identity that is still being sealed is refused as in use; before, it removed the key of the Suspension being made.
+- A mark that could not be made durable is taken back, so the resume it was written for can be followed by any other.
+  As first built it stayed readable, and every other resume was answered as in use.
+- When every member was sealed and only the sync of the names failed, the suspension is still `Unsealed`, but the Suspension is kept, and the same suspension sent again syncs the names and is answered.
+- Destroying a Suspension removes the directory of its key as well; the empty ones an earlier build left stay.
+- `a_full_disk_during_a_resume_keeps_the_suspension` writes the plaintext to `/dev/full`, `a_head_is_counted_by_what_it_holds_and_not_by_its_size` measures a sparse 10 GiB file, and `a_machine_the_disk_has_no_room_for_is_refused_and_runs_on` has a test backend report the shortage; none of these rules was run on a KVM host.
+- Expiry is checked when a Suspension is opened and by a sweep that is no durable operation; there is no store ceiling at admission beyond the check of free room, and nothing is reserved; the one-hour gap run and the secret-redelivery gate have not been run.
 
 ## Open, with the measurement that would settle each
 

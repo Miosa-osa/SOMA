@@ -8,7 +8,8 @@ use soma_hostd::{SuspensionId, suspension::store::StoreError};
 use super::{
     RESUME_GENERATION_FILE, ResumeRequest, SuspensionFailure,
     custody::{Claim, Plaintext},
-    store::{Kept, Suspensions, describe, host_profile, now_unix},
+    profile::host_profile,
+    store::{Kept, Suspensions, describe, now_unix},
 };
 
 impl Suspensions {
@@ -28,7 +29,9 @@ impl Suspensions {
         // Read under the claim: the holder before this one may have resumed it.
         let (id, header) = self.header(&claim.id.hex())?;
         let store = self.store();
-        if header.host_profile != host_profile() {
+        let here = host_profile()
+            .map_err(|error| SuspensionFailure::Store(format!("processor: {error}")))?;
+        if header.host_profile != here {
             return Err(SuspensionFailure::OtherHost);
         }
         let kept: Kept = fs::read(self.kept_path(id))

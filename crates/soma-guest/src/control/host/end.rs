@@ -5,6 +5,8 @@
 //! Both are one request answered by one exact acknowledgement naming the same operation, and both
 //! consume the owner: after either, nothing on this session can be sent again.
 
+use std::time::{Duration, Instant};
+
 use crate::{GuestMessage, HostMessage, OperationId};
 
 use super::super::{
@@ -49,11 +51,28 @@ impl End {
 impl<I: HostControlIo> RepairedHostControl<I> {
     /// Requires one exact authenticated acknowledgement and consumes the session.
     ///
+    /// The guest flushes its filesystems before it acknowledges, so it has
+    /// [`FLUSH_BUDGET`](crate::FLUSH_BUDGET) for the answer.
+    ///
     /// # Errors
     ///
     /// Returns a redacted Shutdown error after poisoning the transport exactly once.
     pub fn shutdown(self, operation: OperationId) -> Result<(), ControlError> {
-        self.end(End::Shutdown, operation)
+        self.end(End::Shutdown, operation, deadline::flush())
+    }
+
+    /// Shuts the guest down like [`Self::shutdown`], and waits no longer than `budget`: for a host
+    /// that ends the machine whether or not its guest has flushed.
+    ///
+    /// # Errors
+    ///
+    /// Returns a redacted Shutdown error after poisoning the transport exactly once.
+    pub fn shutdown_within(
+        self,
+        operation: OperationId,
+        budget: Duration,
+    ) -> Result<(), ControlError> {
+        self.end(End::Shutdown, operation, deadline::after(budget))
     }
 
     /// Asks the guest to retire this session and park at the suspension point, and consumes the
@@ -64,15 +83,19 @@ impl<I: HostControlIo> RepairedHostControl<I> {
     ///
     /// Returns a redacted Suspend error after poisoning the transport exactly once.
     pub fn suspend(self, operation: OperationId) -> Result<(), ControlError> {
-        self.end(End::Suspend, operation)
+        self.end(End::Suspend, operation, deadline::flush())
     }
 
-    fn end(mut self, end: End, operation: OperationId) -> Result<(), ControlError> {
+    fn end(
+        mut self,
+        end: End,
+        operation: OperationId,
+        deadline: Instant,
+    ) -> Result<(), ControlError> {
         let stage = end.stage();
         if !self.operations.reserve(operation) {
             return Err(self.channel.fail(stage, ControlFailureClass::Lifecycle));
         }
-        let deadline = deadline::shutdown();
         if let Err(failure) = self.channel.send_host(&end.request(operation), deadline) {
             return Err(channel_failure(&mut self.channel, stage, failure));
         }

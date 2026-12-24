@@ -1,15 +1,15 @@
 //! Suspending and resuming through the functions the runtime uses, over a real suspension store,
-//! with an in-memory state store and the engine's test backend: no machine is built.
+//! with an in-memory state store and the engine's test backend: none is built, and all are small.
 
 use std::{fs, thread, time::Duration};
 
 use soma::{
-    Backend, BackendFailure, BackendKind, CleanupObservation, CleanupRequest, CommandObservation,
-    DestroyMachineRequest, Engine, ExecutionRequest, FileObservation, FileRequest,
-    InspectionObservation, InspectionRequest, InstanceId, LaunchMachineRequest, LaunchObservation,
-    LaunchRequest, MachineShape, ManagedFailure, ManagedStateError, MemoryStateStore, OciImage,
-    OperationId, PtyObservation, PtyRequest, ResolutionObservation, ResolutionRequest,
-    RunFailureKind, SandboxLiveness, StateStoreFailureKind, SuspendObservation,
+    Backend, BackendFailure, BackendFailureKind, BackendKind, CleanupObservation, CleanupRequest,
+    CommandObservation, DestroyMachineRequest, Engine, ExecutionRequest, FileObservation,
+    FileRequest, InspectionObservation, InspectionRequest, InstanceId, LaunchMachineRequest,
+    LaunchObservation, LaunchRequest, MachineShape, ManagedFailure, ManagedStateError,
+    MemoryStateStore, OciImage, OperationId, PtyObservation, PtyRequest, ResolutionObservation,
+    ResolutionRequest, RunFailureKind, SandboxLiveness, StateStoreFailureKind, SuspendObservation,
 };
 
 use super::super::{resume, settle_interrupted, suspend};
@@ -31,8 +31,8 @@ mod support;
 
 use support::{Mode, TestBackend};
 
-/// The engine's test backend, staging three small members for a suspension.
-struct Capturing(TestBackend);
+/// The engine's test backend, staging three small members for a suspension or failing it.
+struct Capturing(TestBackend, Option<BackendFailureKind>);
 
 impl Backend for Capturing {
     type PreparedWorkload = ();
@@ -86,14 +86,15 @@ impl Backend for Capturing {
         for name in ["memory.raw", "overlay.raw", "state.somasnap"] {
             fs::write(request.staging().join(name), b"member").expect("member");
         }
-        Ok(SuspendObservation::Suspended)
+        let failed = self.1.map(|kind| Err(BackendFailure::new(kind, 1)));
+        failed.unwrap_or(Ok(SuspendObservation::Suspended))
     }
 }
 
 type Runtime = Engine<Capturing, MemoryStateStore>;
 
 fn engine(backend: TestBackend, store: &MemoryStateStore) -> Runtime {
-    Engine::with_state_store(Capturing(backend), store.clone())
+    Engine::with_state_store(Capturing(backend, None), store.clone())
 }
 
 fn happy(store: &MemoryStateStore) -> Runtime {
@@ -123,12 +124,11 @@ fn suspend_request(of: char, under: char) -> SuspendRequest {
 }
 
 fn launch(engine: &mut Runtime, digit: char) {
-    let shape = MachineShape::new(1, 1_024, 8_192).expect("shape");
+    let shape = MachineShape::new(1, 16, 16).expect("shape");
     let request = LaunchMachineRequest::new(operation(digit), instance(digit), image(), shape);
     engine.launch_machine(request).expect("launch");
 }
 
-/// Launches Instance `of` and suspends it.
 fn suspended(engine: &mut Runtime, suspensions: &Suspensions, of: char, under: char) -> Suspended {
     launch(engine, of);
     suspend(engine, suspensions, &suspend_request(of, under)).expect("suspended")
@@ -148,7 +148,7 @@ fn is_busy<T>(result: &Result<T, SuspensionFailure>) -> bool {
     matches!(
         result,
         Err(SuspensionFailure::Managed(ManagedFailure::Backend(
-            soma::BackendFailureKind::ResourceConflict
+            BackendFailureKind::ResourceConflict
         )))
     )
 }

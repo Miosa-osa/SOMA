@@ -43,7 +43,7 @@ pub use prune::{
     PrunedEntry, pin_launch_reference,
 };
 pub use resize::{
-    CpuResize, DimensionState, MemoryResize, ResizeFailure, ResizeOutcome, ResizeRequest,
+    CpuResize, DimensionState, MemoryResize, ResizeFailure, ResizeOutcome, ResizeRequest, Resizer,
 };
 pub use tunnel::TunnelFailure;
 

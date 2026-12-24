@@ -15,15 +15,18 @@ mod read;
 mod restore;
 pub(super) mod retention;
 mod seal;
+mod stage;
 pub(super) use attestation::{stamps_hold, vouch_head};
 pub(crate) use discard::{discard_checkpoint, finish_discards};
 use read::{read_bounded, read_published, read_staged};
 pub(super) use restore::{RestoreArtifacts, restore_artifacts};
+use stage::Stage;
+pub(crate) use stage::sweep_captures;
 
 use std::{
-    fs::{self, DirBuilder, File, OpenOptions},
-    io::{ErrorKind, Write as _},
-    os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _},
+    fs::{self, File, OpenOptions},
+    io::ErrorKind,
+    os::unix::fs::{MetadataExt as _, OpenOptionsExt as _},
     path::{Path, PathBuf},
 };
 
@@ -222,56 +225,6 @@ fn sync_directory(path: &Path) -> Result<(), CheckpointFailure> {
     File::open(path)
         .and_then(|dir| dir.sync_all())
         .map_err(|_| CheckpointFailure::Storage)
-}
-
-struct Stage {
-    path: PathBuf,
-}
-
-impl Stage {
-    fn create(root: &Path) -> Result<Self, CheckpointFailure> {
-        let suffix = u128::from_be_bytes(super::identity::fresh16());
-        let path = root.join(format!(".staging-{suffix:032x}"));
-        DirBuilder::new()
-            .mode(0o700)
-            .create(&path)
-            .map_err(|_| CheckpointFailure::Storage)?;
-        Ok(Self { path })
-    }
-
-    fn open(&self, name: &str) -> Result<File, CheckpointFailure> {
-        OpenOptions::new()
-            .create_new(true)
-            .read(true)
-            .write(true)
-            .mode(0o600)
-            .open(self.path.join(name))
-            .map_err(|_| CheckpointFailure::Storage)
-    }
-
-    fn publish(
-        self,
-        root: &Path,
-        path: &Path,
-        receipt: &CheckpointReceipt,
-    ) -> Result<(), CheckpointFailure> {
-        let bytes = serde_json::to_vec(receipt).map_err(|_| CheckpointFailure::Storage)?;
-        let mut file = self.open(RECEIPT)?;
-        file.write_all(&bytes)
-            .map_err(|_| CheckpointFailure::Storage)?;
-        seal::sync_artifacts(&self.path)?;
-        rename_new(&self.path, path)?;
-        sync_directory(root)
-    }
-}
-
-impl Drop for Stage {
-    fn drop(&mut self) {
-        for name in [RECEIPT, STATE, MEMORY, OVERLAY, VOLUME] {
-            let _ignored = fs::remove_file(self.path.join(name));
-        }
-        let _ignored = fs::remove_dir(&self.path);
-    }
 }
 
 fn rename_new(source: &Path, destination: &Path) -> Result<(), CheckpointFailure> {

@@ -44,3 +44,22 @@ pub(super) fn next_extent(file: &File, offset: u64, length: u64) -> Extent {
     }
     Extent::Data { start, end }
 }
+
+/// The bytes of the whole chunks in which `file[..length]` holds data; all of them from where the
+/// filesystem cannot say.
+pub(in crate::x86_64::snapshot) fn occupied_bytes(file: &File, length: u64) -> u64 {
+    let chunk = COPY_CHUNK as u64;
+    let mut occupied = 0;
+    let mut offset = 0;
+    while offset < length {
+        let (start, end) = match next_extent(file, offset, length) {
+            Extent::Data { start, end } => (start, end),
+            Extent::Eof => break,
+            Extent::Unsupported => (offset, length),
+        };
+        let first = start - start % chunk;
+        offset = end.next_multiple_of(chunk);
+        occupied += offset - first;
+    }
+    occupied
+}

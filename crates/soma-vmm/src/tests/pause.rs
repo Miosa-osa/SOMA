@@ -47,6 +47,24 @@ fn a_failed_platform_pause_cannot_be_replayed_as_success() {
     machine.stop(stop([0x43; 16])).unwrap();
 }
 
+/// A pause that was taken back is told apart from one nobody can vouch for.
+#[test]
+fn a_guest_that_was_slow_to_stop_keeps_serving() {
+    let mut machine =
+        Machine::with_platform(DeterministicPlatform::failing_at(TestStage::PauseNotTaken));
+    let instance = launch().instance_id();
+    machine.launch(launch()).unwrap();
+    for operation in [0x4a, 0x4b] {
+        assert_eq!(
+            machine.pause(instance).unwrap_err().kind(),
+            FailureKind::PauseNotTaken
+        );
+        assert!(!machine.is_lost());
+        machine.execute(execute([operation; 16])).unwrap();
+    }
+    machine.stop(stop([0x4c; 16])).unwrap();
+}
+
 #[test]
 fn resume_reuses_the_owned_machine_and_rejects_a_foreign_instance() {
     let mut machine = Machine::with_platform(DeterministicPlatform::healthy());

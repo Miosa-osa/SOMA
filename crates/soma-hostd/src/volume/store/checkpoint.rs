@@ -12,7 +12,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::VOLUME_FILE;
 #[cfg(target_os = "linux")]
-use super::{DirectoryVolumes, SIDECAR_FILE, scan::ORIGIN};
+use super::{DirectoryVolumes, SIDECAR_FILE, reclaim, scan::ORIGIN};
 
 #[cfg(target_os = "linux")]
 mod import;
@@ -24,7 +24,7 @@ mod stage;
 use crate::VolumeError;
 #[cfg(target_os = "linux")]
 use crate::{
-    Request, VolumeId, VolumeRecord, VolumeRecordKind, VolumeSidecar, VolumeState,
+    Request, VolumeId, VolumeRecordKind, VolumeSidecar, VolumeState,
     volume::{CheckpointVolumeBinding, CheckpointVolumeRequest, placement},
 };
 use sparse_copy::clone_sparse;
@@ -140,22 +140,14 @@ impl DirectoryVolumes {
         File::open(&self.root)
             .and_then(|directory| directory.sync_all())
             .map_err(|_| IO_FAILURE)?;
-        let latest = fs::read_dir(self.records.join(volume.hex()))
-            .map_err(|_| IO_FAILURE)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| IO_FAILURE)?
-            .into_iter()
-            .max_by_key(fs::DirEntry::file_name)
-            .ok_or(IO_FAILURE)?;
-        let bytes = fs::read(latest.path()).map_err(|_| IO_FAILURE)?;
-        let record = VolumeRecord::decode(&bytes).ok_or(IO_FAILURE)?;
-        if record.volume != volume {
-            return Err(IO_FAILURE);
+        // An end that one failed write tore states nothing, so it is written again.
+        match reclaim::last_record(&self.records.join(volume.hex())) {
+            Ok(Some(VolumeRecordKind::CreateBegin)) => {
+                self.transition(VolumeRecordKind::CreateEnd, volume)
+            }
+            Ok(Some(_)) => Ok(()),
+            Ok(None) | Err(_) => Err(IO_FAILURE),
         }
-        if record.kind == VolumeRecordKind::CreateBegin {
-            self.transition(VolumeRecordKind::CreateEnd, volume)?;
-        }
-        Ok(())
     }
 
     fn recovery_binding(&self, restored: &VolumeSidecar) -> CheckpointVolumeBinding {

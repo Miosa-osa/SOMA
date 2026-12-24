@@ -85,3 +85,18 @@ fn a_command_that_finds_itself_abandoned_is_not_told_to_ask_again() {
         .expect_err("asking again cannot run the command");
     assert!(!map_managed_failure(&again).retryable());
 }
+
+/// A command and a terminal call whose turn never came did nothing, so the identical call may be
+/// sent again. It was answered as a conflict, which says that it may not.
+#[test]
+fn a_call_the_sandbox_was_too_busy_for_may_be_sent_again() {
+    let busy = map_managed_failure(&ManagedFailure::Backend(BackendFailureKind::MachineBusy));
+    assert_eq!(busy.kind(), RuntimeFailureKind::Busy);
+    assert!(busy.retryable());
+    let command = RunFailureKind::Backend {
+        phase: FailurePhase::Command,
+        kind: BackendFailureKind::MachineBusy,
+    };
+    assert_eq!(map_run_failure_kind(command), RuntimeFailureKind::Busy);
+    assert!(clears_on_its_own(command));
+}

@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 use soma_guest::RepairedHostControl;
 use soma_kvm::x86_64::SandboxMachine;
 
-use super::super::ceiling::{OWN_EXCHANGE, OWN_PAUSE_GRACE};
+use super::super::ceiling::{OWN_EXCHANGE, PAUSE_GRACE};
 use super::super::identity::fresh16;
 use super::super::io::HostIo;
-use super::super::session::SessionError;
+use super::super::session::{Response, SessionError};
 use super::files;
 use super::wait::GUEST_REQUEST_INTERVAL;
 
@@ -42,9 +42,24 @@ impl OwnRequest {
         paused || self.owes_pause
     }
 
-    /// Records that the owner paused or resumed the machine itself, which settles the pause.
+    /// Records that the owner resumed the machine, which takes back a pause that is owed.
     pub(super) const fn settled_by_owner(&mut self) {
         self.owes_pause = false;
+    }
+
+    /// Answers the owner's pause after one attempt, which says whether the machine stopped.
+    ///
+    /// A guest that is owed a pause already is the owner's paused guest, so a failed attempt at it
+    /// is no news: it stays owed. Any other guest runs on, and its owner may ask again.
+    pub(super) const fn answer_pause(&mut self, stopped: bool) -> Response {
+        if stopped {
+            self.owes_pause = false;
+        }
+        if stopped || self.owes_pause {
+            Response::Paused
+        } else {
+            Response::StillRunning
+        }
     }
 
     /// Sends the guest the request, so that it never waits as long as its limit, or makes the next
@@ -73,11 +88,7 @@ impl OwnRequest {
                 .map_err(|_| SessionError::File)?;
             self.owes_pause = paused;
         }
-        self.settle_pause(|| {
-            machine
-                .try_pause(OWN_PAUSE_GRACE)
-                .map_err(|_| SessionError::Pause)
-        })?;
+        self.settle_pause(|| pause(machine))?;
         Ok(repaired)
     }
 
@@ -99,9 +110,10 @@ impl OwnRequest {
     }
 }
 
-pub(super) fn pause(machine: &SandboxMachine) -> Result<(), SessionError> {
+/// Makes one attempt at a pause; `false` is a vCPU that was slow to stop, and a guest that runs on.
+pub(super) fn pause(machine: &SandboxMachine) -> Result<bool, SessionError> {
     machine
-        .pause(Duration::from_secs(2))
+        .try_pause(PAUSE_GRACE)
         .map_err(|_| SessionError::Pause)
 }
 
@@ -132,7 +144,13 @@ mod tests {
         own.settle_pause(|| unreachable!("a running guest is not paused"))
             .expect("nothing is owed");
         own.owes_pause = true;
+        assert!(matches!(own.answer_pause(false), Response::Paused));
+        assert!(own.left_paused(false), "it is still owed");
         own.settled_by_owner();
         assert!(!own.left_paused(false), "a resume by the owner stands");
+
+        // One nobody had paused runs on, and its owner is told so.
+        assert!(matches!(own.answer_pause(false), Response::StillRunning));
+        assert!(!own.left_paused(false));
     }
 }

@@ -83,6 +83,12 @@ It claims the record without the turn, as a destroy does, and is recorded as a s
 `LocalRuntime::destroy_machine` uses it for an Instance with published checkpoints, which it stops and keeps.
 Such a destroy therefore releases the machine under a running command, exactly as a destroy of an Instance without checkpoints does.
 Before, it waited for the command.
+The backend is asked for that release as `CleanupReason::ForcedDestroy`, so the guest is not given the time a stop has to write what it holds (ADR 0090).
+As first built it was asked as a graceful stop, and a guest that never answered would have held the destroy, and the runner's reaper with it, for five minutes.
+What the guest had not written to a durable volume is lost, as with every destroy.
+The receipt still says `stopped`, now with the cleanup method `forced`.
+The receipt contract therefore accepts `forced` under `stopped`, which it refused before.
+The engine still refuses it of a stop that does not end commands.
 
 ### A backend says whether it delivers a command's context
 
@@ -113,9 +119,19 @@ A record left executing says that the process running the command is gone, and t
 As built before, one failed write at the end of a command left that record, so a full disk for a moment cost a sandbox whose command had ended well.
 
 The write that begins a command and the write that ends one are now tried up to six times over about three seconds while the store answers `Unavailable`, with the Instance turn still held (`persist_machine` in `crates/soma/src/engine/managed_state.rs`).
-A failed attempt can have published its record before it failed, and the next one then conflicts with it.
-A conflict after a failed attempt therefore reads the record, and takes the record it was writing for its success.
+A failed attempt can have published its record before it failed, and nothing then says that the record is on the disk.
+Every later attempt therefore reads the record first, and when it finds the one it was writing it writes it once more, at the revision it found.
+So a write is reported as made only when the store answered that attempt with success.
+As first built, the record found that way was taken for the success of the write, although the store had just failed to make it durable.
 A store that fails for longer than that leaves the record executing as before, and the next command releases the machine: the engine cannot tell that record from one of a process that died.
+
+The write that puts a termination back to active is tried again the same way: after a suspension the backend refused, one whose turn never came, and a cleanup that did not complete.
+As first built it was tried once and its failure was dropped, so a caller was told that its sandbox was kept while the record still said it was ending: every command answered `RecoveryRequired`, and only the same suspension, a stop or a destroy got past it.
+A suspension whose record cannot be put back now fails with the store's failure and not with the refusal.
+The machine runs on, and the same suspension sent again once the store answers takes it up and puts the record back.
+When a destroy, or a stop that ends commands, has claimed the record meanwhile, the failure is the store's `Conflict`.
+The same suspension sent again is then refused with `ManagedStateError::OperationConflict`, and the claiming request sent again, or any other destroy, ends the machine.
+A cleanup that did not complete keeps its own failure as the answer, because a later stop or destroy takes such a record over.
 
 ### A launch holds the Instance turn
 
@@ -266,6 +282,8 @@ A stop or a destroy that finds a record left `Terminating` by another operation 
   Once the Instance is destroyed and its record is released, nothing tells that a machine ran, and the same resume may launch again as the limits above say.
   In the other direction an older build refuses the repeat of a resume this build recorded while its machine runs, and launches it again when the machine is gone.
   The operating rule above, to let every resume end before the switch, avoids both.
+- The record of an Instance destroyed with its checkpoints kept may now say `stopped` with the cleanup method `forced`.
+  A build from before refuses that receipt as corrupt, so after a rollback it can neither inspect, start nor destroy such an Instance; destroy it with its checkpoints discarded before the rollback.
 - A record created by this build in the file store starts at a revision taken from the clock and not at one, so a write against a record that was released since cannot land on the next record of the same Instance.
   An older build reads such a record and counts on from its revision.
   A record an older build creates starts at one again, so beside such a build the protection is absent.
@@ -303,7 +321,7 @@ Two builds on one state root at the same time were not tested.
   As first built, a stop, which is also what a destroy that keeps checkpoints sends, answered from the receipt as success with the release still owed, and a destroy that died while it asked left a record that a second unconfirmed release turned back to active.
   Before, an unconfirmed network release failed the suspension after the machine was gone, and the capture was thrown away.
 - The loopback API answers a termination's `StateStore(Conflict)` as `429 turn_busy` to a request that states API 1.18 or later and as the retryable `500 state_store_failure` to any other, and the runner answers its destroy as `409 SANDBOX_BUSY`, as ADR 0115 records.
-- A destroy that keeps checkpoints interrupts a running command.
+- A destroy that keeps checkpoints interrupts a running command and does not ask the guest to flush.
 - A backend outside this repository that refuses command contexts must override `delivers_command_context`.
 - A destroy, a stop or a suspension sent during a launch waits for the launch, where a destroy used to roll it back at once.
 - A create, a restore or a start that finds the turn held over the record of an ended Instance waits up to 2 seconds for it and is then answered `RecoveryRequired`, where it was answered `OperationConflict` at once.
@@ -329,6 +347,7 @@ Tests named here drive public interfaces with an in-memory store and a test back
 `a_destroy_over_a_launch_left_launching_does_not_settle_it_as_never_ran` pins the destroyed record.
 `a_destroy_still_waiting_when_a_launch_ends_releases_the_machine_it_built` in `destroy_behind_launch.rs`, and `a_destroy_of_a_launch_left_launching_is_refused_to_another_backend`, `a_destroy_of_a_launch_that_failed_is_refused_to_another_backend` and `a_repeat_of_a_destroy_left_unfinished_is_refused_to_another_backend` in `crates/soma/tests/durable_lifecycle/launching.rs` pin the turn a launch holds and the backend check.
 `a_command_keeps_its_sandbox_when_one_of_its_record_writes_fails` in `crates/soma/tests/durable_lifecycle/persistence.rs` pins the writes around a command.
+`a_record_published_by_a_failed_write_is_written_again_before_it_is_reported` and `a_refused_suspension_keeps_its_sandbox_or_says_that_its_record_was_not_written` in the same file pin the record that is written once more and the one a refused suspension puts back.
 `a_repeat_that_fails_over_an_attempt_that_ran_does_not_settle_the_launch_as_never_ran` and `a_repeat_refused_for_want_of_a_prepared_machine_keeps_the_record_of_an_attempt_that_ran` pin the mark.
 `a_launch_left_launching_then_destroyed_then_released_never_reads_as_a_whole_suspension` and `a_repeat_that_failed_over_an_unsettled_attempt_does_not_settle_the_attempt_before_it` in `crates/soma-local/src/runtime/suspension/here/tests.rs` pin what the local runtime makes of each settlement, and `a_mark_remembers_that_its_resume_was_sent_again_over_an_unsettled_attempt` in `crates/soma-local/src/suspension/tests.rs` pins that the note outlives its writer.
 They drive the function `resume_here` and `recover` decide by.

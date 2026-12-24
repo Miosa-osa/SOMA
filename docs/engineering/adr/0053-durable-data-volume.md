@@ -73,6 +73,12 @@ A block device that exists in the Generation but was never mounted when the snap
 7. Encryption at rest: the volume directory is on the host's existing encrypted data volume where one exists (the `miosa-enc` LUKS mount on the Ryzen hosts); host-11 needs the same mount before it hosts persistent sandboxes.
    `SOMA_HOSTD_ENCRYPTED_MOUNT` names the mount, `miosa-enc` when it is not set.
    A daemon started with it set refuses to start while the volume root is not on that mount; without it the daemon starts and refuses the volume operations that need the mount.
+   Of mounts stacked on one mount point the newest decides, because it is the one a write reaches; as first built the oldest did.
+   A mount made over a parent of the volume root after the volume's own mount is still not seen.
+   The host key file gets its name only once it is whole on the disk, so a failed write leaves no short key that refuses every later volume.
+   A key file that is there and is not one key long is refused and never replaced.
+   A clone or an import whose last record was torn by a failed write writes that record again when it is repeated; as first built every repeat failed.
+   A record that cannot be read is an error, and never leaves the record before it to say that the volume is being destroyed.
 
 ### Step B: the whole disk (separate follow-up ADR)
 
@@ -154,6 +160,8 @@ A request to the runner states no API version, so a restore or a fork there is a
 The daemon gives the one code for every way a volume can be in use, also for those that last, such as a destination that already owns a volume, so a caller bounds its retries.
 The command that imports the workspace of a backup without its machine, `soma checkpoint-import --cold-workspace`, says whether the store was full or busy and exits with 76.
 The identical import can be sent again once a full store has room.
+It blames the receipt, with exit status 69, only for a disk that is not the one the receipt names and for an operation or a destination already used for another import.
+Every other code of the daemon, a storage failure among them, exits with 74 as a failure of the host; as first built those blamed the receipt as well.
 For the busy code it names both causes, a busy store and a destination that already owns a volume, because a repeat gets past the second only once that volume is gone.
 The store looks for that volume before it copies the disk and again after, so such an import is normally refused without a copy.
 A clone or the staging of a restore can still be refused as busy after its copy, when the second turn is not given in time.

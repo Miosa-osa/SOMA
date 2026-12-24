@@ -113,6 +113,27 @@ fn a_stop_that_ends_commands_does_not_wait_for_one_and_records_a_stop() {
     assert_eq!(inspected.state(), soma::MachineState::Stopped);
 }
 
+/// That stop stands in for a destroy, so its machine is released as a destroy's is. As a graceful
+/// one it would wait minutes for the flush of a guest that never answers. The replay
+/// decodes the durable record, so a receipt its own reader refuses would fail it.
+#[test]
+fn a_stop_that_ends_commands_releases_an_idle_machine_by_force() {
+    let (backend, _) = TestBackend::new(Mode::Happy);
+    let store = MemoryStateStore::new();
+    let mut engine = Engine::with_state_store(backend, store);
+    engine
+        .launch_machine(launch_request(operation('1'), instance()))
+        .expect("launch");
+    let stop = || StopMachineRequest::new(operation('5'), instance()).ending_commands();
+
+    let stopped = engine.stop_machine(stop()).expect("the stop completes");
+
+    let receipt = stopped.receipt();
+    assert_eq!(receipt.terminal_status(), &TerminalStatus::Stopped);
+    assert_eq!(receipt.cleanup().method(), soma::CleanupMethod::Forced);
+    assert_eq!(engine.stop_machine(stop()), Ok(stopped));
+}
+
 /// A destroy that finds a command's record asks the backend to release that command's machine.
 /// A backend of another kind never held it, so it is not asked, and the record is left alone.
 #[test]

@@ -175,7 +175,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         let cleanup = self.perform_cleanup(
             &operation_id,
             instance_id,
-            mode.cleanup_reason(),
+            mode.cleanup_reason(false),
             &mut milestones,
         );
         if !cleanup.complete {

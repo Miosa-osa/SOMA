@@ -41,6 +41,8 @@ pub enum RuntimeFailureKind {
     InvalidState,
     NotFound,
     Conflict,
+    /// The sandbox served other requests for the whole wait, and this one was never begun.
+    Busy,
     Timeout,
     OutputLimit,
     CleanupIncomplete,
@@ -112,7 +114,9 @@ impl RuntimeFailure {
         !self.permanent
             && matches!(
                 self.kind,
-                RuntimeFailureKind::Timeout | RuntimeFailureKind::Internal
+                RuntimeFailureKind::Busy
+                    | RuntimeFailureKind::Timeout
+                    | RuntimeFailureKind::Internal
             )
     }
 

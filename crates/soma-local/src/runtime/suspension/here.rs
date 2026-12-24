@@ -12,7 +12,9 @@ use soma_hostd::SuspensionId;
 use super::super::LocalRuntime;
 use crate::{
     ResumeRequest, SuspendRequest, Suspended, SuspensionFailure,
-    suspension::{Mark, Suspensions, begin_sweeping, engine_request, now_unix, suspension_id},
+    suspension::{
+        Mark, Suspensions, begin_sweeping, engine_request, not_suspended, now_unix, suspension_id,
+    },
 };
 
 /// What became of a launch whose resume died before it could say.
@@ -108,13 +110,17 @@ fn suspend<B: Backend, S: StateStore>(
     }
     // The Instance was launched again and the operation used again, while the Suspension the pair
     // named before is still here. Nothing is read: its members would have nowhere to go.
-    if suspensions.uses(id) {
+    if suspensions.uses(id).map_err(store)? {
         return Err(ManagedFailure::State(ManagedStateError::OperationConflict).into());
     }
-    let suspended = engine.suspend_machine(&engine_request(request, staging.path()))?;
+    // The seal comes after the machine is gone, so a host that could not carry one out refuses now.
+    let host_profile = suspensions.ready()?;
+    let suspended = engine
+        .suspend_machine(&engine_request(request, staging.path()))
+        .map_err(not_suspended)?;
     ended_suspended(suspended.receipt())?;
     let read = started.elapsed();
-    let sealed = suspensions.seal(id, &staging, request, suspended.receipt());
+    let sealed = suspensions.seal(id, &staging, request, (suspended.receipt(), host_profile));
     eprintln!(
         "soma: suspension of {} read in {} ms, sealed in {} ms",
         request.instance_id.as_str(),

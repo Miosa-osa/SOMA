@@ -33,7 +33,7 @@ Poisoning MUST initiate locally bounded cancellation and teardown without waitin
 The VMM remains responsible for interrupting blocked device work, joining owned workers, closing transport resources, and cleaning up the sandbox after an ambiguous timeout.
 
 The host uses one shared absolute deadline for all reads and writes in each stage or exchange.
-The fixed liveness ceilings are ten seconds for Handshake, five seconds for Repair, the fixed one-second probe timeout plus one second of delivery grace for Probe, five seconds for Shutdown, and the validated command timeout plus ten seconds of delivery grace for Execute, which was one second until [ADR 0108](0108-local-suspension-custody-sealed-checkpoints-and-the-docker-contract.md).
+The fixed liveness ceilings are ten seconds for Handshake, five seconds for Repair, the fixed one-second probe timeout plus one second of delivery grace for Probe, five minutes for Shutdown, for Suspend and for a workspace mount or unmount, which was five seconds, and ten for a workspace request, until [ADR 0090](0090-keep-alive-required-preparation-and-prewarm-revision.md#a-guest-that-is-slow-to-flush-or-to-stop), and the validated command timeout plus ten seconds of delivery grace for Execute, which was one second until [ADR 0108](0108-local-suspension-custody-sealed-checkpoints-and-the-docker-contract.md).
 These values are failure-containment ceilings, not launch or command latency targets.
 All deadline arithmetic is checked and fails closed to an immediate deadline if an `Instant` cannot represent the requested ceiling.
 Both reads of one length-prefixed frame receive the same deadline, so partial framing cannot renew the budget.

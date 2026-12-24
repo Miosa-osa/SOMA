@@ -8,6 +8,8 @@
 
 use std::time::Duration;
 
+use soma_guest::FLUSH_BUDGET;
+
 /// How long the guest has to answer the worker's own request.
 ///
 /// Nobody waits for the answer and the agent's limit is still about eighteen hours away, so a
@@ -15,14 +17,21 @@ use std::time::Duration;
 /// than one that keeps a caller waiting.
 pub const OWN_EXCHANGE: Duration = Duration::from_mins(2);
 
-/// How long one attempt to pause the guest again after that request may take.
-pub const OWN_PAUSE_GRACE: Duration = Duration::from_secs(15);
+/// How long one attempt to pause the guest may take, for its owner, for a workspace change or after
+/// that request. A vCPU that takes longer runs on and costs the attempt, not the machine.
+pub const PAUSE_GRACE: Duration = Duration::from_secs(15);
+
+/// The same where the machine cannot serve on without the pause.
+pub const LAST_PAUSE_GRACE: Duration = Duration::from_secs(60);
+
+/// How long reading a suspended machine may take before it is abandoned.
+pub const SUSPEND_CAPTURE: Duration = Duration::from_mins(10);
 
 /// The longest the worker's own request keeps the owner's waiting: the exchange and one attempt
 /// at the pause, with room to resume a paused guest first and to start its vCPUs again after an
 /// attempt that failed.
 pub const OWN_REQUEST: Duration = OWN_EXCHANGE
-    .saturating_add(OWN_PAUSE_GRACE)
+    .saturating_add(PAUSE_GRACE)
     .saturating_add(Duration::from_secs(15));
 
 /// The wait for an operation that itself takes at most `work`.
@@ -45,13 +54,28 @@ pub const FILE: Duration = behind_own_request(Duration::from_secs(120));
 pub const PTY: Duration = behind_own_request(Duration::from_millis(
     soma::MAX_PTY_WAIT_MILLIS as u64 + 30_000,
 ));
-/// Attaching or detaching the workspace.
-pub const WORKSPACE: Duration = behind_own_request(Duration::from_secs(90));
+/// Attaching or detaching the workspace: the guest's unmount or mount, the pause in which its disk
+/// changes, and undoing whichever of the two came first.
+pub const WORKSPACE: Duration = behind_own_request(
+    FLUSH_BUDGET
+        .saturating_mul(2)
+        .saturating_add(PAUSE_GRACE)
+        .saturating_add(LAST_PAUSE_GRACE)
+        .saturating_add(Duration::from_secs(30)),
+);
 /// A suspension: the acknowledgement, the pause, and reading every byte of guest memory and the
 /// private head.
-pub const SUSPEND: Duration = behind_own_request(Duration::from_mins(11));
+pub const SUSPEND: Duration = behind_own_request(
+    FLUSH_BUDGET
+        .saturating_add(LAST_PAUSE_GRACE)
+        .saturating_add(SUSPEND_CAPTURE)
+        .saturating_add(Duration::from_mins(1)),
+);
 /// A shutdown the guest is asked for, and the machine's evidence.
-pub const STOP: Duration =
-    behind_own_request(super::BOOT_DEADLINE.saturating_add(super::EXIT_GRACE));
+pub const STOP: Duration = behind_own_request(
+    FLUSH_BUDGET
+        .saturating_add(super::BOOT_DEADLINE)
+        .saturating_add(super::EXIT_GRACE),
+);
 /// An abort, until the guest can no longer run.
 pub const ABORT: Duration = behind_own_request(super::EXIT_GRACE);

@@ -147,3 +147,46 @@ fn destroy_removes_members_and_key_and_may_be_repeated() {
         Err(StoreError::Missing)
     ));
 }
+
+/// Read as a Suspension that is not here, a lost member had it kept, with its key, to its expiry.
+#[test]
+fn a_suspension_that_lost_a_member_is_destroyed_rather_than_called_missing() {
+    let f = fixture();
+    stage(&f.staged, true);
+    let sealed = f.store.seal(&f.staged, header(8)).expect("seal");
+    fs::remove_file(f.root.join(sealed.id.hex()).join("memory.sealed")).expect("lost");
+    assert!(matches!(
+        f.store.open(sealed.id, 1_500, &f.resumed),
+        Err(StoreError::Seal(_))
+    ));
+    assert!(!f.root.join(sealed.id.hex()).exists());
+}
+
+/// A full disk under the plaintext is the host's trouble and says nothing of the sealed members.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_full_disk_during_a_resume_keeps_the_suspension() {
+    let f = fixture();
+    stage(&f.staged, true);
+    let sealed = f.store.seal(&f.staged, header(6)).expect("seal");
+    fs::create_dir_all(&f.resumed).expect("target");
+    let memory = f.resumed.join("memory.raw");
+    std::os::unix::fs::symlink("/dev/full", &memory).expect("a full disk");
+    assert!(matches!(
+        f.store.open(sealed.id, 1_500, &f.resumed),
+        Err(StoreError::Io(error)) if error.kind() == std::io::ErrorKind::StorageFull
+    ));
+    fs::remove_file(&memory).expect("room again");
+    f.store.open(sealed.id, 1_500, &f.resumed).expect("open");
+}
+
+#[test]
+fn sealing_an_identity_again_leaves_the_first_suspension_and_its_key() {
+    let f = fixture();
+    stage(&f.staged, true);
+    let sealed = f.store.seal(&f.staged, header(7)).expect("seal");
+    stage(&f.staged, true);
+    f.store.seal(&f.staged, header(7)).expect_err("taken");
+    assert!(f.staged.join("memory.raw").exists());
+    f.store.open(sealed.id, 1_500, &f.resumed).expect("open");
+}

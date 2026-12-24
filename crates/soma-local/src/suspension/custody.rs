@@ -129,7 +129,18 @@ impl Claim {
     }
 
     /// Writes down the resume about to launch, durably.
+    ///
+    /// A mark that could not be is taken back: its launch does not begin, and left there it would
+    /// say that one may have run.
     pub(crate) fn write(&mut self, mark: &Mark) -> std::io::Result<()> {
+        let written = self.write_line(mark);
+        if written.is_err() {
+            let _ignored = self.clear();
+        }
+        written
+    }
+
+    fn write_line(&mut self, mark: &Mark) -> std::io::Result<()> {
         let mut bytes = serde_json::to_vec(mark)?;
         bytes.push(b'\n');
         self.file.set_len(0)?;

@@ -44,7 +44,7 @@ impl DirectoryVolumes {
         &self,
         volume: VolumeId,
     ) -> Result<(), VolumeError> {
-        if self.destroy_interrupted(volume) {
+        if self.destroy_interrupted(volume)? {
             return Err(VolumeError::Busy("a delete is in progress"));
         }
         if self.occupied(volume) {

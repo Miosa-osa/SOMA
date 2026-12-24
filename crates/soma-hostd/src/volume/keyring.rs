@@ -13,7 +13,7 @@
 //! never in the volume directory, so destroying a volume has two things to remove rather than one.
 
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 
 use chacha20poly1305::{
@@ -26,6 +26,7 @@ use crate::VolumeId;
 
 mod error;
 mod file_mode;
+mod master;
 pub use error::KeyError;
 
 use file_mode::owner_only;
@@ -138,49 +139,19 @@ impl HostKeyring {
             .join(SEALED_FILE)
     }
 
-    /// Reads the master key, creating it `0600` when this host does not have one yet.
-    fn master_key(&self) -> Result<[u8; KEY_LEN], KeyError> {
-        match read_master(&self.master) {
-            Ok(key) => Ok(key),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                create_master(&self.master)
-            }
-            Err(_) => Err(KeyError::KeyFile("the host key could not be read")),
-        }
+    /// Checks that a data key could be sealed now, creating the master key on first use.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KeyError`] when the master key cannot be read or created.
+    pub fn ready(&self) -> Result<(), KeyError> {
+        self.sealing_key().map(drop)
     }
-}
 
-/// Reads a master key file and refuses anything that is not exactly key-sized.
-fn read_master(path: &Path) -> std::io::Result<[u8; KEY_LEN]> {
-    let mut file = OpenOptions::new().read(true).open(path)?;
-    let mut key = [0_u8; KEY_LEN];
-    file.read_exact(&mut key)?;
-    let mut extra = [0_u8; 1];
-    if file.read(&mut extra)? != 0 {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "the master key file is longer than a key",
-        ));
+    /// The master key to seal under, created `0600` when this host does not have one yet.
+    fn sealing_key(&self) -> Result<[u8; KEY_LEN], KeyError> {
+        master::read_or_create(&self.master)
     }
-    Ok(key)
-}
-
-/// Creates the master key on first use, root-only, and never replaces one that exists.
-fn create_master(path: &Path) -> Result<[u8; KEY_LEN], KeyError> {
-    let Some(parent) = path.parent() else {
-        return Err(KeyError::KeyFile("the host key has no directory"));
-    };
-    fs::create_dir_all(parent).map_err(|_| KeyError::KeyFile("the host key directory"))?;
-    let mut key = [0_u8; KEY_LEN];
-    random(&mut key)?;
-    let mut file = owner_only(OpenOptions::new().write(true).create_new(true))
-        .open(path)
-        .map_err(|_| KeyError::KeyFile("the host key could not be created"))?;
-    file.write_all(&key)
-        .map_err(|_| KeyError::KeyFile("the host key could not be written"))?;
-    file.sync_all()
-        .map_err(|_| KeyError::KeyFile("the host key could not be synced"))?;
-    Ok(key)
 }
 
 /// Fills `bytes` from the operating system.
@@ -200,7 +171,7 @@ fn dek_id(sealed: &[u8]) -> [u8; 16] {
 
 impl VolumeKeys for HostKeyring {
     fn seal(&self, _volume: VolumeId) -> Result<SealedKey, KeyError> {
-        let master = self.master_key()?;
+        let master = self.sealing_key()?;
         let mut dek = [0_u8; KEY_LEN];
         random(&mut dek)?;
         let mut nonce = [0_u8; NONCE_LEN];
@@ -246,7 +217,7 @@ impl VolumeKeys for HostKeyring {
     fn read(&self, volume: VolumeId) -> Result<SealedKey, KeyError> {
         let path = self.sealed_path(volume);
         let body = fs::read(&path).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
+            if error.kind() == ErrorKind::NotFound {
                 KeyError::Missing
             } else {
                 KeyError::Record("sealed key read")
@@ -267,7 +238,9 @@ impl VolumeKeys for HostKeyring {
     }
 
     fn unseal(&self, key: &SealedKey) -> Result<[u8; KEY_LEN], KeyError> {
-        let master = self.master_key()?;
+        // Never created here: a new key opens nothing, and would stand where the missing one
+        // belongs.
+        let master = master::read(&self.master)?;
         let cipher = ChaCha20Poly1305::new((&master).into());
         let opened = cipher
             .decrypt(Nonce::from_slice(&key.nonce), key.sealed.as_slice())
@@ -281,13 +254,19 @@ impl VolumeKeys for HostKeyring {
     }
 
     fn destroy(&self, volume: VolumeId) -> Result<(), KeyError> {
-        match fs::remove_file(self.sealed_path(volume)) {
-            Ok(()) => Ok(()),
+        let path = self.sealed_path(volume);
+        match fs::remove_file(&path) {
             // A key that is already gone is the state destroy wanted, so a replay after a lost
             // answer succeeds rather than reporting a volume whose key nobody holds.
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(_) => Err(KeyError::Record("sealed key unlink")),
+            Err(error) if error.kind() != ErrorKind::NotFound => {
+                return Err(KeyError::Record("sealed key unlink"));
+            }
+            _ => {}
         }
+        if let Some(directory) = path.parent() {
+            let _ignored = fs::remove_dir(directory);
+        }
+        Ok(())
     }
 }
 

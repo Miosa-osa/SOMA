@@ -83,6 +83,7 @@ mod tests {
     fn a_suspend_never_reaches_a_paused_guest() {
         let suspend = Request::Suspend(Box::new(SuspendTarget {
             directory: std::path::PathBuf::new(),
+            available_bytes: 0,
         }));
         assert!(refused_while_paused(true, &suspend));
         assert!(!refused_while_paused(false, &suspend));

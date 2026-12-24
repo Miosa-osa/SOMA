@@ -7,7 +7,7 @@
 
 use std::{
     collections::BTreeMap,
-    fs,
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -34,7 +34,10 @@ impl DirectoryVolumes {
 pub(super) fn forget_ended(records: &Path, live: &BTreeMap<VolumeId, VolumeSidecar>) {
     for volume in recorded(records) {
         if !live.contains_key(&volume)
-            && last_record(&records.join(volume.hex())) == Some(VolumeRecordKind::DestroyEnd)
+            && matches!(
+                last_record(&records.join(volume.hex())),
+                Ok(Some(VolumeRecordKind::DestroyEnd))
+            )
         {
             forget_records(records, volume);
         }
@@ -54,9 +57,15 @@ pub(super) fn recorded(records: &Path) -> Vec<VolumeId> {
 /// The last whole record of one volume.
 ///
 /// A record a crash cut short states nothing, because the step it stood for was not taken yet or
-/// can be repeated, so the one before it is still where the volume stands.
-pub(super) fn last_record(directory: &Path) -> Option<VolumeRecordKind> {
-    record_paths(directory)?.iter().rev().find_map(kind_of)
+/// can be repeated, so the one before it is still where the volume stands. One that could not be
+/// read is an error instead: the one before it may say that a volume in use is being destroyed.
+pub(super) fn last_record(directory: &Path) -> io::Result<Option<VolumeRecordKind>> {
+    for path in record_paths(directory)?.iter().rev() {
+        if let Some(kind) = kind_of(path)? {
+            return Ok(Some(kind));
+        }
+    }
+    Ok(None)
 }
 
 /// Whether `directory` records a create that began and nothing after it.
@@ -65,9 +74,12 @@ pub(super) fn last_record(directory: &Path) -> Option<VolumeRecordKind> {
 /// removed on the strength of this, so a record that cannot be read, or one that says the volume
 /// was once complete, answers no.
 pub(super) fn only_began(directory: &Path) -> bool {
-    let Some(kinds) = record_paths(directory)
-        .and_then(|paths| paths.iter().map(kind_of).collect::<Option<Vec<_>>>())
-    else {
+    let Ok(Some(kinds)) = record_paths(directory).and_then(|paths| {
+        paths
+            .iter()
+            .map(kind_of)
+            .collect::<io::Result<Option<Vec<_>>>>()
+    }) else {
         return false;
     };
     let since = kinds
@@ -80,17 +92,21 @@ pub(super) fn only_began(directory: &Path) -> bool {
             .all(|kind| *kind == VolumeRecordKind::CreateBegin)
 }
 
-fn record_paths(directory: &Path) -> Option<Vec<PathBuf>> {
-    let mut paths = fs::read_dir(directory)
-        .ok()?
-        .map(|entry| Some(entry.ok()?.path()))
-        .collect::<Option<Vec<_>>>()?;
+/// The records of one volume in the order they were written; none when it has no directory.
+fn record_paths(directory: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut paths = match fs::read_dir(directory) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?
+            .map(|entry| entry.map(|entry| entry.path()))
+            .collect::<io::Result<Vec<_>>>()?,
+    };
     paths.sort_unstable();
-    Some(paths)
+    Ok(paths)
 }
 
-fn kind_of(path: &PathBuf) -> Option<VolumeRecordKind> {
-    VolumeRecord::decode(&fs::read(path).ok()?).map(|record| record.kind)
+/// What one record states, or nothing when it is not a whole one.
+fn kind_of(path: &PathBuf) -> io::Result<Option<VolumeRecordKind>> {
+    Ok(VolumeRecord::decode(&fs::read(path)?).map(|record| record.kind))
 }
 
 pub(super) fn forget_records(records: &Path, volume: VolumeId) {

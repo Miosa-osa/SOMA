@@ -17,6 +17,7 @@ use crate::backend::kvm::{
     host::jail_record::{self, Asked},
     jailed::{Anchors, Jailed},
     lifecycle::{Force, Live},
+    scratch_volume,
 };
 
 const INSTANCE: &str = "0123456789abcdef0123456789abcdef";
@@ -93,6 +94,8 @@ fn dead_name(socket: &Path) {
 /// after finds no host, and has to reclaim the jail from what the host wrote down.
 #[test]
 fn a_destroy_that_finds_no_host_reclaims_the_jail_the_host_left_unproven() {
+    // Its own, because the scratch disks of every test are in one directory.
+    const INSTANCE: &str = "fedcba9876543210fedcba9876543210";
     let cgroup_root = tempfile::tempdir().expect("cgroup root");
     let jail_roots = tempfile::tempdir().expect("jail roots");
     let sockets = tempfile::tempdir().expect("socket directory");
@@ -121,6 +124,10 @@ fn a_destroy_that_finds_no_host_reclaims_the_jail_the_host_left_unproven() {
     );
     assert!(written.exists(), "an unproven release keeps the record");
     // It is killed, or its guest ended, or it sat idle: either way it is gone, name and all.
+    // A killed one also leaves the scratch disk its machine stood on.
+    let scratch = scratch_volume::current(&instance).expect("name").path;
+    fs::create_dir_all(scratch.parent().expect("parent")).expect("scratch directory");
+    fs::write(&scratch, b"left by the guest").expect("scratch disk");
     drop(host);
     dead_name(&socket);
 
@@ -149,6 +156,10 @@ fn a_destroy_that_finds_no_host_reclaims_the_jail_the_host_left_unproven() {
             "no host answering is not a jail proven gone"
         );
         assert!(residue.exists() && written.exists() && socket.exists());
+        assert!(
+            scratch.exists(),
+            "its machine may still run on the scratch disk"
+        );
     }
     // The next host of the same Instance is refused for the same reason, before it builds.
     assert!(!jail_record::settled(
@@ -163,6 +174,10 @@ fn a_destroy_that_finds_no_host_reclaims_the_jail_the_host_left_unproven() {
         .expect("a jail that is now proven gone");
     assert_eq!(evidence.machine(), CleanupDisposition::NotOwned);
     assert!(!record.jail_root.exists() && !written.exists());
+    assert!(
+        !scratch.exists(),
+        "nothing of the destroyed machine is kept"
+    );
     assert!(!socket.exists(), "and the dead host's name went with it");
 }
 

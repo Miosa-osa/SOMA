@@ -51,6 +51,7 @@ impl LocalRuntime {
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         if backend_kind == BackendKind::LinuxKvm {
             suspension::recover(&mut runtime);
+            crate::backend::sweep_captures();
         }
         Ok(runtime)
     }

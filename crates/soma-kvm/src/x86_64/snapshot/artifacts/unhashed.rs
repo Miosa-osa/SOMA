@@ -50,7 +50,7 @@ impl Staging {
 /// Shares all of `source`'s extents into `target` with `FICLONE`; `false` when the filesystem
 /// cannot, in which case nothing was changed.
 #[allow(unsafe_code)]
-fn clone_extents(target: &File, source: &File) -> bool {
+pub(in crate::x86_64::snapshot) fn clone_extents(target: &File, source: &File) -> bool {
     use std::os::fd::AsRawFd as _;
     // SAFETY: both descriptors are open files this process owns for the length of the call, and
     // FICLONE reads nothing from user memory beyond the source descriptor passed by value.

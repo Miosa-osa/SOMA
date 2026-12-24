@@ -52,6 +52,10 @@ pub const MAX_ENTRIES: usize = 1024;
 /// protocol exists for needs them, and a caller able to set them could turn a file it wrote into
 /// a privilege the guest's own users did not have before.
 pub const MAX_FILE_MODE: u32 = 0o777;
+/// Latest modification time an outcome may carry, in seconds since the Unix epoch.
+///
+/// A kernel counts them in an `i64`, so a later one was never read from a file.
+const MAX_MODIFIED: u64 = i64::MAX as u64;
 
 /// What a caller asks of the guest's filesystem.
 #[derive(Clone, Eq, PartialEq)]

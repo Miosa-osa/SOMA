@@ -83,6 +83,8 @@ pub(in crate::backend::kvm) const fn failure_kind(error: SessionError) -> Backen
         // Refused by the guest before it started a process, for which the sandbox is kept too.
         SessionError::CommandRefused => BackendFailureKind::WorkloadRejected,
         SessionError::GuestPaused => BackendFailureKind::SandboxPaused,
+        // The guest runs on and the same pause may be asked for again.
+        SessionError::PauseNotTaken => BackendFailureKind::MachineBusy,
         SessionError::CheckpointIncompatible => BackendFailureKind::CheckpointIncompatible,
     }
 }

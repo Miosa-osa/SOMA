@@ -96,12 +96,13 @@ impl StateStore for FileStateStore {
         record: StateRecord,
     ) -> Result<StateRevision, StateStoreFailure> {
         self.with_instance_lock(instance_id, |directory| {
+            let write = self.sync.begin();
             ensure_directory(directory)?;
             if !scan_revisions(directory)?.is_empty() {
                 return Err(conflict());
             }
             let first = first_revision();
-            if let Err(failure) = commit_revision(directory, first, &record, &self.sync) {
+            if let Err(failure) = commit_revision(directory, first, &record, &write) {
                 // A create that wrote nothing leaves nothing: a directory with no record in it
                 // would be listed as an Instance for good (SOMA#127).
                 remove_empty_directory(directory);
@@ -153,7 +154,7 @@ impl StateStore for FileStateStore {
                 .checked_add(1)
                 .ok_or_else(capacity_exceeded)?;
             let next = StateRevision::new(next_value).map_err(|_| capacity_exceeded())?;
-            commit_revision(directory, next, &replacement, &self.sync)?;
+            commit_revision(directory, next, &replacement, &self.sync.begin())?;
             prune_superseded(&revisions, next);
             Ok(next)
         })
@@ -177,7 +178,7 @@ impl StateStore for FileStateStore {
                 }
                 _ => return Err(conflict()),
             }
-            remove_revisions(directory, &revisions, &self.sync)?;
+            remove_revisions(directory, &revisions, &self.sync.begin())?;
             remove_empty_directory(directory);
             Ok(())
         })

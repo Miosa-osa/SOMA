@@ -205,7 +205,8 @@ fn answer_until_released(
             },
             _ => None,
         };
-        idle::stamp(&activity, started);
+        let used = idle::is_use(&call);
+        idle::stamp_use(used, &activity, started);
         watch.settle(backend, instance);
         if let Some(end) = ended {
             let again = end == End::Guest(GuestEnd::Reboot) && restart::may_start_again(request);
@@ -270,7 +271,7 @@ fn answer_until_released(
             }
         }
         let _ignored = channel::answer(&stream, &answer);
-        idle::stamp(&activity, started);
+        idle::stamp_use(used, &activity, started);
     }
     // Nothing more is coming, so this host releases what it still holds rather than keeping a
     // machine alive that no process can reach.

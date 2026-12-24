@@ -46,20 +46,21 @@ pub enum GuestEnd {
     Reboot,
     /// The guest reset its machine because a shutdown was asked for inside it.
     PowerOff,
-    /// The machine was reset and nobody inside had asked: a guest kernel that crashed, or an agent
-    /// that gave its session up. It is lost, and never a reason to boot the guest again.
+    /// The machine was reset and nobody inside had asked, or it triple-faulted: a guest kernel that
+    /// crashed, or an agent that gave its session up. It is lost, and never a reason to boot the
+    /// guest again.
     Lost,
 }
 
 impl GuestExit {
-    /// The end this exit is, when the guest reset its own machine.
+    /// The end this exit is, when the guest reset its own machine or triple-faulted.
     #[must_use]
     pub const fn guest_end(self) -> Option<GuestEnd> {
         match self {
-            Self::Reset => Some(GuestEnd::Lost),
+            Self::Reset | Self::Shutdown => Some(GuestEnd::Lost),
             Self::Restart => Some(GuestEnd::Reboot),
             Self::PowerOff => Some(GuestEnd::PowerOff),
-            Self::Halt | Self::Shutdown | Self::Sentinel | Self::Paused => None,
+            Self::Halt | Self::Sentinel | Self::Paused => None,
         }
     }
 
@@ -186,13 +187,18 @@ const RESTART_REQUEST_LINES: [&str; 2] = [
 /// Which exit a reset is, from what the agent said among the console's last lines.
 ///
 /// The kernel prints its own lines between the agent's and the reset, so the lines are looked for
-/// in the tail rather than only at the end. A reset nobody spoke for is a plain [`GuestExit::Reset`].
+/// in the tail rather than only at the end. A line counts by how it ends, because the agent's text
+/// follows whatever another program last wrote to the console without ending its line. A reset nobody
+/// spoke for is a plain [`GuestExit::Reset`].
 fn reset_exit(output: &[u8]) -> GuestExit {
     const TAIL: usize = 4096;
     let tail = &output[output.len().saturating_sub(TAIL)..];
     let said = |expected: &str| {
-        tail.split(|byte| *byte == b'\n')
-            .any(|line| line.strip_suffix(b"\r").unwrap_or(line) == expected.as_bytes())
+        tail.split(|byte| *byte == b'\n').any(|line| {
+            line.strip_suffix(b"\r")
+                .unwrap_or(line)
+                .ends_with(expected.as_bytes())
+        })
     };
     if said(POWER_OFF_LINE) {
         GuestExit::PowerOff
@@ -239,8 +245,9 @@ mod tests {
     fn a_reset_is_what_the_agent_said_was_asked_for_and_otherwise_a_lost_machine() {
         let shutdown = b"soma-guest-agent: ready\r\nsoma-guest-agent: power off\r\n[ 9.1] reboot: Restarting system\r\n";
         assert_eq!(reset_exit(shutdown), GuestExit::PowerOff);
+        // A prompt without a newline, which an agent of any Generation prints straight after.
         let restart =
-            b"soma-guest-agent: guest requested Restart\r\n[ 9.1] reboot: Restarting system\r\n";
+            b"login: soma-guest-agent: guest requested Restart\r\n[ 9.1] reboot: Restarting system\r\n";
         assert_eq!(reset_exit(restart).guest_end(), Some(GuestEnd::Reboot));
         for unasked in [
             &b"soma-guest-agent: poisoned by Control after []\r\n[ 9.1] reboot: Restarting system\r\n"[..],

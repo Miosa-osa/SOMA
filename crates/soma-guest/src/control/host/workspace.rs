@@ -35,7 +35,7 @@ impl<I: HostControlIo> RepairedHostControl<I> {
                 .channel
                 .fail(ControlStage::Workspace, ControlFailureClass::Lifecycle));
         }
-        let deadline = deadline::file();
+        let deadline = deadline::flush();
         if let Err(failure) = self
             .channel
             .send_host(&HostMessage::Workspace { operation, action }, deadline)

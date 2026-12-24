@@ -10,7 +10,8 @@ impl Machine {
     /// # Errors
     ///
     /// Returns a typed failure if the identity or lifecycle does not match, or the platform
-    /// cannot confirm that the guest paused.
+    /// cannot confirm that the guest paused. [`FailureKind::PauseNotTaken`] leaves it running, and
+    /// the pause may be asked for again.
     pub fn pause(&mut self, instance: InstanceId) -> Result<(), Failure> {
         if !matches!(self.state, State::Ready | State::Paused) {
             return Err(lifecycle_failure());
@@ -22,9 +23,13 @@ impl Machine {
             return Ok(());
         }
         self.platform.pause().map_err(|failure| {
-            self.lose();
+            // Only a pause that was taken back whole leaves the machine serving.
+            let refusal = failure.refusal();
+            if refusal.is_none() {
+                self.lose();
+            }
             Failure::new(
-                FailureKind::PauseFailed,
+                refusal.unwrap_or(FailureKind::PauseFailed),
                 FailurePhase::Pause,
                 failure.recovery(),
                 Milestones::default(),

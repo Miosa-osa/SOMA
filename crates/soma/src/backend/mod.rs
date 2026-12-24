@@ -233,8 +233,10 @@ pub trait Backend: Send {
     ///
     /// # Errors
     ///
-    /// Returns a typed backend failure when the suspension started and could not finish; the
-    /// machine may then be gone and the caller must still clean it up.
+    /// Returns [`BackendFailureKind::MachineBusy`] or [`BackendFailureKind::CapacityExhausted`]
+    /// when nothing was done and the machine runs on. Any other kind means that the suspension
+    /// started and could not finish; the machine may then be gone and the caller must still clean
+    /// it up.
     fn suspend(
         &mut self,
         _request: SuspendRequest<'_>,

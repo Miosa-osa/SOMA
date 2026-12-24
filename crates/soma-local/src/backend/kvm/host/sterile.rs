@@ -11,6 +11,8 @@
 
 #[cfg(test)]
 mod jailed_tests;
+mod pace;
+mod parked;
 mod refill;
 mod retire;
 mod snapshot;
@@ -26,7 +28,6 @@ use std::{
     os::unix::net::UnixStream,
     process::{Child, ChildStdout},
     sync::{Arc, Mutex, OnceLock, atomic::AtomicBool},
-    time::Instant,
 };
 
 use soma::BackendFailureKind;
@@ -34,6 +35,8 @@ use soma::BackendFailureKind;
 use soma_kvm::head_reads::HeadReads;
 
 use crate::backend::kvm::prepared::PreparedGeneration;
+use pace::Pace;
+use parked::parked;
 use refill::schedule_refill;
 use retire::retire_surplus;
 use spawn::{SpawnFailure, spawn, spawn_explained};
@@ -95,10 +98,8 @@ struct Target {
     count: usize,
     building: bool,
     last_failure: Option<String>,
-    /// Consecutive failed builds, which sets how long the next attempt waits.
-    failures: u32,
-    /// No build is attempted before this moment, so a shape that cannot be built does not spin.
-    retry_at: Option<Instant>,
+    /// Keeps a shape that cannot be built, or whose machines die, from being built in a loop.
+    pace: Pace,
 }
 
 /// Launches that wanted one shape: found a prepared machine, or did not.
@@ -118,8 +119,7 @@ struct Desired {
     /// Counted per (reference, memory), so a shape nobody asked to prepare still shows its demand.
     demand: std::collections::BTreeMap<(String, u64), Demand>,
     /// Same backoff for the unprimed spares.
-    spare_failures: u32,
-    spare_retry_at: Option<Instant>,
+    spare_pace: Pace,
 }
 
 struct Pool {
@@ -189,7 +189,7 @@ pub(crate) fn prewarm(target: usize, plan: Option<&PrewarmPlan>) -> Result<(), B
         .into_iter()
         .collect();
     install_sets(targets, if plan.is_some() { 0 } else { target });
-    let mut available = locked(&pool().available);
+    let mut available = parked(&mut locked(&pool().desired));
     while available.len() < target {
         available.push(spawn(plan)?);
     }
@@ -222,8 +222,7 @@ fn set_desired(wanted: Vec<Wanted>, generic: usize) {
             count: want.count,
             building: kept.as_ref().is_some_and(|old| old.building),
             last_failure: kept.as_ref().and_then(|old| old.last_failure.clone()),
-            failures: kept.as_ref().map_or(0, |old| old.failures),
-            retry_at: kept.and_then(|old| old.retry_at),
+            pace: kept.map_or_else(Pace::default, |old| old.pace),
         });
     }
     desired.targets = next;
@@ -265,13 +264,13 @@ pub(super) fn claim(
             demand.miss += 1;
         }
     }
-    let claimed = match claimed {
+    // Before a refusal too: the machine this launch wanted may just have been found dead.
+    schedule_refill();
+    Ok(match claimed {
         Some(claimed) => claimed,
         None if primed_only => return Err(BackendFailureKind::PreparedPoolShort),
         None => spawn(None)?,
-    };
-    schedule_refill();
-    Ok(claimed)
+    })
 }
 
 /// Removes a machine for the shape from the pool, primed for it or an unprimed spare.
@@ -280,7 +279,7 @@ pub(super) fn claim(
 /// machine is owned by exactly one of them: a claim that wins owns a whole live machine, and one
 /// that loses finds none and builds its own. A machine is never terminated while claimed.
 fn take(wanted: &PrimedKey, primed_only: bool) -> Option<SterileHost> {
-    let mut available = locked(&pool().available);
+    let mut available = parked(&mut locked(&pool().desired));
     // A machine primed for this shape first, so the hit counter stays honest when primed machines
     // and unprimed spares coexist; a spare only when none is primed for it.
     let index = available

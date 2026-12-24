@@ -90,6 +90,7 @@ pub(crate) enum TestStage {
     CommandRefused,
     AgentOutdated,
     Pause,
+    PauseNotTaken,
     Resume,
     Stop,
 }
@@ -207,14 +208,10 @@ impl Platform for DeterministicPlatform {
     ) -> Result<PlatformExecution, PlatformFailure> {
         self.complete(TestStage::UserExecute)?;
         if self.fail_at == Some(TestStage::CommandRefused) {
-            return Err(PlatformFailure::command_refused(
-                FailureKind::CommandRefused,
-            ));
+            return Err(PlatformFailure::refused(FailureKind::CommandRefused));
         }
         if self.fail_at == Some(TestStage::AgentOutdated) {
-            return Err(PlatformFailure::command_refused(
-                FailureKind::GuestAgentOutdated,
-            ));
+            return Err(PlatformFailure::refused(FailureKind::GuestAgentOutdated));
         }
         if self.fail_at == Some(TestStage::OversizedOutput) {
             return Ok(PlatformExecution::for_test(
@@ -232,6 +229,9 @@ impl Platform for DeterministicPlatform {
     }
 
     fn pause(&mut self) -> Result<(), PlatformFailure> {
+        if self.fail_at == Some(TestStage::PauseNotTaken) {
+            return Err(PlatformFailure::refused(FailureKind::PauseNotTaken));
+        }
         self.complete(TestStage::Pause)
     }
 

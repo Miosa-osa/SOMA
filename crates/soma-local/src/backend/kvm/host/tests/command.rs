@@ -1,6 +1,11 @@
 //! What a caller of a buffered command must be ready for: its longest run and its largest answer.
 
-use std::{io::BufReader, os::unix::net::UnixListener, thread, time::Duration};
+use std::{
+    io::BufReader,
+    os::unix::net::UnixListener,
+    thread,
+    time::{Duration, Instant},
+};
 
 use soma::{BackendFailureKind, CommandStatus, ExecutionLimits};
 use soma_guest::GuestCommand;
@@ -40,6 +45,8 @@ fn every_wait_around_a_command_outlasts_the_one_inside_it() {
 /// A recursive remove whose caller had died kept its host busy for up to an hour. The next
 /// command gave up behind it, its machine was released for an outcome nobody observed, and the
 /// host still ran the command and then the release once the remove had ended.
+///
+/// The wait is measured, because it lasted twice the turn while each write had its own.
 #[test]
 fn a_call_whose_turn_does_not_come_was_never_asked() {
     let directory = tempfile::tempdir().expect("directory");
@@ -49,10 +56,13 @@ fn a_call_whose_turn_does_not_come_was_never_asked() {
         instance_id: id.clone(),
         forced: true,
     };
-    let (turn, within) = (Duration::from_millis(200), Duration::from_mins(1));
+    let (turn, within) = (Duration::from_secs(2), Duration::from_mins(1));
 
     // The host is busy: it holds its socket and accepts nobody.
+    let started = Instant::now();
     let asked = ask(directory.path(), &id, &call, turn, within);
+    let waited = started.elapsed();
+    assert!(waited >= turn && waited < turn * 3 / 2, "{waited:?}");
     assert!(matches!(
         asked,
         Err(HostFailure::Refused(BackendFailureKind::MachineBusy))

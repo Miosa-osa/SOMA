@@ -59,6 +59,13 @@ impl Jailed {
             },
             Err(kind) => return Err(self.poison(kind)),
         };
+        // Reading back allocates what the worker names, so it may name no more than was allowed.
+        if stdout_bytes
+            .checked_add(stderr_bytes)
+            .is_none_or(|total| total > command.output_bytes())
+        {
+            return Err(self.poison(BackendFailureKind::GuestFailure));
+        }
         let stdout = self
             .read_output(operation, outcome::STDOUT, stdout_bytes)
             .map_err(|kind| self.poison(kind))?;

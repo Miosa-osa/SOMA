@@ -39,6 +39,7 @@ const fn runtime_failure_code(failure: &RuntimeFailure) -> &'static str {
         RuntimeFailureKind::InvalidState => "invalid_state",
         RuntimeFailureKind::NotFound => "not_found",
         RuntimeFailureKind::Conflict => "conflict",
+        RuntimeFailureKind::Busy => "busy",
         RuntimeFailureKind::Timeout => "timeout",
         RuntimeFailureKind::OutputLimit => "output_limit",
         RuntimeFailureKind::CleanupIncomplete => "cleanup_incomplete",
@@ -54,6 +55,9 @@ const fn runtime_failure_message(failure: &RuntimeFailure) -> &'static str {
         RuntimeFailureKind::InvalidState => "the sandbox is not in the required state",
         RuntimeFailureKind::NotFound => "the sandbox was not found",
         RuntimeFailureKind::Conflict => "the operation conflicts with existing state",
+        RuntimeFailureKind::Busy => {
+            "the sandbox served other requests for the whole wait; nothing was done, retry"
+        }
         RuntimeFailureKind::Timeout => "the operation exceeded its deadline",
         RuntimeFailureKind::OutputLimit => "guest output exceeded its allowance",
         RuntimeFailureKind::CleanupIncomplete => "sandbox cleanup could not be proven",

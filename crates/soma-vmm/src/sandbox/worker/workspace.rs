@@ -7,8 +7,11 @@ use soma_guest::{GuestApi, RepairedHostControl, WorkspaceAction, WorkspaceOutcom
 use soma_kvm::x86_64::SandboxMachine;
 
 use super::super::{
-    CheckpointJob, CheckpointJobError, SessionError, WorkspaceChange, identity::fresh16,
-    io::HostIo, session::Response,
+    CheckpointJob, CheckpointJobError, SessionError, WorkspaceChange,
+    ceiling::{LAST_PAUSE_GRACE, PAUSE_GRACE},
+    identity::fresh16,
+    io::HostIo,
+    session::Response,
 };
 use super::files::nonce_text;
 
@@ -60,7 +63,7 @@ impl Workspace {
         if outcome != WorkspaceOutcome::Ready {
             return Ok((control, outcome));
         }
-        if set_backing(machine, None)? {
+        if set_backing(machine, None, PAUSE_GRACE)? {
             self.offline = true;
             return Ok((control, WorkspaceOutcome::Ready));
         }
@@ -77,7 +80,7 @@ impl Workspace {
         control: Control<'a>,
         file: File,
     ) -> Exchange<'a> {
-        if !set_backing(machine, Some(file))? {
+        if !set_backing(machine, Some(file), PAUSE_GRACE)? {
             return Ok((control, WorkspaceOutcome::Refused));
         }
         let (control, outcome) = request(control, WorkspaceAction::Mount)?;
@@ -85,7 +88,9 @@ impl Workspace {
             self.offline = false;
             return Ok((control, outcome));
         }
-        if outcome != WorkspaceOutcome::Refused || !set_backing(machine, None)? {
+        // The guest must not keep a disk it did not mount, so this pause has no refusal to fall
+        // back on.
+        if outcome != WorkspaceOutcome::Refused || !set_backing(machine, None, LAST_PAUSE_GRACE)? {
             return Err(SessionError::Workspace);
         }
         Ok((control, outcome))
@@ -102,10 +107,16 @@ fn request(control: Control<'_>, action: WorkspaceAction) -> Exchange<'_> {
     Ok((control, outcome))
 }
 
-fn set_backing(machine: &SandboxMachine, backing: Option<File>) -> Result<bool, SessionError> {
-    machine
-        .pause(Duration::from_secs(2))
-        .map_err(|_| SessionError::Pause)?;
+/// Changes the disk behind the workspace; `false` leaves the machine running with the one it had.
+fn set_backing(
+    machine: &SandboxMachine,
+    backing: Option<File>,
+    grace: Duration,
+) -> Result<bool, SessionError> {
+    if !machine.try_pause(grace).map_err(|_| SessionError::Pause)? {
+        eprintln!("soma-vmm: workspace backing change refused: a vCPU was slow to stop");
+        return Ok(false);
+    }
     let swapped = match machine.set_paused_workspace(backing) {
         Ok(()) => true,
         Err(error) => {

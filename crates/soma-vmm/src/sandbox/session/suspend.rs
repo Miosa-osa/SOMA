@@ -1,8 +1,9 @@
 //! Suspending a session's sandbox (ADR 0034): the guest retires its session and parks, the
 //! machine is read into a Suspension's plaintext members, and the machine is released.
 //!
-//! A refusal changes nothing: a guest below API level 5, a paused or cold-booted machine, and a machine
-//! that serves a volume or holds or was offered resized memory are answered before the guest is
+//! A refusal changes nothing: a guest below API level 5, a paused or cold-booted machine, a machine
+//! that serves a volume or holds or was offered resized memory, and one its target's filesystem may
+//! have no room for are answered before the guest is
 //! asked to suspend, and the session stays exactly as usable as it was. Anything else
 //! ends the session, because after an acknowledged Suspend the guest no longer holds it.
 
@@ -18,6 +19,8 @@ pub enum Suspension {
     Captured(Box<CaptureOutcome>),
     /// Refused with nothing sent; the session is untouched and still usable.
     Refused,
+    /// Refused the same way, because the target's filesystem may not hold the members.
+    NoRoom,
 }
 
 impl Session {
@@ -39,6 +42,7 @@ impl Session {
         match self.await_response(ceiling::SUSPEND) {
             // A paused guest cannot retire its session, and was asked nothing: it stays paused.
             Ok(Response::SuspendRefused | Response::GuestPaused) => Ok(Suspension::Refused),
+            Ok(Response::SuspendNoRoom) => Ok(Suspension::NoRoom),
             Ok(Response::Suspended(captured)) => {
                 self.poisoned = true;
                 self.join();

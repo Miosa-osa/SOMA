@@ -51,7 +51,7 @@ impl Suspensions {
                 }
                 // Resumed or destroyed since it was listed, or resumed from another process.
                 Err(StoreError::Missing) if !staged.contains(id) => {
-                    if self.holds(*id) {
+                    if self.holds(*id).unwrap_or(true) {
                         holds.unattributed.push(name);
                     }
                 }

@@ -1,6 +1,6 @@
 //! What the pool holds against what it was asked to hold, for the readback.
 
-use super::{locked, pool};
+use super::{locked, parked, pool};
 
 /// What the pool holds and has been asked to hold, for one target.
 pub(crate) struct TargetSnapshot {
@@ -34,8 +34,8 @@ pub(crate) struct PoolSnapshot {
 
 /// Counts what the pool holds against what it was asked to hold.
 pub(crate) fn snapshot() -> PoolSnapshot {
-    let desired = locked(&pool().desired);
-    let available = locked(&pool().available);
+    let mut desired = locked(&pool().desired);
+    let available = parked(&mut desired);
     let targets = desired
         .targets
         .iter()

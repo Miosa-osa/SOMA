@@ -39,7 +39,7 @@ pub struct TargetStatus {
     pub prepared: usize,
     /// Whether a machine for this target is being built.
     pub building: bool,
-    /// Why the last build failed, if it did.
+    /// Why the last build failed, or how a prepared machine ended, until a build succeeds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_failure: Option<String>,
     /// Launches for this shape that found a prepared machine.

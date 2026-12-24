@@ -96,22 +96,59 @@ pub enum ResizeFailure {
     Unavailable,
 }
 
+/// Reads and changes the size of hosted sandboxes, apart from the runtime it came from.
+///
+/// It holds nothing of the runtime, so any number of sandboxes can be asked at once and one that
+/// does not answer keeps nobody else waiting. [`crate::LocalRuntime::automatic_resizer`] makes one.
+#[derive(Clone, Debug)]
+pub struct Resizer {
+    pub(crate) backend: soma::BackendKind,
+    pub(crate) directory: Option<std::path::PathBuf>,
+    /// Whether the automatic sizing asks, which is no caller: a host that is busy is given up
+    /// after seconds, and what is asked does not count as use of the sandbox.
+    pub(crate) automatic: bool,
+}
+
+impl Resizer {
+    /// Changes the CPU and memory of a hosted sandbox live, and reports what actually changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ResizeFailure`] when the sandbox cannot be reached.
+    pub fn resize(
+        &self,
+        instance: &soma::InstanceId,
+        request: ResizeRequest,
+    ) -> Result<ResizeOutcome, ResizeFailure> {
+        if self.backend == soma::BackendKind::DockerContainer {
+            return crate::backend::resize_container(instance, request);
+        }
+        let directory = self
+            .directory
+            .as_deref()
+            .ok_or(ResizeFailure::Unavailable)?;
+        resize_machine(directory, instance, request, self.automatic)
+    }
+}
+
 /// Asks the process hosting a sandbox to resize it live.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub(crate) fn resize_machine(
+fn resize_machine(
     directory: &std::path::Path,
     instance: &soma::InstanceId,
     request: ResizeRequest,
+    automatic: bool,
 ) -> Result<ResizeOutcome, ResizeFailure> {
-    crate::backend::resize_machine(directory, instance, request)
+    crate::backend::resize_machine(directory, instance, request, automatic)
 }
 
 /// Only the KVM backend resizes live.
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-pub(crate) fn resize_machine(
+fn resize_machine(
     _directory: &std::path::Path,
     _instance: &soma::InstanceId,
     _request: ResizeRequest,
+    _automatic: bool,
 ) -> Result<ResizeOutcome, ResizeFailure> {
     Err(ResizeFailure::Unavailable)
 }

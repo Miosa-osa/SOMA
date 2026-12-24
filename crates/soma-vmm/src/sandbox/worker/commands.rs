@@ -5,8 +5,9 @@
 //! them apart is what lets the two launch paths share this half without sharing the other.
 
 use std::sync::mpsc::{Receiver, Sender};
+use std::time::Duration;
 
-use soma_guest::{GuestApi, GuestCommand, OperationId, RepairedHostControl};
+use soma_guest::{FLUSH_BUDGET, GuestApi, GuestCommand, OperationId, RepairedHostControl};
 use soma_kvm::head_reads::HeadSpan;
 use soma_kvm::x86_64::{Milestone, SandboxMachine};
 
@@ -22,6 +23,12 @@ use super::{
     own_request::{self, OwnRequest},
     pty,
 };
+
+/// How long a guest whose owner is gone, or destroys it by force, has to flush and leave.
+///
+/// Nobody asked for what it holds to be kept, and whoever ended the session waits for the machine,
+/// so this is far shorter than the time a stop gives.
+const ABANDONED_SHUTDOWN: Duration = Duration::from_secs(5);
 
 /// Announces Ready and serves bounded commands until the owner shuts the sandbox down.
 ///
@@ -44,7 +51,7 @@ pub(super) fn serve_commands(
         suspendable,
     ) {
         Ok(Served::Ended(ending)) => Ok(ending),
-        Ok(Served::Asked(repaired)) => end_session(machine, *repaired),
+        Ok(Served::Asked(repaired, within)) => end_session(machine, *repaired, within),
         Err(error) => Ok(Ending::Failed(error)),
     }
 }
@@ -52,8 +59,8 @@ pub(super) fn serve_commands(
 /// Why the command loop stopped without a failure.
 enum Served<'a> {
     Ended(Ending),
-    /// The owner asked for the end or is gone, and the session is still to be ended.
-    Asked(Box<RepairedHostControl<HostIo<'a>>>),
+    /// The owner asked for the end or is gone, and the guest has this long to answer the shutdown.
+    Asked(Box<RepairedHostControl<HostIo<'a>>>, Duration),
 }
 
 /// The command loop itself. An error is an operation of a Ready machine that failed.
@@ -72,7 +79,7 @@ fn serve_ready<'a>(
     let mut own = OwnRequest::new();
 
     // A closed channel is an ordinary end: the owner dropped the session, as a shutdown would.
-    loop {
+    let within = loop {
         let request = match wait::next(|| machine.guest_end(), own.due(), requests) {
             Next::Request(request) => request,
             Next::TooLate(end) => return Ok(Served::Ended(Ending::GuestLeft(end))),
@@ -84,7 +91,7 @@ fn serve_ready<'a>(
                 repaired = next;
                 continue;
             }
-            Next::Closed => break,
+            Next::Closed => break ABANDONED_SHUTDOWN,
         };
         if wait::refused_while_paused(own.left_paused(machine.is_paused()), &request) {
             responses
@@ -139,9 +146,8 @@ fn serve_ready<'a>(
             // the session is being addressed by something that does not own it.
             Request::Assign(_) => return Err(SessionError::Execute),
             Request::Pause => {
-                own_request::pause(machine)?;
-                own.settled_by_owner();
-                Response::Paused
+                let stopped = own_request::pause(machine)?;
+                own.answer_pause(stopped)
             }
             Request::Resume => {
                 own_request::resume(machine)?;
@@ -155,11 +161,13 @@ fn serve_ready<'a>(
                 Response::Workspace(outcome)
             }
             Request::Checkpoint(job) => workspace.checkpoint(&job, machine),
-            Request::Shutdown => break,
+            Request::Shutdown => break FLUSH_BUDGET,
             Request::Suspend(target) => {
-                let admission = (suspendable && !workspace.is_offline())
-                    .then(|| suspend::admit(machine))
-                    .flatten();
+                let admission = if suspendable && !workspace.is_offline() {
+                    suspend::admit(machine, &target)
+                } else {
+                    Err(Response::SuspendRefused)
+                };
                 match suspend::ask(repaired, admission, &mut guest_api, responses)? {
                     Step::Refused(untouched) => {
                         repaired = *untouched;
@@ -175,8 +183,8 @@ fn serve_ready<'a>(
             Request::Abort => return Ok(Served::Ended(Ending::Aborted)),
         };
         responses.send(response).map_err(|_| SessionError::Gone)?;
-    }
-    Ok(Served::Asked(Box::new(repaired)))
+    };
+    Ok(Served::Asked(Box::new(repaired), within))
 }
 
 fn send_ready(responses: &Sender<Response>, head_reads: &[HeadSpan]) -> Result<(), SessionError> {
@@ -190,13 +198,14 @@ fn send_ready(responses: &Sender<Response>, head_reads: &[HeadSpan]) -> Result<(
 fn end_session(
     machine: &SandboxMachine,
     repaired: RepairedHostControl<HostIo<'_>>,
+    within: Duration,
 ) -> Result<Ending, SessionError> {
     if machine.is_paused() || machine.guest_end().is_some() {
         return Ok(Ending::ReleasedUnasked);
     }
     let operation = OperationId::new(fresh16()).map_err(|_| SessionError::Execute)?;
     repaired
-        .shutdown(operation)
+        .shutdown_within(operation, within)
         .map_err(|_| SessionError::Gone)?;
     machine.mark(Milestone::Shutdown);
     Ok(Ending::ShutDown)

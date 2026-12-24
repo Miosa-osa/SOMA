@@ -25,7 +25,7 @@ use super::{
 /// The pool is process-global, so tests that touch it run one at a time.
 pub(super) static SERIAL: Mutex<()> = Mutex::new(());
 
-fn key(reference: &str) -> PrimedKey {
+pub(super) fn key(reference: &str) -> PrimedKey {
     PrimedKey {
         reference: reference.to_owned(),
         generation_id: soma::GenerationId::new(format!("sha256:{}", "ab".repeat(32)))
@@ -35,7 +35,7 @@ fn key(reference: &str) -> PrimedKey {
 }
 
 /// A live stand-in process: it is alive until something kills it.
-fn host(primed: Option<PrimedKey>) -> SterileHost {
+pub(super) fn host(primed: Option<PrimedKey>) -> SterileHost {
     let (handoff, _peer) = UnixStream::pair().expect("a socket pair");
     let child = Command::new("sleep")
         .arg("60")
@@ -52,7 +52,7 @@ fn host(primed: Option<PrimedKey>) -> SterileHost {
 }
 
 /// Starts a test with an empty pool and nothing desired.
-fn fresh() -> std::sync::MutexGuard<'static, ()> {
+pub(super) fn fresh() -> std::sync::MutexGuard<'static, ()> {
     let guard = SERIAL
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -63,7 +63,7 @@ fn fresh() -> std::sync::MutexGuard<'static, ()> {
     guard
 }
 
-fn wanted(reference: &str, count: usize, build: Builder) -> Wanted {
+pub(super) fn wanted(reference: &str, count: usize, build: Builder) -> Wanted {
     Wanted {
         key: key(reference),
         build,
@@ -71,7 +71,7 @@ fn wanted(reference: &str, count: usize, build: Builder) -> Wanted {
     }
 }
 
-fn building(reference: &'static str) -> Builder {
+pub(super) fn building(reference: &'static str) -> Builder {
     Arc::new(move || Ok(host(Some(key(reference)))))
 }
 
@@ -177,17 +177,13 @@ fn a_failing_shape_does_not_starve_the_shapes_after_it() {
 
     {
         let desired = locked(&pool().desired);
-        let broken = desired
-            .targets
-            .iter()
-            .find(|target| target.key.reference == "broken:1")
-            .expect("the broken target");
+        let broken = &desired.targets[0];
+        assert_eq!(broken.key.reference, "broken:1");
         assert_eq!(
             broken.last_failure.as_deref(),
             Some("the machine host refused to restore this Generation")
         );
-        assert!(broken.retry_at.is_some_and(|at| at > Instant::now()));
-        assert_eq!(broken.failures, 1);
+        assert!(broken.pace.waits_until(Instant::now()).is_some());
     }
 
     // Still backing off: another pass neither retries it nor builds anything.
@@ -195,10 +191,14 @@ fn a_failing_shape_does_not_starve_the_shapes_after_it() {
     assert_eq!(attempts.load(Ordering::SeqCst), 1);
 
     // Once the backoff has passed it is tried again, and a second failure waits longer.
-    locked(&pool().desired).targets[0].retry_at = Some(Instant::now());
+    locked(&pool().desired).targets[0].pace.elapse();
     assert_eq!(refill_pass(), 0);
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
-    assert_eq!(locked(&pool().desired).targets[0].failures, 2);
+    let pace = locked(&pool().desired).targets[0].pace;
+    assert!(
+        pace.waits_until(Instant::now() + Duration::from_secs(6))
+            .is_some()
+    );
 
     for mut host in std::mem::take(&mut *locked(&pool().available)) {
         terminate(&mut host.child);

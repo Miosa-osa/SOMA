@@ -68,7 +68,8 @@ fn a_sealed_key_round_trips_through_the_record_root_and_a_destroy_removes_it() {
 
     keys.destroy(volume()).expect("destroys");
     assert_eq!(keys.read(volume()), Err(KeyError::Missing));
-    assert!(!keys.sealed_path(volume()).exists());
+    let directory_of_key = keys.sealed_path(volume());
+    assert!(!directory_of_key.parent().expect("parent").exists());
     // A destroy that is replayed after a lost answer is the state it wanted.
     keys.destroy(volume()).expect("a replay is not an error");
 }
@@ -82,4 +83,32 @@ fn a_master_key_of_the_wrong_length_is_refused_rather_than_used_short() {
         keys.seal(volume()),
         Err(KeyError::KeyFile("the host key could not be read"))
     );
+}
+
+/// A new host key opens nothing, so a missing one must stay visibly missing until it is back.
+#[test]
+fn an_unseal_never_makes_a_master_key() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let keys = keyring(directory.path());
+    let sealed = keys.seal(volume()).expect("seals");
+    let master = directory.path().join("volume-master.key");
+    let away = directory.path().join("away");
+    fs::rename(&master, &away).expect("away");
+
+    assert!(matches!(keys.unseal(&sealed), Err(KeyError::KeyFile(_))));
+    assert!(!master.exists());
+    fs::rename(&away, &master).expect("back");
+    keys.unseal(&sealed).expect("the key it was sealed under");
+}
+
+/// A second process creates the key between this one's look and its own creation.
+#[test]
+fn a_master_key_that_cannot_be_named_leaves_no_file_and_never_replaces_another() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let file = directory.path().join("volume-master.key");
+    fs::write(&file, [7; KEY_LEN]).expect("the other process's key");
+    assert_eq!(master::create(&file), Ok([7; KEY_LEN]));
+    fs::write(&file, b"").expect("torn by an earlier build");
+    assert!(master::create(&file).is_err());
+    assert_eq!(fs::read_dir(directory.path()).expect("listed").count(), 1);
 }

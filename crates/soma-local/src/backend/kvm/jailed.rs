@@ -50,7 +50,7 @@ pub(super) use primed::PrimedJailed;
 pub(super) use release::Left;
 pub(super) use release::{leaf_of, leave, take_left};
 
-use super::host::CONTROL_CEILING;
+use super::host::{self, CONTROL_CEILING};
 use super::identity::{fresh16, instance_bytes};
 use super::network::Egress;
 use super::prepared::PreparedGeneration;
@@ -68,9 +68,10 @@ const STOP_CEILING: Duration = ceiling::STOP.saturating_add(WORKER_SLACK);
 const RECONCILE_CEILING: Duration = Duration::from_secs(10);
 // The caller of a machine host waits longer than the host waits for its worker.
 const _: () = assert!(
-    STOP_CEILING.as_secs() + RECONCILE_CEILING.as_secs() < CONTROL_CEILING.as_secs()
+    STOP_CEILING.as_secs() + RECONCILE_CEILING.as_secs() < host::STOP_CEILING.as_secs()
         && ceiling::PAUSE.as_secs() + WORKER_SLACK.as_secs() < CONTROL_CEILING.as_secs()
-        && ceiling::WORKSPACE.as_secs() + WORKER_SLACK.as_secs() < CONTROL_CEILING.as_secs()
+        && ceiling::WORKSPACE.as_secs() + WORKER_SLACK.as_secs()
+            < host::WORKSPACE_CEILING.as_secs()
         && ceiling::MEMORY.as_secs() + WORKER_SLACK.as_secs() < CONTROL_CEILING.as_secs(),
     "a caller must not give a machine host up while it waits for its worker"
 );

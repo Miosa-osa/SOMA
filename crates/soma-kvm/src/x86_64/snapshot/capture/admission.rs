@@ -2,10 +2,13 @@
 //!
 //! A guest that acknowledged a Suspend has retired its session, so a capture that then refuses
 //! ends the Instance with nothing saved. Everything a capture would refuse for how the machine
-//! is built or resized is therefore refused here, and [`super::CapturePoint::Acknowledged`]
+//! is built or resized, and a disk without room for it, is therefore refused here, and [`super::CapturePoint::Acknowledged`]
 //! takes the admission, so no suspension can be read without having been admitted.
 
-use super::super::error::SnapshotError;
+use std::path::Path;
+
+use super::super::error::{Artifact, SnapshotError};
+use super::room::Room;
 use crate::virtio::MmioBus;
 use crate::x86_64::SandboxMachine;
 
@@ -25,10 +28,36 @@ impl SandboxMachine {
     /// # Errors
     ///
     /// Returns [`SnapshotError::VolumeNotPlaceholder`] while the machine serves a volume, a
-    /// scratch one included, and [`SnapshotError::MemoryPlugged`] while the guest holds plugged
-    /// memory or has been offered some it may still plug.
-    pub fn admit_suspension(&self) -> Result<SuspendAdmission, SnapshotError> {
-        admit(&self.bus())
+    /// scratch one included, [`SnapshotError::MemoryPlugged`] while the guest holds plugged
+    /// memory or has been offered some it may still plug, and [`SnapshotError::NoRoom`] when a
+    /// Suspension staged in `staging` may not fit in the `available` bytes of its filesystem.
+    pub fn admit_suspension(
+        &self,
+        staging: &Path,
+        available: u64,
+    ) -> Result<SuspendAdmission, SnapshotError> {
+        let bus = self.bus();
+        let admission = admit(&bus)?;
+        let head = bus
+            .overlay()
+            .and_then(|overlay| {
+                let device = overlay.device();
+                let file = device.checkpoint_backing_file()?;
+                Some(
+                    file.try_clone()
+                        .map(|file| (file, device.capacity_sectors() * 512)),
+                )
+            })
+            .transpose()
+            .map_err(|error| SnapshotError::io(Artifact::Overlay, "duplicate", &error))?;
+        // The guest's devices run on while its disk is measured.
+        drop(bus);
+        let room = Room {
+            ram_bytes: self.ram_bytes(),
+            head: head.as_ref().map(|(file, length)| (file, *length)),
+        };
+        room.check(staging, available)?;
+        Ok(admission)
     }
 }
 

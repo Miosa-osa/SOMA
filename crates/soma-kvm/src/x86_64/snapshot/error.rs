@@ -102,6 +102,11 @@ pub enum SnapshotError {
     MemoryPlugged {
         plugged_bytes: u64,
     },
+    /// The disk may not hold a Suspension of the machine.
+    NoRoom {
+        needed: u64,
+        available: u64,
+    },
     /// The repair-point marker is absent or does not describe a pre-launch capture.
     RepairPointMarker,
     /// An artifact file operation failed.
@@ -130,10 +135,7 @@ impl fmt::Display for SnapshotError {
             Self::Machine(error) => write!(formatter, "{error}"),
             Self::NotQuiescent(reason) => write!(formatter, "not quiescent: {reason}"),
             Self::VolumeNotPlaceholder => {
-                write!(
-                    formatter,
-                    "the durable volume is not backed by its placeholder"
-                )
+                formatter.write_str("the durable volume is not backed by its placeholder")
             }
             Self::CaptureOrder(error) => write!(formatter, "{error}"),
             Self::RestoreOrder(error) => write!(formatter, "{error}"),
@@ -180,6 +182,12 @@ impl fmt::Display for SnapshotError {
                 formatter,
                 "{plugged_bytes} bytes of hotplugged memory are plugged; unplug first"
             ),
+            Self::NoRoom { needed, available } => {
+                write!(
+                    formatter,
+                    "{needed} bytes of disk may be needed and {available} are free"
+                )
+            }
             Self::RepairPointMarker => {
                 formatter.write_str("the snapshot does not carry a pre-launch repair-point marker")
             }

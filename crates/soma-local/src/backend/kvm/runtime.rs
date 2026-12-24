@@ -77,10 +77,15 @@ impl Ownership {
         operation: &OperationId,
         vsock_cid: u32,
     ) -> Result<(), BackendFailureKind> {
-        let Self::HostRuntime(client, _) = self else {
+        let Self::HostRuntime(client, socket) = self else {
             return Ok(());
         };
-        Self::register_frame(client, instance, hex16(operation.as_str())?, vsock_cid)
+        Self::register_frame(
+            (client, socket),
+            instance,
+            hex16(operation.as_str())?,
+            vsock_cid,
+        )
     }
 
     pub(super) fn register_jailed(
@@ -93,23 +98,28 @@ impl Ownership {
         if !restoring_in_place {
             return self.register(instance, operation, launch.guest_cid);
         }
-        let Self::HostRuntime(client, _) = self else {
+        let Self::HostRuntime(client, socket) = self else {
             return Ok(());
         };
         // The broker serializes same-instance restores under its restore lease and
         // confirms teardown before retrying. Keep the logical operation stable in
         // the broker, while hostd allocates each attempt under a fresh claim.
-        Self::register_frame(client, instance, launch.operation, launch.guest_cid)
+        Self::register_frame(
+            (client, socket),
+            instance,
+            launch.operation,
+            launch.guest_cid,
+        )
     }
 
     fn register_frame(
-        client: &HostClient,
+        (client, socket): (&HostClient, &Path),
         instance: &InstanceId,
         claim: [u8; 16],
         vsock_cid: u32,
     ) -> Result<(), BackendFailureKind> {
         let frame = frame::launch_frame(instance, claim, vsock_cid)?;
-        match client.launch(&frame) {
+        match again_if_unsent(client, socket, |host| host.launch(&frame)) {
             Ok(Registration::Live { .. }) => Ok(()),
             // The Host holds a worker for this operation whose launch page it cannot repeat,
             // so this Launch may not proceed under the same identity.
@@ -192,6 +202,23 @@ pub(super) const fn launch_refusal(error: ClientError) -> BackendFailureKind {
             BackendFailureKind::CapacityExhausted
         }
         _ => BackendFailureKind::Unavailable,
+    }
+}
+
+/// Makes one call to the Host, and once more on a fresh connection when the first one was never
+/// sent.
+///
+/// A primed machine host connects long before its launch, so a Host that restarted meanwhile has
+/// closed that connection and the registration fails to send. The Host never saw it, so any call
+/// may be made again; one that was sent and not answered may have been carried out, and is not.
+fn again_if_unsent<T>(
+    client: &HostClient,
+    socket: &Path,
+    call: impl Fn(&HostClient) -> Result<T, ClientError>,
+) -> Result<T, ClientError> {
+    match call(client) {
+        Err(ClientError::Send(_)) => HostClient::connect(socket).and_then(|fresh| call(&fresh)),
+        answered => answered,
     }
 }
 

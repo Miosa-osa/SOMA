@@ -10,7 +10,7 @@ use std::{
 use soma::{MAX_STATE_RECORD_BYTES, StateRecord, StateRevision, StateStoreFailure};
 
 use super::{
-    barrier::SyncBarrier,
+    barrier::Write,
     failure::{capacity_exceeded, conflict, corrupt, unavailable},
     filesystem::{
         ONE_SYNC_COVERS_EVERY_WRITER, reject_unsafe_existing_file, require_single_link,
@@ -106,28 +106,31 @@ pub(super) fn read_record(path: &Path) -> Result<StateRecord, StateStoreFailure>
 /// Returns once `sync` has made this writer's own write durable, sharing it with the writers that
 /// arrive together where one sync covers them all.
 fn settle(
-    barrier: &SyncBarrier,
+    write: &Write<'_>,
     sync: impl FnOnce() -> Result<(), StateStoreFailure>,
 ) -> Result<(), StateStoreFailure> {
     if ONE_SYNC_COVERS_EVERY_WRITER {
-        barrier.commit(sync)
+        write.commit(sync)
     } else {
         sync()
     }
 }
 
+/// Writes `record` as `revision` and returns once it is durable.
+///
+/// `write` was begun before anything of this record was put on the filesystem.
 pub(super) fn commit_revision(
     directory: &Path,
     revision: StateRevision,
     record: &StateRecord,
-    barrier: &SyncBarrier,
+    write: &Write<'_>,
 ) -> Result<(), StateStoreFailure> {
     let target = revision_path_from_directory(directory, revision);
     let temp = create_temp(directory, record)?;
     // The record's bytes must be durable before anything can publish them, so a
     // crash cannot leave a link pointing at a record that was never written.
     // Group commit puts one sync behind every writer that arrived with this one.
-    if let Err(failure) = settle(barrier, || sync_record(directory, &temp)) {
+    if let Err(failure) = settle(write, || sync_record(directory, &temp)) {
         let _ = fs::remove_file(&temp);
         return Err(failure);
     }
@@ -151,7 +154,7 @@ pub(super) fn commit_revision(
     fs::remove_file(&temp).map_err(|_| unavailable())?;
     // The link is what publishes the record, so this write is not durable until
     // that link is. One sync per batch covers every writer that arrived with it.
-    settle(barrier, || sync_root(directory))?;
+    settle(write, || sync_root(directory))?;
     require_single_link(&target)?;
     Ok(())
 }
@@ -199,10 +202,11 @@ fn create_temp(directory: &Path, record: &StateRecord) -> Result<PathBuf, StateS
 ///
 /// The removal is synced before it is reported because a released identity may be created
 /// again, and a terminal record that came back after a crash would then hide the new one.
+/// `write` was begun before the first removal.
 pub(super) fn remove_revisions(
     directory: &Path,
     revisions: &BTreeMap<StateRevision, PathBuf>,
-    barrier: &SyncBarrier,
+    write: &Write<'_>,
 ) -> Result<(), StateStoreFailure> {
     let Some((_, current)) = revisions.last_key_value() else {
         return Ok(());
@@ -211,10 +215,10 @@ pub(super) fn remove_revisions(
         for path in revisions.values().filter(|path| *path != current) {
             fs::remove_file(path).map_err(|_| unavailable())?;
         }
-        settle(barrier, || sync_root(directory))?;
+        settle(write, || sync_root(directory))?;
     }
     fs::remove_file(current).map_err(|_| unavailable())?;
-    settle(barrier, || sync_root(directory))
+    settle(write, || sync_root(directory))
 }
 
 pub(super) fn prune_superseded(

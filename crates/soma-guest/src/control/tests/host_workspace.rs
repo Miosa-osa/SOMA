@@ -1,7 +1,8 @@
-use std::thread;
+use std::{thread, time::Instant};
 
 use crate::{
-    FileOutcome, GuestControl, GuestRequest, HostControl, WorkspaceAction, WorkspaceOutcome,
+    FLUSH_BUDGET, FileOutcome, GuestControl, GuestRequest, HostControl, WorkspaceAction,
+    WorkspaceOutcome,
 };
 
 use super::support::{deadline, launch, pair};
@@ -57,7 +58,11 @@ fn roundtrip(level: u8) {
     let host = HostControl::connect(host_material, host_io).expect("host connect");
     let host = host.prepare().expect("ready host");
     let (host, _) = host.probe_guest_api(b"nonce").expect("capability");
+    let asked = Instant::now();
     let (host, outcome) = host.workspace(WorkspaceAction::Unmount).expect("unmount");
+    // The guest answers an unmount only once everything it held is on the disk.
+    let flushed = |since| host_observed.awaited_until() >= Some(since + FLUSH_BUDGET);
+    assert_eq!(flushed(asked), level == 6);
     let host = if level == 6 {
         assert_eq!(outcome, WorkspaceOutcome::Refused);
         let (host, outcome) = host.workspace(WorkspaceAction::Mount).expect("mount");
@@ -67,8 +72,10 @@ fn roundtrip(level: u8) {
         assert_eq!(outcome, WorkspaceOutcome::Unsupported);
         host
     };
+    let asked = Instant::now();
     host.shutdown(super::host_file::operation(9))
         .expect("shutdown");
+    assert!(flushed(asked), "a shutdown flushes too");
     guest_thread.join().expect("guest thread");
     assert_eq!(host_observed.poison(), 0);
     assert_eq!(guest_observed.poison(), 0);

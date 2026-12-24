@@ -48,7 +48,7 @@ mod operation_ledger;
 mod outcome;
 mod request;
 
-pub use deadline::{EXECUTE_DELIVERY_GRACE, RECURSIVE_REMOVE_BUDGET};
+pub use deadline::{EXECUTE_DELIVERY_GRACE, FLUSH_BUDGET, RECURSIVE_REMOVE_BUDGET};
 pub use error::{ControlError, ControlFailureClass, ControlStage};
 
 /// Fixed vsock port of the SOMA control endpoint on the host context (CID 2).

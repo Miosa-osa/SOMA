@@ -19,8 +19,9 @@ const INIT_PID: i32 = 1;
 /// Longest a full sweep waits for the processes it killed to leave the process table.
 ///
 /// `SIGKILL` cannot be refused, so this is not a grace for the processes; it is the ceiling on
-/// how long init waits for the kernel to finish tearing them down. It sits well inside the five
-/// seconds the host allows a shutdown, so the acknowledgement still leaves in time when a
+/// how long init waits for the kernel to finish tearing them down. It sits well inside
+/// [`soma_guest::FLUSH_BUDGET`], which the host allows a shutdown it asks for, and inside the
+/// five seconds it allows one whose owner is gone, so the flush still gets its time when a
 /// process is stuck somewhere no signal reaches.
 pub const SWEEP_BUDGET: Duration = Duration::from_secs(2);
 /// First and longest pause between two looks at whether killed processes have gone.

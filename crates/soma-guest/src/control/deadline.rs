@@ -4,7 +4,6 @@ use crate::{FileRequest, GuestCommand, PtyRequest};
 
 const HANDSHAKE_BUDGET: Duration = Duration::from_secs(10);
 const REPAIR_BUDGET: Duration = Duration::from_secs(5);
-const SHUTDOWN_BUDGET: Duration = Duration::from_secs(5);
 // One filesystem request moves at most one bounded chunk, so the budget covers the guest
 // touching its disk once. The one request that is any amount of work has its own budget below.
 const FILE_BUDGET: Duration = Duration::from_secs(10);
@@ -14,6 +13,13 @@ const FILE_BUDGET: Duration = Duration::from_secs(10);
 /// It is the longest a command may run, because the caller asks for the same work either way.
 /// Whoever waits on the host for a file operation adds this to its own ceiling.
 pub const RECURSIVE_REMOVE_BUDGET: Duration = Duration::from_hours(1);
+/// How long the guest may take over a request it answers only once its filesystems are flushed: a
+/// shutdown, a suspension, and a mount or unmount of the workspace.
+///
+/// Agents of every Generation flush first and answer after, and a large guest may hold 4 GiB that
+/// was never written, so this covers that much at about 14 MiB a second. It is also how long a
+/// guest that never answers is waited for. Whoever waits for such a request adds to this.
+pub const FLUSH_BUDGET: Duration = Duration::from_mins(5);
 /// How long after a command's own timeout the host still reads its report.
 ///
 /// The time starts before the request is written, and a session that gives up here is lost with
@@ -62,8 +68,8 @@ pub(super) fn pty(request: &PtyRequest) -> Instant {
     after(budget)
 }
 
-pub(super) fn shutdown() -> Instant {
-    after(SHUTDOWN_BUDGET)
+pub(super) fn flush() -> Instant {
+    after(FLUSH_BUDGET)
 }
 
 fn command_budget(command: &GuestCommand) -> Duration {
@@ -89,7 +95,6 @@ mod tests {
     fn stage_budgets_are_explicit_liveness_ceilings() {
         assert_eq!(HANDSHAKE_BUDGET, Duration::from_secs(10));
         assert_eq!(REPAIR_BUDGET, Duration::from_secs(5));
-        assert_eq!(SHUTDOWN_BUDGET, Duration::from_secs(5));
         assert_eq!(FILE_BUDGET, Duration::from_secs(10));
         assert_eq!(EXECUTE_DELIVERY_GRACE, Duration::from_secs(10));
         assert_eq!(PTY_BUDGET, Duration::from_secs(10));

@@ -12,14 +12,17 @@
 //! so a Suspension's key and a volume's key never share a name.
 
 use std::fs::{self, File};
-use std::io::{BufReader, BufWriter, Write as _};
+use std::io::{BufReader, BufWriter, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 
 use super::seal::{DataKey, SealError, open_member, seal_member};
 use super::{Header, HeaderError, MEMBERS, Member, MemberRecord};
 use crate::VolumeId;
 use crate::ids::SuspensionId;
-use crate::volume::keyring::{HostKeyring, KeyError, VolumeKeys as _};
+use crate::volume::keyring::{HostKeyring, VolumeKeys as _};
+
+mod error;
+pub use error::StoreError;
 
 const HEADER_FILE: &str = "header";
 
@@ -37,34 +40,6 @@ const fn sealed_name(member: Member) -> &'static str {
         Member::Memory => "memory.sealed",
         Member::Overlay => "overlay.sealed",
         Member::State => "state.sealed",
-    }
-}
-
-#[derive(Debug)]
-pub enum StoreError {
-    Io(std::io::Error),
-    Key(KeyError),
-    Seal(SealError),
-    Header(HeaderError),
-    /// The Suspension expired; it has been destroyed and cannot be resumed.
-    Expired,
-    /// No Suspension of that id exists here.
-    Missing,
-}
-
-impl From<std::io::Error> for StoreError {
-    fn from(error: std::io::Error) -> Self {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            Self::Missing
-        } else {
-            Self::Io(error)
-        }
-    }
-}
-
-impl From<SealError> for StoreError {
-    fn from(error: SealError) -> Self {
-        Self::Seal(error)
     }
 }
 
@@ -97,29 +72,48 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// Returns the first failure; nothing is published then, the partial directory and the data
-    /// key are removed, and the staged plaintext is left for the caller to discard.
+    /// Returns the first failure, and leaves the staged plaintext for the caller to discard. The
+    /// partial directory and the data key are removed, unless every member was sealed and only
+    /// the sync of its name failed: that Suspension stays, and [`Self::sync_names`] settles it.
+    /// An identity that is already sealed here is refused with nothing changed.
     pub fn seal(&self, staged: &Path, mut header: Header) -> Result<Header, StoreError> {
         header.validate().map_err(StoreError::Header)?;
         let id = header.id;
+        fs::create_dir_all(&self.root)?;
+        let directory = self.directory(id);
+        // Sealing it again would replace the only key the one already here opens with.
+        if directory.try_exists().map_err(StoreError::Io)? {
+            return Err(StoreError::Io(ErrorKind::AlreadyExists.into()));
+        }
         let partial = self.root.join(format!("{}.partial", id.hex()));
-        let result = self.seal_into(staged, &partial, &mut header);
-        if let Err(error) = result {
+        fs::create_dir(&partial)?;
+        let published = self
+            .seal_into(staged, &partial, &mut header)
+            .and_then(|()| Ok(fs::rename(&partial, &directory)?));
+        if let Err(error) = published {
             let _ignored = fs::remove_dir_all(&partial);
             let _ignored = key_name(id).map(|name| self.keys.destroy(name));
             return Err(error);
         }
-        fs::rename(&partial, self.directory(id))?;
-        // The caller ends the Instance on this answer, so the name and the key must outlive a
-        // crash before it is given.
-        if let Err(error) = self.sync_names(id) {
-            let _ignored = self.destroy(id);
-            return Err(error);
-        }
+        // The caller answers for the Instance it ended on this, so the name and the key must
+        // outlive a crash before it is given.
+        self.sync_names(id)?;
         for member in MEMBERS {
             let _ignored = fs::remove_file(staged.join(staged_name(member)));
         }
         Ok(header)
+    }
+
+    /// Checks that a Suspension could be sealed here, making the host key on first use.
+    ///
+    /// A seal comes after its machine has ended, so a caller asks this before it ends one.
+    ///
+    /// # Errors
+    ///
+    /// Returns the failure to create the store or to read or create its host key.
+    pub fn ready(&self) -> Result<(), StoreError> {
+        fs::create_dir_all(&self.root)?;
+        self.keys.ready().map_err(StoreError::Key)
     }
 
     fn seal_into(
@@ -128,8 +122,6 @@ impl Store {
         partial: &Path,
         header: &mut Header,
     ) -> Result<(), StoreError> {
-        fs::create_dir_all(&self.root)?;
-        fs::create_dir(partial)?;
         let name = key_name(header.id)?;
         let sealed_key = self.keys.seal(name).map_err(StoreError::Key)?;
         self.keys
@@ -148,10 +140,7 @@ impl Store {
                     &mut out,
                 )?,
                 // A Generation with no writable storage has no overlay member to stage.
-                Err(error)
-                    if error.kind() == std::io::ErrorKind::NotFound
-                        && *member == Member::Overlay =>
-                {
+                Err(error) if error.kind() == ErrorKind::NotFound && *member == Member::Overlay => {
                     seal_member(&key, header.id, *member, &mut std::io::empty(), &mut out)?
                 }
                 Err(error) => return Err(error.into()),
@@ -168,7 +157,11 @@ impl Store {
     }
 
     /// Makes a published Suspension's name, and every name its key is found by, durable.
-    fn sync_names(&self, id: SuspensionId) -> Result<(), StoreError> {
+    ///
+    /// # Errors
+    ///
+    /// Returns the first directory that could not be synced; the Suspension is left as it is.
+    pub fn sync_names(&self, id: SuspensionId) -> Result<(), StoreError> {
         let key = self.keys.sealed_path(key_name(id)?);
         for directory in key.ancestors().skip(1) {
             sync_directory(directory)?;
@@ -185,7 +178,13 @@ impl Store {
     ///
     /// Returns [`StoreError::Missing`] for an unknown id and a header error for a damaged one.
     pub fn header(&self, id: SuspensionId) -> Result<Header, StoreError> {
-        let bytes = fs::read(self.directory(id).join(HEADER_FILE))?;
+        let bytes = fs::read(self.directory(id).join(HEADER_FILE)).map_err(|error| {
+            if error.kind() == ErrorKind::NotFound {
+                StoreError::Missing
+            } else {
+                StoreError::Io(error)
+            }
+        })?;
         Header::decode(&bytes).map_err(StoreError::Header)
     }
 
@@ -193,9 +192,10 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// Returns [`StoreError::Expired`] for an expired Suspension, which is destroyed, and the
-    /// first verification failure otherwise; a Suspension that does not verify is destroyed
-    /// rather than resumed, and the caller discards whatever `target` holds.
+    /// Returns [`StoreError::Expired`] for an expired Suspension and [`StoreError::Seal`] for one
+    /// whose members do not verify or are not all there, and destroys both. Every other failure, a full disk under
+    /// `target` included, leaves the Suspension to be opened again. The caller discards whatever
+    /// `target` holds.
     pub fn open(
         &self,
         id: SuspensionId,
@@ -231,7 +231,7 @@ impl Store {
     pub fn destroy(&self, id: SuspensionId) -> Result<(), StoreError> {
         match fs::remove_dir_all(self.directory(id)) {
             Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(StoreError::Io(error)),
         }
         self.keys.destroy(key_name(id)?).map_err(StoreError::Key)
@@ -247,7 +247,15 @@ fn open_one(
     directory: &Path,
     target: &Path,
 ) -> Result<(), StoreError> {
-    let mut sealed = BufReader::new(File::open(directory.join(sealed_name(member)))?);
+    let sealed = File::open(directory.join(sealed_name(member))).map_err(|error| {
+        // A Suspension is published with every member, so one that is not there was lost since.
+        if error.kind() == ErrorKind::NotFound {
+            StoreError::Seal(SealError::Truncated)
+        } else {
+            StoreError::Io(error)
+        }
+    })?;
+    let mut sealed = BufReader::new(sealed);
     if member == Member::Overlay && record.bytes == 0 {
         return Ok(open_member(
             key,

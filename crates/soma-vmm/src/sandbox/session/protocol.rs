@@ -95,6 +95,8 @@ pub enum Response {
     Memory(Result<MemoryLevel, MemoryError>),
     /// All guest execution has stopped and the machine remains resident.
     Paused,
+    /// A vCPU was slow to stop, so the pause was taken back and the guest runs on.
+    StillRunning,
     /// The resident machine resumed.
     Resumed,
     /// Outcome of the live workspace handoff.
@@ -113,6 +115,8 @@ pub enum Response {
     /// or a capture of the machine could only fail. The session is still usable. A paused machine
     /// answers `GuestPaused` instead.
     SuspendRefused,
+    /// Suspend was refused the same way, because its members may not fit on the disk.
+    SuspendNoRoom,
     /// The session failed and the thread is ending.
     Failed(SessionError),
 }
@@ -171,6 +175,10 @@ pub enum SessionError {
     CommandRefused,
     /// The worker could not confirm a complete pause and ended the session.
     Pause,
+    /// A vCPU was slow to stop, so the guest was not paused and runs on.
+    ///
+    /// This does not end the session: the pause was taken back whole and may be asked for again.
+    PauseNotTaken,
     /// The worker could not confirm resume and ended the session.
     Resume,
     /// The operation requires a running guest. The paused machine remains resident.
@@ -194,4 +202,6 @@ pub enum SessionError {
 pub struct SuspendTarget {
     /// A directory on the host's encrypted data mount, created by the read.
     pub directory: std::path::PathBuf,
+    /// What is free on the filesystem of that directory. A machine that may need more is refused.
+    pub available_bytes: u64,
 }

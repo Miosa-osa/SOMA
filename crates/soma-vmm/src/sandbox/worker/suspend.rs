@@ -16,14 +16,15 @@
 
 use std::fs::File;
 use std::sync::mpsc::Sender;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use soma_guest::{GuestApi, HostControlIo, OperationId, RepairedHostControl};
 use soma_kvm::x86_64::{
-    CaptureOutcome, CapturePoint, CaptureRequest, SandboxMachine, SnapshotPaths, SuspendAdmission,
-    capture,
+    CaptureOutcome, CapturePoint, CaptureRequest, SandboxMachine, SnapshotError, SnapshotPaths,
+    SuspendAdmission, capture,
 };
 
+use super::super::ceiling::{LAST_PAUSE_GRACE, SUSPEND_CAPTURE};
 use super::super::identity::fresh16;
 use super::super::session::{Response, SessionError, SuspendTarget};
 use super::files::nonce_text;
@@ -31,11 +32,6 @@ use super::files::nonce_text;
 /// The console line a suspended agent prints, recorded as the state member's marker so a
 /// Suspension's state can never be mistaken for a Generation's.
 pub const SUSPENSION_POINT_LINE: &[u8] = b"suspended, awaiting launch material";
-
-/// How long each vCPU may take to leave `KVM_RUN` when the machine is paused for the read.
-const PAUSE_GRACE: Duration = Duration::from_secs(5);
-/// How long the whole read may take before it is abandoned.
-const CAPTURE_CEILING: Duration = Duration::from_secs(600);
 
 /// The disk handles a suspension reads, duplicated when the machine was built.
 pub struct SuspendDisks {
@@ -51,39 +47,48 @@ pub(super) enum Step<I: HostControlIo> {
     Acknowledged(SuspendAdmission),
 }
 
-/// Whether a capture of `machine` could succeed, with the reason of a refusal in the log.
-pub(super) fn admit(machine: &SandboxMachine) -> Option<SuspendAdmission> {
+/// Whether a capture of `machine` into `target` could succeed, or the answer of its refusal, whose
+/// reason goes to the log.
+pub(super) fn admit(
+    machine: &SandboxMachine,
+    target: &SuspendTarget,
+) -> Result<SuspendAdmission, Response> {
     machine
-        .admit_suspension()
-        .inspect_err(|error| eprintln!("soma: suspension refused, the sandbox runs on: {error}"))
-        .ok()
+        .admit_suspension(&target.directory, target.available_bytes)
+        .map_err(|error| {
+            eprintln!("soma: suspension refused, the sandbox runs on: {error}");
+            if matches!(error, SnapshotError::NoRoom { .. }) {
+                Response::SuspendNoRoom
+            } else {
+                Response::SuspendRefused
+            }
+        })
 }
 
 /// Asks the guest to suspend, or refuses with nothing sent and hands the untouched session back.
 ///
-/// `admission` is `None` for a machine that cannot be read into a Suspension, and a guest without
-/// the integrated suspension capability could poison its session; either is answered
+/// `admission` holds the answer for a machine that cannot be read into a Suspension. A guest
+/// without the integrated suspension capability could poison its session, and is answered
 /// `SuspendRefused`.
 pub(super) fn ask<I: HostControlIo>(
     repaired: RepairedHostControl<I>,
-    admission: Option<SuspendAdmission>,
+    admission: Result<SuspendAdmission, Response>,
     guest_api: &mut Option<GuestApi>,
     responses: &Sender<Response>,
 ) -> Result<Step<I>, SessionError> {
-    let refuse = |repaired| {
-        responses
-            .send(Response::SuspendRefused)
-            .map_err(|_| SessionError::Gone)?;
+    let refuse = |repaired, answer| {
+        responses.send(answer).map_err(|_| SessionError::Gone)?;
         Ok(Step::Refused(Box::new(repaired)))
     };
-    let Some(admission) = admission else {
-        return refuse(repaired);
+    let admission = match admission {
+        Ok(admission) => admission,
+        Err(answer) => return refuse(repaired, answer),
     };
     let (repaired, level) = repaired
         .ensure_guest_api(guest_api, || nonce_text(&fresh16()).into_bytes())
         .map_err(|_| SessionError::Execute)?;
     if !level.has_suspend() {
-        return refuse(repaired);
+        return refuse(repaired, Response::SuspendRefused);
     }
     let operation = OperationId::new(fresh16()).map_err(|_| SessionError::Execute)?;
     repaired
@@ -111,12 +116,17 @@ pub fn read(
         root: &mut disks.root,
         overlay: disks.overlay.as_mut(),
         repair_point_line: SUSPENSION_POINT_LINE.to_vec(),
-        grace: PAUSE_GRACE,
+        // The guest retired its session, so there is no machine to run on instead.
+        grace: LAST_PAUSE_GRACE,
         contract,
         point: CapturePoint::Acknowledged(admission),
     };
     let started = Instant::now();
-    let captured = capture(machine, request, Instant::now() + CAPTURE_CEILING);
+    let captured = capture(
+        machine,
+        request,
+        Instant::now() + LAST_PAUSE_GRACE + SUSPEND_CAPTURE,
+    );
     eprintln!(
         "soma: suspension capture took {} ms",
         started.elapsed().as_millis()

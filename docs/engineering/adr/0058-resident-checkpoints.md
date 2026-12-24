@@ -88,6 +88,19 @@ The terminal record sweep consults the checkpoint directory before releasing a s
 Both checks operate on atomically published directories and fail closed when checkpoint metadata cannot be read.
 Files still being staged do not hold a terminal record or a Generation.
 
+A capture is written into `.staging-` and 32 hexadecimal digits under the checkpoint root, and holds the sandbox's memory in the clear.
+The capture holds an exclusive advisory lock on that directory until it ends, which the kernel releases when its process dies.
+The next capture on the host, and every runtime that opens there, removes the ones nobody holds; creating one and removing one are both done under a lock on the checkpoint root.
+As first built only the capture itself removed its directory, so one that was killed left it there for good.
+A stage of an import has another name and the age limit of [ADR 0077](0077-checkpoint-transfer-on-the-host-listener.md).
+A machine host started by an earlier build holds no such lock, so a process of this build can remove the capture it is making.
+The stage is renamed before its first file is removed, and the older host publishes by renaming the name it had.
+So its publication either comes first and stays whole, or fails, and that checkpoint can be taken again.
+As first built the files were removed under that name, and the older host could publish what was left without a receipt and answer success.
+A removal that is interrupted is finished by the next one.
+The operating rule of [ADR 0108](0108-local-suspension-custody-sealed-checkpoints-and-the-docker-contract.md), to stop every older process first, covers it.
+`a_capture_removes_what_a_killed_one_left_and_nothing_that_is_held` in `crates/soma-local/src/backend/kvm/checkpoint/stage.rs` covers the rule over ordinary directories, and `a_stage_whose_removal_has_begun_cannot_be_published` the rename; no capture was killed on a KVM host.
+
 ## Interrupted restore
 
 A restore holds an exclusive host-local lease from admission through durable Ready publication.

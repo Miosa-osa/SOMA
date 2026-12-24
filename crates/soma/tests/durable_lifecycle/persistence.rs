@@ -1,6 +1,7 @@
 use soma::{
-    Engine, InspectMachineRequest, ManagedFailure, MemoryStateStore, OperationId, StateRecord,
-    StateStoreFailureKind, StopMachineRequest,
+    BackendFailureKind, Engine, InspectMachineRequest, ManagedFailure, MemoryStateStore,
+    OperationId, StateRecord, StateRevision, StateStore, StateStoreFailureKind, StopMachineRequest,
+    SuspendMachineRequest,
 };
 
 use crate::{
@@ -149,4 +150,65 @@ fn a_command_keeps_its_sandbox_when_one_of_its_record_writes_fails() {
             ["resolve", "launch", "execute", "execute"]
         );
     }
+}
+
+/// The sync of an attempt failed after its record was published. The next attempt found the
+/// record and was answered as written, although nothing had made it durable since.
+#[test]
+fn a_record_published_by_a_failed_write_is_written_again_before_it_is_reported() {
+    let store = FailingCasStore::after_writing([3]);
+    let (backend, _) = TestBackend::new(Mode::Happy);
+    let mut engine = Engine::with_state_store(backend, store.clone());
+    engine
+        .launch_machine(launch_request(operation('1'), instance()))
+        .expect("launch");
+    engine
+        .execute_machine(execute_request(operation('4'), instance()))
+        .expect("the command ran and its end is recorded");
+    // It publishes the launch, begins the command, and ends it with an attempt that published
+    // the record and failed.
+    let mut stored = store.clone();
+    let record = StateStore::load(&mut stored, &instance())
+        .expect("load")
+        .expect("record");
+    let revisions = record.revision().get() - StateRevision::INITIAL.get();
+    assert_eq!(
+        (store.exchanges(), revisions),
+        (4, 4),
+        "it is written once more"
+    );
+}
+
+/// The write that puts a refused suspension back failed once, and the caller was told that the
+/// sandbox was kept while its record refused every command. The test backend cannot suspend.
+#[test]
+fn a_refused_suspension_keeps_its_sandbox_or_says_that_its_record_was_not_written() {
+    let suspend = SuspendMachineRequest::new(operation('5'), instance(), "/staging".into());
+    let suspended_over = |store: FailingCasStore| {
+        let (backend, _) = TestBackend::new(Mode::Happy);
+        let mut engine = Engine::with_state_store(backend, store);
+        engine
+            .launch_machine(launch_request(operation('1'), instance()))
+            .expect("launch");
+        let refused = engine.suspend_machine(&suspend).expect_err("refused");
+        (engine, refused)
+    };
+    let kept = ManagedFailure::Backend(BackendFailureKind::Unsupported);
+
+    let (mut engine, refused) = suspended_over(FailingCasStore::new([3]));
+    assert_eq!(refused, kept);
+    engine
+        .execute_machine(execute_request(operation('6'), instance()))
+        .expect("the sandbox still serves");
+
+    // The six attempts that would put it back.
+    let (mut engine, refused) = suspended_over(FailingCasStore::new([3, 4, 5, 6, 7, 8]));
+    assert_eq!(
+        refused,
+        ManagedFailure::StateStore(StateStoreFailureKind::Unavailable)
+    );
+    assert_eq!(engine.suspend_machine(&suspend), Err(kept));
+    engine
+        .execute_machine(execute_request(operation('6'), instance()))
+        .expect("the same suspension sent again puts it back");
 }

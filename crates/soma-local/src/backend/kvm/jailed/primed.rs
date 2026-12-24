@@ -284,5 +284,6 @@ pub(in crate::backend::kvm) const fn needs_cpu_share_update(
     launching_vcpus != booted_vcpus || !cpu_tier.is_shared()
 }
 
+mod parked;
 #[cfg(test)]
 mod tests;

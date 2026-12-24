@@ -3,12 +3,12 @@
 
 use std::{
     sync::{
-        Arc, Barrier, Mutex, PoisonError,
+        Arc, Barrier, Mutex,
         atomic::{AtomicUsize, Ordering},
         mpsc,
     },
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use soma::{StateStoreFailure, StateStoreFailureKind};
@@ -22,23 +22,9 @@ const TEST_WINDOW: Duration = Duration::from_millis(100);
 /// How long a case waits for work another thread does before it fails.
 const PATIENCE: Duration = Duration::from_secs(5);
 
-/// Waits for another thread to make `condition` true, failing after [`PATIENCE`].
-fn settle(what: &str, condition: impl Fn() -> bool) {
-    let deadline = Instant::now() + PATIENCE;
-    while !condition() {
-        assert!(Instant::now() < deadline, "{what} never happened");
-        thread::sleep(Duration::from_millis(5));
-    }
-}
-
-/// How many writers have joined the round that is open now.
-fn joined(barrier: &SyncBarrier) -> usize {
-    let rounds = barrier
-        .rounds
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    Arc::strong_count(&rounds.open) - 1
-}
+/// How long another thread gets to reach the wait inside `commit` once it has said it is about
+/// to call it. Nothing can see it wait, and a case that ran on too early would pass for less.
+const ARRIVAL: Duration = Duration::from_millis(100);
 
 #[test]
 fn a_write_is_released_only_after_a_sync_that_covers_it() {
@@ -51,7 +37,7 @@ fn a_write_is_released_only_after_a_sync_that_covers_it() {
     let writer = {
         let syncs = Arc::clone(&syncs);
         thread::spawn(move || {
-            let result = barrier.commit(|| {
+            let result = barrier.begin().commit(|| {
                 syncs.fetch_add(1, Ordering::SeqCst);
                 let _entered = entered.send(());
                 // Hold the sync open: the writer must not be released by a sync
@@ -106,7 +92,7 @@ fn concurrent_writers_share_one_sync() {
                 // Every writer has done its own file work and is about to commit,
                 // so they all arrive inside the leader's window.
                 all_ready.wait();
-                let result = barrier.commit(|| {
+                let result = barrier.begin().commit(|| {
                     syncs.fetch_add(1, Ordering::SeqCst);
                     Ok(())
                 });
@@ -150,7 +136,7 @@ fn a_writer_that_arrives_after_the_leaders_snapshot_leads_the_next_sync_itself()
         let barrier = Arc::clone(&barrier);
         let syncs = Arc::clone(&syncs);
         thread::spawn(move || {
-            barrier.commit(|| {
+            barrier.begin().commit(|| {
                 syncs.fetch_add(1, Ordering::SeqCst);
                 let _entered = entered.send(());
                 let _held = released.recv();
@@ -165,18 +151,21 @@ fn a_writer_that_arrives_after_the_leaders_snapshot_leads_the_next_sync_itself()
     // The leader is inside its sync, so its snapshot is taken and cannot cover a
     // writer that arrives now.
     let (done, finished) = mpsc::channel();
+    let (arriving, arrival) = mpsc::channel();
     let _late = {
         let barrier = Arc::clone(&barrier);
         let syncs = Arc::clone(&syncs);
         thread::spawn(move || {
-            let result = barrier.commit(|| {
+            let _arriving = arriving.send(());
+            let result = barrier.begin().commit(|| {
                 syncs.fetch_add(1, Ordering::SeqCst);
                 Ok(())
             });
             let _sent = done.send(result);
         })
     };
-    settle("the late writer's arrival", || joined(&barrier) == 1);
+    arrival.recv_timeout(PATIENCE).expect("the late writer");
+    thread::sleep(ARRIVAL);
 
     // The leader's sync ends without covering the late writer, and no other
     // writer is coming to lead the next one.
@@ -210,12 +199,12 @@ fn a_failed_sync_fails_every_writer_it_covered_whatever_the_next_sync_reports() 
         let writer = || {
             all_ready.wait();
             let mut led = false;
-            let first = barrier.commit(|| {
+            let first = barrier.begin().commit(|| {
                 led = true;
                 Err(FAILURE)
             });
             if led {
-                assert_eq!(barrier.commit(|| Ok(())), Ok(()));
+                assert_eq!(barrier.begin().commit(|| Ok(())), Ok(()));
             }
             first
         };
@@ -240,7 +229,7 @@ fn a_writer_that_arrives_during_a_failing_sync_is_told_of_it() {
     let leader = {
         let barrier = Arc::clone(&barrier);
         thread::spawn(move || {
-            barrier.commit(|| {
+            barrier.begin().commit(|| {
                 let _entered = entered.send(());
                 let _held = released.recv();
                 Err(FAILURE)
@@ -250,19 +239,36 @@ fn a_writer_that_arrives_during_a_failing_sync_is_told_of_it() {
     leader_syncing
         .recv_timeout(PATIENCE)
         .expect("the leader must run its sync");
+    let (arriving, arrival) = mpsc::channel();
     let late = {
         let barrier = Arc::clone(&barrier);
-        thread::spawn(move || barrier.commit(|| Ok(())))
+        thread::spawn(move || {
+            let write = barrier.begin();
+            let _arriving = arriving.send(());
+            write.commit(|| Ok(()))
+        })
     };
-    settle("the late writer's arrival", || joined(&barrier) == 1);
+    arrival.recv_timeout(PATIENCE).expect("the late writer");
 
     release.send(()).expect("the held sync must still be open");
 
     assert_eq!(leader.join().expect("the leader"), Err(FAILURE));
     assert_eq!(late.join().expect("the late writer"), Err(FAILURE));
     assert_eq!(
-        barrier.commit(|| Ok(())),
+        barrier.begin().commit(|| Ok(())),
         Ok(()),
         "a later write is its own"
     );
+}
+
+/// Its data was on the filesystem while the sync ran, so that sync may have tried to write it, and
+/// the next one, which the writer runs itself, reports success without it.
+#[test]
+fn a_writer_that_commits_after_a_sync_failed_over_its_data_is_told_of_it() {
+    const FAILURE: StateStoreFailure = StateStoreFailure::new(StateStoreFailureKind::Unavailable);
+
+    let barrier = SyncBarrier::new(Duration::ZERO);
+    let write = barrier.begin();
+    assert_eq!(barrier.begin().commit(|| Err(FAILURE)), Err(FAILURE));
+    assert_eq!(write.commit(|| Ok(())), Err(FAILURE));
 }

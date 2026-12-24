@@ -76,7 +76,30 @@ fn a_store_that_refuses_the_members_says_the_instance_has_ended() {
     assert!(matches!(failure, SuspensionFailure::Store(_)) && !failure.ended());
     fs::remove_file(store.join("staging")).expect("staging");
 
+    // A torn host key refuses every seal, which the machine must not have ended to learn.
+    fs::write(store.join("master.key"), b"torn").expect("a torn key");
+    let failure = suspend(&mut engine, &suspensions, &request).expect_err("no host key");
+    assert!(matches!(failure, SuspensionFailure::Store(_)) && !failure.ended());
+    fs::remove_file(store.join("master.key")).expect("no key");
+
     fs::write(store.join("kept"), b"").expect("no sidecars");
     let failure = suspend(&mut engine, &suspensions, &request).expect_err("not sealed");
     assert!(matches!(failure, SuspensionFailure::Unsealed(_)) && failure.ended());
+}
+
+/// The disk ran full during the read or the seal, after the machine had ended, and the sandbox
+/// was lost to it.
+#[test]
+fn a_machine_the_disk_has_no_room_for_is_refused_and_runs_on() {
+    let root = tempfile::tempdir().expect("root");
+    let suspensions = Suspensions::at(root.path());
+    let full = Some(BackendFailureKind::CapacityExhausted);
+    let backend = Capturing(TestBackend::new(Mode::Happy).0, full);
+    let mut engine = Engine::with_state_store(backend, MemoryStateStore::new());
+    launch(&mut engine, 'a');
+    let failure =
+        suspend(&mut engine, &suspensions, &suspend_request('a', 'b')).expect_err("no room");
+    assert!(matches!(failure, SuspensionFailure::Store(_)) && !failure.ended());
+    let shape = engine.recorded_shape(&instance('a')).expect("read");
+    assert!(shape.is_some(), "the record still names a running machine");
 }

@@ -45,7 +45,8 @@ type MountRow<'a> = (&'a str, &'a str, &'a str);
 ///
 /// The longest mount point that is a prefix of the directory decides, which is how the kernel
 /// resolves a mount, so a durable root that itself sits under a volatile parent is still seen as
-/// volatile. Mount fields are not unescaped, so a mount point containing spaces is read as two
+/// volatile. Of mounts stacked on one mount point the last row decides, because the table lists
+/// them in the order they were made and the newest hides the ones under it. Mount fields are not unescaped, so a mount point containing spaces is read as two
 /// fields; no platform mount point contains one, and a wrong reading can only fail the way the
 /// checks already fail, by calling a directory something it is not.
 fn resolved_mount<'a>(mounts: &'a str, directory: &Path) -> Option<MountRow<'a>> {
@@ -60,7 +61,7 @@ fn resolved_mount<'a>(mounts: &'a str, directory: &Path) -> Option<MountRow<'a>>
         let mount_path = Path::new(mount);
         if directory.starts_with(mount_path) {
             let depth = mount_path.components().count();
-            if best.is_none_or(|(current, _)| depth > current) {
+            if best.is_none_or(|(current, _)| depth >= current) {
                 best = Some((depth, (device, mount, filesystem)));
             }
         }
@@ -243,6 +244,19 @@ sysfs /sys sysfs rw,nosuid 0 0
             Path::new("/srv/soma/plain/volumes"),
             "miosa-enc"
         ));
+    }
+
+    /// A plain disk mounted over the encrypted one is what a write reaches.
+    #[test]
+    fn the_newest_of_stacked_mounts_decides() {
+        const ENCRYPTED: &str = "/dev/mapper/miosa-enc /srv/soma ext4 rw 0 0\n";
+        const PLAIN: &str = "/dev/nvme0n1p3 /srv/soma ext4 rw 0 0\n";
+        const VOLATILE: &str = "tmpfs /srv/soma tmpfs rw 0 0\n";
+        let root = Path::new("/srv/soma/volumes");
+        let encrypted = |table: String| on_encrypted_mount(&table, root, "miosa-enc");
+        assert!(!encrypted([ENCRYPTED, PLAIN].concat()));
+        assert!(encrypted([PLAIN, ENCRYPTED].concat()));
+        assert!(on_volatile_mount(&[ENCRYPTED, VOLATILE].concat(), root));
     }
 
     #[test]

@@ -7,7 +7,7 @@
 //! still runs, and saying so promptly is the only way a bounded operation stays bounded.
 
 use std::{
-    os::fd::{AsFd as _, BorrowedFd},
+    os::fd::{AsFd, BorrowedFd},
     time::Duration,
 };
 
@@ -18,6 +18,12 @@ use soma_vmm::control::{MAX_REPLY_BYTES, Outcome, Request};
 /// The supervisor's end of the pre-connected control socket.
 pub(in crate::backend::kvm) struct Control {
     socket: ControlSocket,
+}
+
+impl AsFd for Control {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.socket.as_fd()
+    }
 }
 
 impl Control {

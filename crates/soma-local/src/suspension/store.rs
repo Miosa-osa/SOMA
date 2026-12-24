@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use soma::{ExecutionReceipt, MachineShape, WorkloadEvidence};
+use soma::{BackendFailureKind, ExecutionReceipt, MachineShape, ManagedFailure, WorkloadEvidence};
 use soma_hostd::suspension::store::{Store, StoreError};
 use soma_hostd::suspension::{Header, MAX_RETENTION_SECS, MemberRecord, Shape};
 use soma_hostd::{GenerationId, HostProfileDigest, SuspensionId};
@@ -54,9 +54,16 @@ impl Suspensions {
         self.root.join("claims").join(id.hex())
     }
 
+    pub(super) fn staging_path(&self, id: SuspensionId) -> PathBuf {
+        self.root.join("staging").join(id.hex())
+    }
+
     /// Whether a sealed Suspension of this identity is here.
-    pub(super) fn holds(&self, id: SuspensionId) -> bool {
-        self.root.join(id.hex()).exists()
+    ///
+    /// A path that cannot be looked up is an error and never an absence: what is not held here is
+    /// removed, with its key.
+    pub(super) fn holds(&self, id: SuspensionId) -> std::io::Result<bool> {
+        self.root.join(id.hex()).try_exists()
     }
 
     /// Takes `id` for this caller alone, or refuses while a resume or a discard holds it.
@@ -66,15 +73,14 @@ impl Suspensions {
 
     /// Whether `id` was used already and something of it is still here: a sealed Suspension, or
     /// the claim of one that was resumed or destroyed.
-    pub(crate) fn uses(&self, id: SuspensionId) -> bool {
-        self.holds(id) || self.claim_path(id).exists()
+    pub(crate) fn uses(&self, id: SuspensionId) -> std::io::Result<bool> {
+        Ok(self.holds(id)? || self.claim_path(id).try_exists()?)
     }
 
     /// Creates the staging directory of the Suspension `id`, which holds the identity for this
     /// caller. Answers `WouldBlock` while another caller is suspending under it.
     pub(crate) fn stage(&self, id: SuspensionId) -> std::io::Result<Plaintext> {
-        let staging = self.root.join("staging").join(id.hex());
-        Plaintext::create(&self.gate(), staging)
+        Plaintext::create(&self.gate(), self.staging_path(id))
     }
 
     /// Answers a suspension whose caller lost the first answer, from the header it was sealed
@@ -86,7 +92,8 @@ impl Suspensions {
         receipt: &ExecutionReceipt,
         now_unix: u64,
     ) -> Result<Suspended, SuspensionFailure> {
-        let header = self.store().header(id).map_err(|error| {
+        let store = self.store();
+        let header = store.header(id).map_err(|error| {
             SuspensionFailure::Store(match error {
                 // Its seal failed or was cut short, or it was resumed, destroyed or swept since.
                 StoreError::Missing => "the suspension is no longer held here".to_owned(),
@@ -100,16 +107,21 @@ impl Suspensions {
         if header.expired_at(now_unix) {
             return Err(SuspensionFailure::Expired);
         }
+        // The first attempt may have failed at exactly this, with every member sealed.
+        store
+            .sync_names(id)
+            .map_err(|error| SuspensionFailure::Store(describe(&error)))?;
         Ok(answer(&header, receipt))
     }
 
-    /// Seals the members staged for `id` from what the suspended Instance's receipt states.
+    /// Seals the members staged for `id` from what the suspended Instance's receipt states, on the
+    /// processor [`Self::ready`] read.
     pub(crate) fn seal(
         &self,
         id: SuspensionId,
         staging: &Plaintext,
         request: &SuspendRequest,
-        receipt: &ExecutionReceipt,
+        (receipt, host_profile): (&ExecutionReceipt, HostProfileDigest),
     ) -> Result<Suspended, SuspensionFailure> {
         let store_failure = |what: &str| SuspensionFailure::Unsealed(what.to_owned());
         let generation = receipt_generation(receipt).ok_or_else(|| store_failure("generation"))?;
@@ -119,7 +131,7 @@ impl Suspensions {
         let header = Header {
             id,
             generation,
-            host_profile: host_profile(),
+            host_profile,
             tenant: request.tenant.clone(),
             shape: Shape {
                 vcpus: shape.vcpu_count(),
@@ -152,7 +164,10 @@ impl Suspensions {
             .and_then(|()| sync_directory(&self.root))
             .map_err(|error| store_failure(&error.to_string()))?;
         let sealed = self.store().seal(staging.path(), header).map_err(|error| {
-            let _ignored = fs::remove_file(&kept_path);
+            // One whose sealing got as far as its name is still resumed with its sidecar.
+            if matches!(self.holds(id), Ok(false)) {
+                let _ignored = fs::remove_file(&kept_path);
+            }
             store_failure(&describe(&error))
         })?;
         Ok(answer(&sealed, receipt))
@@ -171,8 +186,18 @@ impl Suspensions {
     /// Destroys a Suspension its owner discards, unless a resume holds it.
     pub(crate) fn destroy(&self, suspension_id: &str) -> Result<(), SuspensionFailure> {
         let id = parse_id(suspension_id).ok_or(SuspensionFailure::Unknown)?;
-        let destroyed = if self.holds(id) {
+        let looked_up = |there: std::io::Result<bool>| {
+            there.map_err(|error| SuspensionFailure::Store(error.to_string()))
+        };
+        // Looked for first: it goes only once the Suspension it is sealed into has its name.
+        let staged = looked_up(self.staging_path(id).try_exists())?;
+        let destroyed = if looked_up(self.holds(id))? {
             self.destroy_claimed(self.claim(id)?)
+        } else if staged {
+            // Its key is already recorded, and is all that would open what is being sealed.
+            return Err(SuspensionFailure::Managed(ManagedFailure::Backend(
+                BackendFailureKind::ResourceConflict,
+            )));
         } else {
             self.remove(id)
         };
@@ -247,27 +272,6 @@ fn hex_bytes<const N: usize>(text: &str) -> Option<[u8; N]> {
         *slot = u8::from_str_radix(text.get(index * 2..index * 2 + 2)?, 16).ok()?;
     }
     Some(bytes)
-}
-
-/// The processor this host restores on: a Suspension's vCPU state is only valid on the same one.
-pub(super) fn host_profile() -> HostProfileDigest {
-    let mut hash = Sha256::new();
-    hash.update(b"soma.suspension.host-profile.v1\0");
-    let cpuinfo = fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
-    // The first processor's identity and features; every processor of one host agrees on them.
-    for line in cpuinfo.lines().take_while(|line| !line.is_empty()) {
-        let key = line.split(':').next().unwrap_or("").trim();
-        if matches!(
-            key,
-            "vendor_id" | "cpu family" | "model" | "model name" | "flags"
-        ) {
-            hash.update(line.as_bytes());
-            hash.update(b"\n");
-        }
-    }
-    let digest: [u8; 32] = hash.finalize().into();
-    // A SHA-256 digest is never all zero, so the identity is always valid.
-    HostProfileDigest::new(digest).unwrap_or_else(|_| unreachable!("sha256 digest is nonzero"))
 }
 
 pub(crate) fn now_unix() -> u64 {

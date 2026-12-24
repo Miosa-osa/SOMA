@@ -25,7 +25,7 @@ soma-hostd = { path = "../soma-hostd", version = "=1.0.0-alpha.6" }
 soma-kvm = { path = "../soma-kvm", version = "=1.0.0-alpha.6" }
 soma-netd = { path = "../soma-netd", version = "=1.0.0-alpha.6" }
 libc = "=0.2.190"
-rustix = { version = "=1.1.6", features = ["fs", "net", "process"] }
+rustix = { version = "=1.1.6", features = ["event", "fs", "net", "process"] }
 soma-storage = { path = "../soma-storage", version = "=1.0.0-alpha.6" }
 soma-vmm = { path = "../soma-vmm", version = "=1.0.0-alpha.6" }
 soma-supervise = { path = "../soma-supervise", version = "=1.0.0-alpha.6" }
@@ -38,7 +38,7 @@ soma-guest = { path = "../soma-guest", version = "=1.0.0-alpha.6" }
 
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dev-dependencies]
 # A test broker listens on the same `SOCK_SEQPACKET` socket the network broker does.
-rustix = { version = "=1.1.6", features = ["fs", "net", "process"] }
+rustix = { version = "=1.1.6", features = ["event", "fs", "net", "process"] }
 tempfile = "=3.27.0"
 
 [lints]

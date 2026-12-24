@@ -228,7 +228,7 @@ impl Platform for KvmPlatform {
             .as_mut()
             .ok_or_else(|| PlatformFailure::new(Recovery::RepairHost))?
             .pause()
-            .map_err(|error| PlatformFailure::new(faults::execute_recovery(error)))
+            .map_err(faults::execute_failure)
     }
 
     fn resume(&mut self) -> Result<(), PlatformFailure> {

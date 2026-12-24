@@ -65,7 +65,12 @@ fn concurrent_revision_publication_never_replaces_an_existing_target() {
         let sync = Arc::clone(&sync);
         handles.push(thread::spawn(move || {
             barrier.wait();
-            commit_revision(&directory, StateRevision::INITIAL, &record(&value), &sync)
+            commit_revision(
+                &directory,
+                StateRevision::INITIAL,
+                &record(&value),
+                &sync.begin(),
+            )
         }));
     }
     barrier.wait();

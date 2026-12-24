@@ -2,7 +2,7 @@
 
 use super::{
     Answer, BackendFailureKind, CONTROL_CEILING, CONTROL_TURN, Call, HostFailure, InstanceId, Path,
-    TURN_CEILING, ask,
+    TURN_CEILING, WORKSPACE_CEILING, ask,
 };
 
 /// Sends an attachment or detachment for the owning process to serialize.
@@ -15,7 +15,13 @@ pub(crate) fn workspace(
         instance_id: instance.clone(),
         request: request.encode(),
     };
-    match ask(directory, instance, &request, CONTROL_TURN, CONTROL_CEILING) {
+    match ask(
+        directory,
+        instance,
+        &request,
+        CONTROL_TURN,
+        WORKSPACE_CEILING,
+    ) {
         Ok(Answer::WorkspaceVolume(reply)) => {
             soma_hostd::Reply::decode(&reply).map_err(|_| BackendFailureKind::GuestFailure)
         }
@@ -85,17 +91,29 @@ pub(crate) fn checkpoint(
     }
 }
 
-/// Asks the host that holds `instance` to change its CPU and memory live.
+/// How long the automatic sizing waits for its turn. It reads the machine again when it gives up,
+/// so what it asks for is never much older than this.
+const AUTOMATIC_TURN: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Asks the host that holds `instance` to change its CPU and memory live, for a caller or for the
+/// `automatic` sizing.
 pub(crate) fn resize(
     directory: &Path,
     instance: &InstanceId,
     request: crate::ResizeRequest,
+    automatic: bool,
 ) -> Result<crate::ResizeOutcome, crate::ResizeFailure> {
     let call = Call::Resize {
         instance_id: instance.clone(),
         request,
+        automatic,
     };
-    match ask(directory, instance, &call, CONTROL_TURN, CONTROL_CEILING) {
+    let turn = if automatic {
+        AUTOMATIC_TURN
+    } else {
+        CONTROL_TURN
+    };
+    match ask(directory, instance, &call, turn, CONTROL_CEILING) {
         Ok(Answer::Resized(outcome)) => Ok(outcome),
         Ok(Answer::ResizeRefused(failure)) => Err(failure),
         Err(HostFailure::Absent) => Err(crate::ResizeFailure::NotFound),

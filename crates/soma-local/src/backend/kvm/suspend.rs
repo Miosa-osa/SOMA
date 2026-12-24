@@ -14,7 +14,8 @@ impl KvmBackend {
     ///
     /// # Errors
     ///
-    /// Returns a typed backend failure when the suspension started and did not finish.
+    /// Returns a typed backend failure when the suspension started and did not finish, and
+    /// `CapacityExhausted` or `MachineBusy` when it was not started.
     pub(in crate::backend) fn suspend(
         &mut self,
         request: SuspendRequest<'_>,
@@ -41,7 +42,8 @@ impl KvmBackend {
     ///
     /// # Errors
     ///
-    /// Returns the failure kind when the suspension started and did not finish.
+    /// Returns `CapacityExhausted` with nothing done when the disk may have no room for the
+    /// Suspension, and any other kind when the suspension started and did not finish.
     pub(in crate::backend::kvm) fn suspend_resident(
         &mut self,
         instance: &InstanceId,

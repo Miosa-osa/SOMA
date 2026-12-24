@@ -42,7 +42,7 @@ pub(crate) use checkpoint::retention::{has_published, published_checkpoints, pub
 pub use checkpoint::{CheckpointArtifact, CheckpointExport, ImportRefusal, ImportStage};
 pub(crate) use checkpoint::{
     discard_checkpoint, finish_discards, import_cold_workspace, install_import, open_export,
-    verify_import,
+    sweep_captures, verify_import,
 };
 pub(super) use host::LaunchHandoff;
 use host::Role;

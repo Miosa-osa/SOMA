@@ -91,7 +91,10 @@ An unconfigured host says nothing.
 ### Upgrade order
 
 The launch answer is a line the host writes and the API reads, and the answer type refuses unknown fields.
-The API starts a host from its own executable (`std::env::current_exe`, which on Linux is the image the API itself runs), so a newer host never sits under an older API: an older API keeps spawning its own binary until it restarts.
+The API starts a host from the image it runs itself, which it opens as `/proc/self/exe`, so a newer host never sits under an older API: an older API keeps spawning its own build until it restarts, also after an upgrade has replaced the file.
+As first built it started the path that `std::env::current_exe` gives.
+An upgrade that renames a new file over the running one leaves that path reading `<path> (deleted)`, which names no file, so every spawn failed, and with it every create that found no host prepared, until the service restarted.
+The kernel names a process started through that link `exe`, so its short name no longer tells a machine host; its first argument is still the name the API was started under, and `machine-host` is still the second.
 A host that survived a restart is addressed over the Instance socket, which this change does not alter.
 The new field is written only when a live subtree is configured and is read with a default, so a newer API still reads an answer without it.
 
@@ -117,3 +120,6 @@ A machine launched directly with a `t-` name (as the proof does, on loopback) is
 
 A scratch API unit on a SOMA host, beside production and with its own port, state root, and cgroup subtree, creates a claimed machine, restarts, and must show: the machine-host pid is unchanged, its cgroup path is the live leaf and not the unit's, execute still works, the list names the instance with `host: live`, and the tenant-labelled instance is recovered by the runner.
 The same sequence against the unmodified binary must show the machine gone.
+
+`a_machine_host_starts_after_the_binary_was_renamed_over` in `crates/soma-local/src/backend/kvm/host/sterile/spawn.rs` runs a copy of the test binary that renames another file over itself and then starts a host.
+The process it starts is that copy and not a machine host that serves a launch, and nothing was run on KVM.

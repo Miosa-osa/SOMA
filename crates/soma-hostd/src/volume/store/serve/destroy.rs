@@ -35,7 +35,7 @@ impl DirectoryVolumes {
                     "the volume root is not on this host's encrypted data mount",
                 ));
             }
-            None if self.destroy_interrupted(volume) => true,
+            None if self.destroy_interrupted(volume)? => true,
             // Its data is there and its Instance is not known, so it can be neither erased for
             // this caller nor called gone.
             None if self.occupied(volume) => {
@@ -67,9 +67,17 @@ impl DirectoryVolumes {
     }
 
     /// Whether a destroy of this volume was decided and has not ended.
-    pub(in crate::volume::store) fn destroy_interrupted(&self, volume: VolumeId) -> bool {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VolumeError::Ledger`] when a record could not be read, which says neither.
+    pub(in crate::volume::store) fn destroy_interrupted(
+        &self,
+        volume: VolumeId,
+    ) -> Result<bool, VolumeError> {
         reclaim::last_record(&self.records.join(volume.hex()))
-            == Some(VolumeRecordKind::DestroyBegin)
+            .map(|last| last == Some(VolumeRecordKind::DestroyBegin))
+            .map_err(|_| VolumeError::Ledger("the volume's records cannot be read"))
     }
 
     /// Finishes every destroy a stop interrupted, before the store serves anything.
@@ -80,7 +88,7 @@ impl DirectoryVolumes {
     /// the key and forget a file that is still on the disk; it waits for the mount instead.
     pub(in crate::volume::store) fn resume_destroys(&self) {
         for volume in reclaim::recorded(&self.records) {
-            if !self.destroy_interrupted(volume) {
+            if !matches!(self.destroy_interrupted(volume), Ok(true)) {
                 continue;
             }
             if let Ok(mut state) = self.turn(&[volume], &[])

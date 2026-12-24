@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::{locked, pool, spawn::retire};
+use super::{locked, parked, pool, spawn::retire};
 
 /// Kills every prepared host the desired set no longer wants, and returns how many it ended.
 ///
@@ -10,8 +10,8 @@ use super::{locked, pool, spawn::retire};
 /// after those locks are released, so a machine is either claimed whole or retired whole.
 pub(super) fn retire_surplus() -> usize {
     let doomed = {
-        let desired = locked(&pool().desired);
-        let mut available = locked(&pool().available);
+        let mut desired = locked(&pool().desired);
+        let mut available = parked(&mut desired);
         let mut kept_primed: HashMap<String, usize> = HashMap::new();
         let mut kept_generic = 0_usize;
         let mut doomed = Vec::new();

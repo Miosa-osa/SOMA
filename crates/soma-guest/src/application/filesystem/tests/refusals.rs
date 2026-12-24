@@ -168,6 +168,34 @@ fn a_hostile_stat_answer_is_refused() {
     assert!(FileOutcome::decode_body(&bad_kind[..5]).is_err());
 }
 
+/// A modification time beyond what a kernel counts in is refused in both answers that carry one.
+#[test]
+fn a_modification_time_no_kernel_reports_is_refused() {
+    let latest = u64::try_from(i64::MAX).expect("positive");
+    for (modified, admitted) in [(latest, true), (latest + 1, false), (u64::MAX, false)] {
+        let stat = FileOutcome::Stat {
+            kind: EntryKind::File,
+            size: 1,
+            mode: 0o644,
+            modified,
+        };
+        let listed = FileOutcome::ListedDetailed {
+            entries: vec![DetailedEntry {
+                name: b"ok".to_vec().into(),
+                kind: EntryKind::File,
+                size: 1,
+                mode: 0o644,
+                modified,
+            }],
+            more: false,
+        };
+        for outcome in [stat, listed] {
+            let decoded = FileOutcome::decode_body(&outcome.encode_body());
+            assert_eq!(decoded.is_ok(), admitted, "{outcome:?} {modified}");
+        }
+    }
+}
+
 /// A detailed listing is refused when an entry could not be a child of the listed directory,
 /// carries a mode the protocol does not, or claims more entries than the bound.
 #[test]

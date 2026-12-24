@@ -1,6 +1,6 @@
 //! The background refill: build what the desired set is short of, one machine at a time.
 //!
-//! A shape that cannot be built records why and backs off, and the pass moves on to the next
+//! A shape that cannot be built, or whose prepared machine died, records why and backs off, and the pass moves on to the next
 //! shape, so one broken Generation never holds up the others. A machine whose build finishes after
 //! the set changed is kept only if the set still wants it.
 
@@ -11,16 +11,14 @@ use std::{
 };
 
 use super::{
-    Builder, PrimedKey, SterileHost, locked, pool,
+    Builder, PrimedKey, SterileHost, locked,
+    pace::Pace,
+    parked, pool,
     spawn::{SpawnFailure, retire, spawn_explained},
 };
 
 /// Refill begins after the first command should have completed, so maintenance cannot inflate TTI.
 const REFILL_DELAY: Duration = Duration::from_millis(250);
-/// The first retry of a shape that failed to build; each further failure doubles it.
-const FIRST_RETRY: Duration = Duration::from_secs(5);
-/// The longest a failing shape waits between attempts.
-const LONGEST_RETRY: Duration = Duration::from_secs(60);
 /// How often a refill that is only waiting on a backoff looks at the set again.
 const WAIT_SLICE: Duration = Duration::from_secs(1);
 
@@ -81,7 +79,7 @@ pub(super) fn schedule_refill() {
 /// The next machine to build, skipping any shape that is backing off.
 pub(super) fn next_missing(now: Instant) -> Next {
     let mut desired = locked(&pool().desired);
-    let available = locked(&pool().available);
+    let available = parked(&mut desired);
     let mut wait: Option<Duration> = None;
     let mut soonest = |until: Instant| {
         let left = until.saturating_duration_since(now);
@@ -96,13 +94,11 @@ pub(super) fn next_missing(now: Instant) -> Next {
         if have >= target.count {
             continue;
         }
-        match target.retry_at {
-            Some(at) if at > now => soonest(at),
-            _ => {
-                chosen = Some(index);
-                break;
-            }
-        }
+        let Some(at) = target.pace.waits_until(now) else {
+            chosen = Some(index);
+            break;
+        };
+        soonest(at);
     }
     if let Some(index) = chosen {
         let target = &mut desired.targets[index];
@@ -120,9 +116,9 @@ pub(super) fn next_missing(now: Instant) -> Next {
         .filter(|host| host.primed.is_none())
         .count();
     if spares < desired.generic {
-        match desired.spare_retry_at {
-            Some(at) if at > now => soonest(at),
-            _ => return Next::Build(Missing::Spare),
+        match desired.spare_pace.waits_until(now) {
+            Some(at) => soonest(at),
+            None => return Next::Build(Missing::Spare),
         }
     }
     wait.map_or(Next::Done, Next::Wait)
@@ -156,8 +152,8 @@ pub(super) fn refill_pass() -> usize {
 /// would sit in the pool, holding memory outside the committed budget, until the next change.
 pub(super) fn admit(host: SterileHost, key: Option<&PrimedKey>) -> bool {
     let rejected = {
-        let desired = locked(&pool().desired);
-        let mut available = locked(&pool().available);
+        let mut desired = locked(&pool().desired);
+        let mut available = parked(&mut desired);
         let wanted = match key {
             Some(key) => desired
                 .targets
@@ -194,36 +190,24 @@ pub(super) fn admit(host: SterileHost, key: Option<&PrimedKey>) -> bool {
     }
 }
 
-/// Records the outcome of one build: clears the shape's history on success, and on failure keeps
-/// the reason and sets when the next attempt may happen.
+/// Records the outcome of one build. The reason of a failure that still holds the shape back
+/// stays, even when it is the death of another machine during a build that succeeded.
 fn note_built(key: Option<&PrimedKey>, failure: Option<SpawnFailure>) {
     let now = Instant::now();
-    let reason = failure.map(|failure| failure.reason);
-    let settle = |failures: &mut u32, retry_at: &mut Option<Instant>| {
-        if reason.is_some() {
-            *failures = failures.saturating_add(1);
-            *retry_at = Some(now + backoff(*failures));
-        } else {
-            *failures = 0;
-            *retry_at = None;
-        }
-    };
     let mut desired = locked(&pool().desired);
-    if let Some(key) = key {
-        if let Some(target) = desired.targets.iter_mut().find(|t| &t.key == key) {
-            settle(&mut target.failures, &mut target.retry_at);
-            target.last_failure = reason;
-            target.building = false;
+    let settle = |pace: &mut Pace| match failure {
+        Some(_) => pace.failed(now),
+        None => pace.built(now),
+    };
+    let Some(key) = key else {
+        settle(&mut desired.spare_pace);
+        return;
+    };
+    if let Some(target) = desired.targets.iter_mut().find(|t| &t.key == key) {
+        settle(&mut target.pace);
+        if failure.is_some() || target.pace.waits_until(now).is_none() {
+            target.last_failure = failure.map(|failure| failure.reason);
         }
-    } else {
-        let desired = &mut *desired;
-        settle(&mut desired.spare_failures, &mut desired.spare_retry_at);
+        target.building = false;
     }
-}
-
-fn backoff(failures: u32) -> Duration {
-    let doublings = failures.saturating_sub(1).min(6);
-    FIRST_RETRY
-        .saturating_mul(1 << doublings)
-        .min(LONGEST_RETRY)
 }

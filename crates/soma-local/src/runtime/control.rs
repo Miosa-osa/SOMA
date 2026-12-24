@@ -16,14 +16,24 @@ impl LocalRuntime {
         instance: &soma::InstanceId,
         request: crate::ResizeRequest,
     ) -> Result<crate::ResizeOutcome, crate::ResizeFailure> {
-        if self.backend_kind == soma::BackendKind::DockerContainer {
-            return crate::backend::resize_container(instance, request);
+        self.resizer(false).resize(instance, request)
+    }
+
+    /// What the automatic sizing reads and changes hosted Machines with.
+    ///
+    /// Nothing it asks counts as use of a Machine, so one that only it addresses still reaches the
+    /// idle ceiling of its host.
+    #[must_use]
+    pub fn automatic_resizer(&self) -> crate::Resizer {
+        self.resizer(true)
+    }
+
+    fn resizer(&self, automatic: bool) -> crate::Resizer {
+        crate::Resizer {
+            backend: self.backend_kind,
+            directory: self.host_directory.clone(),
+            automatic,
         }
-        let directory = self
-            .host_directory
-            .as_deref()
-            .ok_or(crate::ResizeFailure::Unavailable)?;
-        crate::resize::resize_machine(directory, instance, request)
     }
 
     /// Runs a workspace attach or detach transaction on the running Instance's owner.
@@ -146,8 +156,8 @@ impl LocalRuntime {
     /// is stopped or destroyed and the store is answered as unavailable, so the request can be
     /// sent again.
     ///
-    /// Either way a command the Machine is running is not waited for: the stop that keeps the
-    /// checkpoints releases the machine under it exactly as the destroy would.
+    /// Either way neither a command the Machine is running nor the guest's flush is waited for:
+    /// the stop that keeps the checkpoints releases the machine by force, as the destroy would.
     pub fn destroy_machine(
         &mut self,
         request: DestroyMachineRequest,

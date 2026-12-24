@@ -92,6 +92,11 @@ pub(in crate::backend::kvm::host) enum Call {
     Suspend {
         instance_id: InstanceId,
         staging: std::path::PathBuf,
+        /// Whether the caller reads a `capacity_exhausted` refusal as nothing done. One built
+        /// before this field would end the machine on it, and is answered `suspend_refused`; a
+        /// host built before it ignores the field and checks no room.
+        #[serde(default)]
+        knows_no_room: bool,
     },
     /// Open a byte stream to a port of the guest this host holds.
     ///
@@ -106,6 +111,10 @@ pub(in crate::backend::kvm::host) enum Call {
     Resize {
         instance_id: InstanceId,
         request: crate::ResizeRequest,
+        /// The automatic sizing asks, which is no use of the machine. A host built before this
+        /// field ignores it and counts the request as use.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        automatic: bool,
     },
     /// Open or close the egress of the windowed machine this host holds.
     ///

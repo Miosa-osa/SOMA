@@ -95,6 +95,7 @@ pub(super) fn perform(backend: &mut KvmBackend, call: Call) -> Answer {
         Call::Resize {
             instance_id,
             request,
+            automatic: _,
         } => match backend.resize_resident(&instance_id, request) {
             Ok(outcome) => Answer::Resized(outcome),
             Err(failure) => Answer::ResizeRefused(failure),
@@ -102,9 +103,11 @@ pub(super) fn perform(backend: &mut KvmBackend, call: Call) -> Answer {
         Call::Suspend {
             instance_id,
             staging,
+            knows_no_room,
         } => match backend.suspend_resident(&instance_id, staging) {
             Ok(true) => Answer::Suspended,
             Ok(false) => Answer::SuspendRefused,
+            Err(BackendFailureKind::CapacityExhausted) if !knows_no_room => Answer::SuspendRefused,
             Err(kind) => Answer::Refused(kind.into()),
         },
         // An egress change is answered by the loop too, in the turn of the host's window watch.

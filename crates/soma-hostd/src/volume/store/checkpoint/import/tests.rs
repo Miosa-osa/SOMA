@@ -9,6 +9,14 @@ use crate::{
     volume::{CleanRepair, keyring::HostKeyring},
 };
 
+/// What a write of the end record that failed after the volume was published leaves.
+fn tear_end_record(records: &std::path::Path) {
+    let end = records.join(format!("{:020}", 1));
+    let record = crate::VolumeRecord::decode(&fs::read(&end).unwrap()).unwrap();
+    assert_eq!(record.kind, crate::VolumeRecordKind::CreateEnd);
+    fs::write(&end, b"").unwrap();
+}
+
 #[test]
 fn verified_cold_import_is_detached_durable_and_cannot_overwrite_later_data() {
     let root = tempfile::tempdir().unwrap();
@@ -86,6 +94,7 @@ fn verified_cold_import_is_detached_durable_and_cannot_overwrite_later_data() {
     volume.rewind().unwrap();
     volume.write_all(b"updated marker!").unwrap();
     drop(store);
+    tear_end_record(&record_root.join(target.hex()));
 
     let restarted = open();
     restarted
@@ -171,7 +180,7 @@ fn an_import_never_starts_over_a_destroy_that_still_owes_its_key() {
         Err(VolumeError::Busy("a delete is in progress"))
     ));
     assert!(
-        store.destroy_interrupted(target),
+        store.destroy_interrupted(target).unwrap(),
         "the destroy is still owed"
     );
 }

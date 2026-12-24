@@ -137,6 +137,7 @@ The volume keeps its data and the state the store had, and a new start can attac
 A detach that the guest confirmed and the store did not record is refused too, and so is an attach that the guest confirmed and the store did not record.
 A machine that runs on a scratch disk starts again on that same disk.
 A launch that does not stand on a scratch disk removes one that a stopped host of the Instance left, so the presence of the file says what the machine runs on.
+A stop or destroy that finds no host removes the scratch disk too, once it is proven that no host and no jail is left; before, the disk of a killed host stayed in the head directory after its Instance was destroyed.
 
 Limits of the record, stated and not fixed:
 
@@ -176,6 +177,7 @@ It checks that the refused destroy answers `409 VolumeInstanceMismatch` and leav
 `a_destroy_sent_again_tries_the_teardown_again_and_releases_only_what_it_proved` in the same file as the next test starts from a jail recorded as unproven, through the function the release itself calls, because the first failed attempt needs a real jail handle and so root.
 What it leaves in the way is a file in the jail root, since a plain directory cannot stand in for a cgroup leaf that has not drained.
 `a_destroy_that_finds_no_host_reclaims_the_jail_the_host_left_unproven` in `crates/soma-local/src/backend/kvm/lifecycle/resident/unproven_tests.rs` plays a host that recorded its jail, failed its own release and left, then drives the cleanup of an Instance no host answers for: it fails while the jail root cannot be removed and with no jail configuration, and completes once the root is empty.
+It also checks that the scratch disk of that machine stays while the cleanup fails and is gone when it completes.
 `a_record_that_is_not_whole_proves_nothing` covers a damaged record.
 `crates/soma-local/src/backend/kvm/host/tests/records.rs` holds the rest.
 `a_record_left_unreadable_by_an_earlier_boot_does_not_hold_its_instance` drives the function a release decides by with two boot names, `an_instance_with_no_record_is_not_settled_while_its_jail_is_left` covers the leaf named after an Instance, and `the_jail_a_failed_launch_left_is_written_down_and_reclaimed` and `only_an_unproven_teardown_is_remembered_for_the_record` cover the functions a failed launch's teardown and the host call, not a teardown with a real jail handle, which needs root and was not run.

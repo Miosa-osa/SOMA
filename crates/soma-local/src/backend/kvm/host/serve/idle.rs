@@ -38,6 +38,25 @@ pub(super) fn stamp(activity: &AtomicU64, started: Instant) {
     activity.store(started.elapsed().as_secs(), Ordering::Relaxed);
 }
 
+/// The same, for a request that [`is_use`] may have said is none.
+pub(super) fn stamp_use(used: bool, activity: &AtomicU64, started: Instant) {
+    if used {
+        stamp(activity, started);
+    }
+}
+
+/// Whether `call` is a use of the machine, which its idle ceiling counts from.
+///
+/// A resize that asks for nothing only reads the machine's size, and one of the automatic sizing
+/// is asked by nobody. Counted, either kept a machine nobody uses for as long as it had a range.
+pub(super) fn is_use(call: &Call) -> bool {
+    !matches!(
+        call,
+        Call::Resize { request, automatic, .. }
+            if *automatic || *request == crate::ResizeRequest::default()
+    )
+}
+
 /// How many seconds ago the machine was last used.
 pub(super) fn idle_secs(activity: &AtomicU64, started: Instant) -> u64 {
     let last = activity.load(Ordering::Relaxed);
@@ -123,6 +142,29 @@ mod tests {
         assert!(ends(false, ceiling));
         assert!(!ends(true, ceiling));
         assert!(!ends(true, u64::MAX));
+    }
+
+    #[test]
+    fn reading_a_size_and_sizing_by_itself_are_no_use_of_a_machine() {
+        let resize = |memory_mb, automatic| Call::Resize {
+            instance_id: soma::InstanceId::new("a".repeat(32)).expect("instance"),
+            request: crate::ResizeRequest {
+                cpu_count: None,
+                memory_mb,
+            },
+            automatic,
+        };
+        assert!(!is_use(&resize(None, false)));
+        assert!(!is_use(&resize(None, true)));
+        assert!(!is_use(&resize(Some(4_096), true)));
+        assert!(is_use(&resize(Some(4_096), false)));
+
+        // What an earlier build sends is a caller's.
+        let mut line = serde_json::to_value(resize(Some(4_096), false)).expect("encodes");
+        assert!(line["resize"].get("automatic").is_none(), "{line}");
+        assert!(is_use(
+            &serde_json::from_value(line.take()).expect("decodes")
+        ));
     }
 
     #[test]

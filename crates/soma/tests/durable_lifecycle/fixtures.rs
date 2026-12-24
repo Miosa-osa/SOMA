@@ -44,6 +44,11 @@ impl FailingCasStore {
             ..Self::new(failures)
         }
     }
+
+    /// How many exchanges were asked for.
+    pub(super) fn exchanges(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
 }
 
 impl StateStore for FailingCasStore {

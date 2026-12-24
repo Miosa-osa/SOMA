@@ -3,7 +3,7 @@
 use std::{
     io::BufReader,
     os::fd::{AsFd as _, OwnedFd},
-    os::unix::net::UnixStream,
+    os::unix::{net::UnixStream, process::CommandExt as _},
     process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
@@ -21,6 +21,12 @@ use crate::backend::kvm::host::{
 const RETIRE_GRACE: Duration = Duration::from_secs(2);
 /// Polling interval while waiting for a retiring machine host to finish cleanup.
 const RETIRE_POLL: Duration = Duration::from_millis(5);
+
+/// The image this process runs, which the kernel opens through the process and not by its path.
+///
+/// An upgrade that renames a new file over the running one leaves this process no path that still
+/// names its own image, and a host of another build may not understand what it is sent.
+const RUNNING_IMAGE: &str = "/proc/self/exe";
 
 pub(super) fn spawn(plan: Option<&PrewarmPlan>) -> Result<SterileHost, BackendFailureKind> {
     spawn_explained(plan).map_err(|failure| failure.kind)
@@ -56,11 +62,11 @@ fn host_log() -> Stdio {
 }
 
 pub(super) fn spawn_explained(plan: Option<&PrewarmPlan>) -> Result<SterileHost, SpawnFailure> {
-    let executable = std::env::current_exe()
-        .map_err(|_| SpawnFailure::at("the running executable is unknown"))?;
     let (handoff, child_input) =
         UnixStream::pair().map_err(|_| SpawnFailure::at("no socket pair for the machine host"))?;
-    let child = Command::new(executable)
+    let child = Command::new(RUNNING_IMAGE)
+        // The name this process was started under, so a process listing still says whose it is.
+        .arg0(std::env::args_os().next().unwrap_or_else(|| "soma".into()))
         .arg("machine-host")
         .stdin(Stdio::from(OwnedFd::from(child_input)))
         .stdout(Stdio::piped())
@@ -169,4 +175,45 @@ fn prime(host: &mut SterileHost, plan: &PrewarmPlan) -> Result<(), SpawnFailure>
     host.output = Some(output);
     host.primed = Some(plan.key());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    use super::{spawn_explained, terminate};
+
+    /// The name of the copy, so that nothing but the copy ever replaces its own file.
+    const COPY: &str = "soma-copy";
+
+    /// Does something only in the copy of the test binary the next test starts.
+    #[test]
+    #[ignore = "started by the next test, from a copy of this binary"]
+    fn spawns_after_its_own_file_was_replaced() {
+        let own = std::env::current_exe().expect("this copy");
+        if own.file_name() != Some(COPY.as_ref()) {
+            return;
+        }
+        let next = own.with_extension("next");
+        std::fs::write(&next, b"the next release").expect("written beside it");
+        std::fs::rename(&next, &own).expect("renamed over the running file");
+        let mut host = spawn_explained(None)
+            .unwrap_or_else(|failure| panic!("no machine host: {}", failure.reason));
+        terminate(&mut host.child);
+    }
+
+    /// An upgrade that renames the new binary into place does not stop the running one from
+    /// starting machine hosts, and they are of its own build.
+    #[test]
+    fn a_machine_host_starts_after_the_binary_was_renamed_over() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let copy = directory.path().join(COPY);
+        std::fs::copy(std::env::current_exe().expect("this binary"), &copy).expect("copied");
+        let ran = Command::new(&copy)
+            .args(["--ignored", "spawns_after_its_own_file_was_replaced"])
+            .output()
+            .expect("the copy runs");
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success() && said.contains("1 passed"), "{said}");
+    }
 }

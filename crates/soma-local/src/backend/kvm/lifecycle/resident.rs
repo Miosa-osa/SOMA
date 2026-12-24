@@ -218,6 +218,9 @@ impl KvmBackend {
         if !host::gone(directory, instance, forced, self.jail.as_ref()) {
             return Err(BackendFailureKind::CleanupFailure);
         }
+        // A host removes its machine's scratch disk when it releases the machine, and one that
+        // was killed never did.
+        super::super::scratch_volume::remove(instance);
         self.release_unowned(instance)
     }
 

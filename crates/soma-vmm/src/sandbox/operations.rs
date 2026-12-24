@@ -42,6 +42,7 @@ impl Session {
     /// # Errors
     ///
     /// Returns the session failure if the worker cannot confirm a complete pause.
+    /// [`SessionError::PauseNotTaken`] is a guest that runs on, and leaves the session usable.
     pub fn pause(&mut self) -> Result<(), SessionError> {
         if self.poisoned {
             return Err(SessionError::Poisoned);
@@ -52,6 +53,7 @@ impl Session {
             .map_err(|_| self.poison(SessionError::Gone))?;
         match self.await_response(ceiling::PAUSE) {
             Ok(Response::Paused) => Ok(()),
+            Ok(Response::StillRunning) => Err(SessionError::PauseNotTaken),
             Ok(Response::Failed(error)) | Err(error) => Err(self.poison(error)),
             Ok(_) => Err(self.poison(SessionError::Pause)),
         }

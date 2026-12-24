@@ -8,7 +8,7 @@
 use crate::Error;
 
 use super::super::super::frame::Reader;
-use super::super::{MAX_CHUNK_BYTES, MAX_ENTRIES, MAX_PATH_BYTES, check_mode};
+use super::super::{MAX_CHUNK_BYTES, MAX_ENTRIES, MAX_MODIFIED, MAX_PATH_BYTES, check_mode};
 use super::{DetailedEntry, DirectoryEntry, EntryKind, FileFailure, FileOutcome};
 
 const READ: u8 = 1;
@@ -141,7 +141,7 @@ impl FileOutcome {
                     let size = reader.u64()?;
                     let permission = reader.u32()?;
                     check_mode(permission)?;
-                    let modified = reader.u64()?;
+                    let modified = modified(&mut reader)?;
                     entries.push(DetailedEntry {
                         name,
                         kind,
@@ -167,7 +167,7 @@ impl FileOutcome {
                     kind,
                     size,
                     mode,
-                    modified: reader.u64()?,
+                    modified: modified(&mut reader)?,
                 }
             }
             DONE => Self::Done,
@@ -176,6 +176,14 @@ impl FileOutcome {
         };
         reader.finish()?;
         Ok(outcome)
+    }
+}
+
+/// Reads a modification time and rejects one no kernel can report.
+fn modified(reader: &mut Reader<'_>) -> Result<u64, Error> {
+    match reader.u64()? {
+        seconds if seconds <= MAX_MODIFIED => Ok(seconds),
+        _ => Err(Error::ApplicationMessageRejected),
     }
 }
 

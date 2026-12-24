@@ -66,6 +66,9 @@ pub(crate) fn import_cold_workspace(
 }
 
 /// What an answer of the store that installed no workspace says about the import.
+///
+/// Only a disk that is not the one the receipt names, and an operation or a destination already
+/// used for another import, are the request's fault. Every other code is a fault of the host.
 fn refusal(reply: &Reply) -> ImportRefusal {
     let Reply::Failed(code) = reply else {
         return CheckpointFailure::Unconfirmed.into();
@@ -73,7 +76,10 @@ fn refusal(reply: &Reply) -> ImportRefusal {
     match FailureCode::from_wire(*code) {
         Some(FailureCode::Capacity) => ImportRefusal::NoSpace,
         Some(FailureCode::VolumeBusy) => ImportRefusal::Busy,
-        _ => CheckpointFailure::CaptureRefused.into(),
+        Some(FailureCode::Conflict | FailureCode::VolumeGeometry) => {
+            CheckpointFailure::CaptureRefused.into()
+        }
+        _ => CheckpointFailure::Storage.into(),
     }
 }
 
@@ -81,15 +87,22 @@ fn refusal(reply: &Reply) -> ImportRefusal {
 mod tests {
     use super::*;
 
-    /// Both were answered as a receipt that does not match the capture.
+    /// All were answered as a receipt that does not match the capture.
     #[test]
-    fn a_full_or_busy_store_is_told_from_a_refused_receipt() {
+    fn a_full_busy_or_failing_store_is_told_from_a_refused_receipt() {
         let refused = |code: FailureCode| refusal(&Reply::Failed(code as u16));
         assert_eq!(refused(FailureCode::Capacity), ImportRefusal::NoSpace);
         assert_eq!(refused(FailureCode::VolumeBusy), ImportRefusal::Busy);
-        assert_eq!(
-            refused(FailureCode::Conflict),
-            ImportRefusal::Checkpoint(CheckpointFailure::CaptureRefused)
-        );
+        for (code, failure) in [
+            (FailureCode::Ledger, CheckpointFailure::Storage),
+            (FailureCode::VolumeEncryption, CheckpointFailure::Storage),
+            (FailureCode::Conflict, CheckpointFailure::CaptureRefused),
+            (
+                FailureCode::VolumeGeometry,
+                CheckpointFailure::CaptureRefused,
+            ),
+        ] {
+            assert_eq!(refused(code), ImportRefusal::Checkpoint(failure));
+        }
     }
 }

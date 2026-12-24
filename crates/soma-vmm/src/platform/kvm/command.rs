@@ -24,5 +24,5 @@ pub(super) fn guest_command(execute: &Execute) -> Result<GuestCommand, PlatformF
             command.with_context(execute.context().to_guest())
         }
     })
-    .map_err(|_| PlatformFailure::command_refused(FailureKind::CommandRefused))
+    .map_err(|_| PlatformFailure::refused(FailureKind::CommandRefused))
 }

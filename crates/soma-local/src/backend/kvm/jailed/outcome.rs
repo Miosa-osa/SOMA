@@ -183,6 +183,8 @@ const fn refusal(kind: FailureKind) -> BackendFailureKind {
         // The worker's machine started nothing for this command and serves on.
         FailureKind::CommandRefused => BackendFailureKind::WorkloadRejected,
         FailureKind::GuestAgentOutdated => BackendFailureKind::GuestAgentOutdated,
+        // The worker's machine runs on and the same pause may be asked for again.
+        FailureKind::PauseNotTaken => BackendFailureKind::MachineBusy,
         // The artifacts this host presented as prepared did not produce a machine.
         FailureKind::GenerationVerificationFailed | FailureKind::RestoreFailed => {
             BackendFailureKind::Unavailable

@@ -2,7 +2,7 @@ use core::convert::Infallible;
 use std::{
     collections::VecDeque,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
         mpsc,
     },
@@ -26,6 +26,7 @@ enum Packet {
 pub(super) struct Observation {
     poison: Arc<AtomicUsize>,
     repair: Arc<AtomicUsize>,
+    awaited: Arc<Mutex<Option<Instant>>>,
 }
 
 pub(super) struct MemoryIo {
@@ -100,6 +101,11 @@ impl Observation {
         self.poison.load(Ordering::SeqCst)
     }
 
+    /// The deadline of the last read this side began.
+    pub(super) fn awaited_until(&self) -> Option<Instant> {
+        *self.awaited.lock().expect("deadline")
+    }
+
     pub(super) fn repair(&self) -> usize {
         self.repair.load(Ordering::SeqCst)
     }
@@ -148,6 +154,7 @@ impl ControlIo for MemoryIo {
     type Error = ();
 
     fn read_exact(&mut self, destination: &mut [u8], deadline: Instant) -> Result<(), Self::Error> {
+        *self.observed.awaited.lock().map_err(|_| ())? = Some(deadline);
         while self.buffered.len() < destination.len() {
             let remaining = deadline.saturating_duration_since(Instant::now());
             match self.incoming.recv_timeout(remaining).map_err(|_| ())? {

@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-use soma_hostd::SuspensionId;
+use soma_hostd::{SuspensionId, suspension::store::StoreError};
 
 use super::{
     custody::{Claim, Mark, entries, remove_abandoned},
@@ -86,7 +86,8 @@ impl Suspensions {
             .into_iter()
             .filter_map(|path| named(&path, ".json").or_else(|| named(&path, ".tmp")));
         for id in partial.chain(kept).collect::<BTreeSet<_>>() {
-            if self.root.join("staging").join(id.hex()).exists() || self.holds(id) {
+            let here = (self.staging_path(id).try_exists(), self.holds(id));
+            if !matches!(here, (Ok(false), Ok(false))) {
                 continue;
             }
             match std::fs::remove_dir_all(self.root.join(format!("{}.partial", id.hex()))) {
@@ -124,14 +125,20 @@ impl Suspensions {
         Ok(())
     }
 
-    /// Whether nothing may be resumed from `id` any more. A damaged header is left for its owner.
+    /// Whether nothing may be resumed from `id` any more. A damaged header is left for the
+    /// platform to discard, and what cannot be looked up now is judged at the next sweep.
+    ///
+    /// A Suspension gets its name with its header in it, so one that is here without a header is
+    /// what an interrupted destruction left, with its key.
     fn has_ended(&self, id: SuspensionId, mark: Option<&Mark>) -> bool {
-        !self.holds(id)
-            || mark.is_some_and(|mark| mark.ran)
-            || self
-                .store()
-                .header(id)
-                .is_ok_and(|header| header.expired_at(now_unix()))
+        if mark.is_some_and(|mark| mark.ran) || matches!(self.holds(id), Ok(false)) {
+            return true;
+        }
+        match self.store().header(id) {
+            Ok(header) => header.expired_at(now_unix()),
+            Err(StoreError::Missing) => true,
+            Err(_) => false,
+        }
     }
 
     /// The Suspensions a resume that died was launching, each claimed by this caller.

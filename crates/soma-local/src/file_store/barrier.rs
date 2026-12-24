@@ -10,38 +10,39 @@
 //! p90 of the first write reaching 40 ms.
 //!
 //! One barrier serves every writer on a state root. A writer calls
-//! [`SyncBarrier::commit`] once its bytes are written and once its link is
-//! published; the first writer to arrive performs the sync for every writer
-//! that arrived with it, and the rest are released by that one call. On Linux
-//! the sync is `syncfs`, which commits everything already dirty on the
-//! filesystem, so a single call covers the whole batch. A target without a
-//! filesystem-wide sync does not use the barrier: every writer there syncs its
-//! own files.
+//! [`SyncBarrier::begin`] before it writes anything, and [`Write::commit`] once
+//! its bytes are written and again once its link is published. The first writer
+//! to commit performs the sync for every writer that committed with it, and the
+//! rest are released by that one call. On Linux the sync is `syncfs`, which
+//! commits everything already dirty on the filesystem, so a single call covers
+//! the whole batch. A target without a filesystem-wide sync does not use the
+//! barrier: every writer there syncs its own files.
 //!
-//! The guarantee is the one the store already had, and it is why there is no
-//! loss window: `commit` returns only after a sync that provably covers the
-//! caller's own write. A writer joins the open round when it arrives. The leader
-//! closes the round and only then starts the sync, so the sync covers every
-//! writer of that round, and its outcome is the round's outcome for good: no
-//! later sync can replace it for a writer that has not woken yet. A writer that
-//! arrives while a sync is running joins the next round rather than being
-//! released by a sync that may have started before its write.
+//! The syncs of a barrier run one at a time and are counted, and `commit`
+//! returns success under two rules about that count:
 //!
-//! A failed sync also fails the round that opened while it ran. It may have
-//! tried to write those writers' data, and the kernel reports a writeback error
-//! once, so the sync that follows can succeed without that data on the disk. A
-//! writer that arrives only after the failure is not told of it.
+//! - A sync that started after `commit` was called has succeeded. One already
+//!   running may have started before the caller's last write, so its success
+//!   says nothing about that write.
+//! - No sync that ended after `begin` has failed. Such a sync may have tried to
+//!   write the caller's data, and the kernel reports a writeback error once, so
+//!   the sync that follows can succeed without that data on the disk. This
+//!   holds whether the caller had committed by the time the sync failed or was
+//!   still writing.
 //!
-//! Nobody else is obliged to run that next sync, so a writer that needs it
-//! leads it: when the sync in flight ends and a waiting writer's round has no
-//! outcome, the writer takes the leadership itself (issue #118). Before that,
-//! such a writer waited for some later writer to arrive and lead, and on a root
-//! where none did it waited forever.
+//! The count covers the syncs of one process. A writeback error that another
+//! process's sync of the same filesystem was the first to be told of is not
+//! seen here (ADR 0108).
+//!
+//! Nobody else is obliged to run the sync a writer needs, so a writer that
+//! finds none running leads it itself (issue #118). Before that, such a writer
+//! waited for some later writer to arrive and lead, and on a root where none
+//! did it waited forever.
 
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex, OnceLock, PoisonError},
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
@@ -76,79 +77,115 @@ pub(super) fn for_root(root: &Path) -> Arc<SyncBarrier> {
     )
 }
 
-/// What the sync of one round reported to every writer of that round, once it has ended.
-type Round = Arc<OnceLock<Result<(), StateStoreFailure>>>;
-
-/// The writers of one state root, in rounds that each share a sync.
+/// The syncs of one state root, each shared by the writers that wait for it.
 pub(super) struct SyncBarrier {
-    rounds: Mutex<Rounds>,
-    released: Condvar,
+    syncs: Mutex<Syncs>,
+    ended: Condvar,
     window: Duration,
 }
 
+/// The syncs of one barrier, numbered from one in the order they ran.
 #[derive(Default)]
-struct Rounds {
-    /// The round a writer that arrives now joins. No sync has started for it.
-    open: Round,
-    /// One writer performs a sync; every other writer waits for it.
-    syncing: bool,
+struct Syncs {
+    /// The number of the last sync that started.
+    started: u64,
+    /// The number of the last sync that ended.
+    ended: u64,
+    /// The number of the last sync that failed, and what it reported.
+    failed: Option<(u64, StateStoreFailure)>,
+    /// A writer leads: it runs a sync, or is about to.
+    led: bool,
 }
 
 impl SyncBarrier {
     pub(super) fn new(window: Duration) -> Self {
         Self {
-            rounds: Mutex::new(Rounds::default()),
-            released: Condvar::new(),
+            syncs: Mutex::new(Syncs::default()),
+            ended: Condvar::new(),
             window,
         }
     }
 
-    /// Runs `sync` once for this writer and for every writer that joined it, and
-    /// returns only once this writer's own write is durable.
+    /// Begins one durable write. Call it before anything is written: a sync that fails from
+    /// here on fails this write.
+    pub(super) fn begin(&self) -> Write<'_> {
+        Write {
+            barrier: self,
+            began_after: self.lock().ended,
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Syncs> {
+        self.syncs.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Lets other writers join, then runs `sync` for all of them.
+    fn lead(&self, sync: impl FnOnce() -> Result<(), StateStoreFailure>) {
+        std::thread::sleep(self.window);
+        let number = {
+            let mut syncs = self.lock();
+            syncs.started += 1;
+            syncs.started
+        };
+        let result = sync();
+        let mut syncs = self.lock();
+        syncs.ended = number;
+        if let Err(failure) = result {
+            syncs.failed = Some((number, failure));
+        }
+        syncs.led = false;
+        drop(syncs);
+        self.ended.notify_all();
+    }
+}
+
+/// One writer's durable write, from before its first byte until it is durable.
+pub(super) struct Write<'a> {
+    barrier: &'a SyncBarrier,
+    /// The number of the last sync that had ended when this write began.
+    began_after: u64,
+}
+
+impl Write<'_> {
+    /// Returns once everything this writer has written so far is durable, running `sync` for
+    /// itself and every writer that waits with it, or waiting for a writer that does.
     ///
     /// # Errors
     ///
-    /// Returns the failure the sync reported. A writer that waited for another
-    /// writer's sync receives that sync's failure rather than a success it
-    /// cannot vouch for.
+    /// Returns the failure of a sync that ended since the write began, whoever ran it and
+    /// whatever a later one reported.
     pub(super) fn commit(
         &self,
         sync: impl FnOnce() -> Result<(), StateStoreFailure>,
     ) -> Result<(), StateStoreFailure> {
-        let mut rounds = self.rounds.lock().unwrap_or_else(PoisonError::into_inner);
-        let mine = Arc::clone(&rounds.open);
-        while rounds.syncing {
-            rounds = self
-                .released
-                .wait(rounds)
-                .unwrap_or_else(PoisonError::into_inner);
-            if let Some(outcome) = mine.get() {
-                return *outcome;
+        let mut sync = Some(sync);
+        let mut syncs = self.barrier.lock();
+        // Counted as started only as it starts, so a sync still being gathered is this one.
+        let needed = syncs.started + 1;
+        loop {
+            if let Some((number, failure)) = syncs.failed
+                && number > self.began_after
+            {
+                return Err(failure);
+            }
+            if syncs.ended >= needed {
+                return Ok(());
+            }
+            if !syncs.led
+                && let Some(sync) = sync.take()
+            {
+                syncs.led = true;
+                drop(syncs);
+                self.barrier.lead(sync);
+                syncs = self.barrier.lock();
+            } else {
+                syncs = self
+                    .barrier
+                    .ended
+                    .wait(syncs)
+                    .unwrap_or_else(PoisonError::into_inner);
             }
         }
-        // Nobody syncs and this round has no outcome, so it is still the open one.
-        rounds.syncing = true;
-        drop(rounds);
-
-        // Writers already blocked on the mutex join this round; anyone slower
-        // than the window joins the next one instead of being released by a sync
-        // that may have started before its write.
-        std::thread::sleep(self.window);
-        let mut rounds = self.rounds.lock().unwrap_or_else(PoisonError::into_inner);
-        rounds.open = Round::default();
-        drop(rounds);
-
-        let result = sync();
-
-        let mut rounds = self.rounds.lock().unwrap_or_else(PoisonError::into_inner);
-        let _ = mine.set(result);
-        if result.is_err() {
-            let _ = std::mem::take(&mut rounds.open).set(result);
-        }
-        rounds.syncing = false;
-        drop(rounds);
-        self.released.notify_all();
-        result
     }
 }
 

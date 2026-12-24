@@ -9,7 +9,7 @@ use soma_guest::{ControlIo, GuestControl};
 
 use crate::{console, descendants, pid1};
 
-/// Budget for delivering the single acknowledgement record.
+/// Budget for delivering the single acknowledgement record, which starts once the flush is done.
 pub const ACK_BUDGET: Duration = Duration::from_secs(5);
 
 /// Terminates every child, flushes filesystems, acknowledges, and powers the machine off.
@@ -29,7 +29,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_acknowledgement_budget_matches_the_host_shutdown_ceiling() {
-        assert_eq!(ACK_BUDGET, Duration::from_secs(5));
+    fn the_sweep_and_the_acknowledgement_leave_the_flush_most_of_the_hosts_wait() {
+        let around_the_flush = descendants::SWEEP_BUDGET + ACK_BUDGET;
+        assert!(around_the_flush < soma_guest::FLUSH_BUDGET / 2);
     }
 }

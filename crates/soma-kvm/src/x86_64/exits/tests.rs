@@ -80,17 +80,13 @@ fn the_first_guest_end_is_the_one_recorded() {
 }
 
 #[test]
-fn only_a_reset_is_an_end_of_the_guest_itself() {
+fn only_a_reset_or_a_triple_fault_is_an_end_of_the_guest_itself() {
     use crate::x86_64::GuestExit;
     assert_eq!(GuestExit::Reset.guest_end(), Some(GuestEnd::Lost));
+    assert_eq!(GuestExit::Shutdown.guest_end(), Some(GuestEnd::Lost));
     assert_eq!(GuestExit::Restart.guest_end(), Some(GuestEnd::Reboot));
     assert_eq!(GuestExit::PowerOff.guest_end(), Some(GuestEnd::PowerOff));
-    for other in [
-        GuestExit::Halt,
-        GuestExit::Shutdown,
-        GuestExit::Sentinel,
-        GuestExit::Paused,
-    ] {
+    for other in [GuestExit::Halt, GuestExit::Sentinel, GuestExit::Paused] {
         assert_eq!(other.guest_end(), None);
     }
 }

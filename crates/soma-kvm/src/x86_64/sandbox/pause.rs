@@ -187,6 +187,11 @@ impl SandboxMachine {
         }))
     }
 
+    /// The memory the machine booted with, which is what a capture reads.
+    pub(in crate::x86_64) fn ram_bytes(&self) -> u64 {
+        self.machine.ram.layout().ram_bytes()
+    }
+
     /// The borrowed view of a paused machine.
     pub(in crate::x86_64) fn paused(&mut self) -> Option<PausedMachine<'_>> {
         let Stage::Paused(paused) = self.stage.get_mut() else {

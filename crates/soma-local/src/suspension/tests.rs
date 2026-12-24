@@ -11,7 +11,8 @@ use soma_hostd::{
 use super::{
     ResumeRequest, SuspensionFailure,
     custody::{Mark, Plaintext, write_durably},
-    store::{Kept, Suspensions, create_private, host_profile, now_unix},
+    profile::host_profile,
+    store::{Kept, Suspensions, create_private, now_unix},
 };
 
 /// Seals three small members as `byte`'s Suspension, the way a suspended Instance's are.
@@ -33,7 +34,7 @@ fn sealed(root: &Path, byte: u8, expires_unix: u64) -> SuspensionId {
     let header = Header {
         id,
         generation: GenerationId::new([7; 32]).expect("generation"),
-        host_profile: host_profile(),
+        host_profile: host_profile().expect("processor"),
         tenant: "tenant".to_owned(),
         shape: Shape {
             vcpus: 1,
@@ -208,9 +209,77 @@ fn a_sweep_removes_what_nobody_holds_and_leaves_what_is_in_use() {
     for gone in [&staging, &abandoned, &partial] {
         assert!(!gone.exists(), "{}", gone.display());
     }
-    assert!(!suspensions.holds(expired) && !suspensions.kept_path(expired).exists());
-    assert!(!suspensions.holds(spent));
-    assert!(suspensions.holds(live) && suspensions.holds(held));
+    let holds = |id| suspensions.holds(id).expect("looked up");
+    assert!(!holds(expired) && !suspensions.kept_path(expired).exists());
+    assert!(!holds(spent));
+    assert!(holds(live) && holds(held));
     let open = fs::read_dir(suspensions.root.join("open")).expect("open");
     assert_eq!(open.count(), 1, "the plaintext a resume is using stays");
+}
+
+/// Read as an absence, a failed lookup had the sweep destroy the key of a Suspension still there.
+#[test]
+fn a_sweep_destroys_nothing_it_could_not_look_up() {
+    let root = tempfile::tempdir().expect("root");
+    let id = sealed(root.path(), 1, now_unix() + 600);
+    let suspensions = Suspensions::at(root.path());
+    let (sealed, away) = (suspensions.root.join(id.hex()), root.path().join("away"));
+    fs::rename(&sealed, &away).expect("moved");
+    // A link to itself is a path every lookup fails on.
+    std::os::unix::fs::symlink(&sealed, &sealed).expect("unreadable");
+
+    suspensions.sweep();
+
+    fs::remove_file(&sealed).expect("the link is still there");
+    fs::rename(&away, &sealed).expect("back");
+    let request = resume(id, 'a');
+    let claim = suspensions.claim_for(&request).expect("the resume");
+    suspensions.open(&claim, &request).expect("opened");
+}
+
+/// The header went first and the rest stayed. Its owner was answered that it was gone, every
+/// sweep passed it by, and it held every Generation of the host from being pruned.
+#[test]
+fn a_sweep_finishes_a_destruction_that_was_interrupted() {
+    let root = tempfile::tempdir().expect("root");
+    let id = sealed(root.path(), 1, now_unix() + 600);
+    let suspensions = Suspensions::at(root.path());
+    let directory = suspensions.root.join(id.hex());
+    fs::remove_file(directory.join("header")).expect("interrupted");
+
+    suspensions.sweep();
+
+    assert!(!directory.exists());
+    let keys = suspensions.root.join("records").join("keys");
+    assert!(!keys.join(id.hex()).exists(), "its key goes with it");
+    let holds = suspensions.generation_holds().expect("read");
+    assert_eq!(holds, crate::InstanceHolds::default());
+}
+
+/// No launch follows a mark that could not be made durable, so what had been written of it kept
+/// every other resume out for nothing.
+#[test]
+fn a_mark_that_could_not_be_synced_is_taken_back() {
+    let root = tempfile::tempdir().expect("root");
+    let id = sealed(root.path(), 1, now_unix() + 600);
+    let suspensions = Suspensions::at(root.path());
+    let request = resume(id, 'a');
+    let mut claim = suspensions.claim_for(&request).expect("the resume");
+    let (claims, away) = (suspensions.root.join("claims"), root.path().join("away"));
+    fs::rename(&claims, &away).expect("moved");
+    claim.write(&Mark::of(&request)).expect_err("not synced");
+    fs::rename(&away, &claims).expect("back");
+    assert_eq!(claim.mark().expect("read"), None);
+}
+
+/// Nothing is held under the identity until the seal is done, and its key was taken for a rest.
+#[test]
+fn a_discard_leaves_a_suspension_that_is_being_sealed() {
+    let root = tempfile::tempdir().expect("root");
+    let suspensions = Suspensions::at(root.path());
+    let id = SuspensionId::new([1; 16]).expect("identity");
+    let staged = suspensions.stage(id).expect("staged");
+    assert!(is_conflict(&suspensions.destroy(&id.hex())));
+    drop(staged);
+    suspensions.destroy(&id.hex()).expect("nothing is left");
 }

@@ -11,6 +11,7 @@ use super::session::{Completed, Request, Response};
 use super::{Session, SessionError, SuspendTarget, Suspension};
 
 mod refusals;
+mod waits;
 
 fn command() -> GuestCommand {
     GuestCommand::new(b"/bin/true".to_vec(), Vec::new(), 1_000, 1 << 20).expect("command")
@@ -207,8 +208,10 @@ fn a_paused_session_refuses_guest_operations_and_remains_usable_for_lifecycle_re
     let (requests, received_requests) = channel();
     let (replies, responses) = channel();
     let worker = std::thread::spawn(move || {
-        assert!(matches!(received_requests.recv(), Ok(Request::Pause)));
-        replies.send(Response::Paused).unwrap();
+        for answer in [Response::StillRunning, Response::Paused] {
+            assert!(matches!(received_requests.recv(), Ok(Request::Pause)));
+            replies.send(answer).unwrap();
+        }
         assert!(matches!(received_requests.recv(), Ok(Request::Execute(_))));
         replies.send(Response::GuestPaused).unwrap();
         assert!(matches!(received_requests.recv(), Ok(Request::Suspend(_))));
@@ -231,6 +234,7 @@ fn a_paused_session_refuses_guest_operations_and_remains_usable_for_lifecycle_re
         head_reads: Vec::new(),
     };
 
+    assert_eq!(session.pause(), Err(SessionError::PauseNotTaken));
     session.pause().expect("worker confirmed the pause");
     assert_eq!(
         session.execute(command()).err(),
@@ -240,6 +244,7 @@ fn a_paused_session_refuses_guest_operations_and_remains_usable_for_lifecycle_re
     // A suspension that failed instead would have the engine destroy the paused sandbox.
     let target = SuspendTarget {
         directory: std::path::PathBuf::new(),
+        available_bytes: 0,
     };
     assert!(matches!(session.suspend(target), Ok(Suspension::Refused)));
     assert!(session.is_usable());
@@ -247,50 +252,4 @@ fn a_paused_session_refuses_guest_operations_and_remains_usable_for_lifecycle_re
     session.resume().expect("resume the original machine");
     session.resume().expect("retry resume");
     session.abort().expect("destroy the resumed machine").wait();
-}
-
-#[test]
-fn everyone_who_waits_for_a_recursive_remove_outwaits_the_guest() {
-    use super::ceiling;
-    use crate::control::{FILE_CONTROL_CEILING, file_work};
-
-    let work = |recursive| {
-        file_work(&soma::FileOperation::Remove {
-            path: b"/build".to_vec(),
-            recursive,
-        })
-    };
-    // The worker's own request to the guest may be in front of this one.
-    let inside = soma_guest::RECURSIVE_REMOVE_BUDGET + ceiling::OWN_REQUEST;
-    assert!(ceiling::FILE + work(true) > inside);
-    assert!(FILE_CONTROL_CEILING + work(true) > ceiling::FILE + work(true));
-    assert_eq!(work(false), Duration::ZERO);
-}
-
-/// A memory read behind the worker's own request gave a healthy sandbox up after five seconds.
-#[test]
-fn every_wait_for_a_ready_session_outlasts_the_workers_own_request() {
-    use super::{BOOT_DEADLINE, EXIT_GRACE, ceiling, command_ceiling};
-
-    // A guest that is only slow has minutes, and a vCPU as long to leave as under a checkpoint.
-    assert!(ceiling::OWN_EXCHANGE >= Duration::from_mins(1));
-    assert!(ceiling::OWN_PAUSE_GRACE >= Duration::from_secs(15));
-    let own = ceiling::OWN_EXCHANGE + ceiling::OWN_PAUSE_GRACE;
-    let command_time = Duration::from_millis(u64::from(command().timeout_millis()));
-    for (wait, work) in [
-        (ceiling::MEMORY, Duration::from_secs(5)),
-        (ceiling::PAUSE, BOOT_DEADLINE),
-        (ceiling::FILE, Duration::from_secs(120)),
-        (
-            ceiling::PTY,
-            Duration::from_millis(u64::from(soma::MAX_PTY_WAIT_MILLIS)),
-        ),
-        (ceiling::WORKSPACE, Duration::from_secs(90)),
-        (ceiling::SUSPEND, Duration::from_mins(11)),
-        (ceiling::STOP, BOOT_DEADLINE + EXIT_GRACE),
-        (ceiling::ABORT, EXIT_GRACE),
-        (command_ceiling(&command()), command_time),
-    ] {
-        assert!(wait > own + work, "{wait:?} for {work:?}");
-    }
 }

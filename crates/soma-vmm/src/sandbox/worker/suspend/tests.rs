@@ -97,7 +97,13 @@ fn a_machine_that_was_not_admitted_is_refused_and_its_session_goes_on() {
         .expect("repair");
 
     let (responses, answers) = mpsc::channel();
-    let step = ask(repaired, None, &mut None, &responses).expect("an answer");
+    let step = ask(
+        repaired,
+        Err(Response::SuspendRefused),
+        &mut None,
+        &responses,
+    )
+    .expect("an answer");
 
     assert!(matches!(answers.try_recv(), Ok(Response::SuspendRefused)));
     let Step::Refused(repaired) = step else {

@@ -105,31 +105,31 @@ impl<B, S: StateStore> Engine<B, S> {
     /// Replaces the record like [`Self::replace_machine`], and tries again while the store is
     /// unavailable, which a full or failing disk is.
     ///
-    /// This is for the writes around a command, whose Instance turn the caller holds. A record
-    /// that wrongly stays executing reads as a command its process abandoned, and the next call
-    /// releases the machine for it, so one failed write would cost a sandbox nothing is wrong
-    /// with. A store that is still failing after [`WRITE_RETRIES`] is reported as before.
+    /// This is for the writes around a command, and the one that puts a termination back, whose
+    /// Instance turn the caller holds. A record that wrongly stays executing reads as a command
+    /// its process abandoned, and the next call releases the machine for it; one that wrongly
+    /// stays terminating refuses every command. So one failed write would cost a sandbox nothing
+    /// is wrong with. A store that is still failing after [`WRITE_RETRIES`] is reported as before.
     ///
-    /// A failed attempt may have written its record before it failed. Every later attempt then
-    /// conflicts with it, so a conflict after a failure reads the record, and the one that was
-    /// being written is this write's success.
+    /// A failed attempt may have published its record before it failed, and nothing then says that
+    /// it is on the disk. So a later attempt reads the record and writes over the one it finds
+    /// there of its own: what is reported as written is always a write the store made durable.
     pub(super) fn persist_machine(
         &mut self,
         revision: StateRevision,
         machine: &DurableMachine,
     ) -> Result<StateRevision, ManagedFailure> {
-        let mut pauses = WRITE_RETRIES.into_iter();
+        let unavailable = ManagedFailure::StateStore(StateStoreFailureKind::Unavailable);
         let mut outcome = self.replace_machine(revision, machine);
-        while let Err(ManagedFailure::StateStore(StateStoreFailureKind::Unavailable)) = &outcome {
-            let Some(pause) = pauses.next() else { break };
-            std::thread::sleep(pause);
-            outcome = self.replace_machine(revision, machine);
-            if outcome.as_ref().is_err_and(is_store_conflict)
-                && let Ok(Some(stored)) = self.load_machine(&machine.instance_id)
-                && stored.machine == *machine
-            {
-                return Ok(stored.revision);
+        for pause in WRITE_RETRIES {
+            if outcome.as_ref().err() != Some(&unavailable) {
+                break;
             }
+            std::thread::sleep(pause);
+            outcome = self.load_machine(&machine.instance_id).and_then(|stored| {
+                let published = stored.filter(|stored| stored.machine == *machine);
+                self.replace_machine(published.map_or(revision, |own| own.revision), machine)
+            });
         }
         outcome
     }

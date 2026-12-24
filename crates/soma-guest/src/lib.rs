@@ -62,8 +62,8 @@ pub use capture_warm::{
 };
 pub use control::{
     CONTROL_VSOCK_PORT, ControlError, ControlFailureClass, ControlIo, ControlStage,
-    EXECUTE_DELIVERY_GRACE, ExecuteOutcome, GUEST_API_PROBE_PREFIX, GuestApi, GuestControl,
-    GuestRequest, HostControl, HostControlIo, MAX_PROBE_NONCE_BYTES, OutputSource,
+    EXECUTE_DELIVERY_GRACE, ExecuteOutcome, FLUSH_BUDGET, GUEST_API_PROBE_PREFIX, GuestApi,
+    GuestControl, GuestRequest, HostControl, HostControlIo, MAX_PROBE_NONCE_BYTES, OutputSource,
     RECURSIVE_REMOVE_BUDGET, RangeRead, RangeWrite, RepairedHostControl, SecretPlacement,
     SecretStage, WholeFileRead, WholeFileWrite,
 };

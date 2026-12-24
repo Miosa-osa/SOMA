@@ -128,10 +128,13 @@ impl ExecutionReceipt {
                 self.operation == OperationKind::Stop
                     && self.has(MilestoneKind::CleanupFinished)
                     && self.cleanup.is_complete()
+                    // Forced is a stop that stood in for the destroy of an Instance with
+                    // checkpoints.
                     && matches!(
                         self.cleanup.method(),
                         CleanupMethod::Graceful
                             | CleanupMethod::GracefulThenForced
+                            | CleanupMethod::Forced
                             | CleanupMethod::NotApplicable
                     )
             }

@@ -69,6 +69,16 @@ That was not done: with this launcher it would refuse every restart of a daemon 
 Retiring closed workers walks the two queues of the ledger's index once for a whole batch, instead of once for each worker.
 The same records are retired.
 
+### A launch registers over a restart
+
+`crates/soma-local/src/backend/kvm/runtime.rs` holds the rule, which applies only where launch ownership is on.
+
+- A machine host connects to the daemon when it starts, and one that is kept prepared may wait there through a restart of the daemon, which closes that connection.
+- A registration that could not be sent is made once more on a fresh connection, because the daemon never saw it.
+- One that was sent and not answered is not made again, because the daemon may have carried it out; that launch fails, as before.
+
+As first built the registration was tried once, so after a restart of the daemon each host prepared before it failed one create.
+
 ## Consequences
 
 - A client that read phase 4 as "launched" must read 5.
@@ -121,6 +131,8 @@ The authors of the changes reported these tests as passing, with in-process test
 - `a_claim_whose_teardown_left_something_gives_its_launch_slot_back` and `a_destroyed_instance_stays_destroyed_across_a_restart_or_is_not_reported_complete` cover the launch slot and a ledger that refuses one append or all of them.
 - `a_second_daemon_never_takes_the_socket_of_one_that_still_answers` and `a_daemon_still_starting_on_a_path_keeps_it` cover the socket path.
 - `a_daemon_out_of_descriptors_serves_again_once_it_has_some` runs the accept loop in a process with no descriptor left.
+- `a_launch_registers_over_a_connection_the_host_closed_meanwhile` registers through a connection on which every send fails, with a daemon that serves; the connection had run out of its time and was not closed by a restart.
+  `a_launch_that_may_have_reached_the_host_is_not_sent_again` covers the other half.
 - `old_closed_workers_are_retired_and_open_ones_never_are` covers what a retirement removes; nothing measures its cost.
 
 No test opens a ledger written by an older build.

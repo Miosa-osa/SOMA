@@ -38,6 +38,7 @@ pub(super) mod manifest;
 mod members;
 
 mod request;
+mod room;
 
 pub use admission::SuspendAdmission;
 use admission::{require_placeholder_volume, retire_ingress};

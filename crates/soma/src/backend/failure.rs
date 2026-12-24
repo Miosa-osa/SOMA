@@ -3,10 +3,12 @@ pub enum BackendFailureKind {
     Unsupported,
     Unavailable,
     ResourceConflict,
-    /// The machine served other requests for as long as this one waited for its turn.
+    /// The machine could not take the request now, and is as it was before it.
     ///
-    /// The request was never sent to the machine, so nothing ran and nothing changed, and the
-    /// same request may be sent again. A backend that sent it answers [`Self::Unavailable`].
+    /// It served other requests for as long as this one waited for its turn, so the request was
+    /// never sent. Or the request was a pause that a virtual CPU was too slow for, which was taken
+    /// back whole. Either way nothing ran, the guest runs on, and the same request may be sent
+    /// again. A backend that sent any other request answers [`Self::Unavailable`].
     MachineBusy,
     /// The request was refused because the sandbox is paused.
     SandboxPaused,
@@ -20,7 +22,8 @@ pub enum BackendFailureKind {
     /// The host has no room for this machine now; another host, or this one later, may.
     ///
     /// Apart from [`Self::WorkloadRejected`], which is a request no host would run, so a caller
-    /// places this one elsewhere instead of fixing the request.
+    /// places this one elsewhere instead of fixing the request. A suspension fails with it before
+    /// its guest is told anything, when the host may have no room for the Suspension.
     CapacityExhausted,
     /// The host's volume store was busy: another request held the volume, the Instance or the
     /// store's turn for longer than one waits, or the volume is in use. The request can be sent
@@ -54,6 +57,13 @@ pub enum BackendFailureKind {
 pub struct BackendFailure {
     kind: BackendFailureKind,
     occurred_at_ns: u64,
+}
+
+impl BackendFailureKind {
+    /// Whether a suspension that failed so was never started, and its machine runs on.
+    pub(crate) const fn suspends_nothing(self) -> bool {
+        matches!(self, Self::MachineBusy | Self::CapacityExhausted)
+    }
 }
 
 impl BackendFailure {

@@ -24,6 +24,8 @@ pub enum FailureKind {
     GuestAgentOutdated,
     StopFailed,
     PauseFailed,
+    /// A vCPU was slow to stop, so the pause was taken back; the machine is still Ready.
+    PauseNotTaken,
     ResumeFailed,
 }
 
@@ -49,6 +51,7 @@ impl FailureKind {
             Self::GuestAgentOutdated => "GuestAgentOutdated",
             Self::StopFailed => "StopFailed",
             Self::PauseFailed => "PauseFailed",
+            Self::PauseNotTaken => "PauseNotTaken",
             Self::ResumeFailed => "ResumeFailed",
         }
     }
@@ -56,7 +59,7 @@ impl FailureKind {
     /// The kind one wire name is, or `None` for a name this contract does not define.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
-        const ALL: [FailureKind; 18] = [
+        const ALL: [FailureKind; 19] = [
             FailureKind::OperationConflict,
             FailureKind::OperationCapacityExceeded,
             FailureKind::InvalidLifecycle,
@@ -74,6 +77,7 @@ impl FailureKind {
             FailureKind::GuestAgentOutdated,
             FailureKind::StopFailed,
             FailureKind::PauseFailed,
+            FailureKind::PauseNotTaken,
             FailureKind::ResumeFailed,
         ];
         ALL.into_iter().find(|kind| kind.name() == name)

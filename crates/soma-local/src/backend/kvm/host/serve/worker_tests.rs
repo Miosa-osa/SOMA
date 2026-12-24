@@ -198,7 +198,12 @@ fn an_inspection_leaves_a_running_machine_that_stopped_answering() {
         Err(crate::CheckpointFailure::Unconfirmed)
     );
     assert_eq!(
-        host::resize(directory_path, asked, crate::ResizeRequest::default()),
+        host::resize(
+            directory_path,
+            asked,
+            crate::ResizeRequest::default(),
+            false
+        ),
         Err(crate::ResizeFailure::Unavailable)
     );
     let egress = |open| crate::EgressSetRequest { open, dns: false };

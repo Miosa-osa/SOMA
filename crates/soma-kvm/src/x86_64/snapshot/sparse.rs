@@ -18,4 +18,5 @@ mod tests;
 pub(super) use blocks::{
     copy_sparse_blocks_file, copy_sparse_blocks_image, hash_sparse_blocks_file,
 };
+pub(super) use extents::occupied_bytes;
 pub(super) use linear::hash_sparse_file;

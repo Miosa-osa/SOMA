@@ -14,10 +14,11 @@ impl PlatformFailure {
         }
     }
 
-    /// A command that certainly started no process on a machine that serves on, by the kind its
-    /// caller reads. Every other failure is an outcome nobody can vouch for.
+    /// A command that certainly started no process, or a pause that was taken back, on a machine
+    /// that serves on, by the kind its caller reads. Every other failure is an outcome
+    /// nobody can vouch for.
     #[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
-    pub(crate) const fn command_refused(kind: FailureKind) -> Self {
+    pub(crate) const fn refused(kind: FailureKind) -> Self {
         Self {
             recovery: Recovery::DoNotRetry,
             refusal: Some(kind),

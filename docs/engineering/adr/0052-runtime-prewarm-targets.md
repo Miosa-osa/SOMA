@@ -47,6 +47,19 @@ The pool planner needs to set how many machines are prepared for each shape, rea
   A host that ran with spares and no `SOMA_PREWARM_REFERENCE` loses them at the first set, by design.
 - A persisted set is built in the background after start, so launches in the first moments can miss until the refill catches up; the readback shows it.
   Only the environment's single shape is prepared before traffic.
+- A prepared machine whose host process has ended is dropped wherever the pool is read, so it is not claimed, is not counted as `prepared` and is built again by the refill.
+  As first built nothing looked, so the launch that claimed it failed and the refill counted it as present.
+  Nothing watches the pool between those reads, so one that died is replaced from the next launch or the next set of targets on, and a host that dies after it was claimed still fails that launch.
+  `a_parked_host_that_died_is_not_claimed_and_is_replaced` kills a stand-in process.
+- On a host that jails its machines the prepared machine lives in a worker of its own, so a parked machine host waits for its worker as well as for its launch, and leaves when the worker ends.
+  Without that a worker killed for its memory left a live host behind, which was counted as `prepared` and failed the launch that claimed it.
+  A launch that claims the host in the moment before it has left still fails.
+  `a_parked_worker_that_dies_ends_the_wait_for_a_launch` ends a stand-in worker; no jail was built and nothing was run on KVM.
+- A prepared machine that died counts as a failed build of its shape: `last_failure` says how its host ended, and the shape waits out the backoff below before it is built again.
+  A build that succeeds does not reset the backoff; a minute after the last build with no failure does.
+  On a host short of memory each build can get the machine before it killed, and a reset on success would build machines back to back for as long as the pressure lasts.
+  A single death therefore delays its replacement by five seconds.
+  `a_shape_whose_machines_keep_dying_backs_off` builds stand-ins that exit at once.
 - A shape that cannot be built records the reason of the step that failed and backs off (5 s, doubling to 60 s) while the other shapes are built.
   A machine whose build finishes after the set changed is kept only if the set still wants it, checked under the pool's locks, so a shrink is never undone by a late build.
 - `uncovered_demand` carries `boot_memory_mib` and `targetable`: a target can only name the Generation's boot memory, and demand is keyed by that memory in the hosted-machine path.

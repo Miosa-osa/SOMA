@@ -273,3 +273,4 @@ pub(super) fn sync_directory(directory: &Path) -> Result<(), SnapshotError> {
 }
 
 mod unhashed;
+pub(super) use unhashed::clone_extents;

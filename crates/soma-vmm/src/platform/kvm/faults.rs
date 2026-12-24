@@ -24,16 +24,15 @@ pub(super) const fn restore_recovery(error: SessionError) -> Recovery {
     }
 }
 
-/// What one command that produced no result leaves: a refusal the machine survives when it
-/// certainly started nothing, and otherwise a failure that ends the machine.
+/// What one command or pause that produced no result leaves: a refusal the machine survives when it
+/// certainly did nothing, and otherwise a failure that ends the machine.
 pub(super) const fn execute_failure(error: SessionError) -> PlatformFailure {
     match error {
         SessionError::GuestAgentOutdated => {
-            PlatformFailure::command_refused(FailureKind::GuestAgentOutdated)
+            PlatformFailure::refused(FailureKind::GuestAgentOutdated)
         }
-        SessionError::CommandRefused => {
-            PlatformFailure::command_refused(FailureKind::CommandRefused)
-        }
+        SessionError::CommandRefused => PlatformFailure::refused(FailureKind::CommandRefused),
+        SessionError::PauseNotTaken => PlatformFailure::refused(FailureKind::PauseNotTaken),
         _ => PlatformFailure::new(execute_recovery(error)),
     }
 }
@@ -55,6 +54,7 @@ pub(super) const fn execute_recovery(error: SessionError) -> Recovery {
         // before it reaches the session, so that one is not met here.
         SessionError::GuestAgentOutdated
         | SessionError::CommandRefused
+        | SessionError::PauseNotTaken
         | SessionError::GuestPaused => Recovery::DoNotRetry,
         _ => Recovery::RepairHost,
     }
@@ -88,6 +88,7 @@ pub(super) fn readiness(error: SessionError) -> ReadinessFailure {
         | SessionError::GuestAgentOutdated
         | SessionError::CommandRefused
         | SessionError::Pause
+        | SessionError::PauseNotTaken
         | SessionError::Resume
         | SessionError::GuestPaused
         | SessionError::File

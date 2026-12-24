@@ -77,10 +77,18 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
     /// # Errors
     ///
     /// Returns [`ManagedFailure::Backend`] with [`BackendFailureKind::Unsupported`] when the
-    /// Instance cannot be suspended, in which case it keeps running untouched, and otherwise the
-    /// typed state, store, or evidence-carrying failures a termination returns. A machine that was
-    /// read is `Suspended` whatever its release then answered: the capture is all that is left of
-    /// it, and the receipt's cleanup evidence says what the host still owes.
+    /// Instance cannot be suspended, and with [`BackendFailureKind::CapacityExhausted`] when the
+    /// host may have no room for its Suspension. It keeps running untouched after either. Otherwise the
+    /// typed state, store, or evidence-carrying failures a termination returns. A suspension that
+    /// was refused, and whose record could not be written back, fails with the store's failure.
+    /// When the store could not be written, the machine runs on, and the same request sent again
+    /// takes the suspension up. The store's `Conflict` there means that a destroy, or a stop that
+    /// ends commands, has taken the record: the same suspension sent again is refused with
+    /// [`ManagedStateError::OperationConflict`], and that destroy or stop sent again,
+    /// or any other destroy, ends the machine.
+    ///
+    /// A machine that was read is `Suspended` whatever its release then answered: the capture is
+    /// all that is left of it, and the receipt's cleanup evidence says what the host still owes.
     pub fn suspend_machine(
         &mut self,
         request: &SuspendMachineRequest,
@@ -146,13 +154,13 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             match self.backend.suspend(request) {
                 Ok(SuspendObservation::Suspended) => captured = true,
                 Ok(SuspendObservation::Refused) => {
-                    self.back_to_active(instance_id, &admission);
+                    self.back_to_active(instance_id, &admission)?;
                     return Err(ManagedFailure::Backend(BackendFailureKind::Unsupported));
                 }
-                // Its turn never came, so it was not sent and the guest was told nothing.
-                Err(failure) if failure.kind() == BackendFailureKind::MachineBusy => {
-                    self.back_to_active(instance_id, &admission);
-                    return Err(ManagedFailure::Backend(BackendFailureKind::MachineBusy));
+                // Its turn never came, or the host has no room for it: the guest was told nothing.
+                Err(failure) if failure.kind().suspends_nothing() => {
+                    self.back_to_active(instance_id, &admission)?;
+                    return Err(ManagedFailure::Backend(failure.kind()));
                 }
                 Err(_) => suspend_failed = true,
             }
@@ -160,7 +168,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         let cleanup = self.perform_cleanup(
             &operation_id,
             instance_id,
-            mode.cleanup_reason(),
+            mode.cleanup_reason(ends_commands),
             &mut milestones,
         );
         let terminal = if captured || (cleanup.complete && !suspend_failed) {
@@ -181,7 +189,9 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         if !cleanup.complete && !captured {
             // #173: the machine is still owned, so the record goes back to active and a later destroy
             // retries it. Left terminating, every later request (a new operation id) answered 409 for good.
-            self.back_to_active(instance_id, &admission);
+            // The cleanup's failure stays the answer when that write fails too: a later stop or
+            // destroy takes such a record over.
+            let _ = self.back_to_active(instance_id, &admission);
             return Err(ManagedFailure::operation(operation_failure(
                 cleanup
                     .failure_kind
@@ -246,17 +256,23 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
 
     /// Puts an admitted termination's record back to active, for a machine still owned.
     ///
-    /// The caller's failure is the answer; a store refusal here leaves the record as it was.
+    /// # Errors
+    ///
+    /// Returns the store's failure when the record could not be written, and so may still say the
+    /// Instance is ending. A caller that answered that the sandbox was kept would be wrong then:
+    /// commands are refused until the same request, a stop or a destroy is sent. The store's
+    /// `Conflict` says that another termination has taken the record, which only a termination
+    /// that may finish that one then ends.
     fn back_to_active(
         &mut self,
         instance_id: &crate::InstanceId,
         admission: &admission::TerminationContext,
-    ) {
+    ) -> Result<(), ManagedFailure> {
         let mut back =
             DurableMachine::active(instance_id.clone(), admission.active.launch_receipt.clone());
         back.phase = DurablePhase::Active {
             active: Box::new(admission.active.clone()),
         };
-        let _ = self.replace_machine(admission.revision, &back);
+        self.persist_machine(admission.revision, &back).map(|_| ())
     }
 }

@@ -83,8 +83,15 @@ const CONTROL_TURN: Duration = Duration::from_mins(2);
 /// How long a caller waits for one filesystem operation, without its
 /// [`file_work`](soma_vmm::control::file_work).
 const FILE_CEILING: Duration = ceiling::behind_own_request(Duration::from_secs(330));
-/// How long a caller waits for an inspection, a release or any other request with no wait of its
-/// own, which includes the worker's own request to its guest that may be in front of it.
+/// How long a caller waits for a workspace change, and for a release that asks the guest to leave.
+/// Both wait until the guest has written what it holds.
+pub(super) const WORKSPACE_CEILING: Duration =
+    ceiling::WORKSPACE.saturating_add(Duration::from_mins(2));
+pub(super) const STOP_CEILING: Duration = ceiling::STOP.saturating_add(Duration::from_mins(2));
+// A workspace change takes no Instance turn either, so a command may find one in front of it.
+const _: () = assert!(WORKSPACE_CEILING.as_secs() < TURN_CEILING.as_secs());
+/// How long a caller waits for an inspection, a forced release or any other request with no wait of
+/// its own, which includes the worker's own request to its guest that may be in front of it.
 pub(super) const CONTROL_CEILING: Duration = ceiling::behind_own_request(Duration::from_secs(120));
 /// How long a caller waits for one terminal operation.
 ///
@@ -205,7 +212,8 @@ const SUSPEND_CEILING: Duration = ceiling::SUSPEND.saturating_add(Duration::from
 /// Asks the host holding `instance` to suspend it into `staging`; `false` is a refusal.
 ///
 /// A suspension whose turn never came fails with [`BackendFailureKind::MachineBusy`], and the
-/// machine runs on.
+/// machine runs on. So it does after [`BackendFailureKind::CapacityExhausted`], which says that the
+/// disk may have no room for the Suspension; a host built before that check makes none.
 pub(super) fn suspend(
     directory: &Path,
     instance: &InstanceId,
@@ -214,6 +222,7 @@ pub(super) fn suspend(
     let call = Call::Suspend {
         instance_id: instance.clone(),
         staging,
+        knows_no_room: true,
     };
     match ask(directory, instance, &call, TURN_CEILING, SUSPEND_CEILING)? {
         Answer::Suspended => Ok(true),
@@ -241,7 +250,12 @@ pub(super) fn cleanup(
         instance_id: instance.clone(),
         forced,
     };
-    let mut stream = open(directory, instance, &call, CONTROL_TURN, CONTROL_CEILING)
+    let within = if forced {
+        CONTROL_CEILING
+    } else {
+        STOP_CEILING
+    };
+    let mut stream = open(directory, instance, &call, CONTROL_TURN, within)
         // Whoever asked for the release may have run something, so its failure must not be read
         // as one of an operation that did nothing.
         .map_err(|failure| match failure {

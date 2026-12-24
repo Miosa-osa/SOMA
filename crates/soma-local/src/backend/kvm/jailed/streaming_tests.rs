@@ -144,6 +144,18 @@ fn output_past_the_allowance_poisons_the_handle_and_is_not_delivered() {
     assert!(jailed.poisoned);
 }
 
+/// The count sizes the buffer the output is read back into, and one this large aborts a release
+/// build that allocates it.
+#[test]
+fn a_buffered_command_that_names_more_output_than_allowed_poisons_the_handle() {
+    let (supervisor, far) = ControlSocket::pair().expect("pair");
+    let mut jailed = Jailed::for_test(supervisor);
+    let _worker = worker(far, vec![executed(u64::MAX, 0)]);
+    let failure = jailed.execute(&command()).err();
+    assert_eq!(failure, Some(BackendFailureKind::GuestFailure));
+    assert!(jailed.poisoned);
+}
+
 #[test]
 fn a_worker_that_predates_the_request_refuses_it_and_the_handle_stays_usable() {
     let (supervisor, far) = ControlSocket::pair().expect("pair");

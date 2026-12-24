@@ -39,4 +39,6 @@ Before, that one failure released a healthy machine.
 
 - Callers creating always-on sandboxes can pass `"keep_alive": true` on `POST /v1/sandboxes` (API `1.15`) to keep the `machine-host` alive across idle periods without altering the default 30-minute safety ceiling for ephemeral sandboxes.
 - Autosize on jailed hosts samples the actual `soma-vmm` process holding guest CPU and RAM rather than the lightweight `machine-host` supervisor.
+- What autosize asks of a machine host is not use of the sandbox and does not move the idle ceiling ([ADR 0111](0111-loopback-suspension-tenancy-volume-release-and-resize-answers.md)).
+  As first built it was, so a range kept an abandoned sandbox alive.
 - Dead hosted machines and dead jailed workers never report `ready`, never return `501 unsupported_backend` on absent sockets, and are not counted as running capacity.

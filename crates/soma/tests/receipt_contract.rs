@@ -83,7 +83,7 @@ fn receipt_decoder_rejects_cross_field_and_sequence_forgeries() {
     reject(stopped_without_cleanup);
 
     let mut stopped_with_wrong_method = valid_stop_receipt();
-    stopped_with_wrong_method["cleanup"]["method"] = serde_json::json!("forced");
+    stopped_with_wrong_method["cleanup"]["method"] = serde_json::json!("unavailable");
     reject(stopped_with_wrong_method);
 
     let mut cleanup_finished_without_start = stop;

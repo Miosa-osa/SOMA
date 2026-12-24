@@ -145,8 +145,9 @@ const fn map_run_failure_kind(kind: RunFailureKind) -> RuntimeFailureKind {
             | BackendFailureKind::CapacityExhausted
             | BackendFailureKind::VolumeBusy
             | BackendFailureKind::PreparedPoolShort => RuntimeFailureKind::Unavailable,
+            // Nothing was sent to the sandbox, so the identical call may be sent again.
+            BackendFailureKind::MachineBusy => RuntimeFailureKind::Busy,
             BackendFailureKind::ResourceConflict
-            | BackendFailureKind::MachineBusy
             | BackendFailureKind::SandboxPaused
             | BackendFailureKind::CheckpointIncompatible => RuntimeFailureKind::Conflict,
             BackendFailureKind::WorkloadRejected

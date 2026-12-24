@@ -166,7 +166,7 @@ impl Held {
     }
 
     /// Reads the machine into `staging` and releases it (ADR 0034); `false` is a refusal with
-    /// nothing done. A jailed worker's control protocol does not carry a suspension yet, so it
+    /// nothing done, and so is `CapacityExhausted`, for want of room on the disk. A jailed worker's control protocol does not carry a suspension yet, so it
     /// refuses, exactly as it refuses a filesystem request.
     pub(super) fn suspend(
         &mut self,
@@ -174,9 +174,14 @@ impl Held {
     ) -> Result<bool, BackendFailureKind> {
         match self {
             Self::Resident(session) => {
-                match session.suspend(SuspendTarget { directory: staging }) {
+                let target = SuspendTarget {
+                    available_bytes: free_at(&staging),
+                    directory: staging,
+                };
+                match session.suspend(target) {
                     Ok(Suspension::Captured(_)) => Ok(true),
                     Ok(Suspension::Refused) => Ok(false),
+                    Ok(Suspension::NoRoom) => Err(BackendFailureKind::CapacityExhausted),
                     Err(error) => Err(failure_kind(error)),
                 }
             }
@@ -207,6 +212,17 @@ impl Held {
             },
         }
     }
+}
+
+/// The room for a Suspension staged at `staging`; none where the filesystem does not say.
+fn free_at(staging: &std::path::Path) -> u64 {
+    soma_storage::space::of(staging).map_or_else(
+        |error| {
+            eprintln!("soma: the free room for a suspension could not be read: {error}");
+            0
+        },
+        |space| space.available_bytes,
+    )
 }
 
 /// Resolves the host PID to report for autosize and operator accounting.

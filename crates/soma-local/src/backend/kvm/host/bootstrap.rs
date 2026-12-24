@@ -113,6 +113,13 @@ fn serve_primed(
     if channel::write_line(&mut io::stdout(), &PrewarmReady::Prepared).is_err() {
         return REFUSED;
     }
+    // Leaving is how the pool learns that the worker died. Nothing is in `input` already: the
+    // launch is sent only after the answer above, and nothing was read since.
+    if let Some((_, primed)) = backend.primed_jailed.as_ref()
+        && !primed.waits_for(input.get_ref().as_fd())
+    {
+        return REFUSED;
+    }
     let Some(request) = channel::read_line::<LaunchWire>(input) else {
         return REFUSED;
     };

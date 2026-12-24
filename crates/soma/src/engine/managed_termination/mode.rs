@@ -39,8 +39,14 @@ impl TerminationMode {
         }
     }
 
-    pub(super) const fn cleanup_reason(self) -> CleanupReason {
+    /// How the backend is asked to release the machine.
+    ///
+    /// A stop that ends commands stands in for a destroy, so its machine is released by force as a
+    /// destroy's is: a guest that never answers must not hold a destroy for the time a stop gives
+    /// it to write what it holds.
+    pub(super) const fn cleanup_reason(self, ends_commands: bool) -> CleanupReason {
         match self {
+            Self::Graceful if ends_commands => CleanupReason::ForcedDestroy,
             Self::Graceful => CleanupReason::GracefulStop,
             Self::Forced => CleanupReason::ForcedDestroy,
             Self::Suspend => CleanupReason::Suspended,

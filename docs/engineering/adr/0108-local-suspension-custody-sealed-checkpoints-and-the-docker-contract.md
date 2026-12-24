@@ -94,6 +94,17 @@ None of this has run on a KVM host.
 `crates/soma-local/src/backend/kvm/checkpoint/seal.rs` syncs every artifact of a checkpoint before the rename that publishes it, and syncs the rename before the receipt is answered.
 A sync that fails fails the checkpoint.
 
+### A record is reported as written only when no sync that could cover it failed
+
+This holds for the state store on a root whose filesystem is synced as a whole, which is Linux on x86_64.
+Writers of one process share such a sync, and the kernel reports a writeback error once, so a sync can succeed although the data of an earlier write never reached the disk.
+
+- A write begins at the barrier before it puts anything on the filesystem (`SyncBarrier::begin` in `crates/soma-local/src/file_store/barrier.rs`).
+- It is reported as durable after a sync that started when its bytes or its link were already there and that succeeded, and only when no sync that ended since the write began has failed.
+- As first built a writer was known to the barrier only once it asked for its sync, so one whose bytes a failing sync had covered while it was still writing was told of the next sync's success.
+- The limit: the barrier sees the syncs of its own process.
+  A writeback error that a sync of another process on the same filesystem was the first to be told of is not seen by this one.
+
 ### A cleanup claims only what it saw
 
 - A lookup never unlinks a machine host's socket.
@@ -132,9 +143,14 @@ Each wait is now derived from the command's own timeout and is longer than the o
   It first writes more blanks than the socket holds unread, and that write ends only when the host has accepted the connection and begun to read.
   A client whose write does not end in time closes the connection.
   Its request was never sent, so the host never serves it, and neither a command nor a release that somebody gave up on runs later.
+  The time it waits is one deadline over the whole write.
+  As first built it was the write timeout of the socket, which starts again for each write, so every wait for a turn in this record lasted twice what is stated here.
 - A command given up this way is `BackendFailureKind::MachineBusy`, a refusal that ran nothing: the sandbox is kept, and the same command may be sent again.
   The loopback API answers `429 turn_busy`, retryable, to a request that states 1.18 or later, and `503 backend_unavailable`, as before, to every other one.
   The runner answers `429 SANDBOX_BUSY`, and the command line `turn_busy`.
+  The MCP server answers the new code `busy` with `retryable` true, through the new `RuntimeFailureKind::Busy`.
+  As first built it answered `conflict` with `retryable` false, which told an agent not to send again a call that had done nothing.
+  A tool call states no API version, so the new code is not gated; a client that does not know it reads `retryable`.
 - A machine host that hangs before it takes a command costs its caller 17 minutes and no sandbox.
   One that takes it and never answers keeps its caller, and the Instance turn that caller holds, for the timeout and seven and a half minutes, where it was 330 seconds before.
   A destroy that ends commands does not wait for the turn, but its release waits for the same host, fails after two minutes as it did, and is sent again.
@@ -154,6 +170,8 @@ Every request to a machine host waits for its turn the same way, and its own tim
 - A filesystem call, a terminal call, a suspension and a checkpoint wait 17 minutes for their turn, which outlasts one checkpoint.
   A suspension whose turn does not come leaves the sandbox running and is answered like the command above; before this rule it released the sandbox.
 - A pause, a resume, a resize, a workspace change, an inspection and a release wait two minutes for their turn, and an egress change does too when it goes to the host's own socket.
+  Automatic sizing waits 10 seconds and decides again ([ADR 0111](0111-loopback-suspension-tenancy-volume-release-and-resize-answers.md)).
+  A workspace change can itself take a quarter of an hour behind a guest that is slow to flush ([ADR 0090](0090-keep-alive-required-preparation-and-prewarm-revision.md#a-guest-that-is-slow-to-flush-or-to-stop)), and one of the others sent meanwhile is refused.
   None of these takes the Instance turn, so one that is sent while the host runs a longer command is still answered as failed or unconfirmed, but the host no longer applies it later.
   A checkpoint that gave up is answered as unconfirmed, although none was made.
 - What a host has begun it finishes, whether or not its caller still waits.
@@ -260,6 +278,9 @@ The authors of the changes reported these tests as passing.
 - `every_wait_around_a_command_outlasts_the_one_inside_it` in `crates/soma-local/src/backend/kvm/host/tests/command.rs` compares the waits of the session, the supervisor and the client for timeouts up to the largest; no command was run for longer than the former limits.
 - `a_call_whose_turn_does_not_come_was_never_asked` and `the_wait_for_an_answer_starts_when_the_host_listens` in the same file cover the turn, over real sockets with a listener in the place of a host.
   Neither the turn nor the longer delivery limits have run with a machine, because nothing here ran on KVM.
+  The first of them measures the wait of a caller that is never listened to against the turn it was given.
+- `a_call_the_sandbox_was_too_busy_for_may_be_sent_again` in `crates/soma-mcp/src/local/failure_tests.rs` covers the MCP answer.
+- `a_writer_that_commits_after_a_sync_failed_over_its_data_is_told_of_it` in `crates/soma-local/src/file_store/barrier_tests.rs` covers the write a failing sync covered before it was committed, with a closure in the place of the sync.
 - `a_command_that_was_never_sent_leaves_the_sandbox_serving` and `a_suspension_whose_turn_never_came_leaves_the_instance_running` in `crates/soma/tests` cover what the engine does with it, over a test backend.
 - `the_largest_admitted_output_is_read_whole` in the same file covers the longest answer, over a socket in the place of a host.
 - `a_command_stopped_with_its_machine_is_a_failure_that_names_why` covers the macOS status mapping.

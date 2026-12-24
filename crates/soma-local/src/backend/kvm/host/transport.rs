@@ -11,10 +11,14 @@ use std::{
     io::{BufReader, ErrorKind, Read as _, Write as _},
     os::unix::net::UnixStream,
     path::Path,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use rustix::net::sockopt;
+use rustix::{
+    event::{PollFd, PollFlags, Timespec, poll},
+    io::Errno,
+    net::sockopt,
+};
 use soma::{BackendFailureKind, InstanceId};
 
 use super::{Answer, Call, HostFailure, channel};
@@ -63,24 +67,52 @@ pub(super) fn open(
 /// before. Blanks before a JSON value mean nothing, and blanks alone are a line that every build
 /// of the host drops, so this needs no answer from the host and works with one of any build. The
 /// host then waits thirty seconds for the rest of the line.
+///
+/// `turn` is one deadline over all of the blanks. A write timeout on the socket is not: the
+/// kernel starts it again for every piece it queues, so a wait that ended in it lasted twice as
+/// long as it was given.
 fn take_turn(stream: &mut UnixStream, turn: Duration) -> Result<(), HostFailure> {
     // The smallest buffer the kernel allows, so that few blanks fill it. One that cannot be
     // made smaller only takes more of them.
     let usual = sockopt::socket_send_buffer_size(&*stream).map_err(|_| UNAVAILABLE)?;
     let _ignored = sockopt::set_socket_send_buffer_size(&*stream, 1);
     let held = sockopt::socket_send_buffer_size(&*stream).map_err(|_| UNAVAILABLE)?;
-    stream
-        .set_write_timeout(Some(turn))
-        .map_err(|_| UNAVAILABLE)?;
-    let taken = stream.write_all(&vec![b' '; held.saturating_mul(2)]);
+    stream.set_nonblocking(true).map_err(|_| UNAVAILABLE)?;
+    let blanks = vec![b' '; held.saturating_mul(2)];
+    write_within(stream, &blanks, Instant::now(), turn)?;
     // The kernel doubles what it is given.
     let _ignored = sockopt::set_socket_send_buffer_size(&*stream, usual / 2);
-    taken.map_err(|error| match error.kind() {
-        ErrorKind::WouldBlock | ErrorKind::TimedOut => {
-            HostFailure::Refused(BackendFailureKind::MachineBusy)
+    stream.set_nonblocking(false).map_err(|_| UNAVAILABLE)
+}
+
+/// Writes all of `bytes` to a stream that does not block, or gives up `turn` after `started`.
+fn write_within(
+    stream: &mut UnixStream,
+    mut bytes: &[u8],
+    started: Instant,
+    turn: Duration,
+) -> Result<(), HostFailure> {
+    while !bytes.is_empty() {
+        match stream.write(bytes) {
+            Ok(0) => return Err(UNAVAILABLE),
+            Ok(written) => bytes = bytes.get(written..).unwrap_or_default(),
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                let left = turn.saturating_sub(started.elapsed());
+                if left.is_zero() {
+                    return Err(HostFailure::Refused(BackendFailureKind::MachineBusy));
+                }
+                let left = Timespec::try_from(left).map_err(|_| UNAVAILABLE)?;
+                // A wait that ends for any reason is followed by a write, which says why.
+                match poll(&mut [PollFd::new(&*stream, PollFlags::OUT)], Some(&left)) {
+                    Ok(_) | Err(Errno::INTR) => {}
+                    Err(_) => return Err(UNAVAILABLE),
+                }
+            }
+            Err(_) => return Err(UNAVAILABLE),
         }
-        _ => UNAVAILABLE,
-    })
+    }
+    Ok(())
 }
 
 /// Sends `call` at once and reads its answer, for a listener that is never busy for long.
