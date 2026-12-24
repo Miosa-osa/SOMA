@@ -46,7 +46,8 @@ The service refuses work it cannot admit instead of letting it hold the pool:
   The next request receives `429 sandbox_busy` or `503 runtime_busy`, as a command does.
 - A stop, a suspension or a destroy waits at most 30 seconds for another operation to let go of its sandbox, and then receives `429 turn_busy` when its request states API 1.16 or later.
   A request that states an earlier version, or none, receives the retryable `500 state_store_failure` that the same conflict answered before.
-  A stop or a suspension that gave up changed nothing.
+  A stop that gave up changed nothing.
+  A suspension that gave up ended nothing, but the service had already asked for the sandbox's starting memory, and a guest that does not take the memory back is left with less ([ADR 0108](0108-local-suspension-custody-sealed-checkpoints-and-the-docker-contract.md)).
   A suspension first asks the machine host for the sandbox's size, which behind a running command waits up to two minutes more than that, on the place it holds as a stop.
   A destroy is answered this way only once the record says the sandbox is ending: a running machine is recorded as being destroyed, so no new command starts, and a launch still in flight is marked, so it rolls back instead of publishing (ADR 0105).
   A suspended sandbox whose release is still owed has ended already, and its record is left as it is.

@@ -58,6 +58,12 @@ A pass now visits the members in the order `/proc` lists them and not by ascendi
   It kills what the command itself started: processes born at or after the command began that no older parent, process group or session ties to earlier work.
 - A process named in `/run/soma/survivors`, by its id, its group or its session, or living in a cgroup named there, is spared.
   The list is believed only as a regular file of at most 1 MiB; anything else at that path spares nothing.
+  A line that is not UTF-8 is ignored like any other line that names nothing; before, it voided the whole list.
+- Process names, cgroup paths and mount points are read from `/proc` as bytes and need not be UTF-8.
+  The kernel cuts a process name at 15 bytes, even inside a character, and before, a process with such a name was read as gone: the sweep left it, a terminal close missed it, its output was dropped, and the children of an older daemon named like that could be killed.
+- A listed process that is gone when its row is read may have left a child the listing does not name, so the sweep, and the close of a terminal, read the table again the first time each such process is seen, within the same time limit.
+  A kernel thread has no row either, so on a guest every sweep and every close costs at least one more reading of the table.
+  A stray that forks and exits faster than the table is read can still be alive when the limit passes.
 - The sweep has 150 ms, and it asks the clock before each process it reads and reads each once a pass.
   A guest with more processes than that time reads keeps the strays the sweep did not reach.
   Before, one pass always ran to its end, however long the guest had made it, and the report of the command came too late for its session.
@@ -71,7 +77,18 @@ A pass now visits the members in the order `/proc` lists them and not by ascendi
   Before, a FIFO at one of those paths held the agent, which serves every request on one thread.
 - A command that names a user is refused when `/etc/passwd` is not a regular file or is over 4 MiB.
 - An `/etc/hosts` that is not a regular file or is over 4 MiB is left as it is, and the boot tuning line reports it.
+  One that is not UTF-8 keeps its content when the `localhost` line is added at boot; before, that line replaced it.
 - A warm list that is not a regular file or is over 1 MiB is ignored, and the conventional paths are warmed.
+- Repair writes `/etc/hostname`, `/etc/machine-id`, `/etc/resolv.conf` and `/etc/hosts` in place when a regular file is there, opened without waiting and without following a link, and otherwise as a new file that is renamed into place.
+  Before, all but the machine identity were opened whatever they were, so a FIFO at one of them held the agent on a fork or a resume, and a link was followed.
+  A link or a FIFO at one of these paths is now replaced by the file.
+  Every resume of a parked sandbox with a network writes the last two, whether or not its network changed.
+  A first version renamed a new file over all four each time; a review found that this failed the resume of a sandbox whose disk was full or that had mounted a file of its own on one of the paths, and left a container that had mounted the old file with the old content.
+  The file in place keeps its owner and mode, and the new bytes go over the old ones before the rest is cut off, so a file that fits the blocks it has needs no free one.
+  The repair still fails when the disk is full and one of the files is missing, empty, a link or a FIFO, and when a mount on one of the paths is read-only or no regular file.
+- None of this helps when the path lies on a file system that a guest process serves (FUSE).
+  Every open, read and rename there waits for that process, whatever the open flags are, and the time limit of the sweep starts to count only between reads.
+  A guest that does this to itself holds its own agent until the host's limits end the session or the machine; refusing every path that crosses a mount would also refuse volumes and `/run`.
 
 ### A reconnected session closes the terminal
 
@@ -92,9 +109,11 @@ Gate 2 passed on a host that never rebooted, because the adapter discarded the r
 The helper checked only the HTTP status of a command, so a command that failed in the guest read as done; it now fails unless the guest command exited zero, and each gate writes a payload of its own so that an earlier gate's file cannot stand in for a lost write.
 An adapter must therefore answer two more calls, `boot-id` and `api-id`.
 The runtime digest in a Step A report is that of the binary the running `soma-api` was started from, and the sequence ends when it cannot be read; before, it was that of the bundle on disk, which may not be what runs.
+Gates 2 and 3 start the service again, from whatever binary is installed by then, so the gate asks for that digest once more after the gates, through a third call, `runtime-digest`, whenever it is given a host, and fails when the answer is another one or cannot be read.
 Gate 2 is expected to fail on a host whose state directory does not outlive a reboot.
 The service's record of who owns the volume is gone then, the gate runs as a tenant that is not the platform and creates without attaching again, and such a create is answered `VolumeMissing` until the tenant attaches the volume again ([ADR 0053](0053-durable-data-volume.md)).
 That was read from the scripts and the code, and it fails closed.
+`scripts/stepa-gate.sh` ends when the build host could not send the whole prepared entry; before, files it could not read were missing from the copy and from the manifest made of that copy.
 None of this was run against a host: the contracts below use a fake API and an ssh stub.
 
 ## Consequences
@@ -137,9 +156,13 @@ They run the executor on the host, not in a guest.
 - `terminal_precedence_is_limit_then_deadline_then_ending` covers the status.
 - `a_command_that_ran_over_takes_only_what_it_started_and_nothing_listed` and `the_command_sweep_keeps_the_listed_survivor_and_kills_and_collects_the_stray` cover the sweep, the second over a process table limited to the test's own children.
 - `a_fifo_is_refused_without_waiting_and_a_file_is_read_whole_or_not_at_all` covers the reads of paths the workload controls.
+- `a_fifo_where_an_identity_file_goes_is_replaced_and_never_opened`, `a_fifo_where_a_names_file_goes_is_replaced_and_never_waited_for`, `a_replacement_follows_no_link_and_opens_nothing_that_is_beside_it` and `a_names_file_is_written_where_it_is_when_no_file_can_be_made_beside_it` cover the writes, in a directory of the test's own.
+  The last one blocks the name of the new file with a directory; no test here fills a disk or mounts a file.
+- `a_process_whose_name_the_kernel_cut_inside_a_character_has_a_row` and `a_member_whose_name_is_not_utf8_still_holds_the_pipe_it_inherited` cover names that are not UTF-8, each with a real process.
+- `a_listed_process_that_went_before_it_was_read_costs_one_more_pass_which_finds_its_child` covers the further reading of the sweep, and `a_job_that_ended_under_a_reading_is_worth_one_more_and_its_child_is_then_found` that of a terminal close, over a scripted table.
 - `a_deep_line_of_descent_is_walked_once_and_a_pass_stops_when_its_time_does` counts the reads of a pass over a scripted table; no test measures how long a sweep takes.
-- `scripts/tests/persistence-gate-contract.sh` covers the gate against a fake adapter, with cases for a read that cannot be made, a survivor check that fails, a write that is dropped, and a reboot and a restart that did not happen.
-- `scripts/tests/stepa-gate-contract.sh` drives every adapter call, write, read, exec, stop, start, reboot, api-restart, the two identities and an unknown one, through the generated adapter and the real helper against a strict ssh stub and a fake API, and runs gates 2 and 3 through them; before, it exercised `start` alone.
+- `scripts/tests/persistence-gate-contract.sh` covers the gate against a fake adapter, with cases for a read that cannot be made, a survivor check that fails, a write that is dropped, a reboot and a restart that did not happen, and a restart into another binary than the one the evidence names.
+- `scripts/tests/stepa-gate-contract.sh` drives every adapter call, write, read, exec, stop, start, reboot, api-restart, the two identities, the runtime digest and an unknown one, through the generated adapter and the real helper against a strict ssh stub and a fake API, and runs gates 2 and 3 through them; before, it exercised `start` alone.
   Its first-phase ssh stub still answers unknown preflight probes with success, by design.
 
 The sweep after a timeout runs only when the agent is PID 1, so the kill of a detached process after a held-pipe timeout was not observed.

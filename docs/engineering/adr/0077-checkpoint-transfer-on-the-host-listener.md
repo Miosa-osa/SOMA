@@ -25,6 +25,8 @@ The public runner exposes none of them.
 - `POST /v1/checkpoints/imports/{import}/commit` names the owner and the full receipt, and `absent` when the Instance is not on this host.
   It records the receipt in the stage and imports it exactly as ADR 0065 does, or reserves recovery authority for the absent Instance as ADR 0066 does.
   For an absent Instance, an optional `tenant` is recorded as the sandbox's owner first, so the recovered sandbox answers that tenant and not only the platform.
+  When a sandbox with no owner on record is already here, the owner is recorded only once the import is accepted, as a repeat of the import that brought it is, and a refused import records none.
+  `a_refused_import_makes_nobody_the_owner_of_a_sandbox_that_was_here_before_it` covers this with a stand-in for the import.
   A capture already published is verified in place and its unused stage is removed.
   A refused commit keeps the stage for a retry or an abort.
 - `DELETE /v1/checkpoints/imports/{import}` removes the stage and everything received into it; an unknown import is already absent.

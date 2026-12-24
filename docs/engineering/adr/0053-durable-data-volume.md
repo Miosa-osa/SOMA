@@ -30,8 +30,17 @@ A block device that exists in the Generation but was never mounted when the snap
 4. Lifecycle, all hostd transactions with write-ahead records, from which a start of the daemon settles what a crash interrupted:
    - A create that did not end is taken back whole when the daemon opens the volume root, before any request is served: the directory first, then the key, then the records it was known by.
      Nothing was given to a machine, so it holds nothing of a tenant, and the next attach creates the volume.
+     When something of it cannot be removed, the rest stays until the next start of the daemon tries again: until then an attach of that id can be answered `VolumeBusy`, and a destroy can be answered `Ledger` with a message that names the sidecar, although no sidecar was damaged.
+     This runs when the daemon opens the root, which is after it took the lock of its pool ledger and before it takes the lock of its socket.
+     A daemon of an older build takes no lock on its ledger, and two daemons with different ledgers exclude nothing, so one that is still creating a volume loses that create to the start of another on the same volume root: stop the running daemon first.
      A volume copied from a checkpoint is published whole and is finished by the repeat of its request instead.
+     One whose origin cannot be looked up may be such a copy, so it is kept.
    - A destroy that did not end is finished at the same time.
+   - A daemon whose volume root is not on the encrypted data mount answers a destroy of a volume it does not know with `VolumeEncryption`, because the volume may be on the disk that is not mounted.
+     Earlier builds answered it as done, and the service then forgot the owner of a volume that was still there.
+     The refusal is sent whatever API version the request states, because the old answer was wrong.
+     On the mounted root a volume with nothing at its path is gone, and its destroy is answered as done.
+     That holds too for one whose directory something other than a destroy removed before the daemon started, and its key file then stays.
    - A volume whose create ended and whose first repair failed is known to the daemon from then on, so it can be attached again or destroyed without a restart.
    - A volume whose `volume.json` cannot be read, or names another volume, is kept and served to nobody, because nothing else on the host says whose it is.
      The daemon names it on its log when it opens the root, answers `VolumeBusy` to every attach of it, its own tenant's included, before it writes a record, a sidecar or a key, and answers a destroy with `Ledger` and not with success.
@@ -54,6 +63,8 @@ A block device that exists in the Generation but was never mounted when the snap
 5. The state directory stays on tmpfs in step A. It holds only running-VM records, and a running VM cannot survive a reboot, so persisting it adds cost without adding durability. Stopped Instances are described by their sidecar, not by the tmpfs.
 6. A persistent Instance is pinned to its host: the volume is local. Loss of the host is loss of the data until the replication or backup work (not in this ADR). The control plane must show this in the capability text.
 7. Encryption at rest: the volume directory is on the host's existing encrypted data volume where one exists (the `miosa-enc` LUKS mount on the Ryzen hosts); host-11 needs the same mount before it hosts persistent sandboxes.
+   `SOMA_HOSTD_ENCRYPTED_MOUNT` names the mount, `miosa-enc` when it is not set.
+   A daemon started with it set refuses to start while the volume root is not on that mount; without it the daemon starts and refuses the volume operations that need the mount.
 
 ### Step B: the whole disk (separate follow-up ADR)
 
@@ -70,6 +81,13 @@ Step A's device and lifecycle work is a prerequisite of both.
 - The ADR 0002 guarantee is kept: the overlay still holds no tenant state across Instances; the volume is a distinct, named, owned object.
 - All Generations are recaptured once for the extra device; the preflight in `scripts/check-candidate-devices.sh` is updated for the new device list.
 - Snapshots never include the volume (the device holds the placeholder at capture), so a restored Generation cannot carry another tenant's data.
+
+## Evidence for the later rules
+
+The authors of the changes reported these tests as passing over ordinary directories.
+
+- `a_destroy_off_the_data_mount_is_refused_and_not_answered_as_done` covers the destroy of a volume the daemon does not find.
+- `opening_keeps_an_unfinished_volume_whose_origin_cannot_be_looked_up` covers the undo at the start.
 
 ## Open points (to settle in review)
 

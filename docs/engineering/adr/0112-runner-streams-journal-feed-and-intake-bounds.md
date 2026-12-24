@@ -14,7 +14,9 @@ This record keeps the rest.
 
 `crates/soma-api/src/runner/service/stream.rs` holds the rule for `POST /api/v1/sandboxes/{id}/exec/stream`.
 
-- A reader that takes nothing for the stall limit of 120 seconds loses the output produced from then on.
+- A reader that keeps the stream waiting for the stall limit of 120 seconds, counted over all of its events together, loses the output produced from then on.
+  Only time in which the stream's buffer is full counts, so a command that is silent for long costs its reader nothing.
+  As first built, every event had that limit for itself, and a reader that took each one just in time held a finished command for hours.
 - Such a stream no longer ends with `exit`.
   It ends with `event: error` carrying `408 STREAM_OUTPUT_DROPPED`, not retryable, with the command's exit code in `details.exit_code`, or with no closing event when the reader is still not reading.
 - The journal entry of such a stream has status 408 and still records the exit code.
@@ -36,6 +38,8 @@ The code is in `crates/soma-api/src/runner/service/create/`, and the line has th
 
 - A client that goes away once the machine is up, for example while the command of a create with `run` is running, leaves a sandbox that lives its normal lifetime, and the line has status 201 with the sandbox's id.
 - A client that goes away while the launch of such a create is under way leaves no sandbox: its place is given back at once, the machine is taken down when it comes up, and the line has status 503.
+  It is asked to end once.
+  When that destroy fails, the runner writes it to its log and asks no more: the machine runs on, in no listing and counted against no tenant, until its host has been idle for 30 minutes, or until a restarted runner recovers it under its tenant.
 - A create sent with `wait_ready` false waits only for its launch to begin, and a client that goes away in that wait leaves a sandbox, so the line has status 201 unless the launch could not begin.
 
 Before, none of these wrote a line, so a sandbox could be used and ended with no `create` in the journal.
@@ -79,6 +83,10 @@ A command names no operation of its own on the runner, so a caller that followed
 `FORWARD_OUTCOME_UNKNOWN` is a new runner error code.
 The runner cannot tell a request the owner received from one that never left: a link that died while idle is found dead only when the next request is written to it, so a `POST` that never reached the owner is answered `502` too.
 `docs/product/reference/api-surface.md` states the rule for callers.
+
+An owner's answer whose HTTP/2 stream was reset with `NO_ERROR` is passed on as cut short; before, it reached the client as a complete body.
+The same rule holds for a request body the public listener reads whole, which is then refused before its route runs.
+Neither has a test of its own.
 
 A request that falls back to this runner in the first two cases is answered by its own route, and every route that names a sandbox in its path checks the id's tag before anything else, which is what answers `421`.
 `DELETE /api/v1/sandboxes/{id}/checkpoints/{checkpoint}` did not: it looked the checkpoint up in this runner's own index first, found nothing, and answered `404 CHECKPOINT_NOT_FOUND` for a checkpoint the owning runner still held.
@@ -133,7 +141,7 @@ The lifetime ledger's rule is in ADR 0080.
 
 The authors of the changes reported these tests as passing against a fake facade.
 
-- `a_stream_that_dropped_output_for_a_stalled_reader_does_not_end_as_a_whole_one` and `a_reader_that_leaves_does_not_stop_the_command_or_its_paperwork` cover the stream; the stall limit is 200 milliseconds in tests only.
+- `a_stream_that_dropped_output_for_a_stalled_reader_does_not_end_as_a_whole_one`, `a_reader_that_takes_every_event_just_in_time_does_not_hold_a_finished_command` and `a_reader_that_leaves_does_not_stop_the_command_or_its_paperwork` cover the stream; the stall limit is 200 milliseconds in tests only.
 - `an_entry_past_the_queue_bound_is_dropped_and_the_queue_recovers` covers the journal.
 - `a_create_dropped_while_its_command_runs_keeps_the_sandbox_on_record`, `an_abandoned_create_takes_down_the_machine_it_was_building` and `an_early_create_dropped_before_its_answer_is_journaled` cover the line of a create nobody waited for.
 - `batches_past_a_gap_in_the_offsets_are_stalled_ones` covers the shipper.

@@ -73,7 +73,12 @@ What a capture would refuse for how the machine is built or sized is therefore r
   Before, the guest was told first and the machine was lost, which by reading the code was every suspension of a sandbox whose Generation declares a volume.
 - A machine that holds plugged memory, or was offered memory its guest has not plugged yet, is refused and runs on.
   The loopback API asks for the boot size first, also when nothing is plugged, so an offer the guest never took is withdrawn and does not refuse every suspension.
-  When the sandbox was not suspended after all, it asks for the earlier size, which can take as long as a live grow, and gives the automatic sizing back.
+  When the sandbox was not suspended after all, it asks for the earlier size, which can take as long as a live grow.
+  A memory size the owner asked the same service for meanwhile is asked for instead, unless the host refused it: the host may have served it before the boot size, which then took it away.
+  One that arrives while the size is given back is asked for once more.
+  Automatic sizing rests while the suspension is at work and its range is not touched, so what the owner sets meanwhile stands and a restart of the service in between does not lose it.
+  As first built, the range was removed, also on disk, and then put back over whatever the owner had set.
+  One suspension of a sandbox is at work in the service at a time, whatever its `operation_id`: the size the first gives back would make the second refuse.
   The guest may take less than it had, which goes to the service log only, and an offer the guest had not finished taking is not made again.
 - A paused machine is refused and stays paused, because its guest cannot retire its session.
   Before, the refusal was read as a failed suspension, and the machine was released with nothing saved.
@@ -122,6 +127,7 @@ The rules are in `crates/soma-local/src/backend/macos`.
 - A command that times out or exceeds its output limit, and could be stopped only by deleting its machine, fails as a backend failure without the output it had written, in a one-shot run too.
   Before, it was answered with a status, and its record stayed active over a machine that was gone.
 - A release of a container the runtime does not hold answers that nothing was owned, where it failed.
+  A release that deleted the container and then could not verify its published ports fails, and the same release sent again gets that answer too, with the ports still unverified.
 
 These changes were type-checked and their status mapping was tested on Linux; nothing was run on macOS, and the release of an absent container has no test.
 
@@ -152,7 +158,7 @@ These changes were type-checked and their status mapping was tested on Linux; no
   It kills the machine's jailed worker in the same step, so a command that is running does not keep the machine alive: the command is lost and its caller is told the machine is unavailable.
   A machine that is not in a jail has no worker to kill, so its host leaves when the request it is serving ends, which for a command is at most five minutes.
   A caller that stays connected and stops reading its answer adds to both: the host gives such a caller up when it has not taken a whole line two and a half minutes after the line was begun, and releases the machine only then (`answer_within` in `crates/soma-local/src/backend/kvm/host/channel.rs`).
-  A caller that takes each line of a streamed command just in time is waited for that long again for every line already on its way.
+  The lines of one streamed command's output share one such limit, and the line that ends the stream has its own.
   As first written, this record did not name that case, and the host waited for such a caller without a limit.
   Until it has looked, two hosts can hold a machine for one Instance, and the machine of the displaced one is ended, not kept.
   That holds for a machine launched with `keep_alive` as well: before, a host that had lost its name kept such a machine running where nothing could reach it.
@@ -179,6 +185,7 @@ The authors of the changes reported these tests as passing.
 - `a_host_whose_name_was_taken_stops_serving_and_leaves_the_name_alone` in `crates/soma-local/src/backend/kvm/host/serve/named.rs` covers the host that looks at its own name, with a short interval and no machine.
 - `a_displaced_host_ends_a_machine_that_is_running_a_command` in the same file covers the worker that is killed, with an ordinary child process in its place.
 - `a_streaming_caller_that_never_reads_does_not_hold_the_loop` in `crates/soma-local/src/backend/kvm/host/serve/requests/unread_tests.rs` covers the caller that stops reading, with a socket in the place of the worker and a limit of 200 milliseconds.
+- `a_streaming_caller_that_takes_every_line_just_in_time_does_not_hold_the_loop` in the same file covers the caller that is slow over the whole stream, and that the machine still answers the next command.
 - `a_caller_that_takes_a_line_too_slowly_is_given_up` in the same file covers one that takes a line in pieces.
 - `a_suspension_is_refused_beforehand_for_what_its_capture_would_refuse`, `a_networked_machine_whose_guest_acknowledged_a_suspend_can_be_read` and `a_suspend_never_reaches_a_paused_guest` cover what is refused before the guest is told and the link gate, on the device bus and the session and not on a machine.
 - `a_grown_sandbox_that_was_not_suspended_is_given_its_memory_back` and `a_suspension_withdraws_memory_that_was_offered_and_never_plugged` cover the sizing of the loopback API against a route double.

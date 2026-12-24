@@ -233,6 +233,7 @@ The one rule that covers all of them: before a process of a new build is started
 | The `soma-hostd` socket path | An older daemon takes no lock beside its socket, so a new daemon can replace the socket of one that is between its bind and its listen. | [ADR 0109](0109-hostd-launch-starts-its-worker-and-one-daemon-serves-a-socket-path.md) |
 | The `soma-hostd` pool ledger | An older daemon ignores `owner.lock`, `operations.retired` and `retired.workers`, so two builds on one ledger reconcile each other's workers, after a rollback a late replay of a retired operation can be granted a second worker, and after a rollback over an interrupted retirement the older daemon reconciles the half-removed workers as open ones until the new build opens the ledger again and removes them. An older daemon writes Running records, if any, with no boot and no shape file, so such an Instance is kept across a reboot and counted at the configured shape. | [ADR 0031](0031-persistent-host-runtime-ownership.md), amendment, [ADR 0109](0109-hostd-launch-starts-its-worker-and-one-daemon-serves-a-socket-path.md) |
 | Volume owner records of `soma-api` | An older service writes the record before the host daemon has accepted the attach, so one killed meanwhile can leave a record for a tenant that was refused; it stands until the state directory is cleared or the platform acts on the volume. | [ADR 0053](0053-durable-data-volume.md) |
+| The volume root of `soma-hostd` | A start takes back every create that did not end. An older daemon takes no lock on its pool ledger, so a create it is still working on is removed under it by the start of a new one. Two daemons of this build with different ledgers on one volume root do the same. | [ADR 0053](0053-durable-data-volume.md) |
 | The `soma-netd` state root | The ledger's retention and the recovered endpoints rest on one broker for one state root; an older broker reads no `.ports` file and prunes nothing. | [ADR 0083](0083-network-ledger-retention-and-port-records.md) |
 
 Three further effects of an upgrade or a rollback need no second process to go wrong.
@@ -253,11 +254,13 @@ Decide whether the rule above is enough, or whether a new build should refuse to
 These were found while the records above were written and are not yet fixed.
 
 - After a host reboot that clears the state directory, a tenant's volume is answered `VolumeMissing` to it on every route but an attach until it attaches the volume again, so gate 2 of the persistence gate is expected to fail on such a host (ADRs 0053 and 0106).
+- A guest that mounts a file system one of its own processes serves (FUSE) over a path the guest agent reads or writes, such as `/etc` or `/run/soma`, can hold its own agent until the host's limits end the session or the machine (ADR 0106).
 - After a runner restart, a fork of a sandbox created with another image than the runner's configured one must state `image`, because the durable record does not hold it (ADR 0093).
 - A repeated suspension whose Suspension is no longer held is answered a retryable `500` by the loopback API, although no repeat changes it (ADR 0108).
 - A tenant's repeat of a volume destroy whose answer was lost is answered `404 VolumeMissing`, and after a reboot the same answer may name a volume that still exists, because no durable record says what a tenant destroyed (ADR 0098).
 - The daemon compares the tenant of a volume attach only; a detach, a destroy and a start carry none (ADR 0053).
 - A volume whose sidecar cannot be read is kept on the host and refused for every tenant until an operator restores the sidecar and restarts `soma-hostd`; no request removes it (ADR 0053).
+- An interrupted volume create whose leftovers `soma-hostd` could not remove when it started keeps its id busy until the next start, and a destroy of it can blame the sidecar (ADR 0053).
 - The capacity of an Instance whose teardown was incomplete stays counted until `soma-hostd` restarts, and is no longer counted afterwards although something of the worker may be left (ADR 0109).
 - A destroyed Instance whose end `soma-hostd` could not write is answered incomplete and is listed as running after a restart in the same boot, until it is destroyed again (ADR 0109).
 - A bundle of a failed Launch stays assigned when `soma-netd` stops before the release got its turn, or when its teardown was not complete, because nobody asks for it again (ADR 0083).
@@ -272,6 +275,8 @@ These were found while the records above were written and are not yet fixed.
   The record keeps neither the failure's kind nor how far a backend that failed came, and the `Backend` trait has no contract for it, so telling them apart needs a new backend interface (ADR 0105).
 - The machine host's own deadline for an egress window is the fifteen minute ceiling and not the caller's `ttl_ms`, because an open does not carry it (ADR 0096).
 - A network bundle whose release the broker did not confirm is forgotten when its machine host is killed, gives up after ten minutes or refused the launch, and a later destroy, or the retention sweep over the record of a suspension, then takes the release for complete; naming the bundle to a later process needs a durable record beside the host's socket (ADR 0096).
+- A network bundle still owed from before a guest restart is asked for again only when the restarted machine ends, and is lost with its machine host if that is killed first (ADR 0096).
+- On the macOS development backend a release that deleted the container and then could not verify its published ports fails once, and the same release sent again finds no container and reads as complete with the ports still unverified; the ports are known only from the container that is gone (ADR 0108).
 - A repeated prepared compile is answered with the installed entry although the host's guest kernel or guest agent has changed since; whether such a repeat should replace the entry is undecided (ADR 0094).
 - No test drives a workspace start that a termination claimed, and none drives the file store's turn from two processes (ADR 0105).
 - No test restores a guest from a Suspension: the resume tests use a test backend, and none stops a resume between noting its mark as `unsure` and launching (ADR 0105).
@@ -280,5 +285,6 @@ These were found while the records above were written and are not yet fixed.
 - A jail leaves no record beside a socket when its host is killed between building it and writing the record, when it is prewarmed for no Instance, and when the process holds its own machine (ADR 0098).
 - The sync of a jail record adds to every launch of a jailed machine in a machine host, and its cost was not measured (ADR 0098).
 - The line of `LocalRuntime::destroy_machine` that refuses a destroy whose checkpoint listing failed has no test, because a runtime with hosted machines cannot be opened without KVM (ADR 0104).
+- A machine whose create was abandoned is asked to end once, and one whose destroy fails runs on uncounted until its host has been idle for 30 minutes or the runner restarts; asking again needs something that remembers such machines after their record is gone (ADR 0112).
 - A restore and a fork on the public runner are bounded by the create limit and by no tenant's share of the workers (ADR 0079).
 - A Docker container created for the `eco` tier was never started, so the weight the kernel gives it was not observed (ADR 0092).

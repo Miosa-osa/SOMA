@@ -10,6 +10,7 @@ An operation that cannot proceed against such a record returns `ManagedStateErro
 An inspection and a command return it for `Launching` and `Terminating`, a graceful stop returns it for `Launching`, and a filesystem or terminal call returns it for all three.
 A create returns it when the cleanup of an earlier interrupted launch of the same Instance could not be completed.
 A create also returns it when a launch of the same Instance under the same request is still in flight in another caller: the launch holds the Instance's turn from its admission to its answer, and a repeat that cannot take the turn rolls nothing back.
+A create, a resume or a fork returns it over the record of a suspension whose release the backend still does not confirm when the launch asks for it again (ADR 0105).
 A create or a restore returns it as well when the turn is held and the store has no record of the Instance, because a launch takes the turn before it writes its record.
 A command, a filesystem call and a terminal call wait for the turn behind a running command and never behind a launch: they read the record before they ask for the turn and again every 100 milliseconds while they wait, and return it as soon as the record says `Launching`.
 That holds for a bounded terminal call too, which is answered this way during a launch and not with the store's `Conflict`.

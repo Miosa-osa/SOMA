@@ -109,7 +109,11 @@ A file that anything else places in the ledger directory after the first lookup 
 - A release waits up to ten seconds for another request on the same bundle and up to nineteen for one of the eight teardown permits.
   When either wait ends without its turn, the broker answers `Released { complete: false }` and goes on waiting, on the same thread, until the teardown has run.
   The peer gets that one answer and no second one.
-- A release asked again is answered with what came of the first one.
+  The broker ends the connection with it, because the thread that would read the next request is waiting: a peer that asks again connects again, which `BrokerClient` callers in `soma-local` do by themselves.
+- A release the same user asks for again while the first is still being served is answered `Released { complete: false }` at once and does nothing.
+  It is marked by bundle, generation and user, so a request of another user, which may be refused, never stands in for the owner's.
+  As first built a repeat on the same connection was never read, and one on a new connection waited behind the first until that ended, so a stuck teardown gathered one waiting thread for each repeat.
+- A release asked again after the first one ended is answered with what came of it.
 
 ## Consequences
 
@@ -117,6 +121,7 @@ A file that anything else places in the ledger directory after the first lookup 
   A peer that still holds the bundle asks again; for a failed Launch nobody does, and the bundle stays until something names it.
 - The permits are not given in order of arrival, so under a steady stream of releases one of them can wait long after it was answered.
   It holds its connection's thread and the shared side of the lifecycle gate for that time, so a `Reconcile` request waits for it.
+  While a `Reconcile` waits, the broker may hold back every other request, a repeated release included.
 
 - The ledger's size follows what is live and what was released recently.
 - The ledger no longer proves a release older than the retention, and a short name can be used again after its record is pruned.
@@ -159,6 +164,7 @@ The authors of the later changes reported these tests as passing without privile
 - `a_release_never_replayed_does_not_keep_its_host_port_for_the_life_of_the_broker` covers the prune pass.
 - `one_request_at_a_time_holds_a_slot_and_a_refused_peer_holds_nothing` covers slot custody.
 - `a_release_that_outlasts_its_patience_is_still_carried_out_with_nobody_asking_again` covers the early answer, for a taken permit and for a held bundle, over a real socket pair.
+  It also shows that the connection ends with that answer, and that a repeat is answered at once and left to the first request.
   Without privilege its teardown fails step by step, so it shows that the teardown gets its turn and not that it removes anything.
 - `a_wildcard_publication_translates_only_what_is_addressed_to_the_host` reads the generated rules; it does not show what the kernel does with them.
 - `a_short_name_is_answered_from_the_names_the_ledger_wrote_after_one_listing` and `a_released_record_is_kept_while_any_object_of_its_bundle_remains` cover the index and the prune decision.

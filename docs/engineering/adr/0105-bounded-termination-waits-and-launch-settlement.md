@@ -23,7 +23,7 @@ One that gives up fails with `ManagedFailure::StateStore(StateStoreFailureKind::
 `LocalRuntime::bound_termination_wait` sets the same bound on the runtime's engine.
 An engine that is never given a bound waits as before.
 
-A stop that waits for commands, or a suspension, that gave up changed nothing.
+A stop that waits for commands, or a suspension, that gave up changed neither the record nor the machine; what the loopback API asks of a sandbox's memory before it suspends is apart from this (ADR 0079).
 A destroy, and a stop that ends commands, are answered from the record they read as they give up, as the section on what such a termination answers records.
 An earlier revision of this decision said such a termination "had already recorded that the Instance is ending".
 That was false behind a launch, behind another stop that then failed, and over a record that was absent or of an ended Instance.
@@ -113,7 +113,8 @@ A launch asks for the turn with a wait of zero and, when the turn is held, answe
 It never waits behind a machine or another launch.
 The one record it waits over is that of an Instance that has ended, or of an imported recovery: whoever holds the turn there is only reading the record or replacing it, so the launch asks again every 20 milliseconds for at most 2 seconds, and answers `ManagedStateError::RecoveryRequired` when the turn is still held after that (`launch_turn` in `crates/soma/src/engine/managed_launch/turn.rs`).
 As first built on this branch, a launch answered `OperationConflict` from such a record at once, so a start that met a command being refused by a stopped Instance, for the one read that refusal takes, was itself refused with a conflict nobody retries, where a build from before a launch took the turn admitted it.
-The failure a launch has just recorded for the same request is still answered at once, as `ReplayUnavailable`.
+The failure a launch has just recorded for the same request is still answered at once, as `ReplayUnavailable`, except to a resume.
+A resume waits for the turn as above instead, because over its own recorded failure it is launched again.
 [ADR 0091](0091-unfinished-operations-answer-operation-in-progress.md) lists those answers and what a command, a filesystem call and a terminal call are answered during a launch.
 The cleanup of a launch whose publishing write fails for any reason but a claim is unchanged: the record stays launching, and the same launch sent again or a destroy rolls it back.
 
@@ -277,10 +278,13 @@ Two builds on one state root at the same time were not tested.
 - A stop or a suspension that was still releasing a machine when a destroy gave up behind it fails with a store conflict although its cleanup may have finished, and the destroy sent again records the end.
 - A suspension whose machine was read answers with its Suspension whatever the release then says.
   Its receipt is `Suspended` and may carry an incomplete cleanup, the record stays until the release is confirmed.
-  A stop, a destroy, and the release of the record by the retention sweep each ask the backend again under the Instance turn (`crates/soma/src/engine/managed_termination/owed.rs`).
+  A stop, a destroy, a create or a resume under the same identity, and the release of the record by the retention sweep each ask the backend again under the Instance turn (`crates/soma/src/engine/managed_termination/owed.rs`).
   The record says `Suspended` while they ask, and once the backend confirms it is the same suspension with a complete cleanup, which a stop then answers with and a destroy replaces.
   A stop or a destroy the backend does not confirm fails, and leaves the suspension on record.
-  One that gives up waiting for the turn over such a record answers the store's `Conflict` and records nothing, because the Instance has already ended.
+  A create or a resume the backend does not confirm for answers `RecoveryRequired`, which the loopback API answers `409 operation_in_progress` to a request that states API 1.16 or later and `409 state_conflict` to any other, and once the backend confirms it launches.
+  It can wait as long for the backend's answer as a destroy does.
+  As first built, a create over such a record was refused as a final conflict until a destroy or the sweep had asked.
+  A stop or a destroy that gives up waiting for the turn over such a record answers the store's `Conflict` and records nothing, because the Instance has already ended.
   A repeat of the suspension itself is answered from the record and asks for nothing.
   As first built, a stop, which is also what a destroy that keeps checkpoints sends, answered from the receipt as success with the release still owed, and a destroy that died while it asked left a record that a second unconfirmed release turned back to active.
   Before, an unconfirmed network release failed the suspension after the machine was gone, and the capture was thrown away.
@@ -317,6 +321,7 @@ They drive the function `resume_here` and `recover` decide by.
 `a_resume_is_never_launched_again_over_the_machine_it_already_produced` in `crates/soma/tests/launch_settlement.rs` and `a_repeated_resume_starts_no_second_guest_once_its_machine_is_lost` in `here/tests/flow/lost.rs` pin that a resume whose machine is gone is refused without a second launch.
 `a_mark_that_lands_during_the_rollback_of_a_repeat_settles_it_as_claimed` and `a_marked_repeat_that_built_nothing_ends_its_record` in `claimed_repeat.rs` pin the marked repeat.
 `a_release_removes_every_revision_and_the_instance_directory` pins that a released record's revision is not used again.
+`a_create_over_a_suspension_asks_for_what_it_owes_and_then_launches` in `crates/soma/tests/managed_suspend/owed.rs` pins a create over a suspension whose release is owed, with a test backend.
 That test drives the store alone: no test drives a stale mark of a termination against a record that was released and created again.
 `a_destroy_that_gave_up_waiting_is_answered_busy_and_finished_by_its_repeat` pins the runner's answer and failed before the change.
 `an_ending_the_facade_gave_up_waiting_for_is_answered_as_the_callers_version_names_it` covers the stop, suspension and destroy routes.

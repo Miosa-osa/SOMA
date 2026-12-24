@@ -28,6 +28,7 @@ The image archive is a prerelease named for the last commit that changed `worklo
 A run that finds that prerelease already published makes none, so a push that left the workload alone publishes no archive of its own, and it publishes the one that is owed when the run of the workload push never reached that job.
 The archive holds the image built by the run that published it, which can be a later commit than the one it is named for; the workload directory is the same in both.
 If the history cannot be read, the archive is published under the commit of the run.
+The step that saves the image names `bash` as its shell, which GitHub runs with `pipefail`, so a save that failed fails the job instead of publishing a cut archive, and `scripts/check-workflows.sh` fails when it does not.
 The archive is published by a job of its own, which pulls the image the image job pushed; the KVM job does not need it, so a release GitHub refuses fails the workflow without stopping the end-to-end check.
 A run for `main` is not cancelled by a later push, because each source push starts the workflow and would otherwise stop the KVM job and the archive job of the run before it.
 Runs for `main` wait for one another, and while one is running only the newest of those waiting is kept, so on a busy `main` a commit in the middle can have no run and no image tag of its own; the run that follows covers its changes.

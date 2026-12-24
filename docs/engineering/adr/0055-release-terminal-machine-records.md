@@ -26,7 +26,9 @@ The loopback service accepts a caller's operation and Instance identities, so a 
 2. The engine owns which records may go.
    `Engine::terminal_census` counts the records and names the terminal ones; `Engine::release_machine` removes a record only when it is terminal at the revision it read, and keeps a record in any other phase.
    A record that cannot be decoded is counted and never released.
-   The record of a suspension whose release did not complete still owes the host that release ([ADR 0105](0105-bounded-termination-waits-and-launch-settlement.md)), so `Engine::release_machine` asks the backend for it again and keeps the record until the backend confirms.
+   The record of a suspension whose release did not complete still owes the host that release ([ADR 0105](0105-bounded-termination-waits-and-launch-settlement.md)), so `Engine::release_machine` asks the backend for it again and keeps the record until the backend confirms or answers that it holds nothing of the Instance.
+   The sweep asks only once the record is due, and the machine host that can name what is owed leaves by itself after ten minutes, so the sweep's first request usually finds no host, which reads as nothing held ([ADR 0096](0096-egress-windows-on-the-loopback-listener.md)).
+   Asking earlier needs a request apart from the release of the record, which the engine does not offer.
    It does not wait for the Instance turn, and keeps a record another operation holds.
    The sweep holds its leased facade for as long as the backend takes to answer.
 3. The retention rule: a terminal record is released once it has been terminal for ten minutes, counted from the first sweep that saw it terminal.

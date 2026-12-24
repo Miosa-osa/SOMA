@@ -32,9 +32,10 @@ A caller watching a long build or an interactive tool saw nothing until it finis
 ## Consequences
 
 - Chunks reach the caller before the command has been validated and receipted, so a caller that must not act on unverified output waits for the final event.
-- A slow reader applies backpressure to the guest exchange, bounded by the command's own deadline.
-  A machine host gives up a caller that has not taken a whole line within two and a half minutes: it closes the connection without a `StreamEnded` line, and the command runs on to its own end.
-  That is longer than the two minutes after which the runner drops output for a stalled reader ([ADR 0112](0112-runner-streams-journal-feed-and-intake-bounds.md)), so a stream of the runner still ends as that record says.
+- A slow reader applies backpressure to the guest exchange, bounded over the whole stream and not by the command's own deadline.
+  A machine host gives up a caller that has kept it waiting for two and a half minutes over all the lines of one stream's output together: it closes the connection without a `StreamEnded` line, and the command runs on to its own end.
+  The runner stops waiting for its own reader after two minutes, counted over the stream in the same way ([ADR 0112](0112-runner-streams-journal-feed-and-intake-bounds.md)), so the runner is not given up for a slow reader: it reads the command's result, the machine is kept, and the stream ends as that record says.
+  As first built, both limits started again with every event or line, so a reader that took each one just in time held a finished command, and every destroy of its sandbox, for hours.
   The time a reader takes is not counted against the command: a host that waited for one past the command's own end still reads the answer its worker had ready, and keeps the machine.
 - The loopback `commands` route and the buffered runner `exec` route are unchanged.
 - The control protocols grow by one request word and one call variant each, with older peers refusing them.

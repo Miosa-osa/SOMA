@@ -241,10 +241,11 @@ Transport.
 The vsock device model accepts one stream connection at a time on that port and answers any other port with `RST`.
 
 Identity Repair.
-`crates/soma-guest-agent/src/identity.rs` writes the hostname `soma-` plus the first six Instance bytes in hex, writes `/etc/machine-id` from the Instance identity through an atomic rename, mounts fresh tmpfs on `/run` and `/tmp`, and sets the wall clock from the launch-page time sample.
+`crates/soma-guest-agent/src/identity.rs` writes the hostname `soma-` plus the first six Instance bytes in hex, writes `/etc/machine-id` from the Instance identity, mounts fresh tmpfs on `/run` and `/tmp`, and sets the wall clock from the launch-page time sample.
 
 Network Repair.
 `crates/soma-guest-agent/src/network_repair.rs` forces `eth0` down, installs the MAC, address, and netmask through the classic `ioctl` interface, raises `lo` and `eth0`, adds the default route, and writes `/etc/resolv.conf` and `/etc/hosts`.
+Both repairs write a regular file that is already there in place and put a new one over anything else but a directory (`contained_read.rs`).
 Zero transport violations were recorded even though the agent installs the MAC, because the Machine reports the launch-page MAC in virtio-net configuration space and Linux skips the driver call when the address already matches.
 No frame left the Machine; the network device sits behind the link-down loopback backend.
 

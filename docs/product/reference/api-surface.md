@@ -460,6 +460,7 @@ The daemon answers success for a volume that is already gone, whatever instance 
 A tenant is not: its first accepted destroy ends its ownership of the volume, so a repeat after a lost answer answers `404 VolumeMissing`.
 A tenant can read that answer as the destroy having happened only while the host has not rebooted, because a reboot can lose the record of the owner of a volume that still exists.
 After a reboot, attach the volume again before destroying it.
+While the host's volume root is not on its encrypted data mount, a destroy of a volume the host does not find is answered `409 VolumeEncryption`, because the volume may be on the disk that is not mounted.
 A destroy and an attach of one volume that arrive at one service together are served one after the other.
 The check is made by `soma-hostd`; [ADR 0098](../../engineering/adr/0098-volume-destroy-names-its-instance-and-launch-ownership-switch.md) records it.
 Before that change the route deleted the volume whatever instance the request named.
@@ -485,16 +486,20 @@ A stop or a `DELETE` of a sandbox detaches the volume it ran with only when the 
 
 `POST /v1/sandboxes/{instance}/suspend` answers `suspension_id`, `expires_unix` and `sealed_bytes`, and the sandbox has ended.
 The host may not have confirmed the release of everything the sandbox held, which the answer does not say.
-The caller has nothing to do for it: the service asks the host again when it retires the sandbox's record, first about ten minutes after the sandbox ended and then every minute, and keeps the record until the host confirms.
+The caller has nothing to do for it: the service asks the host again when it retires the sandbox's record, first about ten minutes after the sandbox ended and then every minute, and keeps the record until the host confirms or answers that it holds nothing of the sandbox.
+The machine host that can name what is owed leaves by itself after ten minutes, so by the first of those requests it has usually left, and what it could not release may then stay on the host ([ADR 0096](../../engineering/adr/0096-egress-windows-on-the-loopback-listener.md)).
 A stop or a `DELETE` of the sandbox asks at once, and fails while the host does not confirm.
+A create, a resume or a fork into the same identity asks as well, which can take up to 120 seconds, and while the host does not confirm it is answered `409 operation_in_progress`, or `409 state_conflict` when the request states no API version from 1.16 on.
 A sandbox that cannot be suspended is answered `501 unsupported_backend` and runs on: one in a jail, one that was cold booted or launched from a checkpoint, one that is paused, one whose guest does not give back the memory it was resized to above what it started with, and one whose Generation declares a volume, whether or not its launch named one ([ADR 0034](../../engineering/adr/0034-per-sandbox-state-and-suspension.md)).
 A paused sandbox stays paused.
 The service takes a resized sandbox back to its starting memory before it suspends it, and asks for the earlier size again when the sandbox was not suspended.
+What the owner sets on the same service while the suspension is at work stands: after a `PATCH .../resources` that names `memory_mb` the service asks for that size and not the earlier one, unless that change was refused, and a range set or turned off through `PUT .../autosize` stays as it was set.
+Automatic sizing changes nothing while the suspension is at work, and `GET .../autosize` still shows the range.
 A guest that does not take that memory again is left with less, which `GET /v1/sandboxes/{instance}/resources` shows, and an earlier resize it had not finished is not taken up again.
 The same request sent again with the same `operation_id` is answered with the same three values while the Suspension is held and the service keeps the record of the ended sandbox, which it does for about ten minutes ([ADR 0108](../../engineering/adr/0108-local-suspension-custody-sealed-checkpoints-and-the-docker-contract.md)).
 After that a tenant's repeat answers `404 machine_not_found`, although the Suspension may still be held, and the platform's answers `409 state_conflict` while it is.
 A caller that left `operation_id` out cannot repeat it, because the service draws one for each request.
-A repeat sent to the same service while the first request is still at work is refused at once, as a suspension that could not get the sandbox is under [Limits a caller can meet](#limits-a-caller-can-meet).
+A repeat, or any other suspension of the same sandbox, sent to the same service while the first request is still at work is refused at once, as a suspension that could not get the sandbox is under [Limits a caller can meet](#limits-a-caller-can-meet).
 When the first request went to another service on the same host, the repeat may wait for the sandbox's machine host before it is refused.
 A repeat of a Suspension that expired answers `410 suspension_expired`, and one of a Suspension that is no longer held answers `500 suspension_store_failed`, which says `retryable` true although no repeat changes it.
 
@@ -555,6 +560,7 @@ A request that states none of these fields is served exactly as before 1.16.
 A request whose head or body takes longer than 60 seconds in all to arrive receives `408 request_timeout`, and its connection is closed.
 A restore and a resume from a suspension count toward the concurrent create limit, and receive the same `503 runtime_busy` with `Retry-After: 0`.
 On the public runner a create, a fork and a restore hold their place in the runner's own create limit until the launch has ended, also when the create was answered early or its client went away, and one beyond the limit is answered `429 runtime_busy`.
+A restore there of a sandbox the runner has no record of is answered `429 runtime_busy` as well while a restarted runner has not yet recovered its sandboxes ([ADR 0080](../../engineering/adr/0080-runner-project-scope-and-lifetime-ledger.md)).
 Commands, filesystem calls and terminal calls wait for one turn at their sandbox.
 A read of one sandbox, a pause, a resume, a checkpoint, an egress open or close and the dial of a tunnel take no turn, but each asks the sandbox's machine host, which answers one request at a time, so behind a running command each waits on a worker as those calls do and is counted with them.
 So do `GET` and `PATCH .../resources` and `GET` and `PUT .../autosize`, which are counted the same way.
@@ -574,7 +580,7 @@ A runner call beyond its sandbox's share is answered `429 SANDBOX_BUSY` and one 
 A place on the runner is held until the call it was taken for has ended, whether or not its caller is still connected.
 A stop, a suspension or a destroy waits at most 30 seconds for another operation, most often a running command, to let go of its sandbox, and then receives `429 turn_busy`.
 `turn_busy` on these three routes is sent to a request that states `soma-api-version` 1.16 or later; a request that states an earlier version, or none, receives `500 state_store_failure` with `retryable` true, which is what the same conflict answered before 1.16.
-A stop or a suspension so refused changed nothing; a destroy so refused has already closed the sandbox to new commands, or claimed the launch it waited behind, and the same destroy sent again finishes it.
+A stop so refused changed nothing, and a suspension so refused ended nothing but may leave the sandbox with less memory, as [Suspend a sandbox and resume it](#suspend-a-sandbox-and-resume-it) says; a destroy so refused has already closed the sandbox to new commands, or claimed the launch it waited behind, and the same destroy sent again finishes it.
 A stop or a suspension that was still releasing the machine when a destroy gave up behind it is answered `500 state_store_failure`, and the destroy sent again records the end.
 A destroy does not wait for a running command to end by itself: it asks the backend to release the machine under it.
 The KVM host cannot do that while the command runs, because a machine there answers one caller at a time: such a destroy waits up to 120 seconds, fails with the sandbox as it was, and succeeds when sent again after the command has ended.
@@ -585,6 +591,7 @@ The public runner refuses an HTTP/3 request whose body is not the one it declare
 A body that ends inside a DATA frame, or whose length differs from the request's `Content-Length`, is not served: its stream is reset with `H3_REQUEST_INCOMPLETE` or `H3_MESSAGE_ERROR`, and a streamed upload is refused as interrupted.
 A DATA frame with no payload carries no meaning and does not end a body.
 HTTP/1.1 and HTTP/2 requests are held to their `Content-Length` by the HTTP library.
+An HTTP/2 body whose stream is reset, with `NO_ERROR` too, is not taken for a whole one, whether or not its length was declared: a streamed upload is then discarded and the file it names stays as it was.
 
 ## Terminal calls and stopped commands
 

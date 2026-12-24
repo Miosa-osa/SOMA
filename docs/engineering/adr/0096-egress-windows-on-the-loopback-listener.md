@@ -162,7 +162,10 @@ A sandbox with no running machine answers `404 machine_not_found`, the code the 
   One that runs out fails as the existing `Unavailable`, or as an incomplete release that can be asked for again.
   The process that claimed a bundle is the only one that can name it, so a machine host whose release was not confirmed stays without its machine: it asks the broker again every thirty seconds and whenever a cleanup is asked of it, and leaves once the broker confirms or after ten minutes (`crates/soma-local/src/backend/kvm/host/serve/owed.rs`).
   A cleanup sent again in that time reports the network as complete or still incomplete, and nothing else as owned.
-  While such a host stays, it answers for no machine and holds the Instance's name: an inspect of a sandbox whose guest had ended is unavailable instead of stopped, and the Instance cannot be launched again.
+  While such a host stays, it answers for no machine and holds the Instance's name: an inspect of a sandbox whose guest had ended is unavailable instead of stopped, and the Instance cannot be launched again until the host has left.
+  A launch over the record of a suspension asks that host for the release itself, and goes on once the broker confirms ([ADR 0105](0105-bounded-termination-waits-and-launch-settlement.md)).
+  Every release asked again goes to the broker on a new connection, because a broker that answered early reads the old one no more ([ADR 0083](0083-network-ledger-retention-and-port-records.md)).
+  A bundle owed from before a guest restart is not asked for again while the restarted machine runs, only when that machine ends, because the host then has a machine to serve.
   As first written, the host left after the first answer, so the next destroy found no host and was recorded as complete while the broker still held the bundle.
   That still happens after the ten minutes, for a host that was killed, for a launch that was refused, and for a machine that a one-shot run held in its own process: such a bundle is left to the broker, because nothing durable on the host names it.
   An exchange that did not complete ends its connection, so a late answer is never read as the answer to the next request.
@@ -275,5 +278,6 @@ The machine host's side is covered in `crates/soma-local/src/backend/kvm/host/te
 In `crates/soma-netd`, `a_broker_that_never_answers_ends_the_exchange_and_the_connection`, `an_open_whose_client_is_gone_is_not_applied` and `a_change_waits_for_the_one_being_applied_and_is_never_told_not_assigned` cover the client's limits and the order of two changes; no ruleset was applied in them.
 That the host waits longer than the broker's own ceiling is checked when it compiles, and no real close was timed.
 The wiring of those threads into the host's serve loop needs a launched machine and was checked by compiling and reading only.
+`a_release_the_broker_did_not_confirm_is_asked_for_again` and `a_destroy_sent_again_finds_the_host_until_the_broker_confirms_the_release` cover a repeated release on a new connection, and `a_host_nobody_asks_settles_by_itself_or_gives_up` the host's own repeat and its exit, with shorter times, each against a stand-in broker.
 `a_named_network_replaces_the_network_of_the_shape` in `crates/soma-api/src/wire/tests.rs` compares the launch a named network builds with the launch the same capability builds.
 Nothing was run against a real broker or on KVM, so the rules in force on a host were not observed.

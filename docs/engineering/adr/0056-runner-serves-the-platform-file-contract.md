@@ -21,12 +21,15 @@ What was missing was the platform's contract on the runner, and a way to move a 
    The guest is sent the normalized absolute path, so the bytes it acts on name the path the policy approved.
    The check is on the text, as on the platform; the sandbox boundary remains the machine, and a symbolic link inside it reaches nothing a command in it could not.
 3. Every write is published atomically, as the platform's guest daemon publishes one: the bytes fill a temporary sibling (`.soma-write-<random>`), the sibling gets its mode (`0644`, or the requested mode for a file the write creates), and one rename puts it over the target.
-   A write that stops part way removes its sibling and leaves the target as it was.
+   A write that stops part way removes its sibling and leaves the target as it was, also an upload whose client went away.
+   The upload runs to its end without the request, so one whose whole body had arrived is published.
+   The removal is one request to the guest, and a guest that does not answer it keeps the sibling.
 4. A JSON read or write moves at most 32 MiB, as several 4 MiB transfers; a larger file is refused `413 FILE_TOO_LARGE` with the route that moves it.
    Only an admitted key may send a JSON write body that large, because the transport reads a body before the request is authenticated.
 5. An upload is streamed.
    For an admitted key the transport hands the body over a bounded channel as it arrives, and does not read it at all until the route takes it, so a refused upload is answered with its body unread and `Expect: 100-continue` holds.
    A streaming multipart reader turns the body into events while holding less than one delimiter of look-behind; the file part is written one 4 MiB transfer at a time, each on a facade lease of its own, and published once the closing delimiter has arrived.
+   A raw upload has no delimiter, so it is published only when its transport says the client ended the body: an HTTP/2 stream reset with `NO_ERROR` is not such an end, and neither is a body that ends short of its declared length.
    The destination must be known when the file part begins: a `path` field after the file part that names another destination is refused.
    An upload moves at most 500 MiB, the platform's bound.
 6. A download is streamed.
@@ -41,3 +44,5 @@ What was missing was the platform's contract on the runner, and a way to move a 
 - Known differences from a Firecracker sandbox, each deliberate or forced by what the guest reports: a download is `application/octet-stream` rather than a type guessed from the name; a directory's size is reported as 0; `is_symlink` is always false, because the guest reports a link as neither file nor directory without naming it; a listing that the guest stopped early carries `"truncated": true`; set-user, set-group, and sticky bits are refused rather than set.
 - The runner holds at most one 4 MiB transfer per moving file, and a JSON call at most 32 MiB of contents.
 - The journal records no file call, as it records no forwarded inspect or terminal call; the paperwork contract is unchanged.
+- `an_upload_whose_request_is_dropped_leaves_no_sibling_in_the_guest` covers both upload routes against a fake guest, and `an_undeclared_upload_reset_without_an_error_does_not_replace_the_file` a raw upload over HTTP/2 and TLS.
+  The check of a declared length has no test of its own.

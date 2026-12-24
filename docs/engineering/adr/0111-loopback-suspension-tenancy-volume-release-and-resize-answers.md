@@ -20,7 +20,7 @@ The loopback listener changed four answers while defects were fixed, and no reco
 - A Suspension is sealed for the tenant that owns the sandbox, also when the platform asks for the suspension.
 - A resume or a discard by another tenant is answered as a Suspension that does not exist.
 - The platform may resume or discard any Suspension, and the resumed sandbox belongs to the Suspension's tenant.
-- A suspension that fails gives a sandbox's autosize range back, where it used to stay removed.
+- A suspension that fails leaves a sandbox's autosize range as its owner has it by then, where it used to stay removed ([ADR 0108](0108-local-suspension-custody-sealed-checkpoints-and-the-docker-contract.md)).
 
 `LocalRuntime::suspension_tenant`, which [ADR 0108](0108-local-suspension-custody-sealed-checkpoints-and-the-docker-contract.md) records, is what the listener asks.
 
@@ -30,6 +30,16 @@ The loopback listener changed four answers while defects were fixed, and no reco
 A detach that fails is written to the service's log and does not change the destroy's answer.
 The volume's owner can still detach or destroy it by name.
 A volume that the service has recorded for another tenant, or for none, is left alone unless the platform sent the destroy; a stop follows the same rule and does not name such a volume in its answer ([ADR 0053](0053-durable-data-volume.md)).
+
+### A failed launch or attach keeps an owner that others rely on
+
+A create, a fork, a resume of a Suspension, an attach or an import that fails gives back the identity it had claimed (`release_launch` in `crates/soma-api/src/handler/scope.rs`).
+Before, an attach or an import that failed did so even when the same tenant had created that sandbox meanwhile, which left a running sandbox with no owner.
+
+- The owner stays while another launch or attach of the same identity is at work in the service.
+- It stays while the host holds a sandbox of that identity or a volume of that tenant is bound to it, or while the host does not say.
+  The question about the volume is one more request to `soma-hostd` for each such failure.
+- When two of them overlap and both fail, the tenant can stay on record as the owner of an identity nothing uses, and another tenant that names it is refused.
 
 ### What a resize answers
 
@@ -81,9 +91,12 @@ The authors of the changes reported these tests as passing against a route doubl
 - `destroying_a_sandbox_with_a_volume_releases_the_volume` covers the detach.
 - `the_total_a_machine_passes_through_is_asked_for_and_not_reported_as_unchanged` covers a resize sent while the machine moves towards another total.
 - `a_stopped_sandboxs_range_can_be_read_and_turned_off_but_not_set` and `a_suspension_that_gave_up_waiting_gives_the_range_back` cover autosize.
+- `what_the_owner_sets_while_a_suspension_waits_is_not_undone_by_its_refusal` covers a range and a size set while a suspension is at work, and `a_second_suspension_is_refused_before_the_host_is_asked_while_one_is_at_work` a second suspension.
 
 `a_repeat_of_an_attempt_in_flight_is_refused_at_once_and_applied_once_that_has_ended` in `crates/soma-api/tests/resources_in_flight.rs` covers a keyed change sent beside another.
 `an_attach_in_flight_authorizes_nothing_until_the_host_accepts_it` and `ending_a_sandbox_leaves_a_volume_that_is_not_the_callers_alone` in `crates/soma-api/tests/volume_claim.rs` cover the ownership of a volume.
+`a_failure_beside_a_create_of_the_same_sandbox_keeps_its_owner` in the same file covers an attach and a create that fail while another create of the same identity is at work.
+`a_failed_attach_keeps_the_owner_another_attached_volume_relies_on` in the same file covers an attach that fails beside another attach for the same identity, or after one: the identity keeps its owner while a volume of that tenant is bound to it, or while the host does not say.
 
 No test was found for the two `409` answers of a resize.
 The author of this record did not rerun the tests.
