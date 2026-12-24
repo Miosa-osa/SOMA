@@ -157,7 +157,7 @@ fn the_version_route_reports_the_api_the_build_and_every_protocol() {
             protocol.name
         );
     }
-    assert_eq!(reported["runner"], 1);
+    assert_eq!(reported["runner"], 2);
 }
 
 /// A control plane compares this with the digest of the release it installed, so it must be the
