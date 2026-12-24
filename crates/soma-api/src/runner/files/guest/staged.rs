@@ -16,9 +16,8 @@ use crate::runner::files::path::GuestPath;
 pub(crate) struct Staged {
     temporary: GuestPath,
     target: GuestPath,
+    /// How much of the sibling is filled; the write at zero is the one that creates it.
     written: u64,
-    /// Whether the sibling exists yet; it is created by the first write into it.
-    created: bool,
 }
 
 impl Staged {
@@ -29,7 +28,6 @@ impl Staged {
             temporary: target.sibling(&temporary_name()),
             target,
             written: 0,
-            created: false,
         })
     }
 
@@ -38,8 +36,8 @@ impl Staged {
         if bytes.is_empty() {
             return Ok(());
         }
-        write_ranges(guest, &self.temporary, self.written, bytes, !self.created)?;
-        self.created = true;
+        let create = self.written == 0;
+        write_ranges(guest, &self.temporary, self.written, bytes, create)?;
         self.written = self
             .written
             .saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
@@ -48,27 +46,21 @@ impl Staged {
 
     /// Gives the sibling `mode` and renames it over the target; returns the file's size.
     pub(crate) fn publish(&mut self, guest: &mut dyn GuestFiles, mode: u32) -> Result<u64, Stop> {
-        if !self.created {
+        if self.written == 0 {
             // An empty file is still a file: the sibling is created with no bytes in it.
             write_ranges(guest, &self.temporary, 0, &[], true)?;
-            self.created = true;
         }
         set_mode(guest, &self.temporary, mode)?;
         rename(guest, &self.temporary, &self.target)?;
         Ok(self.written)
     }
 
-    /// Marks that a write against this sibling was attempted, so [`Self::discard`] removes it
-    /// even if the first write failed after creating the file on disk.
-    pub(crate) const fn mark_attempted(&mut self) {
-        self.created = true;
-    }
-
     /// Removes the sibling, as best it can: its removal failing changes nothing about why the
     /// write it belonged to did.
+    ///
+    /// It is asked for whether or not a write is known to have made the sibling: a write that
+    /// failed may have created it, and nothing else has its name.
     pub(crate) fn discard(&self, guest: &mut dyn GuestFiles) {
-        if self.created {
-            let _removed = remove(guest, &self.temporary, false);
-        }
+        let _removed = remove(guest, &self.temporary, false);
     }
 }

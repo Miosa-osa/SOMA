@@ -43,7 +43,7 @@ async fn a_scoped_key_reaches_only_the_sandboxes_of_its_projects() {
         .keys()
         .apply(
             &event(&format!(
-                r#"{{"seq":3,"kind":"key_upsert","key_hash":"{}","key_id":"k-1","tenant_id":"{TENANT}","user_id":null,"projects":["11111111-1111-4111-8111-111111111111"],"rate_per_s":null}}"#,
+                r#"{{"seq":4,"kind":"key_upsert","key_hash":"{}","key_id":"k-1","tenant_id":"{TENANT}","user_id":null,"projects":["11111111-1111-4111-8111-111111111111"],"rate_per_s":null}}"#,
                 crate::runner::keys::tests::hash_of(crate::runner::keys::tests::TOKEN)
             )),
             Instant::now(),
@@ -121,7 +121,7 @@ async fn a_scoped_key_cannot_fork_restore_or_uncheckpoint_another_projects_sandb
     let digest = format!(r#"{{"state_digest":"sha256:{}"}}"#, "22".repeat(32));
     let unindexed = format!("{sandbox}/checkpoints/{}", "c".repeat(32));
 
-    rescope(&runner, 3, ONLY_A);
+    rescope(&runner, 4, ONLY_A);
     let forked = call(
         &runner,
         http::Method::POST,
@@ -159,7 +159,7 @@ async fn a_scoped_key_cannot_fork_restore_or_uncheckpoint_another_projects_sandb
     assert_eq!(engine.checkpoints.lock().expect("checkpoints").len(), 1);
 
     // Its own project's key may fork it, and the fork stays in that project.
-    rescope(&runner, 4, ONLY_B);
+    rescope(&runner, 5, ONLY_B);
     let forked = call(
         &runner,
         http::Method::POST,
@@ -169,7 +169,7 @@ async fn a_scoped_key_cannot_fork_restore_or_uncheckpoint_another_projects_sandb
     .await;
     assert_eq!(forked.status, 200);
     let copy = body_of(&forked)["id"].as_str().expect("id").to_owned();
-    rescope(&runner, 5, ONLY_A);
+    rescope(&runner, 6, ONLY_A);
     let exec = call(
         &runner,
         http::Method::POST,
@@ -207,7 +207,7 @@ async fn a_scoped_key_reaches_no_projectless_sandbox_and_creates_inside_its_scop
     let elsewhere = created_id(&call(&runner, http::Method::POST, "/api/v1/sandboxes", "").await);
     let sandbox = format!("/api/v1/sandboxes/{elsewhere}");
 
-    rekey(&runner, 3, "k-2", ONLY_A);
+    rekey(&runner, 4, "k-2", ONLY_A);
     let exec = call(
         &runner,
         http::Method::POST,
@@ -243,7 +243,7 @@ async fn a_scoped_key_reaches_no_projectless_sandbox_and_creates_inside_its_scop
     // Placed in the key's entry all the same: another key of that entry reaches it, and a key
     // of another entry, its maker re-scoped included, does not.
     let placed = format!("/api/v1/sandboxes/{}/exec", created_id(&created));
-    rekey(&runner, 4, "k-3", ONLY_A);
+    rekey(&runner, 5, "k-3", ONLY_A);
     let inside = call(
         &runner,
         http::Method::POST,
@@ -253,7 +253,7 @@ async fn a_scoped_key_reaches_no_projectless_sandbox_and_creates_inside_its_scop
     .await;
     assert_eq!(inside.status, 200);
     assert_eq!(inside.journal.expect("journaled").project_id, None);
-    rekey(&runner, 5, "k-2", ONLY_B);
+    rekey(&runner, 6, "k-2", ONLY_B);
     let elsewhere = call(
         &runner,
         http::Method::POST,

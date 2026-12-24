@@ -90,10 +90,24 @@ A timeout extension, a restore of such a sandbox and a fork onto it receive the 
 The restore and the fork are refused before the backend is asked and before a rate-limit token is spent.
 The first sweep after the command ends destroys the sandbox.
 The owner's destroy is still accepted after the deadline.
-Inside the runner the refusal is `Unavailable::Overdue`, kept apart from a sandbox that is not there so that a restore and a fork do not take the path for a lost record; every route answers the two alike.
+Inside the runner that refusal is `Unavailable::Overdue`, kept apart from a sandbox that is not there so that a restore and a fork do not take the path for a lost record; every route answers the two alike.
+
+Nothing starts on a sandbox a destroy has claimed, whether the destroy is a caller's or the reaper's, and nothing extends it.
+The reaper claims every expired sandbox of a sweep at once and destroys them one after another, so a sandbox can be claimed for some time before its destroy begins.
+As first built, a claimed sandbox accepted a timeout extension and any held call in that time, answered it as served, and was then destroyed.
+A restore of a claimed sandbox and a fork onto it, which is a fork sent again with the `operation_id` that made it, went on to the backend.
+The held calls here are an inspect, a file call, a terminal call, a read or change of its resources, a pause, a resume, a stop, a checkpoint, an egress call and a tunnel.
+A command, a held call, a timeout extension, a restore, a fork onto the sandbox and another destroy now receive the retryable `409 SANDBOX_BUSY` with `retry_after_ms` 200, and tunnel traffic no longer restarts the idle timer.
+It is not `404`, because a destroy that fails gives the sandbox back, and its idle timer then starts again.
+Past the hard deadline the answer is the `404` above, claimed or not, except to a destroy.
+Calls that already held the sandbox when it was claimed are not told; they end with it.
+Inside the runner the claim is its own phase, `Phase::Ending`, kept apart from the phase of a sandbox under a command, which accepts held calls and an extension as before.
 
 ## Consequences
 
+- An inspect, a file call, a terminal call, a resources call, a pause, a resume, a stop, a checkpoint, an egress call, a tunnel, a timeout extension, a restore of the sandbox and a fork onto it, sent while the sandbox is claimed by a destroy and its hard deadline has not passed, receive the retryable `409 SANDBOX_BUSY`, where they were served or failed in the backend.
+  Sent again after the destroy they receive `404`, the restore and the fork for the ten minutes the runner remembers the sandbox.
+- A fork from a claimed source is not refused for the claim, because it holds only its destination.
 - A scoped key that relied on reaching another project's sandboxes now receives `404`, including on fork and restore; deleting such a checkpoint receives `404 CHECKPOINT_NOT_FOUND`.
 - Listings made with a scoped key leave those sandboxes out.
 - A sandbox created with no project and placed in no scope entry answers to every key of its tenant that is not limited to projects, and to the key that created it.
@@ -130,11 +144,14 @@ The authors of the later changes reported these tests as passing against the sam
 - `a_restore_or_a_fork_waits_for_the_recovery_and_a_refused_one_costs_no_ledger_entry` and `the_idle_timer_starts_when_the_machine_is_up` cover the restore and the fork beside a recovery and the idle timer.
 - `a_restore_of_a_sandbox_with_no_entry_is_on_record_while_it_is_under_way` covers the entry written before the launch.
 - `nothing_starts_on_a_sandbox_past_its_hard_deadline_but_its_destroy` and `an_overdue_sandbox_is_not_found_to_extend_restore_and_fork` cover the passed deadline.
+  The second also covers a restore of a claimed sandbox and a fork onto one, before the deadline.
 - `a_recovery_keeps_the_ledger_entry_of_a_sandbox_it_could_not_adopt` and `a_prune_keeps_the_entries_a_recovery_says_are_still_owed` cover the kept entries, for a release in flight only; the fake cannot list an unreadable record.
 - `an_entry_too_long_to_read_back_is_not_written` covers the refused write and the removal of the earlier entry.
 - `a_recovery_does_not_adopt_a_sandbox_this_process_created_and_gave_up` and `a_lifetime_too_long_to_count_is_one_that_never_ends` cover the last two rules.
 
 - `a_scoped_keys_fork_waits_for_the_recovery_and_is_then_in_its_sources_project` covers a scoped key's fork during the recovery and its project afterwards.
+
+- `nothing_starts_on_or_extends_a_sandbox_a_destroy_has_claimed` covers an extension, a file write and a destroy sent to a sandbox claimed by the reaper and by a caller's destroy, and the extension after the claim is given back.
 
 No test covers the ledger being written outside the registry's lock, and the rollback rule above was read from the code and not exercised.
 The author of this record did not rerun them.

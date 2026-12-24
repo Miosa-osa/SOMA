@@ -40,6 +40,17 @@ impl Entries {
             }
         }
     }
+
+    /// Takes a tenant out, so that its keys are refused as those of a tenant never published.
+    pub(super) fn withhold_tenant(&mut self, tenant_id: &str) {
+        self.tenants.remove(tenant_id);
+        for joined in self.keys.values_mut() {
+            if joined.key.tenant_id == tenant_id {
+                let key = Arc::clone(&joined.key);
+                *joined = Arc::new(Joined { key, tenant: None });
+            }
+        }
+    }
 }
 
 impl super::State {
@@ -97,7 +108,7 @@ impl super::State {
     pub(super) fn revoke_key(&mut self, hash: &[u8; 32]) {
         self.live.keys.remove(hash);
         if let Some(staging) = self.staging.as_mut() {
-            staging.keys.remove(hash);
+            staging.entries.keys.remove(hash);
         }
         if self.stated.contains_key(hash) {
             // A key revoked a second time counts once, as the latest.
@@ -113,7 +124,7 @@ impl super::State {
                 || self
                     .staging
                     .as_ref()
-                    .is_some_and(|staging| staging.keys.contains_key(&oldest));
+                    .is_some_and(|staging| staging.entries.keys.contains_key(&oldest));
             if !listed {
                 self.stated.remove(&oldest);
             }
@@ -139,13 +150,6 @@ impl super::State {
 }
 
 impl super::KeyTable {
-    /// Whether a snapshot is being built: an event the feed loses now is left out of the table
-    /// that replaces the live one, instead of leaving an older record in force.
-    #[must_use]
-    pub fn in_snapshot(&self) -> bool {
-        self.read().staging.is_some()
-    }
-
     /// The cap `tenant_id`'s policy puts on a sandbox's life: `None` until the feed has
     /// published the policy, `Some(None)` for a tenant with no cap.
     #[must_use]

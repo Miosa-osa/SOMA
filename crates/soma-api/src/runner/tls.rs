@@ -16,9 +16,10 @@ const WATCH_INTERVAL: Duration = Duration::from_secs(5);
 
 /// The public certificate, served to both TCP and QUIC handshakes and reloaded on change.
 ///
-/// The files are re-read when their modification time or size changes. A renewal that cannot be
-/// parsed (a half-written file, a key that does not match) is logged and the previous
-/// certificate stays in service, so a bad push never takes the listener down.
+/// The files are re-read while their modification time or size is not that of the pair in
+/// service. A renewal that cannot be loaded (a file not readable yet, a half-written one, a key
+/// that does not match) leaves the previous certificate in service, so a bad push never takes the
+/// listener down, and is tried again at every check until it loads.
 pub struct CertificateStore {
     certificate: PathBuf,
     private_key: PathBuf,
@@ -27,6 +28,8 @@ pub struct CertificateStore {
 
 struct Loaded {
     key: Arc<CertifiedKey>,
+    /// The files `key` was read from. Only a pair that loaded is recorded: what made one fail,
+    /// such as its permissions, can be put right without changing its time or size.
     stamp: Stamp,
 }
 
@@ -49,26 +52,24 @@ impl CertificateStore {
         })
     }
 
-    /// Re-reads the files if they changed since the last load.
+    /// Re-reads the files if they are not the ones in service.
     ///
     /// Returns whether a new certificate was installed.
     ///
     /// # Errors
     ///
-    /// Returns the load failure of a changed pair; the previous certificate stays in service.
+    /// Returns the load failure of a changed pair, on every call until it loads or the files are
+    /// again the ones in service; the previous certificate stays in service.
     pub fn reload_if_changed(&self) -> io::Result<bool> {
         let stamp = stamp(&self.certificate, &self.private_key);
         if stamp == self.read().stamp {
             return Ok(false);
         }
-        let loaded = certified_key(&self.certificate, &self.private_key);
-        let mut current = self
+        let key = Arc::new(certified_key(&self.certificate, &self.private_key)?);
+        *self
             .current
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // The stamp is taken either way, so a broken file is reported once, not every interval.
-        current.stamp = stamp;
-        current.key = Arc::new(loaded?);
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Loaded { key, stamp };
         Ok(true)
     }
 
@@ -114,16 +115,26 @@ impl CertificateStore {
 /// Checks for a renewed certificate for the life of the process.
 pub async fn watch(store: Arc<CertificateStore>) {
     let mut interval = tokio::time::interval(WATCH_INTERVAL);
+    // A renewal that keeps failing is tried at every check and reported once per cause.
+    let mut reported = None;
     loop {
         interval.tick().await;
         let watched = Arc::clone(&store);
         match tokio::task::spawn_blocking(move || watched.reload_if_changed()).await {
-            Ok(Ok(true)) => eprintln!("soma-api: runner certificate reloaded"),
-            Ok(Ok(false)) => {}
+            Ok(Ok(reloaded)) => {
+                reported = None;
+                if reloaded {
+                    eprintln!("soma-api: runner certificate reloaded");
+                }
+            }
             Ok(Err(error)) => {
-                eprintln!(
-                    "soma-api: runner certificate reload failed, keeping the old one: {error}"
-                );
+                let cause = error.to_string();
+                if reported.as_ref() != Some(&cause) {
+                    eprintln!(
+                        "soma-api: runner certificate reload failed, keeping the old one: {cause}"
+                    );
+                    reported = Some(cause);
+                }
             }
             Err(error) => eprintln!("soma-api: runner certificate watch failed: {error}"),
         }
@@ -176,4 +187,51 @@ fn stamp(certificate: &Path, private_key: &Path) -> Stamp {
 
 fn pem_error(error: &rustls_pki_types::pem::Error) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("PEM: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        fs,
+        path::Path,
+        time::{Duration, SystemTime},
+    };
+
+    use super::CertificateStore;
+    use crate::runner::journal::tests::scratch;
+
+    /// What made a renewal unreadable can be put right without changing its time or its size, as
+    /// a `chmod` does, so nothing about the files says to look again.
+    #[test]
+    fn a_renewal_that_could_not_be_read_once_is_served_when_it_can() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runner");
+        let read = |name: &str| fs::read(fixtures.join(name)).expect("fixture");
+        let directory = scratch("certificates");
+        let (certificate, key) = (directory.join("c.pem"), directory.join("k.pem"));
+        fs::write(&certificate, read("server.pem")).expect("certificate");
+        fs::write(&key, read("server-key.pem")).expect("key");
+        let store = CertificateStore::load(certificate.clone(), key.clone()).expect("loaded");
+        let first = store.current();
+        assert!(!store.reload_if_changed().expect("unchanged"));
+
+        let renewed = SystemTime::now() + Duration::from_secs(60);
+        let put = |path: &Path, bytes: &[u8]| {
+            fs::write(path, bytes).expect("written");
+            let file = fs::File::options().write(true).open(path).expect("opened");
+            file.set_modified(renewed).expect("dated");
+        };
+        let renewed_key = read("peer-key.pem");
+        put(&certificate, &read("peer.pem"));
+        put(&key, &vec![b'-'; renewed_key.len()]);
+        for _ in 0..2 {
+            assert!(store.reload_if_changed().is_err());
+            assert_eq!(store.current().cert, first.cert);
+        }
+
+        put(&key, &renewed_key);
+        assert!(store.reload_if_changed().expect("readable"));
+        assert_ne!(store.current().cert, first.cert);
+        assert!(!store.reload_if_changed().expect("in service"));
+        fs::remove_dir_all(directory).expect("removed");
+    }
 }

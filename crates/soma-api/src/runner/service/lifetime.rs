@@ -67,7 +67,7 @@ impl Runner {
                 let error = PlatformError::sandbox_not_found();
                 return with_journal(RunnerResponse::platform(&error), journal(404, None, None));
             }
-            Err(Unavailable::Busy) => {
+            Err(Unavailable::Busy | Unavailable::Ending) => {
                 let error = PlatformError::destroy_busy();
                 return with_journal(RunnerResponse::platform(&error), journal(409, None, None));
             }

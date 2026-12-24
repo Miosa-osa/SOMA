@@ -1,4 +1,4 @@
-//! An upload whose client went away while its body was still arriving.
+//! An upload that published nothing: its client went away, or its last step was refused.
 
 use std::{
     sync::Arc,
@@ -83,4 +83,24 @@ async fn an_upload_whose_request_is_dropped_leaves_no_sibling_in_the_guest() {
         let guest = engine.guest.lock().expect("guest");
         assert!(guest.file("/tmp/a").is_none(), "nothing was published");
     }
+}
+
+/// An empty file's sibling is made by the publish itself, on a facade lease of its own.
+#[tokio::test]
+async fn an_empty_upload_that_cannot_be_published_leaves_no_sibling_in_the_guest() {
+    let engine = Arc::new(Engine::default());
+    let runner = runner(&engine, r#""*""#, "null");
+    let created = call(&runner, http::Method::POST, "/api/v1/sandboxes", "{}").await;
+    engine.guest.lock().expect("guest").refuse_renames = Some(soma::FileRefusal::Denied);
+    let path = format!(
+        "/api/v1/sandboxes/{}/fs/raw?path=/tmp/a",
+        created_id(&created)
+    );
+
+    let refused = call(&runner, http::Method::PUT, &path, "").await;
+
+    assert_eq!(refused.status, 403);
+    let log = engine.guest.lock().expect("guest").log.clone();
+    assert!(log.iter().any(|name| name.contains("rename")), "{log:?}");
+    assert_eq!(siblings(&engine), 0);
 }

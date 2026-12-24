@@ -17,7 +17,6 @@ pub(super) struct Writing {
     pub(super) staged: Staged,
     pub(super) pending: Vec<u8>,
     in_flight: Option<JoinHandle<Result<Staged, Failed>>>,
-    flush_started: bool,
 }
 
 impl Writing {
@@ -27,7 +26,6 @@ impl Writing {
             staged,
             pending: Vec::with_capacity(TRANSFER),
             in_flight: None,
-            flush_started: false,
         }
     }
 
@@ -47,7 +45,6 @@ impl Writing {
         let backend = backend.clone();
         let instance_id = instance_id.clone();
         let mut staged = self.staged.clone();
-        self.flush_started = true;
         self.in_flight = Some(tokio::spawn(async move {
             on_guest_with(&backend, &instance_id, move |guest| {
                 staged.append(guest, &chunk).map(|()| staged)
@@ -82,7 +79,6 @@ impl Writing {
         }
         let pending = std::mem::take(&mut self.pending);
         let mut staged = self.staged.clone();
-        self.flush_started = true;
         self.staged = on_guest_with(backend, instance_id, move |guest| {
             staged.append(guest, &pending).map(|()| staged)
         })
@@ -96,9 +92,6 @@ impl Writing {
             && let Ok(Ok(staged)) = handle.await
         {
             self.staged = staged;
-        }
-        if self.flush_started {
-            self.staged.mark_attempted();
         }
         self.staged
     }

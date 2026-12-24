@@ -149,6 +149,7 @@ fn runner_on(backend: Backend, projects: &str, max_concurrent: &str) -> Runner {
     let runner = Runner::new(Arc::new(config), backend, journal);
     let now = Instant::now();
     for line in [
+        r#"{"seq":0,"kind":"snapshot_begin"}"#.to_owned(),
         format!(
             r#"{{"seq":1,"kind":"key_upsert","key_hash":"{}","key_id":"k-1","tenant_id":"{TENANT}","user_id":null,"projects":{projects},"rate_per_s":null}}"#,
             hash_of(TOKEN)
@@ -156,6 +157,7 @@ fn runner_on(backend: Backend, projects: &str, max_concurrent: &str) -> Runner {
         format!(
             r#"{{"seq":2,"kind":"tenant_policy","tenant_id":"{TENANT}","soma":true,"suspended":false,"max_concurrent_share":{max_concurrent}}}"#
         ),
+        r#"{"seq":3,"kind":"snapshot_end"}"#.to_owned(),
     ] {
         runner.keys().apply(&event(&line), now).expect("applies");
     }

@@ -49,8 +49,11 @@ pub(super) enum Phase {
     /// every call on this sandbox waits for it before it proceeds.
     Starting(Starting),
     Ready,
-    /// One command or destroy is in flight.
+    /// One command is in flight.
     Busy,
+    /// A destroy has claimed it, a caller's or the reaper's, and nothing else may start on it. A
+    /// destroy that did not happen gives it back as `Ready`.
+    Ending,
     /// A launch that failed after its create had answered. The sandbox was never created, so no
     /// call on it can proceed; the record is kept for as long as a destroyed one so the create's
     /// own failure stays readable instead of becoming a `404` that hides it.
@@ -71,7 +74,7 @@ impl Phase {
     pub(super) const fn live(&self) -> bool {
         matches!(
             self,
-            Self::Creating | Self::Starting(_) | Self::Ready | Self::Busy
+            Self::Creating | Self::Starting(_) | Self::Ready | Self::Busy | Self::Ending
         )
     }
 }
@@ -158,6 +161,9 @@ impl Sandboxes {
     /// run beside it, and so a sandbox under a command is not claimed here whatever its
     /// deadline: it is claimed by the first sweep after the command ends, and no further command
     /// starts on it in between ([`Sandboxes::begin_command`]).
+    ///
+    /// The claimed sandboxes are destroyed one after another. Nothing starts on one that is still
+    /// waiting for its destroy, and nothing extends it ([`super::Unavailable::Ending`]).
     pub fn claim_expired(
         &self,
         now: Instant,
@@ -175,7 +181,7 @@ impl Sandboxes {
                 ended.then_some(ExpireReason::Timeout)
             });
             if let Some(reason) = reason {
-                record.phase = Phase::Busy;
+                record.phase = Phase::Ending;
                 expired.push((id.clone(), record.owner.clone(), reason));
             }
         }

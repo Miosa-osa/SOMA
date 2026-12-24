@@ -28,6 +28,9 @@ impl MemoryGuest {
             }
             Some(Node::File { .. }) => {}
         }
+        if let Some(refusal) = self.refuse_bytes.filter(|_| !bytes.is_empty()) {
+            return Err(refusal);
+        }
         let Some(Node::File { bytes: held, .. }) = self.nodes.get_mut(path) else {
             unreachable!("the file was just found or made");
         };

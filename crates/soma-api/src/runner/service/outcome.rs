@@ -170,6 +170,14 @@ fn backend_failure_error(kind: BackendFailureKind) -> PlatformError {
             "this checkpoint requires a compatible host",
             false,
         ),
+        // The request was never sent, so it is retryable whatever it would have done.
+        BackendFailureKind::MachineBusy => PlatformError::new(
+            429,
+            "SANDBOX_BUSY",
+            "the sandbox served other requests for the whole wait; nothing was done, retry",
+            true,
+        )
+        .with_details(serde_json::json!({"sandbox_alive": true})),
         BackendFailureKind::SandboxPaused => alive(
             409,
             "SANDBOX_PAUSED",
@@ -188,8 +196,10 @@ fn backend_failure_error(kind: BackendFailureKind) -> PlatformError {
             "the sandbox runtime does not serve this request",
             false,
         ),
-        // The runner's create never requires a prepared machine, so this is unreachable there.
-        BackendFailureKind::PreparedPoolShort
+        // The runner's create never requires a prepared machine, and its restore and fork, the
+        // launches that copy a volume, are answered by `crate::failure`, so neither is met here.
+        BackendFailureKind::VolumeBusy
+        | BackendFailureKind::PreparedPoolShort
         | BackendFailureKind::PreparedNotOffered
         | BackendFailureKind::Unavailable
         | BackendFailureKind::IsolationFailure
@@ -207,6 +217,7 @@ pub(super) fn command_refusal(unavailable: &Unavailable) -> RunnerResponse {
             RunnerResponse::platform(&PlatformError::sandbox_not_found())
         }
         Unavailable::Busy => RunnerResponse::platform(&PlatformError::exec_busy()),
+        Unavailable::Ending => RunnerResponse::platform(&PlatformError::destroy_busy()),
         Unavailable::Destroyed(..) => {
             RunnerResponse::platform(&PlatformError::sandbox_not_running())
         }

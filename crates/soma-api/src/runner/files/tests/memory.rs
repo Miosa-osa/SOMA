@@ -31,6 +31,8 @@ pub(crate) struct MemoryGuest {
     pub(crate) level_one: bool,
     /// Refuses every rename with this cause, to drive a write that fails at its last step.
     pub(crate) refuse_renames: Option<FileRefusal>,
+    /// Refuses every write of bytes with this cause once its file exists, as a full disk does.
+    pub(crate) refuse_bytes: Option<FileRefusal>,
     /// The most entries one listing returns before it says more remain.
     pub(crate) listing_limit: Option<usize>,
     /// The facade failure every operation answers with, as an unreachable sandbox would.

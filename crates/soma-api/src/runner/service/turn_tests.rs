@@ -23,7 +23,7 @@ const HELD: Duration = Duration::from_millis(900);
 /// A pooled runner that also knows a second tenant, and one sandbox of that tenant.
 async fn runner_with_a_neighbour(engine: &Arc<Engine>) -> (Arc<Runner>, String) {
     let runner = pooled_runner(engine, WORKERS);
-    second_tenant::admit(&runner, 3);
+    second_tenant::admit(&runner, 4);
     let created = call_as(
         &runner,
         OTHER_TOKEN,

@@ -163,7 +163,8 @@ impl Sandboxes {
     ///
     /// Returns why the sandbox cannot be addressed. One whose hard deadline has passed is not
     /// there to be held, whether or not the reaper has reached it yet
-    /// ([`Unavailable::Overdue`]).
+    /// ([`Unavailable::Overdue`]), and neither is one a destroy has claimed
+    /// ([`Unavailable::Ending`]).
     pub fn hold<'a>(
         self: &Arc<Self>,
         id: &SandboxId,
@@ -177,7 +178,7 @@ impl Sandboxes {
             .ok_or(Unavailable::NotFound)?;
         let now = Instant::now();
         match record.phase {
-            Phase::Ready | Phase::Busy if record.clock.hard_expired(now) => {
+            Phase::Ready | Phase::Busy | Phase::Ending if record.clock.hard_expired(now) => {
                 Err(Unavailable::Overdue)
             }
             Phase::Ready | Phase::Busy => {
@@ -189,6 +190,7 @@ impl Sandboxes {
                     owner: record.owner.clone(),
                 })
             }
+            Phase::Ending => Err(Unavailable::Ending),
             // Both are the same answer: a sandbox a create has not finished is not one this
             // caller may address. A call on a sandbox whose launch is still in flight waits for
             // it before it gets here ([`Super::in_flight`]).
@@ -248,15 +250,18 @@ impl Sandboxes {
         let now = Instant::now();
         match record.phase {
             // Its owner may still destroy it; nothing else starts on it.
-            Phase::Ready | Phase::Busy if !ending && record.clock.hard_expired(now) => {
+            Phase::Ready | Phase::Busy | Phase::Ending
+                if !ending && record.clock.hard_expired(now) =>
+            {
                 Err(Unavailable::Overdue)
             }
             Phase::Ready => {
-                record.phase = Phase::Busy;
+                record.phase = if ending { Phase::Ending } else { Phase::Busy };
                 record.clock.touch(now);
                 Ok(record.owner.clone())
             }
             Phase::Busy => Err(Unavailable::Busy),
+            Phase::Ending => Err(Unavailable::Ending),
             Phase::Creating | Phase::Starting(_) => Err(Unavailable::NotFound),
             Phase::Failed { failure, .. } => Err(Unavailable::LaunchFailed(failure)),
             Phase::Destroyed { at } => Err(Unavailable::Destroyed(
@@ -269,7 +274,7 @@ impl Sandboxes {
     /// Ends a command, or a destroy that did not happen, leaving the sandbox ready.
     pub fn release(&self, id: &SandboxId) {
         if let Some(record) = self.lock().get_mut(id)
-            && matches!(record.phase, Phase::Busy)
+            && matches!(record.phase, Phase::Busy | Phase::Ending)
         {
             record.phase = Phase::Ready;
             // A command's end is activity too: a long command must not leave its sandbox

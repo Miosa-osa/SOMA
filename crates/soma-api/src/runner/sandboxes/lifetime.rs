@@ -58,7 +58,7 @@ impl Sandboxes {
             .ok_or(Unavailable::NotFound)?;
         let now = Instant::now();
         match record.phase {
-            Phase::Ready | Phase::Busy if record.clock.hard_expired(now) => {
+            Phase::Ready | Phase::Busy | Phase::Ending if record.clock.hard_expired(now) => {
                 Err(Unavailable::Overdue)
             }
             Phase::Ready | Phase::Busy => {
@@ -68,6 +68,7 @@ impl Sandboxes {
                 self.settle(id);
                 Ok(deadline)
             }
+            Phase::Ending => Err(Unavailable::Ending),
             Phase::Creating | Phase::Starting(_) => Err(Unavailable::NotFound),
             Phase::Failed { failure, .. } => Err(Unavailable::LaunchFailed(failure)),
             Phase::Destroyed { at } => Err(Unavailable::Destroyed(
@@ -235,7 +236,7 @@ impl Sandboxes {
                 Box::new(record.owner.clone()),
                 at.saturating_duration_since(record.owner.created),
             )),
-            Phase::Creating | Phase::Ready | Phase::Busy => Ok(None),
+            Phase::Creating | Phase::Ready | Phase::Busy | Phase::Ending => Ok(None),
         }
     }
 
@@ -249,7 +250,7 @@ impl Sandboxes {
                 caller.owns(&record.owner)
                     && matches!(
                         record.phase,
-                        Phase::Starting(_) | Phase::Ready | Phase::Busy
+                        Phase::Starting(_) | Phase::Ready | Phase::Busy | Phase::Ending
                     )
             })
             .map(|(id, _)| id.clone())

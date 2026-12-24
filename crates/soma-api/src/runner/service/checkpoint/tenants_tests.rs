@@ -51,7 +51,7 @@ async fn tenants_that_name_a_checkpoint_alike_each_keep_their_own() {
     let engine = Arc::new(Engine::default());
     engine.checkpoint_enabled.store(true, Ordering::SeqCst);
     let runner = runner(&engine, r#""*""#, "null");
-    second_tenant::admit(&runner, 3);
+    second_tenant::admit(&runner, 4);
     let mine = captured(&runner, TOKEN).await;
     let theirs = captured(&runner, OTHER_TOKEN).await;
     let by_name = format!("/api/v1/checkpoints/{}", backup());

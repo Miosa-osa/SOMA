@@ -10,10 +10,9 @@ use crate::runner::{
     idle::MAX_IDLE_TIMEOUT_SECONDS,
     keys::Principal,
     public_wire::{self, PlatformError},
-    sandboxes::Unavailable,
 };
 
-use super::{Runner, RunnerResponse, Timing, outcome};
+use super::{Runner, RunnerResponse, Timing, forward};
 
 /// The answer to an extend, in the platform's sorted-key style.
 #[derive(Serialize)]
@@ -66,8 +65,7 @@ impl Runner {
                     }),
                 )
             }
-            Err(Unavailable::LaunchFailed(failure)) => outcome::launch_failed(failure),
-            Err(_) => RunnerResponse::platform(&PlatformError::sandbox_not_found()),
+            Err(refused) => forward::unavailable(&refused),
         }
     }
 }

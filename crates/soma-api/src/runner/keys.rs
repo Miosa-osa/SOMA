@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     sync::{Arc, RwLock, atomic::AtomicI64},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use sha2::{Digest, Sha256};
@@ -10,7 +10,7 @@ pub use crate::runner::principal::{
     Joined, KeyRecord, Principal, Projects, Refusal, Scopes, Tenant, TenantPolicy,
 };
 use entries::Entries;
-use owed_resync::OwedResync;
+use follow::{Basis, Staging};
 
 use crate::runner::{feed::FeedEvent, ids::decode_sha256_hex, journal::ExpireReason};
 
@@ -18,27 +18,27 @@ use crate::runner::{feed::FeedEvent, ids::decode_sha256_hex, journal::ExpireReas
 ///
 /// Lookups never touch the network: a key that is not here is refused. The table is replaced
 /// whole at the end of a snapshot, so a key revoked while the feed was away disappears with the
-/// snapshot that no longer lists it, and deltas between snapshots apply in place.
+/// snapshot that no longer lists it, and deltas between snapshots apply in place. How far the
+/// table can be relied on, and what a lost line costs, is in `key_follow.rs`.
 #[derive(Debug)]
 pub struct KeyTable {
     state: RwLock<State>,
-    started: Instant,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct State {
     live: Entries,
     /// The table being rebuilt between `snapshot_begin` and `snapshot_end`.
-    staging: Option<Entries>,
+    staging: Option<Staging>,
     last_seq: u64,
-    last_event: Option<Instant>,
-    /// A revoke could not be applied: the table may still admit a revoked key, so creates are
-    /// refused until a full snapshot has been applied again.
-    resync_required: bool,
-    owed_resync: OwedResync,
-    /// The live table was written since startup (a snapshot ended or a delta landed outside one),
-    /// so a key it lacks is one the control plane does not list, not one not heard of yet.
-    loaded: bool,
+    /// The last moment the live table was known to be current, or startup before a snapshot ended.
+    current_at: Instant,
+    /// What the live table stands on, and so whether a connection may go on by number.
+    basis: Basis,
+    /// A line was lost since, which only a full snapshot can make good.
+    doubted: bool,
+    /// When a full snapshot was last asked for over a lost line.
+    asked: Option<Instant>,
     /// Live sandbox counts per tenant. Kept outside the entries so that neither a snapshot nor
     /// a policy change forgets sandboxes that are running.
     counters: HashMap<String, Arc<AtomicI64>>,
@@ -69,8 +69,18 @@ impl KeyTable {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            state: RwLock::new(State::default()),
-            started: Instant::now(),
+            state: RwLock::new(State {
+                live: Entries::default(),
+                staging: None,
+                last_seq: 0,
+                current_at: Instant::now(),
+                basis: Basis::Unloaded,
+                doubted: false,
+                asked: None,
+                counters: HashMap::new(),
+                stated: HashMap::new(),
+                revoked: std::collections::VecDeque::new(),
+            }),
         }
     }
 
@@ -80,49 +90,12 @@ impl KeyTable {
         self.read().last_seq
     }
 
-    /// Counts a skipped malformed line for sequence and age, so a reconnect skips it too.
-    pub fn skip(&self, seq: Option<u64>, now: Instant) {
-        let mut state = self.write();
-        if let Some(seq) = seq.filter(|seq| *seq > state.last_seq) {
-            state.last_seq = seq;
-        }
-        state.last_event = Some(now);
-    }
-
-    /// Fails closed after a `key_revoke` that could not be applied: the next connection asks
-    /// for everything (`after=0`), and creates are refused until its snapshot ends.
-    pub fn require_resync(&self) {
-        let mut state = self.write();
-        state.resync_required = true;
-        state.staging = None;
-        state.last_seq = 0;
-    }
-
-    /// Whether creates may be admitted: the table is not waiting for a forced resync.
-    #[must_use]
-    pub fn resync_required(&self) -> bool {
-        self.read().resync_required
-    }
-
-    /// Time since the feed last delivered any event, or since startup if it never has.
-    #[must_use]
-    pub fn feed_age(&self, now: Instant) -> Duration {
-        let last = self.read().last_event.unwrap_or(self.started);
-        now.saturating_duration_since(last)
-    }
-
-    /// Whether the table has ever been filled by a completed snapshot or a delta.
-    #[must_use]
-    pub fn has_received(&self) -> bool {
-        self.read().last_event.is_some()
-    }
-
     /// Applies one feed event.
     ///
     /// # Errors
     ///
-    /// Returns the violation when the event cannot belong to the stream this table follows;
-    /// the feed client then reconnects from the last applied sequence number.
+    /// Returns the violation when the event cannot belong to the stream this table follows. The
+    /// event is then lost, which [`Self::take`] accounts for.
     pub fn apply(&self, event: &FeedEvent, now: Instant) -> Result<(), FeedViolation> {
         let mut state = self.write();
         let seq = event.seq();
@@ -135,17 +108,13 @@ impl KeyTable {
             });
         }
         match event {
-            FeedEvent::SnapshotBegin { .. } => state.staging = Some(Entries::default()),
+            FeedEvent::SnapshotBegin { .. } => state.open_snapshot(now),
             FeedEvent::SnapshotEnd { .. } => {
                 let staged = state
                     .staging
                     .take()
                     .ok_or(FeedViolation::UnopenedSnapshot)?;
-                state.live = staged;
-                state.forget_unlisted_scopes();
-                state.resync_required = false;
-                state.owed_resync.settle();
-                state.loaded = true;
+                state.replace_live(staged);
             }
             FeedEvent::KeyUpsert { key_hash, .. } => {
                 let hash = decode_sha256_hex(key_hash).ok_or(FeedViolation::MalformedKeyHash)?;
@@ -175,10 +144,10 @@ impl KeyTable {
                 let tenant = Arc::new(Tenant::new(policy, counter));
                 state.target().upsert_tenant(tenant_id, &tenant);
             }
-            FeedEvent::Heartbeat { .. } | FeedEvent::Unknown { .. } => {}
+            FeedEvent::Heartbeat { .. } => state.caught_up(now),
+            FeedEvent::Unknown { .. } => {}
         }
         state.last_seq = seq;
-        state.last_event = Some(now);
         Ok(())
     }
 
@@ -187,7 +156,7 @@ impl KeyTable {
     /// # Errors
     ///
     /// Returns [`Refusal::Unauthorized`] for a missing, non-`msk_`, or unknown token,
-    /// [`Refusal::NotLoaded`] for a well-formed token before the feed has written the live table,
+    /// [`Refusal::NotLoaded`] for a well-formed token the table lacks before any snapshot has ended,
     /// and [`Refusal::Forbidden`] for a known key whose tenant may not use the runner.
     pub fn admit(&self, authorization: Option<&str>) -> Result<Principal, Refusal> {
         let token = authorization
@@ -197,10 +166,10 @@ impl KeyTable {
         let hash: [u8; 32] = Sha256::digest(token.as_bytes()).into();
         let state = self.read();
         let joined = state.live.keys.get(&hash).cloned();
-        let joined = joined.ok_or(if state.loaded {
-            Refusal::Unauthorized
-        } else {
+        let joined = joined.ok_or(if state.basis == Basis::Unloaded {
             Refusal::NotLoaded
+        } else {
+            Refusal::Unauthorized
         })?;
         drop(state);
         // A tenant the feed has published no policy for is refused, not assumed enabled: the
@@ -263,22 +232,18 @@ impl State {
         Arc::clone(self.counters.entry(tenant_id.to_owned()).or_default())
     }
 
-    fn awaits_snapshot(&self) -> bool {
-        self.staging.is_some() || self.resync_required || !self.loaded
-    }
-
-    /// Where a data event lands: the snapshot being built, or the live table between snapshots,
-    /// which a delta landing on it has then loaded.
+    /// Where a data event lands: the snapshot being built, or the live table between snapshots.
     fn target(&mut self) -> &mut Entries {
-        self.loaded |= self.staging.is_none();
-        self.staging.as_mut().unwrap_or(&mut self.live)
+        self.staging
+            .as_mut()
+            .map_or(&mut self.live, |staging| &mut staging.entries)
     }
 }
 
 #[path = "key_entries.rs"]
 mod entries;
-#[path = "key_owed_resync.rs"]
-mod owed_resync;
+#[path = "key_follow.rs"]
+mod follow;
 #[cfg(test)]
 #[path = "keys_sequence_tests.rs"]
 mod sequence_tests;

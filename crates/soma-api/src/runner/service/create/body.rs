@@ -110,9 +110,8 @@ fn error_object(error: &PlatformError) -> serde_json::Value {
 impl Runner {
     /// Whether the key table is too old, or too incomplete, for a sandbox to be started on it.
     pub(in crate::runner::service) fn feed_is_stale(&self) -> bool {
-        !self.keys.has_received()
-            || self.keys.resync_required()
-            || self.keys.feed_age(Instant::now()) > self.config.feed_stale_after()
+        self.keys
+            .refuses_creates(self.config.feed_stale_after(), Instant::now())
     }
 
     /// The checks a create passes before it may take an admission slot.

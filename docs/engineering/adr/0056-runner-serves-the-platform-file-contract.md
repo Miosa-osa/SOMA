@@ -23,7 +23,9 @@ What was missing was the platform's contract on the runner, and a way to move a 
 3. Every write is published atomically, as the platform's guest daemon publishes one: the bytes fill a temporary sibling (`.soma-write-<random>`), the sibling gets its mode (`0644`, or the requested mode for a file the write creates), and one rename puts it over the target.
    A write that stops part way removes its sibling and leaves the target as it was, also an upload whose client went away.
    The upload runs to its end without the request, so one whose whole body had arrived is published.
-   The removal is one request to the guest, and a guest that does not answer it keeps the sibling.
+   It asks for that removal whatever part of the write failed, also when no byte is known to have reached the sibling.
+   As first built, a write whose first transfer failed after the guest had created the sibling, and an empty upload that could not be published, left the sibling behind.
+   The removal is one request to the guest, and a guest that does not answer it, or a runner with no worker free to send it, keeps the sibling.
 4. A JSON read or write moves at most 32 MiB, as several 4 MiB transfers; a larger file is refused `413 FILE_TOO_LARGE` with the route that moves it.
    Only an admitted key may send a JSON write body that large, because the transport reads a body before the request is authenticated.
 5. An upload is streamed.
@@ -46,3 +48,4 @@ What was missing was the platform's contract on the runner, and a way to move a 
 - The journal records no file call, as it records no forwarded inspect or terminal call; the paperwork contract is unchanged.
 - `an_upload_whose_request_is_dropped_leaves_no_sibling_in_the_guest` covers both upload routes against a fake guest, and `an_undeclared_upload_reset_without_an_error_does_not_replace_the_file` a raw upload over HTTP/2 and TLS.
   The check of a declared length has no test of its own.
+- `a_write_whose_first_bytes_are_refused_leaves_no_sibling` and `an_empty_upload_that_cannot_be_published_leaves_no_sibling_in_the_guest` cover the two failures decision 3 names, against the same fake guest; nothing was run on KVM.

@@ -15,6 +15,8 @@ use super::{
 
 /// An overdue sandbox is still recorded, so nothing may take it for one this runner lost: it is
 /// not found to an extend, to a restore of it and to a fork onto it, and none of them revives it.
+/// One a destroy has claimed before its deadline is busy to the restore and the fork, and neither
+/// reaches the backend.
 #[tokio::test]
 async fn an_overdue_sandbox_is_not_found_to_extend_restore_and_fork() {
     use crate::runner::{ids::SandboxId, keys::tests::TENANT};
@@ -53,6 +55,25 @@ async fn an_overdue_sandbox_is_not_found_to_extend_restore_and_fork() {
     assert_eq!(forked.status, 200);
     let copy = SandboxId::parse(body_of(&forked)["id"].as_str().expect("id")).expect("copy");
 
+    let restore = serde_json::json!({
+        "operation_id": "cccccccccccccccccccccccccccccccc",
+        "checkpoint_id": checkpoint,
+        "image": "node:22",
+        "shape": soma::MachineShape::new(1, 1024, 256).expect("shape"),
+    });
+
+    for (sandbox, suffix, body) in [
+        (&source, "/restore", restore.to_string()),
+        (&copy, "/fork", fork.clone()),
+    ] {
+        let claimed = runner.sandboxes().begin_destroy(sandbox, TENANT);
+        assert!(claimed.is_ok());
+        let refused = post(suffix, body).await;
+        assert_eq!(refused.status, 409, "{suffix}");
+        assert_eq!(body_of(&refused)["error"]["code"], "SANDBOX_BUSY");
+        runner.sandboxes().release(sandbox);
+    }
+
     let soon = Some(Duration::from_millis(20));
     for sandbox in [&source, &copy] {
         assert!(runner.sandboxes().extend(sandbox, TENANT, soon).is_ok());
@@ -70,12 +91,6 @@ async fn an_overdue_sandbox_is_not_found_to_extend_restore_and_fork() {
     );
     let exec = post("/exec", r#"{"command":"true"}"#.to_owned()).await;
     not_found(&exec, "so the sandbox does not come back");
-    let restore = serde_json::json!({
-        "operation_id": "cccccccccccccccccccccccccccccccc",
-        "checkpoint_id": checkpoint,
-        "image": "node:22",
-        "shape": soma::MachineShape::new(1, 1024, 256).expect("shape"),
-    });
     not_found(
         &post("/restore", restore.to_string()).await,
         "a restore of it",

@@ -214,6 +214,11 @@ fn a_refused_command_is_not_reported_as_an_agent_outage() {
         assert!(!error.retryable, "{kind:?} must not invite a retry");
     }
 
+    // One that was busy with other requests was sent nothing, so this one may be sent again.
+    let busy = failure_error(&ManagedFailure::Backend(BackendFailureKind::MachineBusy));
+    assert_eq!((busy.status, busy.code), (429, "SANDBOX_BUSY"));
+    assert!(busy.retryable);
+
     // A machine that actually went missing is still an outage.
     let lost = failure_error(&ManagedFailure::Backend(BackendFailureKind::GuestFailure));
     assert_eq!((lost.status, lost.code), (502, "AGENT_UNAVAILABLE"));

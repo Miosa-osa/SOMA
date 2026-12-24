@@ -15,11 +15,11 @@ use std::time::Duration;
 
 use crate::{
     admission::TurnUse,
-    runner::{keys::Principal, public_wire::PlatformError, sandboxes::Unavailable},
+    runner::{keys::Principal, public_wire::PlatformError},
     tunnel::{Refusal, TunnelSlot, UPGRADE_TOKEN},
 };
 
-use super::{Runner, RunnerRequest, RunnerResponse, Timing, outcome};
+use super::{Runner, RunnerRequest, RunnerResponse, Timing, forward};
 
 /// A guest connection waiting for the transport to finish the upgrade.
 pub struct TunnelHandoff {
@@ -82,13 +82,7 @@ impl Runner {
         // reporting traffic, so the sandbox's own lifetime still ends it.
         let held = match self.sandboxes.hold(&id, principal) {
             Ok(held) => held,
-            Err(Unavailable::Busy) => {
-                return RunnerResponse::platform(&PlatformError::exec_busy());
-            }
-            Err(Unavailable::NotFound | Unavailable::Overdue | Unavailable::Destroyed(..)) => {
-                return RunnerResponse::platform(&PlatformError::sandbox_not_found());
-            }
-            Err(Unavailable::LaunchFailed(failure)) => return outcome::launch_failed(failure),
+            Err(refused) => return forward::unavailable(&refused),
         };
         let Some(instance_id) = id.instance_id() else {
             return RunnerResponse::platform(&PlatformError::sandbox_not_found());

@@ -121,6 +121,7 @@ impl Runner {
 pub(super) fn unavailable(refused: &Unavailable) -> RunnerResponse {
     match refused {
         Unavailable::Busy => RunnerResponse::platform(&PlatformError::exec_busy()),
+        Unavailable::Ending => RunnerResponse::platform(&PlatformError::destroy_busy()),
         Unavailable::NotFound | Unavailable::Overdue | Unavailable::Destroyed(..) => {
             RunnerResponse::platform(&PlatformError::sandbox_not_found())
         }

@@ -113,7 +113,11 @@ pub enum Unavailable {
     /// A caller is answered as for [`Self::NotFound`]; it is kept apart because the record is
     /// still here, so a restore or a fork must not take the sandbox for one this runner lost.
     Overdue,
+    /// A command is running on it.
     Busy,
+    /// A destroy has claimed it, a caller's or the reaper's. It is refused as busy and not as
+    /// gone, because a destroy that fails gives the sandbox back.
+    Ending,
     /// Already destroyed: the owner, and how long the sandbox lived. The owner is boxed so that a
     /// refusal stays small enough to return by value.
     Destroyed(Box<Owner>, Duration),

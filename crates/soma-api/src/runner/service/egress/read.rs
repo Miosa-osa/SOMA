@@ -5,14 +5,11 @@ use std::time::{Instant, SystemTime};
 use serde_json::{Value, json};
 
 use crate::runner::{
-    clock::iso8601_micros,
-    ids::SandboxId,
-    keys::Principal,
-    public_wire::PlatformError,
-    sandboxes::{Held, Unavailable},
+    clock::iso8601_micros, ids::SandboxId, keys::Principal, public_wire::PlatformError,
+    sandboxes::Held,
 };
 
-use super::{Runner, RunnerResponse, Timing, outcome, wire::json_body};
+use super::{Runner, RunnerResponse, Timing, forward, wire::json_body};
 
 impl Runner {
     /// `GET /api/v1/sandboxes/{id}/network`
@@ -67,19 +64,7 @@ impl Runner {
         timing.wait = self.wait_for_launch(&id, principal).await?;
         let held = match self.sandboxes.hold(&id, principal) {
             Ok(held) => held,
-            Err(Unavailable::Busy) => {
-                return Err(Box::new(RunnerResponse::platform(
-                    &PlatformError::exec_busy(),
-                )));
-            }
-            Err(Unavailable::NotFound | Unavailable::Overdue | Unavailable::Destroyed(..)) => {
-                return Err(Box::new(RunnerResponse::platform(
-                    &PlatformError::sandbox_not_found(),
-                )));
-            }
-            Err(Unavailable::LaunchFailed(failure)) => {
-                return Err(Box::new(outcome::launch_failed(failure)));
-            }
+            Err(refused) => return Err(Box::new(forward::unavailable(&refused))),
         };
         let instance = id.instance_id().ok_or_else(|| {
             Box::new(RunnerResponse::platform(&PlatformError::sandbox_not_found()))

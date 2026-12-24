@@ -255,7 +255,7 @@ fn rejects_a_malformed_hash_and_an_unopened_snapshot_end() {
 }
 
 #[test]
-fn feed_age_counts_from_the_last_event_of_any_kind() {
+fn feed_age_counts_from_the_last_heartbeat() {
     let table = enabled_table();
     let applied = Instant::now();
     table
@@ -266,7 +266,8 @@ fn feed_age_counts_from_the_last_event_of_any_kind() {
         table.feed_age(applied + Duration::from_secs(7)),
         Duration::from_secs(7)
     );
-    assert!(table.has_received());
+    assert!(!table.refuses_creates(Duration::from_secs(7), applied));
+    assert!(KeyTable::new().refuses_creates(Duration::from_secs(7), applied));
 }
 
 #[test]

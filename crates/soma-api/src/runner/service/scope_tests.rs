@@ -68,7 +68,7 @@ async fn the_tenant_default_timeout_applies_and_suspension_reaps() {
     let runner = runner(&engine, r#""*""#, "null");
     tenant_policy(
         &runner,
-        3,
+        4,
         TENANT,
         r#""suspended":false,"default_timeout_s":120"#,
     );
@@ -80,7 +80,7 @@ async fn the_tenant_default_timeout_applies_and_suspension_reaps() {
     assert_eq!(engine.destroys.load(Ordering::SeqCst), 0);
     tenant_policy(
         &runner,
-        4,
+        5,
         TENANT,
         r#""suspended":true,"default_timeout_s":120"#,
     );

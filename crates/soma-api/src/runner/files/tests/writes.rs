@@ -171,6 +171,22 @@ fn a_write_that_fails_to_publish_leaves_neither_its_sibling_nor_a_changed_target
 }
 
 #[test]
+fn a_write_whose_first_bytes_are_refused_leaves_no_sibling() {
+    let mut guest = MemoryGuest::default();
+    guest.seed_file("/workspace/keep.txt", b"kept");
+    guest.refuse_bytes = Some(soma::FileRefusal::Failed);
+
+    let (status, _) = write(
+        &mut guest,
+        &json!({"path": "/workspace/keep.txt", "content": "lost"}),
+    );
+
+    assert!(status >= 400, "{status}");
+    assert_eq!(guest.file("/workspace/keep.txt"), Some(&b"kept"[..]));
+    assert!(leftover_temporaries(&guest).is_empty());
+}
+
+#[test]
 fn a_write_onto_a_directory_names_the_wrong_kind() {
     let mut guest = MemoryGuest::default();
     guest.seed_directory("/workspace/dir");

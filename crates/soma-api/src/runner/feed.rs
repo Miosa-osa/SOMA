@@ -38,8 +38,9 @@ pub enum FeedEvent {
     Heartbeat {
         seq: u64,
     },
-    /// An event kind this runner does not know yet. It still counts for sequence and age, so a
-    /// newer control plane can add kinds without breaking older runners.
+    /// An event kind this runner does not know yet. It counts for the sequence only:
+    /// it neither makes the table current nor puts it in doubt, so a newer control plane can add
+    /// kinds without breaking older runners, as long as it still sends its heartbeats.
     Unknown {
         seq: u64,
     },
@@ -167,28 +168,30 @@ where
         .map_err(|_| serde::de::Error::custom("a limit is out of range"))
 }
 
-/// Just the sequence number, for a line that is otherwise unusable.
-#[derive(Deserialize)]
-struct SeqOnly {
-    seq: u64,
+/// What can still be read of a line that is no usable event.
+#[derive(Debug, Default)]
+pub struct Named {
+    pub seq: Option<u64>,
+    pub kind: Option<String>,
+    pub key_hash: Option<[u8; 32]>,
+    pub tenant_id: Option<String>,
 }
 
-/// The `kind` of a line that may not parse as any event.
-#[must_use]
-pub fn kind_of(line: &str) -> Option<String> {
-    serde_json::from_str::<serde_json::Value>(line)
-        .ok()?
-        .get("kind")?
-        .as_str()
-        .map(str::to_owned)
-}
-
-/// The sequence number of a line that may not parse as any event.
-#[must_use]
-pub fn seq_of(line: &str) -> Option<u64> {
-    serde_json::from_str::<SeqOnly>(line)
-        .ok()
-        .map(|only| only.seq)
+impl Named {
+    /// Reads each part on its own, so that one bad field hides no other.
+    #[must_use]
+    pub fn of(line: &str) -> Self {
+        let Ok(line) = serde_json::from_str::<serde_json::Value>(line) else {
+            return Self::default();
+        };
+        let text = |name: &str| line.get(name).and_then(serde_json::Value::as_str);
+        Self {
+            seq: line.get("seq").and_then(serde_json::Value::as_u64),
+            kind: text("kind").map(str::to_owned),
+            key_hash: text("key_hash").and_then(crate::runner::ids::decode_sha256_hex),
+            tenant_id: text("tenant_id").map(str::to_owned),
+        }
+    }
 }
 
 #[derive(Deserialize)]

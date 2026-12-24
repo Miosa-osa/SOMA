@@ -126,7 +126,7 @@ async fn one_tenants_silent_hosts_hold_two_closers_and_another_tenants_window_st
         lapsed(&runner, token).await,
         lapsed(&runner, token).await,
     ];
-    second_tenant::admit(&runner, 3);
+    second_tenant::admit(&runner, 4);
     let theirs = lapsed(&runner, OTHER_TOKEN).await;
     tokio::time::sleep(Duration::from_millis(20)).await;
     let silent = silence(&engine, &mine.iter().collect::<Vec<_>>());
@@ -209,7 +209,7 @@ async fn a_window_the_host_did_not_confirm_waits_its_turn_and_no_longer() {
 async fn silent_hosts_of_two_tenants_leave_a_small_pool_its_facades_for_requests() {
     let engine = Arc::new(Engine::default());
     let runner = pooled_runner(&engine, 4);
-    second_tenant::admit(&runner, 3);
+    second_tenant::admit(&runner, 4);
     let token = crate::runner::keys::tests::TOKEN;
     let mut due = Vec::new();
     for owner in [token, token, OTHER_TOKEN, OTHER_TOKEN] {

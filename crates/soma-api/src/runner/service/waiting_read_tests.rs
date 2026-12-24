@@ -25,7 +25,7 @@ async fn idle_terminals_read_through_the_runner_leave_facades_for_other_requests
     let engine = Arc::new(Engine::default());
     engine.terminal_silent.store(true, Ordering::SeqCst);
     let runner = pooled_runner(&engine, WORKERS);
-    second_tenant::admit(&runner, 3);
+    second_tenant::admit(&runner, 4);
     let runner = Arc::new(runner);
     let mut sandboxes = Vec::new();
     for index in 0..WORKERS {
