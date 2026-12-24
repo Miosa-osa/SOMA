@@ -28,7 +28,9 @@ What was missing was the platform's contract on the runner, and a way to move a 
    The removal is one request to the guest, and a guest that does not answer it, or a runner with no worker free to send it, keeps the sibling.
    A write with `append` to an existing file adds to the file in place, one transfer of at most 4 MiB at a time, and is not atomic.
    Its other writers hold the same file, so a copy renamed over it, or cutting it back after a failure, would take the file from under them.
-   It is not safe beside another writer either.
+   The appends the runner makes to the files of one sandbox take turns, the ones that find the file missing included, so two sent at once both land.
+   As first built they did not: of two at once to one file, the later could overwrite the earlier, or replace the file it had just created.
+   An append is not safe beside any other writer: a process in the sandbox, a plain write or an upload through the runner, or a call through the loopback listener.
    The guest's write names an offset, so the append writes from the size the file had when it began, and overwrites what another process adds after that, for as far as the append reaches.
    The size is that of the path itself, which the guest reports as 0 for a symbolic link, so an append to a link writes over the start of the file it names.
    Adding at the end whatever the end then is needs an append mode in the guest's write request, which is not built.
@@ -43,9 +45,23 @@ What was missing was the platform's contract on the runner, and a way to move a 
    The code is one this route already sent, and the runner's public routes carry no API version, so it is not gated.
 4. A JSON read or write moves at most 32 MiB, as several 4 MiB transfers; a larger file is refused `413 FILE_TOO_LARGE` with the route that moves it.
    Only an admitted key may send a JSON write body that large, because the transport reads a body before the request is authenticated.
+   A read opens the path once for each record of the guest protocol, about 60 KB, because the protocol has no open file to hold.
+   So a file replaced while it is read could be returned as its old beginning and the new file's rest, as first built without a word.
+   After the last byte, a read or download of more than one record therefore reads the first record it returned again, and so does a ranged read or one of `tail_bytes`.
+   A guest below API level 2 has no ranged read, so a file of more than one record is read there twice in full, and only its beginning is compared.
+   When that differs, a read is answered `422 FS_OPERATION_FAILED` with a message to read again, and a download is cut short before its last bytes are sent.
+   A file that only grew is not refused: a download has the length it had, and a read may include what was added.
+   The `size` a ranged or `tail_bytes` read states, and the place its tail begins, are those of the stat before it, which a replacement between the two makes out of date.
+   This narrows the fault and does not remove it.
+   A replacement with the same bytes in that record, a change in place behind it, and a replacement between a download's stat and its first byte by a file that is at least as long are not noticed.
+   Closing it needs the guest to name the file it opened, or to keep it open, which is a change of the guest protocol that is not built.
 5. An upload is streamed.
    For an admitted key the transport hands the body over a bounded channel as it arrives, and does not read it at all until the route takes it, so a refused upload is answered with its body unread and `Expect: 100-continue` holds.
-   A streaming multipart reader turns the body into events while holding less than one delimiter of look-behind; the file part is written one 4 MiB transfer at a time, each on a facade lease of its own, and published once the closing delimiter has arrived.
+   A streaming multipart reader turns the body into events, and what it holds and what it costs are bounded whatever the body says and however it is cut into pieces.
+   Between two pieces it holds less than one delimiter, or the part of one header block that has arrived, which may be 16 KiB.
+   Padding after a delimiter is let go as it arrives, no byte is searched twice but the few that could begin what is looked for, and a body of more than 128 parts is refused `400 INVALID_BODY`.
+   As first built, padding was held for as long as it lasted and searched from its start with every piece, and so was a header block, so one key could take a worker and the memory of the shared runner with a single upload.
+   The file part is written one 4 MiB transfer at a time, each on a facade lease of its own, and published once the closing delimiter has arrived.
    A raw upload has no delimiter, so it is published only when its transport says the client ended the body: an HTTP/2 stream reset with `NO_ERROR` is not such an end, and neither is a body that ends short of its declared length.
    The destination must be known when the file part begins: a `path` field after the file part that names another destination is refused.
    An upload moves at most 500 MiB, the platform's bound.
@@ -60,6 +76,7 @@ What was missing was the platform's contract on the runner, and a way to move a 
   The control plane's routing (Caddy and the route shim) still has to send those calls to the runner; that work is outside this repository.
 - Known differences from a Firecracker sandbox, each deliberate or forced by what the guest reports: a download is `application/octet-stream` rather than a type guessed from the name; a directory's size is reported as 0; `is_symlink` is always false, because the guest reports a link as neither file nor directory without naming it; a listing that the guest stopped early carries `"truncated": true`; set-user, set-group, and sticky bits are refused rather than set.
 - The runner holds at most one 4 MiB transfer per moving file, and a JSON call at most 32 MiB of contents.
+- An append waits while another append to a file of the same sandbox runs, and the one running keeps its turn until it has ended, also when its client goes away first.
 - The journal records no file call, as it records no forwarded inspect or terminal call; the paperwork contract is unchanged.
 - `an_upload_whose_request_is_dropped_leaves_no_sibling_in_the_guest` covers both upload routes against a fake guest, and `an_undeclared_upload_reset_without_an_error_does_not_replace_the_file` a raw upload over HTTP/2 and TLS.
   The check of a declared length has no test of its own.
@@ -68,3 +85,5 @@ What was missing was the platform's contract on the runner, and a way to move a 
   The guest protocol admits at most `i64::MAX` seconds, the most a kernel counts, and an outcome with a later one is refused as malformed; formatting it is defined for every `u64`.
   As first built, neither held, and a guest that stated a larger one aborted the runner, because release builds abort on a panic.
 - `an_append_that_may_have_landed_in_part_is_not_answered_as_one_to_retry`, `an_append_refused_inside_a_transfer_is_not_answered_as_having_added_nothing`, `an_append_that_creates_its_file_is_unsafe_to_retry_only_from_the_rename_on`, `formats_whole_seconds_without_a_fraction` and `a_modification_time_no_kernel_reports_is_refused` cover these; nothing was run on KVM.
+- `an_upload_costs_what_its_length_does_however_it_is_cut` sends 8 MiB of padding in pieces of 256 bytes through the upload route, and `a_body_of_endless_parts_or_padding_is_not_held` checks the bound on parts and that no padding is kept.
+- `a_file_replaced_while_it_is_read_is_not_returned_as_a_whole_one` covers a whole, a ranged and a tail read, a download, and a read from a guest below API level 2, whose file is replaced or grows between two records, and `appends_sent_at_once_all_land` covers three appends to a missing file; both use the fake guest, and nothing was run on KVM.

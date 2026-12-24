@@ -10,7 +10,7 @@ use std::{
 };
 
 use crate::{
-    clients::{client_tls, create_when_ready, h3_request},
+    clients::{create_when_ready, h3_request, quic},
     control_plane::start_control_plane,
     facade::{Engine, opener},
     support::{TOKEN, config, eventually, scratch, snapshot, start_runner},
@@ -43,7 +43,7 @@ fn field(name_index: u8, value: &str, out: &mut Vec<u8>) {
 }
 
 /// The HEADERS frame of a create, with a `Content-Length` when one is given.
-fn create_headers(content_length: Option<usize>) -> Vec<u8> {
+pub(crate) fn create_headers(content_length: Option<usize>) -> Vec<u8> {
     // No dynamic table; then `:method POST` and `:scheme https` from the static table.
     let mut fields = vec![0, 0, 0xc0 | 0x14, 0xc0 | 0x17];
     field(0, "localhost", &mut fields);
@@ -65,16 +65,7 @@ async fn raw_create(
     content_length: Option<usize>,
     framed: usize,
 ) -> Option<Vec<u8>> {
-    let mut endpoint =
-        quinn::Endpoint::client("127.0.0.1:0".parse().expect("address")).expect("endpoint");
-    let crypto =
-        quinn::crypto::rustls::QuicClientConfig::try_from(client_tls(&[b"h3"])).expect("QUIC TLS");
-    endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(crypto)));
-    let connection = endpoint
-        .connect(address, "localhost")
-        .expect("connect")
-        .await
-        .expect("QUIC handshake");
+    let (_endpoint, connection) = quic(address).await;
     let (mut send, mut recv) = connection.open_bi().await.expect("stream");
     let mut request = create_headers(content_length);
     request.push(0x00);

@@ -22,7 +22,7 @@ pub const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// How often an idle connection is looked at.
 pub const IDLE_CHECK: Duration = Duration::from_secs(5);
 pub const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-/// An HTTP/1.1 request's headers must arrive within this.
+/// An HTTP/1.1 or HTTP/3 request's headers must arrive within this.
 pub const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// A request body must arrive within this once its headers have.
 pub const BODY_READ_TIMEOUT: Duration = Duration::from_secs(30);
@@ -37,10 +37,17 @@ pub const BODY_READ_TIMEOUT: Duration = Duration::from_secs(30);
 pub const STREAM_STALL_TIMEOUT: Duration = Duration::from_secs(120);
 /// The largest HTTP/1.1 read buffer, which bounds the request line and headers.
 pub const MAX_HTTP1_BUFFER_BYTES: usize = 64 * 1024;
-/// The largest decoded header block on HTTP/2 and HTTP/3.
+/// The largest decoded header block on HTTP/2 and HTTP/3, and the largest HTTP/3 frame other than
+/// a body's.
 pub const MAX_HEADER_BYTES: u32 = 16 * 1024;
 /// Concurrent requests on one HTTP/2 connection or HTTP/3 connection.
 pub const MAX_STREAMS_PER_CONNECTION: u32 = 512;
+/// Streams only the client sends on that one HTTP/3 connection may have open: the control and the
+/// two QPACK streams, and room for the types a client makes up, which are refused as they arrive.
+pub const MAX_CLIENT_STREAMS_PER_CONNECTION: u32 = 16;
+/// Request streams of one HTTP/3 connection that may end without a request on them. `h3` 0.0.8
+/// remembers the number of each until the connection closes, so past this it takes no more.
+pub const MAX_STREAMS_WITHOUT_A_REQUEST: usize = 1024;
 /// Initial HTTP/2 per-stream flow-control window (4 MiB) so WAN uploads saturate from RTT 1.
 pub const HTTP2_INITIAL_STREAM_WINDOW_BYTES: u32 = 4 * 1024 * 1024;
 /// Initial HTTP/2 connection-level flow-control window (8 MiB).

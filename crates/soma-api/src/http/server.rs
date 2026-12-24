@@ -8,6 +8,7 @@ use std::{
 };
 
 pub(crate) mod admit;
+mod caller;
 mod tunnelled;
 mod waiting_read;
 
@@ -216,6 +217,9 @@ fn serve_connection<M, F>(
                 (&instance_id, port),
             );
             return;
+        }
+        if matches!(resolve(&request), Ok(Route::Filesystem(..))) {
+            request.caller = caller::of(stream);
         }
         let keep_alive = request.keep_alive() && request_index + 1 < MAX_REQUESTS_PER_CONNECTION;
         let response = if matches!(resolve(&request), Ok(Route::Prewarm(_))) {

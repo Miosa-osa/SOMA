@@ -4,26 +4,27 @@
 //! consecutive ranges and written as consecutive ranges. A write never edits its target in place:
 //! it fills a temporary sibling, sets the sibling's mode, and renames it over the target, which
 //! is what the platform's guest daemon does too, so a concurrent reader sees the old file or the
-//! new one and never a mixture. A write that fails part way removes its sibling.
+//! new one through a file it opened once. A write that fails part way removes its sibling.
 //!
-//! Adding to an existing file is the one exception. Its other writers hold the file itself, so a
-//! copy renamed over it, or cutting it back after a failure, would take the file from under them.
-//! It is written in place, and a failure that may have left part of it there is
-//! [`Stop::PartlyAppended`], which no caller is told to retry.
+//! A read here is not that reader, because the guest opens the path again for every record; what
+//! is done about it is in `unchanged`.
 //!
-//! It is written from the size the file had when the append began, because the guest's write names
-//! an offset. What another process adds after that is overwritten, for as far as the append reaches.
+//! Adding to an existing file is the one exception: see `append`.
 
-use soma::{
-    BackendFailureKind, FileAnswer, FileKind, FileOperation, FileRefusal, ManagedFailure,
-    ManagedStateError,
+use soma::{FileAnswer, FileKind, FileOperation, FileRefusal};
+
+use super::{
+    GuestFiles, Stop,
+    append::{append, never_asked},
+    ask, kind_of,
+    staged::Staged,
+    stat,
+    unchanged::{RECORD, beginning, still_begins_with},
 };
-
-use super::{GuestFiles, Stop, ask, kind_of, staged::Staged, stat};
 use crate::runner::files::path::GuestPath;
 
 /// The most one facade call moves.
-const TRANSFER: usize = soma::MAX_FILE_BYTES;
+pub(super) const TRANSFER: usize = soma::MAX_FILE_BYTES;
 /// The mode a written file ends with when the call names none, as on the platform.
 const DEFAULT_FILE_MODE: u32 = 0o644;
 
@@ -66,15 +67,17 @@ pub(crate) fn read_whole(
             Ok(read) => read,
             // A guest without ranged reads still reads a whole file of one transfer.
             Err(Stop::Refused(FileRefusal::Unsupported)) if offset == 0 => {
-                match ask(
-                    guest,
-                    FileOperation::Read {
-                        path: bytes_of(path),
-                    },
-                )? {
-                    FileAnswer::Read { bytes } => (bytes, true),
-                    _ => return Err(Stop::Unexpected),
+                let bytes = read_at_once(guest, path)?;
+                if bytes.len() > cap {
+                    return Err(Stop::Refused(FileRefusal::TooLarge));
                 }
+                // Its beginning cannot be read again alone, so all of it is.
+                if bytes.len() > RECORD
+                    && !read_at_once(guest, path)?.starts_with(beginning(&bytes))
+                {
+                    return Err(Stop::Replaced);
+                }
+                return Ok(bytes);
             }
             Err(stop) => return Err(stop),
         };
@@ -84,6 +87,9 @@ pub(crate) fn read_whole(
         let empty = bytes.is_empty();
         contents.extend_from_slice(&bytes);
         if end {
+            if contents.len() > RECORD {
+                still_begins_with(guest, path, 0, beginning(&contents))?;
+            }
             return Ok(contents);
         }
         // A ranged read that is not at the end returns at least one byte; one that returned
@@ -94,7 +100,18 @@ pub(crate) fn read_whole(
     }
 }
 
-/// Reads part of a file, with where the part starts and how big the file is.
+/// Reads a file in the one operation a guest without ranged reads has for it.
+fn read_at_once(guest: &mut dyn GuestFiles, path: &GuestPath) -> Result<Vec<u8>, Stop> {
+    let whole = FileOperation::Read {
+        path: bytes_of(path),
+    };
+    match ask(guest, whole)? {
+        FileAnswer::Read { bytes } => Ok(bytes),
+        _ => Err(Stop::Unexpected),
+    }
+}
+
+/// Reads part of a file, with where the part starts and how big the file was just before.
 pub(crate) fn read_slice(
     guest: &mut dyn GuestFiles,
     path: &GuestPath,
@@ -111,6 +128,9 @@ pub(crate) fn read_slice(
     } else {
         read_range(guest, path, start, wanted)?.0
     };
+    if bytes.len() > RECORD {
+        still_begins_with(guest, path, start, beginning(&bytes))?;
+    }
     let offset = match slice {
         Slice::Tail(_) => size.saturating_sub(len(&bytes)),
         Slice::Range { .. } => start,
@@ -167,47 +187,6 @@ pub(crate) fn write(
         staged.discard(guest);
     }
     published
-}
-
-/// Adds `contents` to the existing file at `path`, which was `start` bytes long.
-fn append(
-    guest: &mut dyn GuestFiles,
-    path: &GuestPath,
-    start: u64,
-    contents: &[u8],
-) -> Result<u64, Stop> {
-    let mut end = start;
-    // A write of no bytes opens the file as every other one does and adds nothing, so a file that
-    // cannot be written to is refused here, with its cause and certainly unchanged.
-    write_ranges(guest, path, &mut end, &[], false)?;
-    // The guest writes one transfer as many records and opens the file for each, so a refusal from
-    // here on, whatever its cause, may follow records that were written.
-    match write_ranges(guest, path, &mut end, contents, false) {
-        Ok(()) => Ok(end),
-        Err(stop) if end == start && never_asked(&stop) => Err(stop),
-        Err(_) => Err(Stop::PartlyAppended),
-    }
-}
-
-/// Whether an operation that stopped this way is known not to have reached the guest.
-const fn never_asked(stop: &Stop) -> bool {
-    match stop {
-        Stop::Failed(ManagedFailure::Backend(kind)) => matches!(
-            kind,
-            BackendFailureKind::MachineBusy
-                | BackendFailureKind::SandboxPaused
-                | BackendFailureKind::ResourceConflict
-                | BackendFailureKind::Unsupported
-        ),
-        // An operation conflict is the engine finding that the backend, which was asked, answered
-        // about another operation.
-        Stop::Failed(ManagedFailure::State(ManagedStateError::OperationConflict))
-        | Stop::Refused(_)
-        | Stop::Unexpected
-        | Stop::PartlyAppended => false,
-        // The engine's own record refused the operation before any backend was asked.
-        Stop::Failed(_) => true,
-    }
 }
 
 /// Writes `contents` from `offset` in transfers, creating the file with the first one when asked,

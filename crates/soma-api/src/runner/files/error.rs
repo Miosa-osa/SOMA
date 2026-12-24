@@ -140,6 +140,15 @@ impl FileError {
         )
     }
 
+    /// A read whose file was replaced before the last of it was read.
+    pub(crate) fn replaced() -> Self {
+        Self::new(
+            422,
+            "FS_OPERATION_FAILED",
+            "read failed: the file was replaced or rewritten while it was read; read it again",
+        )
+    }
+
     /// The guest was reached and declined `operation`, for the cause it named.
     pub(crate) fn refused(operation: &str, refusal: FileRefusal) -> Self {
         match refusal {

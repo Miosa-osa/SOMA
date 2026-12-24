@@ -120,4 +120,13 @@ fn nothing_is_decided_from_a_size_its_owner_changed_while_the_host_is_busy() {
     host.resize_meanwhile = Some(Box::new(move || patch(&mut with(8), &owner)));
     tick(&mut host, &beside);
     assert_eq!(asked_while_busy(&beside), [None, None]);
+
+    // A suspension that is refused before the next reading lowered the size and gave it back,
+    // perhaps in part.
+    let suspended = sized("a4");
+    tick(&mut with(2), &suspended);
+    let route = format!("/v1/sandboxes/{}/suspend", suspended.as_str());
+    let (status, body) = call(&mut with(2), &identified("POST", &route, ""));
+    assert_eq!(status, 501, "{body}");
+    assert_eq!(asked_while_busy(&suspended), [None, None]);
 }

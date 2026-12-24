@@ -70,7 +70,7 @@ pub fn stalled(batch: &[ShippedLine], acked: u64) -> bool {
 
 /// Ships the journal to the control plane for the life of the process.
 ///
-/// Boot epochs ship oldest first. Each batch holds lines of one epoch and is posted as NDJSON;
+/// Earlier boot epochs ship before the current one, oldest first by name. Each batch holds lines of one epoch and is posted as NDJSON;
 /// the control plane answers with the highest contiguous offset it stored for that epoch, which
 /// is persisted beside the epoch's file so a restarted shipper resumes from `acked + 1`
 /// (contract C4). An earlier epoch that is fully delivered is deleted. Ingest is idempotent on
@@ -129,7 +129,10 @@ struct Source {
     batch_lines: usize,
 }
 
-/// Finds the next batch to ship, oldest epoch first, deleting earlier epochs once delivered.
+/// Finds the next batch to ship, deleting earlier epochs once delivered.
+///
+/// The epoch being written is the last one opened, whatever its name says: epochs are named by the
+/// clock, and one that was set back names this boot before the ones that came first.
 fn next_batch(
     mut target: Option<Target>,
     source: &Source,
@@ -139,7 +142,7 @@ fn next_batch(
             Some(current) => current,
             None => match epoch_files(&source.directory, &source.runner)?
                 .into_iter()
-                .next()
+                .min_by_key(|(epoch, _)| *epoch == source.current_epoch)
             {
                 Some((epoch, path)) => Target::open(epoch, path)?,
                 None => return Ok((None, Vec::new())),

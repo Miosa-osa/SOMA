@@ -15,6 +15,8 @@ mod facade;
 mod files;
 mod forward_unanswered;
 mod forwarding;
+mod h3_bounds;
+mod h3_left;
 mod h3_truncated;
 mod lifecycle;
 mod resources;

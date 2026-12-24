@@ -145,3 +145,27 @@ fn a_line_behind_a_torn_fragment_still_ships() {
     assert_eq!(offsets, [2, 3]);
     assert_eq!(shipped[0].bytes, format!("{}\n", line(2)).into_bytes());
 }
+
+/// Epochs are named by the clock. Set back before a restart, it names the new boot's journal
+/// before the one that still has lines to ship.
+#[test]
+fn an_unshipped_epoch_ships_before_the_current_one_whatever_its_name() {
+    let directory = scratch("epochs-clock");
+    let journal = Journal::open(&directory, "r").expect("opens");
+    journal.record(entry(200));
+    wait_for(&journal, 1);
+    let later = format!("{}9", journal.epoch());
+    std::fs::copy(journal.path(), directory.join(format!("r.{later}.ndjson"))).expect("copied");
+    let source = Source {
+        directory,
+        runner: "r".to_owned(),
+        current_epoch: journal.epoch().to_owned(),
+        written: journal.written_offset(),
+        batch_lines: 10,
+    };
+
+    let (target, batch) = next_batch(None, &source).expect("next batch");
+
+    assert_eq!(target.expect("a target").epoch, later);
+    assert_eq!(batch.len(), 1);
+}

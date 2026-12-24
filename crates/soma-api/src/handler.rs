@@ -52,7 +52,7 @@ pub fn handle<F: SandboxFacade + ?Sized>(facade: &mut F, request: &Request) -> R
     {
         Ok((tenant, route)) => {
             let operation = route.operation();
-            dispatch(facade, route, &request.body, &tenant)
+            dispatch(facade, route, request, &tenant)
                 .unwrap_or_else(|error| refuse(operation, error))
         }
         Err(error) => refuse("request", error),
@@ -62,16 +62,17 @@ pub fn handle<F: SandboxFacade + ?Sized>(facade: &mut F, request: &Request) -> R
 fn dispatch<F: SandboxFacade + ?Sized>(
     facade: &mut F,
     route: Route,
-    body: &[u8],
+    request: &Request,
     tenant: &crate::tenant::TenantId,
 ) -> Result<Response, ApiError> {
+    let body = request.body.as_slice();
     let operation = route.operation();
     scope::admit(facade, &route, tenant)?;
     match route {
         Route::CreateSandbox => create(facade, body, tenant),
         Route::ListSandboxes => scope::list(facade, operation, tenant),
         Route::Filesystem(instance_id, file_operation) => {
-            filesystem(facade, instance_id, file_operation, body)
+            filesystem(facade, instance_id, file_operation, request)
         }
         Route::Terminal(instance_id, terminal_operation) => {
             pty::serve(facade, instance_id, terminal_operation, body)
@@ -221,9 +222,11 @@ fn filesystem<F: SandboxFacade + ?Sized>(
     facade: &mut F,
     instance_id: soma::InstanceId,
     file_operation: FilesystemOperation,
-    body: &[u8],
+    request: &Request,
 ) -> Result<Response, ApiError> {
-    let request = parse::<FilesystemBody>(body)?.into_facade(instance_id, file_operation)?;
+    let request = parse::<FilesystemBody>(&request.body)?
+        .into_facade(instance_id, file_operation)?
+        .asked_by(request.caller.clone());
     let listed_from = match request.operation() {
         soma::FileOperation::ReadDirectoryFrom { offset, .. } => *offset,
         _ => 0,

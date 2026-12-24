@@ -45,6 +45,8 @@ pub struct Request {
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
     http11: bool,
+    /// Who to ask whether the client is still there, while a file call waits its turn.
+    pub(crate) caller: Option<soma::FileCaller>,
 }
 
 impl Request {
@@ -65,6 +67,7 @@ impl Request {
             headers,
             body,
             http11: true,
+            caller: None,
         }
     }
 
@@ -131,6 +134,7 @@ impl Request {
             headers,
             body: Vec::new(),
             http11,
+            caller: None,
         })
     }
 

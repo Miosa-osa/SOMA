@@ -250,3 +250,26 @@ async fn only_an_admitted_json_write_may_carry_a_large_body() {
         super::MAX_BODY_BYTES
     );
 }
+
+/// Each append finds where the file ends, or that there is none, before it writes.
+#[tokio::test]
+async fn appends_sent_at_once_all_land() {
+    let engine = Arc::new(Engine::default());
+    let runner = runner(&engine, r#""*""#, "null");
+    let id = created(&runner).await;
+    *engine.file_delay.lock().expect("delay") = std::time::Duration::from_millis(5);
+    let path = on(&id, "fs/write");
+    let append = |content: &str| {
+        let body = format!(r#"{{"path":"/tmp/log","content":"{content}","append":true}}"#);
+        let (runner, path) = (&runner, &path);
+        async move { call(runner, http::Method::POST, path, &body).await.status }
+    };
+
+    let answered = tokio::join!(append("a"), append("b"), append("c"));
+
+    assert_eq!(answered, (201, 201, 201));
+    let guest = engine.guest.lock().expect("guest");
+    let mut held = guest.file("/tmp/log").expect("the file").to_vec();
+    held.sort_unstable();
+    assert_eq!(held, b"abc");
+}

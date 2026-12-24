@@ -5,7 +5,7 @@ use std::{
 };
 
 use sha2::{Digest, Sha256};
-use soma::InstanceId;
+use soma::{FileCaller, InstanceId};
 use tokio::sync::OwnedSemaphorePermit;
 
 use crate::{
@@ -52,6 +52,8 @@ pub struct Backend {
     create: Option<Arc<OwnedSemaphorePermit>>,
     /// The hold on its sandbox every call on this backend keeps as long.
     held: Option<Arc<Held>>,
+    /// The request the file changes made on this backend are for.
+    caller: Option<FileCaller>,
 }
 
 impl Backend {
@@ -64,6 +66,7 @@ impl Backend {
             turn: None,
             create: None,
             held: None,
+            caller: None,
         }
     }
 
@@ -138,6 +141,23 @@ impl Backend {
             held: Some(Arc::new(held)),
             ..self
         }
+    }
+
+    /// This backend making file changes for a request that is there while `request` is.
+    ///
+    /// The transport drops a request's future when its client goes away, and what it was having
+    /// done runs on. The future keeps `request`, so what is left of a file change can be given up.
+    #[must_use]
+    pub fn asked_by(self, request: &Arc<()>) -> Self {
+        let request = Arc::downgrade(request);
+        Self {
+            caller: Some(FileCaller::new(move || request.strong_count() == 0)),
+            ..self
+        }
+    }
+
+    pub(crate) const fn caller(&self) -> Option<&FileCaller> {
+        self.caller.as_ref()
     }
 
     /// The bound on terminal reads that wait inside a guest while holding a facade.

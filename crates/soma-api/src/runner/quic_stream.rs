@@ -1,142 +1,48 @@
-//! The QUIC connection handed to `h3`, with each request stream's framing checked first.
+//! The QUIC streams `h3` reads, with their framing checked first.
 //!
-//! `h3` reads a request stream through the [`quic::RecvStream`] it is given. This module gives
-//! it one that follows the stream's frames as [`FrameBoundaries`] describes, so that `h3` never
-//! meets an empty DATA frame and never sees a stream end inside a frame. Everything else is
-//! `h3_quinn`'s, passed through.
+//! `h3` reads a stream through the [`quic::RecvStream`] it is given. This module gives it one
+//! that follows the stream's frames as [`FrameBoundaries`] describes, so that `h3` never meets an
+//! empty DATA frame, never sees a request stream end inside a frame, and never holds more of any
+//! stream than the frame bound.
 
 use std::{
-    collections::VecDeque,
-    io,
+    fmt,
+    pin::Pin,
     task::{Context, Poll, ready},
 };
 
 use bytes::Bytes;
 use h3::{
-    error::Code,
-    quic::{self, ConnectionErrorIncoming, StreamErrorIncoming, StreamId, WriteBuf},
+    error::{Code, StreamError},
+    quic::{self, StreamErrorIncoming, StreamId, WriteBuf},
 };
 
-use crate::runner::quic_frames::FrameBoundaries;
+use crate::runner::{
+    limits::HEADER_READ_TIMEOUT,
+    quic_frames::{FrameBoundaries, Refused},
+    quic_request::{self, SendStream},
+};
 
-type QuinnSend = h3_quinn::SendStream<Bytes>;
-
-/// A client's QUIC connection, as `h3` is given it.
-pub(crate) struct Connection(h3_quinn::Connection);
-
-impl Connection {
-    pub(crate) fn new(connection: quinn::Connection) -> Self {
-        Self(h3_quinn::Connection::new(connection))
-    }
-}
-
-impl quic::Connection<Bytes> for Connection {
-    type RecvStream = h3_quinn::RecvStream;
-    type OpenStreams = Opener;
-
-    fn poll_accept_recv(
-        &mut self,
-        context: &mut Context<'_>,
-    ) -> Poll<Result<Self::RecvStream, ConnectionErrorIncoming>> {
-        quic::Connection::<Bytes>::poll_accept_recv(&mut self.0, context)
-    }
-
-    fn poll_accept_bidi(
-        &mut self,
-        context: &mut Context<'_>,
-    ) -> Poll<Result<Self::BidiStream, ConnectionErrorIncoming>> {
-        let stream = ready!(quic::Connection::<Bytes>::poll_accept_bidi(
-            &mut self.0,
-            context
-        ))?;
-        Poll::Ready(Ok(BidiStream::checked(stream)))
-    }
-
-    fn opener(&self) -> Self::OpenStreams {
-        Opener(quic::Connection::<Bytes>::opener(&self.0))
-    }
-}
-
-impl quic::OpenStreams<Bytes> for Connection {
-    type BidiStream = BidiStream;
-    type SendStream = QuinnSend;
-
-    fn poll_open_bidi(
-        &mut self,
-        context: &mut Context<'_>,
-    ) -> Poll<Result<Self::BidiStream, StreamErrorIncoming>> {
-        let stream = ready!(quic::OpenStreams::<Bytes>::poll_open_bidi(
-            &mut self.0,
-            context
-        ))?;
-        Poll::Ready(Ok(BidiStream::checked(stream)))
-    }
-
-    fn poll_open_send(
-        &mut self,
-        context: &mut Context<'_>,
-    ) -> Poll<Result<Self::SendStream, StreamErrorIncoming>> {
-        quic::OpenStreams::<Bytes>::poll_open_send(&mut self.0, context)
-    }
-
-    fn close(&mut self, code: Code, reason: &[u8]) {
-        quic::OpenStreams::<Bytes>::close(&mut self.0, code, reason);
-    }
-}
-
-/// Opens streams on a [`Connection`].
-pub(crate) struct Opener(h3_quinn::OpenStreams);
-
-impl quic::OpenStreams<Bytes> for Opener {
-    type BidiStream = BidiStream;
-    type SendStream = QuinnSend;
-
-    fn poll_open_bidi(
-        &mut self,
-        context: &mut Context<'_>,
-    ) -> Poll<Result<Self::BidiStream, StreamErrorIncoming>> {
-        let stream = ready!(quic::OpenStreams::<Bytes>::poll_open_bidi(
-            &mut self.0,
-            context
-        ))?;
-        Poll::Ready(Ok(BidiStream::checked(stream)))
-    }
-
-    fn poll_open_send(
-        &mut self,
-        context: &mut Context<'_>,
-    ) -> Poll<Result<Self::SendStream, StreamErrorIncoming>> {
-        quic::OpenStreams::<Bytes>::poll_open_send(&mut self.0, context)
-    }
-
-    fn close(&mut self, code: Code, reason: &[u8]) {
-        quic::OpenStreams::<Bytes>::close(&mut self.0, code, reason);
-    }
-}
-
-/// Both directions of one request stream.
+/// Both directions of one request stream, until its headers have been read: a request that has
+/// its headers is split.
 pub(crate) struct BidiStream {
-    send: QuinnSend,
+    send: SendStream,
     recv: RecvStream,
+    headers_due: Pin<Box<tokio::time::Sleep>>,
 }
 
 impl BidiStream {
-    fn checked(stream: h3_quinn::BidiStream<Bytes>) -> Self {
-        let (send, recv) = quic::BidiStream::split(stream);
+    pub(crate) fn new(send: SendStream, recv: quic_request::RecvStream) -> Self {
         Self {
             send,
-            recv: RecvStream {
-                stream: recv,
-                frames: FrameBoundaries::default(),
-                passed: VecDeque::new(),
-                end: None,
-            },
+            recv: RecvStream::new(recv, FrameBoundaries::request()),
+            headers_due: Box::pin(tokio::time::sleep(HEADER_READ_TIMEOUT)),
         }
     }
 }
 
 impl quic::BidiStream<Bytes> for BidiStream {
-    type SendStream = QuinnSend;
+    type SendStream = SendStream;
     type RecvStream = RecvStream;
 
     fn split(self) -> (Self::SendStream, Self::RecvStream) {
@@ -169,11 +75,21 @@ impl quic::SendStream<Bytes> for BidiStream {
 impl quic::RecvStream for BidiStream {
     type Buf = Bytes;
 
+    /// A request refused before its headers have been read, or whose headers did not arrive in
+    /// time, is reset here: `h3` would finish it, which reads as an answer with nothing in it.
     fn poll_data(
         &mut self,
         context: &mut Context<'_>,
     ) -> Poll<Result<Option<Bytes>, StreamErrorIncoming>> {
-        self.recv.poll_data(context)
+        // Looked at first, so that frames which are not headers do not put the time off.
+        if self.recv.end.is_none() && self.headers_due.as_mut().poll(context).is_ready() {
+            self.recv.refuse(Code::H3_REQUEST_INCOMPLETE);
+        }
+        let polled = self.recv.poll_data(context);
+        if let Some(End::Refused(code)) = self.recv.end {
+            quic::SendStream::<Bytes>::reset(&mut self.send, code.value());
+        }
+        polled
     }
 
     fn stop_sending(&mut self, error_code: u64) {
@@ -185,25 +101,68 @@ impl quic::RecvStream for BidiStream {
     }
 }
 
-/// How a request stream ended.
+/// How a stream ended.
 #[derive(Clone, Copy)]
 enum End {
     /// The client finished it between two frames.
     Finished,
-    /// The client finished it inside a frame, or sent a frame that cannot be followed.
-    Malformed,
+    /// The client finished it inside a frame, sent a frame that is not accepted, or sent no
+    /// headers in time, which this code names.
+    Refused(Code),
 }
 
-/// The receiving half of a request stream: the client's bytes, with their framing checked.
-pub(crate) struct RecvStream {
-    stream: h3_quinn::RecvStream,
+/// Why reading a stream failed when the client's bytes were refused.
+#[derive(Debug)]
+struct RefusedStream(Code);
+
+impl fmt::Display for RefusedStream {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "the stream's frames are refused: {}", self.0)
+    }
+}
+
+impl std::error::Error for RefusedStream {}
+
+/// The code a request stream is reset with after reading its body failed with `error`.
+pub(crate) fn reset_code(error: &StreamError) -> Code {
+    match error {
+        StreamError::Undefined { 0: cause, .. } => cause
+            .downcast_ref::<RefusedStream>()
+            .map_or(Code::H3_REQUEST_INCOMPLETE, |refused| refused.0),
+        _ => Code::H3_REQUEST_INCOMPLETE,
+    }
+}
+
+/// The receiving half of a stream: the client's bytes, with their framing checked.
+pub(crate) struct RecvStream<S = quic_request::RecvStream> {
+    stream: S,
     frames: FrameBoundaries,
-    /// Bytes followed and not yet taken by `h3`.
-    passed: VecDeque<Bytes>,
+    /// Bytes that arrived and have not been followed yet.
+    arrived: Bytes,
     end: Option<End>,
 }
 
-impl quic::RecvStream for RecvStream {
+impl<S> RecvStream<S> {
+    pub(crate) const fn new(stream: S, frames: FrameBoundaries) -> Self {
+        Self {
+            stream,
+            frames,
+            arrived: Bytes::new(),
+            end: None,
+        }
+    }
+}
+
+impl<S: quic::RecvStream> RecvStream<S> {
+    /// Ends the stream: what is still in flight is not wanted, and what has arrived is let go.
+    fn refuse(&mut self, code: Code) {
+        self.arrived = Bytes::new();
+        self.stream.stop_sending(code.value());
+        self.end = Some(End::Refused(code));
+    }
+}
+
+impl<S: quic::RecvStream<Buf = Bytes>> quic::RecvStream for RecvStream<S> {
     type Buf = Bytes;
 
     /// The next bytes; `None` only once the client has finished the stream between two frames.
@@ -212,30 +171,32 @@ impl quic::RecvStream for RecvStream {
         context: &mut Context<'_>,
     ) -> Poll<Result<Option<Bytes>, StreamErrorIncoming>> {
         loop {
-            if let Some(bytes) = self.passed.pop_front() {
-                return Poll::Ready(Ok(Some(bytes)));
-            }
             match self.end {
                 Some(End::Finished) => return Poll::Ready(Ok(None)),
-                Some(End::Malformed) => {
+                Some(End::Refused(code)) => {
                     return Poll::Ready(Err(StreamErrorIncoming::Unknown(Box::new(
-                        io::Error::new(
-                            io::ErrorKind::UnexpectedEof,
-                            "the request stream does not end where its frames do",
-                        ),
+                        RefusedStream(code),
                     ))));
                 }
                 None => {}
             }
-            match ready!(self.stream.poll_data(context))? {
-                Some(chunk) => {
-                    if self.frames.follow(chunk, &mut self.passed).is_err() {
-                        self.end = Some(End::Malformed);
+            let refused = match self.frames.next(&mut self.arrived) {
+                Ok(Some(piece)) => return Poll::Ready(Ok(Some(piece))),
+                Ok(None) => match ready!(self.stream.poll_data(context))? {
+                    Some(chunk) => {
+                        self.arrived = chunk;
+                        continue;
                     }
-                }
-                None if self.frames.between_frames() => self.end = Some(End::Finished),
-                None => self.end = Some(End::Malformed),
-            }
+                    None if self.frames.may_end() => {
+                        self.end = Some(End::Finished);
+                        continue;
+                    }
+                    None => Code::H3_REQUEST_INCOMPLETE,
+                },
+                Err(Refused::Unframed) => Code::H3_FRAME_ERROR,
+                Err(Refused::TooLong) => Code::H3_EXCESSIVE_LOAD,
+            };
+            self.refuse(refused);
         }
     }
 

@@ -170,14 +170,14 @@ fn backend_failure_error(kind: BackendFailureKind) -> PlatformError {
             "this checkpoint requires a compatible host",
             false,
         ),
-        // The request was never sent, so it is retryable whatever it would have done.
+        // Nothing was done, so it is retryable whatever it would have done. It does not say that
+        // the sandbox is alive: a machine host that died while this waited is answered so too.
         BackendFailureKind::MachineBusy => PlatformError::new(
             429,
             "SANDBOX_BUSY",
-            "the sandbox served other requests for the whole wait; nothing was done, retry",
+            "the sandbox's machine could not take the request now; nothing was done, retry",
             true,
-        )
-        .with_details(serde_json::json!({"sandbox_alive": true})),
+        ),
         BackendFailureKind::SandboxPaused => alive(
             409,
             "SANDBOX_PAUSED",

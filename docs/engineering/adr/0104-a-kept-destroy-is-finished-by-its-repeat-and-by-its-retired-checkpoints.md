@@ -31,7 +31,8 @@ The admission is narrow: the recorded operation is a stop, its status is stopped
 A stop that repeats the identity of a destroy still conflicts, and so does a destroy that repeats the identity of a suspension or of a command.
 
 The same holds for a stop that did not complete.
-A kept destroy whose stop died part way leaves the record `Terminating` as a stop under the destroy's identity.
+A kept destroy that died part way left the record `Terminating` as a stop under the destroy's identity.
+[ADR 0105](0105-bounded-termination-waits-and-launch-settlement.md) since records it as a destroy until its machine is released, so only records of earlier builds are in this state.
 As first built, the destroy sent again met its own identity on that record and was refused with `OperationConflict` every time.
 A forced destroy now adopts a record left `Terminating` as a stop or a suspension under its own `operation_id`: it records the termination again as a destroy, finishes the cleanup, and the same destroy then replays (`TerminationMode::may_finish` in `crates/soma/src/engine/managed_termination/mode.rs`).
 Only a destroy adopts its own identity this way; a stop that reuses an identity still conflicts.
@@ -54,14 +55,15 @@ The route uses it in two places.
 With `discard_checkpoints` true it runs after the discards and before the destroy, and a failure refuses the request as `503 checkpoint_discard_unconfirmed`, which a caller already repeats.
 After any destroy it runs before the checkpoints are listed for the answer, and `retained_checkpoints` is absent when it fails.
 The member was already absent when the store could not be read, so a caller that treats an absent member as "not confirmed" needs no change.
-The host also runs it, without failing the destroy, when it discards the checkpoints of an Instance the engine destroyed.
+The host also runs it after every destroy, without failing the destroy.
+It no longer discards any published checkpoint there (ADR 0105).
 
 `GET /v1/sandboxes/{instance}/checkpoints` is unchanged and does not show a retired checkpoint.
 A retired checkpoint can no longer be restored or forked, so listing it as published would be untrue, and a read route that removes files was not wanted.
 
 ### A destroy that cannot list the checkpoints stops nothing
 
-Whether a destroy is kept is decided from the listing of the sandbox's published checkpoints.
+Whether a destroy is kept is decided from the listing of the sandbox's published checkpoints, which ADR 0105 since reads again once the machine is released.
 As first built, a listing that failed was read as a sandbox with no checkpoints, and the kept destroy became a real destroy that left the images on the host with no record to discard them by.
 `LocalRuntime::destroy_machine` now refuses with `ManagedFailure::StateStore(StateStoreFailureKind::Unavailable)` before anything is stopped or destroyed, which the route answers as a retryable `500 state_store_failure`.
 The listing reads only the entries filed under the sandbox, so a foreign entry in the checkpoint root no longer fails it; an entry filed under the sandbox that cannot be read still does.

@@ -61,6 +61,7 @@ impl Staged {
     /// It is asked for whether or not a write is known to have made the sibling: a write that
     /// failed may have created it, and nothing else has its name.
     pub(crate) fn discard(&self, guest: &mut dyn GuestFiles) {
+        guest.to_the_end();
         let _removed = remove(guest, &self.temporary, false);
     }
 }

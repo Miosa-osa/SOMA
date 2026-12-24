@@ -17,6 +17,8 @@ use std::{
 use soma::InstanceId;
 use soma_local::{DimensionState, ResizeFailure, ResizeOutcome};
 
+use crate::autosize::size_changed;
+
 /// The sandboxes being suspended, each with the memory sizes its owner has asked for since, in MiB
 /// and in order.
 static SUSPENDING: Mutex<BTreeMap<String, Vec<u64>>> = Mutex::new(BTreeMap::new());
@@ -31,28 +33,35 @@ pub(crate) fn suspending(instance: &InstanceId) -> bool {
 }
 
 /// One suspension at work, until dropped.
-pub(super) struct Suspending(String);
+///
+/// It changes the sandbox's size, so automatic sizing is told once it is at work and again before
+/// it ends: what was decided or known before either is then not used ([`size_changed`]).
+pub(super) struct Suspending(InstanceId);
 
 impl Suspending {
     /// Nothing while another suspension of the same sandbox is at work.
     pub(super) fn begin(instance: &InstanceId) -> Option<Self> {
-        let mut table = table();
-        if table.contains_key(instance.as_str()) {
-            return None;
+        {
+            let mut table = table();
+            if table.contains_key(instance.as_str()) {
+                return None;
+            }
+            table.insert(instance.as_str().to_owned(), Vec::new());
         }
-        table.insert(instance.as_str().to_owned(), Vec::new());
-        Some(Self(instance.as_str().to_owned()))
+        size_changed(instance);
+        Some(Self(instance.clone()))
     }
 
     /// The memory size the owner last asked for since this suspension began.
     pub(super) fn owners_size(&self) -> Option<u64> {
-        table().get(&self.0)?.last().copied()
+        table().get(self.0.as_str())?.last().copied()
     }
 }
 
 impl Drop for Suspending {
     fn drop(&mut self) {
-        table().remove(&self.0);
+        size_changed(&self.0);
+        table().remove(self.0.as_str());
     }
 }
 

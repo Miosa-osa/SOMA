@@ -81,7 +81,8 @@ fn a_file_larger_than_one_transfer_is_written_in_ranges_and_reads_back_identical
             .iter()
             .filter(|name| **name == "read_range")
             .count(),
-        3
+        4,
+        "three transfers, and the first record again"
     );
 }
 

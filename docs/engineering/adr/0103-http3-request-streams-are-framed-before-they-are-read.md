@@ -18,8 +18,10 @@ A request stream is a client's bytes, and the project treats them as hostile inp
 
 ## Decision
 
-The runner gives `h3` its own QUIC connection type, `runner::quic_stream::Connection`, in place of `h3_quinn::Connection`.
-It differs in one place: the receiving half of every request stream follows the stream's frames as the bytes arrive, before `h3` reads them.
+The runner gives `h3` its own QUIC connection type, `runner::quic_connection::Connection`, in place of `h3_quinn::Connection`.
+It differs in two places.
+It accepts request streams on `quinn` itself, because `h3_quinn` does not tell that a client stopped the answer before the answer is written ([ADR 0115](0115-platform-only-host-routes-and-admission-refusals.md)).
+And the receiving half of every request stream follows the stream's frames as the bytes arrive, before `h3` reads them.
 
 - A DATA frame with no payload is taken out of the stream.
 - A stream the client finishes inside a frame, header or payload, is reported to `h3` as a stream failure and never as an end.
@@ -35,7 +37,7 @@ HTTP/3 frames a body without that header, so `h3` does not compare them, and a b
 
 - On a route whose body is read whole, the request stream is reset with `H3_MESSAGE_ERROR` and the request is not served.
 - On the streamed upload route, the body ends with the fault a broken connection gives, and the upload is refused as interrupted.
-- A stream that fails or ends inside a frame while its body is read is reset with `H3_REQUEST_INCOMPLETE`.
+- A stream that fails or ends inside a frame while its body is read is reset with `H3_REQUEST_INCOMPLETE`, and one with a frame the runner refuses with the code of that refusal ([ADR 0112](0112-runner-streams-journal-feed-and-intake-bounds.md)).
 
 ## Consequences
 

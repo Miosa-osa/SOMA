@@ -1,13 +1,25 @@
-use std::{io, net::SocketAddr, sync::Arc, time::Instant};
+use std::{
+    io,
+    net::SocketAddr,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Instant,
+};
 
 use bytes::{Bytes, BytesMut};
+use h3::quic::SendStream as _;
 
 use crate::runner::{
     body::{self, StreamedBody},
     limits::{
-        BODY_READ_TIMEOUT, IDLE_TIMEOUT, MAX_HEADER_BYTES, MAX_STREAMS_PER_CONNECTION, PerIp,
-        Place, QUIC_CONNECTION_WINDOW_BYTES, QUIC_STREAM_WINDOW_BYTES, TLS_HANDSHAKE_TIMEOUT,
+        BODY_READ_TIMEOUT, IDLE_TIMEOUT, MAX_CLIENT_STREAMS_PER_CONNECTION, MAX_HEADER_BYTES,
+        MAX_STREAMS_PER_CONNECTION, MAX_STREAMS_WITHOUT_A_REQUEST, PerIp, Place,
+        QUIC_CONNECTION_WINDOW_BYTES, QUIC_STREAM_WINDOW_BYTES, TLS_HANDSHAKE_TIMEOUT,
     },
+    quic_connection,
+    quic_request::{ClientLeft, SendStream},
     quic_stream,
     service::{BodyRoom, Runner, RunnerRequest, RunnerResponse},
     tls::CertificateStore,
@@ -32,6 +44,9 @@ pub fn bind_quic(
     let mut server = quinn::ServerConfig::with_crypto(Arc::new(crypto));
     let mut transport = quinn::TransportConfig::default();
     transport.max_concurrent_bidi_streams(MAX_STREAMS_PER_CONNECTION.into());
+    transport.max_concurrent_uni_streams(MAX_CLIENT_STREAMS_PER_CONNECTION.into());
+    // Nothing reads a datagram, so none is accepted to be kept.
+    transport.datagram_receive_buffer_size(None);
     transport.stream_receive_window(QUIC_STREAM_WINDOW_BYTES.into());
     transport.receive_window(QUIC_CONNECTION_WINDOW_BYTES.into());
     transport.send_window(u64::from(QUIC_CONNECTION_WINDOW_BYTES));
@@ -75,17 +90,54 @@ pub async fn serve_quic(
             else {
                 return;
             };
+            let connection = quic_connection::Connection::new(connection);
+            let last_accepted = connection.last_accepted();
             let Ok(mut connection) = h3::server::builder()
                 .max_field_section_size(u64::from(MAX_HEADER_BYTES))
-                .build::<_, Bytes>(quic_stream::Connection::new(connection))
+                .build::<_, Bytes>(connection)
                 .await
             else {
                 return;
             };
-            while let Ok(Some(resolver)) = connection.accept().await {
+            let without_a_request = Arc::new(AtomicUsize::new(0));
+            while let Ok(Some(mut resolver)) = connection.accept().await {
+                if without_a_request.load(Ordering::Relaxed) >= MAX_STREAMS_WITHOUT_A_REQUEST {
+                    // The client is told that this stream and those after it are not served, and
+                    // `h3` refuses the later ones itself, without remembering them. What is
+                    // already being served goes on, and the client closes the connection: closing
+                    // it here would drop answers that have not reached the client yet.
+                    let _told = connection.shutdown(0).await;
+                    resolver
+                        .frame_stream
+                        .reset(h3::error::Code::H3_REQUEST_REJECTED.value());
+                    continue;
+                }
+                let client_left = last_accepted.take();
                 let runner = Arc::clone(&runner);
+                let without_a_request = Arc::clone(&without_a_request);
                 tokio::spawn(async move {
-                    let _answered = serve_h3_request(resolver, &runner).await;
+                    let received = Instant::now();
+                    // Nobody's key has been looked at yet: `quic_stream` bounds how long the
+                    // headers may take, and `quic_frames` how much of them may arrive.
+                    match resolver.resolve_request().await {
+                        Ok((request, stream)) => {
+                            let served =
+                                serve_h3_request(request, stream, client_left, received, &runner);
+                            let _answered = served.await;
+                        }
+                        // Headers that were read whole and are too long, or are no request, have
+                        // been answered or reset, and `h3` has forgotten the stream.
+                        Err(
+                            h3::error::StreamError::HeaderTooBig { .. }
+                            | h3::error::StreamError::StreamError {
+                                code: h3::error::Code::H3_MESSAGE_ERROR,
+                                ..
+                            },
+                        ) => {}
+                        Err(_) => {
+                            without_a_request.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
                 });
             }
         });
@@ -93,11 +145,12 @@ pub async fn serve_quic(
 }
 
 async fn serve_h3_request(
-    resolver: h3::server::RequestResolver<quic_stream::Connection, Bytes>,
+    request: http::Request<()>,
+    stream: h3::server::RequestStream<quic_stream::BidiStream, Bytes>,
+    client_left: ClientLeft,
+    received: Instant,
     runner: &Runner,
 ) -> Result<(), h3::error::StreamError> {
-    let received = Instant::now();
-    let (request, stream) = resolver.resolve_request().await?;
     let (mut stream, mut incoming) = stream.split();
     let authorization = authorization(request.headers());
     let (method, path, key) = (
@@ -142,7 +195,7 @@ async fn serve_h3_request(
                 }
                 Ok(Err(error)) => {
                     // The body failed or stopped inside a frame: there is no request to answer.
-                    stream.stop_stream(h3::error::Code::H3_REQUEST_INCOMPLETE);
+                    stream.stop_stream(quic_stream::reset_code(&error));
                     return Err(error);
                 }
                 Err(_) => None,
@@ -157,21 +210,25 @@ async fn serve_h3_request(
     let response = match read {
         Some(Ok((body, streamed))) => {
             let (parts, ()) = request.into_parts();
-            runner
-                .handle(RunnerRequest {
-                    method: parts.method,
-                    path: parts.uri.path().to_owned(),
-                    query: parts.uri.query().map(str::to_owned),
-                    authorization,
-                    body,
-                    received,
-                    forwarded: false,
-                    // HTTP/3 has no `Upgrade`; a tunnel needs HTTP/1.1.
-                    upgrade: false,
-                    content_type,
-                    streamed,
-                })
-                .await
+            let handled = runner.handle(RunnerRequest {
+                method: parts.method,
+                path: parts.uri.path().to_owned(),
+                query: parts.uri.query().map(str::to_owned),
+                authorization,
+                body,
+                received,
+                forwarded: false,
+                // HTTP/3 has no `Upgrade`; a tunnel needs HTTP/1.1.
+                upgrade: false,
+                content_type,
+                streamed,
+            });
+            // As on TCP, a request nobody waits for any more is dropped, and what it began that
+            // has to reach its end does so without it.
+            tokio::select! {
+                response = handled => response,
+                () = client_left => return Ok(()),
+            }
         }
         Some(Err(refused)) => refused,
         None => request_timeout(),
@@ -183,7 +240,7 @@ async fn serve_h3_request(
 
 /// Sends the runner's answer, and journals the request once it is out.
 async fn answer(
-    stream: &mut h3::server::RequestStream<h3_quinn::SendStream<Bytes>, Bytes>,
+    stream: &mut h3::server::RequestStream<SendStream, Bytes>,
     mut response: RunnerResponse,
     runner: &Runner,
 ) -> Result<(), h3::error::StreamError> {

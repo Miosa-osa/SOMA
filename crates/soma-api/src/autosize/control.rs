@@ -1,10 +1,10 @@
 //! The controller: each sandbox read apart from the others, and the
 //! change it calls for.
 
+mod at_work;
 mod known;
 
-use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -15,10 +15,14 @@ use super::guest::{Reading, measure};
 use super::{Change, HISTORY, Sample, decide, forget, idle, note, sandboxes};
 use crate::handler::suspension::at_work::suspending;
 
+use at_work::AtWork;
 pub(super) use known::Known;
 
 /// How often each sandbox is read.
 pub const INTERVAL: Duration = Duration::from_secs(2);
+
+/// How many rounds leave out a sandbox that was found not running, which are 30 seconds.
+pub(super) const ROUNDS_AT_REST: u32 = 15;
 
 /// What the controller asks of the machines of this host.
 pub trait Machines: Send + Sync {
@@ -36,31 +40,6 @@ pub trait Machines: Send + Sync {
 
     /// Whether this host still holds the sandbox, or `None` when it could not be asked.
     fn holds(&self, instance: &InstanceId) -> Option<bool>;
-}
-
-/// The sandboxes whose reading is not finished.
-static AT_WORK: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-
-/// One sandbox's reading, until dropped.
-struct AtWork(String);
-
-impl AtWork {
-    /// Nothing while the last reading of the same sandbox is not finished.
-    fn begin(instance: &str) -> Option<Self> {
-        at_work()
-            .insert(instance.to_owned())
-            .then(|| Self(instance.to_owned()))
-    }
-}
-
-impl Drop for AtWork {
-    fn drop(&mut self) {
-        at_work().remove(&self.0);
-    }
-}
-
-fn at_work() -> std::sync::MutexGuard<'static, BTreeSet<String>> {
-    AT_WORK.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Starts the controller, one reading of every sandbox per interval.
@@ -82,9 +61,17 @@ pub fn spawn(machines: Arc<dyn Machines>) -> std::io::Result<thread::JoinHandle<
 /// Begins one reading of every sandbox and waits for none of them.
 ///
 /// Each has a thread of its own, because a machine's host may keep whoever asks it waiting for
-/// minutes. A sandbox whose last reading is not finished is left out, so it costs one thread.
+/// minutes. A sandbox whose last reading is not finished is left out, so it costs one thread, and
+/// one that was found not running is left out for a while, because nothing about it changes.
 pub fn round(machines: &Arc<dyn Machines>) {
-    let instances: Vec<String> = sandboxes().keys().cloned().collect();
+    let instances: Vec<String> = sandboxes()
+        .iter_mut()
+        .filter_map(|(instance, entry)| {
+            let rested = entry.rounds_at_rest == 0;
+            entry.rounds_at_rest = entry.rounds_at_rest.saturating_sub(1);
+            rested.then(|| instance.clone())
+        })
+        .collect();
     for instance in instances {
         let Some(at_work) = AtWork::begin(&instance) else {
             continue;
@@ -111,68 +98,95 @@ pub fn round(machines: &Arc<dyn Machines>) {
 /// A sandbox this service is suspending is left alone, because grown again it could not be
 /// suspended. Its range stays, so a suspension that is refused leaves it as its owner has it.
 pub fn tick<M: Machines + ?Sized>(machines: &M, instance: &InstanceId) {
-    if suspending(instance) {
-        size_changed(instance);
-        return;
-    }
     let Some((known, changes)) = sandboxes()
         .get(instance.as_str())
         .map(|entry| (entry.known, entry.changes))
     else {
         return;
     };
+    // After `changes` was read: a suspension notes a change once it is at work and once more before
+    // it ends, so one that is not seen here is told by `changes` later.
+    if suspending(instance) {
+        return;
+    }
     let read = known
         .filter(Known::is_recent)
         .and_then(|known| Some((known.read_once(), known.read()?)));
     let Some((known, reading)) = read.or_else(|| ask(machines, instance, known)) else {
         return;
     };
+    if let Some(due) = due(instance, known, reading, changes) {
+        apply(machines, instance, &due);
+    }
+}
+
+/// A change one reading calls for.
+struct Due {
+    request: ResizeRequest,
+    /// What it was decided from.
+    sample: Sample,
+    changes: u64,
+    /// What is remembered once it is made.
+    calm: decide::Calm,
+}
+
+/// Takes in one reading, made while the entry counted `changes`, and decides what it calls for.
+fn due(instance: &InstanceId, known: Known, reading: Reading, changes: u64) -> Option<Due> {
     let size = known.size;
-    let (sample, calm, request) = {
-        let mut all = sandboxes();
-        let Some(entry) = all.get_mut(instance.as_str()) else {
-            return;
-        };
-        if entry.changes != changes {
-            // The host may have stated the size before it was changed.
-            return;
-        }
-        entry.known = Some(known);
-        let previous = entry.last_reading.replace(reading);
-        let Some(previous) = previous.filter(|previous| previous.process == reading.process) else {
-            // Another machine than before, if there was one.
-            entry.calm = decide::Calm::default();
-            return;
-        };
-        let sample = Sample {
-            cpu_used: reading.cores_since(&previous),
-            cpu_limit: size.cpu_limit,
-            memory_used_mb: reading.memory_used_mb,
-            memory_total_mb: size.memory_mb,
-        };
-        entry.last = Some(sample);
-        entry.problem = None;
-        // Kept whatever becomes of the change below, or a rise during one long command would be
-        // measured from the latest reading each time and never be seen.
-        entry.calm.baseline_mb.get_or_insert(sample.memory_used_mb);
-        let mut calm = entry.calm;
-        let (cpu_count, memory_mb) = decide::next(&entry.policy, &size, &sample, &mut calm);
-        if cpu_count.is_none() && memory_mb.is_none() {
-            entry.calm = calm;
-            return;
-        }
-        let request = ResizeRequest {
+    let mut all = sandboxes();
+    // Another count means that the host may have stated the size before it was changed.
+    let entry = all
+        .get_mut(instance.as_str())
+        .filter(|entry| entry.changes == changes)?;
+    entry.known = Some(known);
+    let previous = entry.last_reading.replace(reading);
+    let Some(previous) = previous.filter(|previous| previous.process == reading.process) else {
+        // Another machine than before, if there was one.
+        entry.calm = decide::Calm::default();
+        return None;
+    };
+    let sample = Sample {
+        cpu_used: reading.cores_since(&previous),
+        cpu_limit: size.cpu_limit,
+        memory_used_mb: reading.memory_used_mb,
+        memory_total_mb: size.memory_mb,
+    };
+    entry.last = Some(sample);
+    entry.problem = None;
+    // Kept whatever becomes of the change, or a rise during one long command would be measured
+    // from the latest reading each time and never be seen.
+    entry.calm.baseline_mb.get_or_insert(sample.memory_used_mb);
+    let mut calm = entry.calm;
+    let (cpu_count, memory_mb) = decide::next(&entry.policy, &size, &sample, &mut calm);
+    if cpu_count.is_none() && memory_mb.is_none() {
+        entry.calm = calm;
+        return None;
+    }
+    Some(Due {
+        request: ResizeRequest {
             cpu_count,
             memory_mb,
-        };
-        (sample, calm, request)
-    };
-    // Looked at again: a suspension may have begun since the reading.
-    if suspending(instance) {
+        },
+        sample,
+        changes,
+        calm,
+    })
+}
+
+/// Asks the host for `due`, unless something changed the size since it was decided, a suspension
+/// began, or the range was turned off.
+///
+/// The host serves callers in the order they reach it, so an owner's change that begins after this
+/// look and still reaches the host first is replaced by `due`. Nothing here can tell that.
+fn apply<M: Machines + ?Sized>(machines: &M, instance: &InstanceId, due: &Due) {
+    let stands = sandboxes()
+        .get(instance.as_str())
+        .is_some_and(|entry| entry.changes == due.changes);
+    if !stands {
         return;
     }
-    match machines.resize(instance, request) {
-        Ok(outcome) => record(instance, &sample, calm, &outcome),
+    match machines.resize(instance, due.request) {
+        Ok(outcome) => record(instance, due, &outcome),
         // What was remembered stays as it was before the decision, which is then made again.
         Err(_) => note(
             instance,
@@ -230,7 +244,7 @@ pub(crate) fn size_changed(instance: &InstanceId) {
     }
 }
 
-fn record(instance: &InstanceId, sample: &Sample, calm: decide::Calm, outcome: &ResizeOutcome) {
+fn record(instance: &InstanceId, due: &Due, outcome: &ResizeOutcome) {
     let at_unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs());
@@ -238,7 +252,7 @@ fn record(instance: &InstanceId, sample: &Sample, calm: decide::Calm, outcome: &
     let Some(entry) = all.get_mut(instance.as_str()) else {
         return;
     };
-    entry.calm = calm;
+    entry.calm = due.calm;
     // Still nothing when the size was changed beside this.
     entry.known = entry
         .known
@@ -258,10 +272,14 @@ fn record(instance: &InstanceId, sample: &Sample, calm: decide::Calm, outcome: &
     };
     push(
         "cpu",
-        u64::from(sample.cpu_limit),
+        u64::from(due.sample.cpu_limit),
         u64::from(outcome.cpu.applied),
     );
-    push("memory", sample.memory_total_mb, outcome.memory.total_mb);
+    push(
+        "memory",
+        due.sample.memory_total_mb,
+        outcome.memory.total_mb,
+    );
     entry.problem = outcome
         .memory
         .reason

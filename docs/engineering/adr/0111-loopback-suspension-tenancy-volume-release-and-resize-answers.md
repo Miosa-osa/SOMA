@@ -83,11 +83,16 @@ A sandbox the host does not hold is still `404 machine_not_found`, and one that 
 `crates/soma-api/src/autosize` holds the rules.
 
 - Each sandbox is read by a thread of its own, every two seconds, and one whose last reading is not finished is left out, so a busy or hung machine host holds up only its own sandbox.
+  One that is found not running is left out for the next 15 rounds, so it is sized again within about 30 seconds of its next start.
 - Use is read from the process that holds the machine, in `/proc`, and from nowhere else.
   The fallback that read the guest's own counters through a file operation is removed: it waited behind commands and counted as use.
   A sandbox whose process the service cannot see is not sized, and `problem` says that its usage could not be read.
 - The machine host is asked for the size at the first reading, after a `PATCH .../resources` or a suspension of the same service, and otherwise about every 30 seconds.
-  From the moment such a change is sent, the size stated before it is dropped and nothing is decided until the host has stated the size again, so automatic sizing does not undo what the owner just set.
+  From the moment such a change is sent, the size stated before it is dropped and nothing is decided until the host has stated the size again.
+  That holds for a suspension when it begins and again when it ends, also when it is refused before the next reading.
+  A change decided before that moment is dropped if it has not been sent to the host yet.
+  One that was sent just before a `PATCH` and reaches the host just after it still replaces what the owner set, because the host serves callers in the order they reach it and cannot tell which was decided first.
+  An earlier revision of this record said that automatic sizing never does so.
   A size that is only 30 seconds old stays in use while the host is busy.
 - The machine host answers one caller at a time, so a sandbox is not resized while it runs a command.
   A change that is due waits up to 10 seconds for the host and is decided again at the next reading, so it is usually made when that command ends.
@@ -143,9 +148,9 @@ The authors of the changes reported these tests as passing against a route doubl
 `a_failure_beside_a_create_of_the_same_sandbox_keeps_its_owner` in the same file covers an attach and a create that fail while another create of the same identity is at work.
 `a_failed_attach_keeps_the_owner_another_attached_volume_relies_on` in the same file covers an attach that fails beside another attach for the same identity, or after one: the identity keeps its owner while a volume of that tenant is bound to it, or while the host does not say.
 
-`a_hung_sandbox_holds_up_no_other_and_a_busy_one_is_changed_once_it_is_free` in `crates/soma-api/tests/autosize_controller.rs` covers the readings beside a busy and a hung host, against scripted machines.
+`a_hung_sandbox_holds_up_no_other_and_a_busy_one_is_changed_once_it_is_free` in `crates/soma-api/tests/autosize_controller.rs` covers the readings beside a busy, a hung and a stopped host, against scripted machines.
 `a_guest_that_was_shrunk_until_it_was_full_grows_for_its_next_build`, `a_full_guest_at_work_that_needs_no_more_is_grown_one_step_and_no_further` and `a_range_that_ends_between_two_blocks_is_served_up_to_the_last_whole_one` cover the decision over simulated readings.
-`nothing_is_decided_from_a_size_its_owner_changed_while_the_host_is_busy` in `crates/soma-api/tests/autosize_owners_size.rs` covers a `PATCH` before, beside and after what automatic sizing asks, and `a_rise_in_memory_is_measured_from_the_first_reading_of_a_command_that_refuses_a_change` the rise.
+`nothing_is_decided_from_a_size_its_owner_changed_while_the_host_is_busy` in `crates/soma-api/tests/autosize_owners_size.rs` covers a `PATCH` before, beside and after what automatic sizing asks and a suspension refused between two readings, `a_change_is_not_asked_for_once_the_size_changed_after_it_was_decided` one between its decision and its request, and `a_rise_in_memory_is_measured_from_the_first_reading_of_a_command_that_refuses_a_change` the rise.
 `reading_a_size_and_sizing_by_itself_are_no_use_of_a_machine` covers what counts as use.
 `scripts/autosize-proof.sh` puts its loads in the background for the reason above, and was not run after that change.
 

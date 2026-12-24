@@ -12,7 +12,7 @@ use crate::{
 /// conditions an earlier one already answered: `operation_in_progress` (ADR 0091), the capture
 /// refusals `sandbox_paused`, `memory_plugged` and `volume_not_attached` (ADR 0093),
 /// `turn_busy` from a stop, a suspension or a destroy (ADR 0115) and from any operation whose
-/// machine host was busy for the whole wait (ADR 0108), and `VolumeBusy` from a restore or a
+/// machine could not take the request (ADR 0108), and `VolumeBusy` from a restore or a
 /// fork (ADR 0053).
 ///
 /// A caller that states an earlier version, or none, was written against a service that
@@ -64,10 +64,12 @@ pub(super) fn since_in_progress() -> bool {
     SINCE_IN_PROGRESS.get()
 }
 
-/// The refusal of an operation whose machine host served other requests for the whole wait, to a
-/// caller that knows it. Every other one is answered as for a host that did not answer.
+/// The refusal of an operation the sandbox's machine could not take now, to a caller that knows
+/// it. Every other one is answered as for a host that did not answer.
 ///
-/// The request was never sent to the host, so sending it again cannot do anything twice.
+/// The machine host served other requests for the whole wait, or could not be reached for a
+/// reason of this process's own, or hung up before it listened. The message says only what holds
+/// for all of them: nothing was done, so sending the request again cannot do anything twice.
 pub(super) fn machine_busy() -> ApiError {
     if !since_in_progress() {
         return super::backend_error(soma::BackendFailureKind::Unavailable);
@@ -75,7 +77,7 @@ pub(super) fn machine_busy() -> ApiError {
     ApiError::new(
         429,
         "turn_busy",
-        "the sandbox's machine served other requests for the whole wait; nothing was done, retry",
+        "the sandbox's machine could not take the request now; nothing was done, retry",
         true,
     )
 }

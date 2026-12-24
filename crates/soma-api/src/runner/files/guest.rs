@@ -7,12 +7,14 @@
 //! seam, so they run the same against a real sandbox and against the in-memory guest the tests
 //! drive.
 
+mod append;
 mod staged;
 mod transfer;
+mod unchanged;
 
 use soma::{
-    FileAnswer, FileEntry, FileKind, FileMachineRequest, FileOperation, FileRefusal, InstanceId,
-    ManagedFailure,
+    FileAnswer, FileCaller, FileEntry, FileKind, FileMachineRequest, FileOperation, FileRefusal,
+    InstanceId, ManagedFailure,
 };
 
 use crate::facade::SandboxFacade;
@@ -21,6 +23,7 @@ use super::path::GuestPath;
 
 pub(crate) use staged::Staged;
 pub(crate) use transfer::{Slice, Written, read_range, read_slice, read_whole, write};
+pub(crate) use unchanged::{beginning, still_begins_with};
 
 /// What one sandbox's guest answers to one file operation.
 pub(crate) trait GuestFiles {
@@ -31,27 +34,42 @@ pub(crate) trait GuestFiles {
     /// Returns the facade's failure when the sandbox could not be reached at all; a cause the
     /// guest reported is an answer, [`FileAnswer::Refused`].
     fn perform(&mut self, operation: FileOperation) -> Result<FileAnswer, ManagedFailure>;
+
+    /// Performs what comes next also when whoever asked for the call has gone away: stopping
+    /// there would leave something half done.
+    fn to_the_end(&mut self) {}
 }
 
 /// One sandbox's guest, reached through the facade the runner leased for this call.
 pub(crate) struct OnFacade<'a> {
     pub(crate) facade: &'a mut dyn SandboxFacade,
     pub(crate) instance_id: &'a InstanceId,
+    /// Whoever the call is for. Once it is gone no further operation is sent, so a save its
+    /// client gave up on does not land on a newer one.
+    pub(crate) caller: Option<FileCaller>,
 }
 
 impl GuestFiles for OnFacade<'_> {
     fn perform(&mut self, operation: FileOperation) -> Result<FileAnswer, ManagedFailure> {
+        if self.caller.as_ref().is_some_and(FileCaller::is_gone) {
+            return Err(ManagedFailure::Backend(
+                soma::BackendFailureKind::MachineBusy,
+            ));
+        }
         // A generated identity is always one the facade accepts; were it ever refused, the call
         // would not have reached the guest, which is what an unavailable backend means.
         let operation_id = crate::wire::operation_id(None)
             .map_err(|_| ManagedFailure::Backend(soma::BackendFailureKind::Unavailable))?;
         self.facade
-            .file(FileMachineRequest::new(
-                operation_id,
-                self.instance_id.clone(),
-                operation,
-            ))
+            .file(
+                FileMachineRequest::new(operation_id, self.instance_id.clone(), operation)
+                    .asked_by(self.caller.clone()),
+            )
             .map(|outcome| outcome.answer)
+    }
+
+    fn to_the_end(&mut self) {
+        self.caller = None;
     }
 }
 
@@ -67,6 +85,9 @@ pub(crate) enum Stop {
     /// An append stopped where part of it may already be in the file, whatever stopped it, so
     /// sending it again could add those bytes twice.
     PartlyAppended,
+    /// The file was replaced, or rewritten from its start, while it was read, so what was read
+    /// may be part of each.
+    Replaced,
 }
 
 /// What a stat reports.

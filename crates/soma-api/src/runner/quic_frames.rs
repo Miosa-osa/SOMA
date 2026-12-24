@@ -1,91 +1,226 @@
-//! The frame boundaries of one HTTP/3 request stream, followed as its bytes arrive.
+//! The framing of one HTTP/3 stream, followed as its bytes arrive and bounded before `h3` sees it.
 //!
-//! `h3` 0.0.8 answers `None` from `recv_data` for three different things: the end of the
-//! stream, a DATA frame with no payload, and a stream the client finished part of the way
-//! through a DATA frame. Nothing public tells them apart, and asking it for the next frame in
-//! the third case trips an assertion, which ends the process under `panic = "abort"`. The bytes
-//! are a client's, so they are hostile input, and the question is settled here before `h3` sees
-//! them: a DATA frame with no payload is taken out of the stream, and a stream that ends inside
-//! a frame is reported as a failure by the receive stream that owns this state, never as an end.
-//! What is left for `recv_data` to mean by `None` is the end of the body.
+//! `h3` 0.0.8 has two faults a client can reach with the bytes it sends, and both are settled
+//! here, because the bytes are hostile input.
 //!
-//! Only the framing of RFC 9114 section 7.1 is read: a type, a length, and that many bytes.
-//! Every byte other than an empty DATA frame's header is passed on unchanged and in order.
+//! It answers `None` from `recv_data` for three different things: the end of the stream, a DATA
+//! frame with no payload, and a stream the client finished part of the way through a DATA frame.
+//! Nothing public tells them apart, and asking it for the next frame in the third case trips an
+//! assertion, which ends the process under `panic = "abort"`. So a DATA frame with no payload is
+//! taken out of the stream, and a stream that ends inside a frame is reported as a failure by the
+//! receive stream that owns this state, never as an end. What is left for `recv_data` to mean by
+//! `None` is the end of the body.
+//!
+//! It also keeps every byte of a frame other than DATA until the whole of it is there, whatever
+//! length the frame declares, and it does so before the request has a key to check. So such a
+//! frame is gathered here instead, up to [`MAX_FRAME_BYTES`], and handed over whole; a longer one
+//! is refused at its header. `h3` then never waits for the rest of a frame, on any stream. The
+//! same holds only while both agree where a frame ends, and `h3` reads the frames that carry one
+//! identifier by the identifier and not by their length: one whose payload is anything else is
+//! refused as well.
+//!
+//! Only the framing of RFC 9114 sections 6.2 and 7.1 is read: the type of a unidirectional
+//! stream, and for each frame a type, a length, and that many bytes. Every byte other than an
+//! empty DATA frame's header is passed on unchanged and in order.
 
-use std::collections::VecDeque;
+use bytes::{Bytes, BytesMut};
 
-use bytes::Bytes;
+use crate::runner::limits::MAX_HEADER_BYTES;
+
+/// The longest payload of a frame other than DATA. The largest one a client has reason to send is
+/// a header block, whose fields may be no longer than this once decoded.
+const MAX_FRAME_BYTES: u64 = MAX_HEADER_BYTES as u64;
+
+/// The longest piece of a DATA payload handed on at once. The transport can hold a whole flow
+/// control window in one piece, and what is queued behind this is counted in pieces.
+const MAX_PIECE_BYTES: usize = 64 * 1024;
+
+/// The unidirectional stream type whose content is frames; every other type `h3` either drops or
+/// never reads.
+const CONTROL_STREAM: u64 = 0x00;
 
 /// The DATA frame type.
 const DATA: u64 = 0x00;
+const CANCEL_PUSH: u64 = 0x03;
+const PUSH_PROMISE: u64 = 0x05;
+const GOAWAY: u64 = 0x07;
+const MAX_PUSH_ID: u64 = 0x0d;
 
 /// The WebTransport stream marker, which carries no length and is never negotiated here.
 const WEBTRANSPORT_STREAM: u64 = 0x41;
 
-/// A frame header is two variable-length integers of at most eight bytes each.
-const MAX_HEADER_BYTES: usize = 16;
-
-/// A frame that cannot be followed: its length is not where a frame's length is.
+/// Why a stream is not followed any further.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct Unframed;
+pub(crate) enum Refused {
+    /// A frame whose length or payload is not what its type says.
+    Unframed,
+    /// A frame other than DATA that is longer than [`MAX_FRAME_BYTES`].
+    TooLong,
+}
 
-/// Where a request stream stands between and inside its frames.
-#[derive(Debug, Default)]
+/// What the next byte of a stream belongs to.
+#[derive(Debug)]
+enum At {
+    /// The type a unidirectional stream begins with.
+    StreamType,
+    /// A frame's header.
+    Header,
+    /// The payload of a frame other than DATA, gathered behind its header.
+    Gathered {
+        kind: u64,
+        frame: BytesMut,
+        payload: usize,
+        whole: usize,
+    },
+    /// The payload of a DATA frame, with how much of it has not arrived.
+    Data(u64),
+    /// A stream that is not made of frames.
+    Unframed,
+}
+
+/// Where a stream stands between and inside its frames.
+#[derive(Debug)]
 pub(crate) struct FrameBoundaries {
-    /// The bytes of a frame header that is not complete yet.
+    /// The bytes of a stream type or frame header that is not complete yet: at most two
+    /// variable-length integers of eight bytes each.
     header: Vec<u8>,
-    /// Payload bytes of the current frame that have not arrived yet.
-    payload: u64,
+    at: At,
 }
 
 impl FrameBoundaries {
-    /// Follows `chunk`, pushing onto `passed` every byte the stream keeps.
+    /// A request stream, which begins with a frame.
+    pub(crate) const fn request() -> Self {
+        Self {
+            header: Vec::new(),
+            at: At::Header,
+        }
+    }
+
+    /// A stream only the client sends on, which begins with its type.
+    pub(crate) const fn unidirectional() -> Self {
+        Self {
+            header: Vec::new(),
+            at: At::StreamType,
+        }
+    }
+
+    /// Takes the next piece the stream keeps off the front of `chunk`; `None` once `chunk` is
+    /// used up and what it ended with is still incomplete.
     ///
     /// # Errors
     ///
-    /// Returns [`Unframed`] for a frame type whose bytes do not carry a length.
-    pub(crate) fn follow(
-        &mut self,
-        mut chunk: Bytes,
-        passed: &mut VecDeque<Bytes>,
-    ) -> Result<(), Unframed> {
+    /// Returns why the stream cannot be followed or a frame of it is not accepted.
+    pub(crate) fn next(&mut self, chunk: &mut Bytes) -> Result<Option<Bytes>, Refused> {
         while !chunk.is_empty() {
-            if self.payload > 0 {
-                let take = usize::try_from(self.payload)
-                    .unwrap_or(usize::MAX)
-                    .min(chunk.len());
-                passed.push_back(chunk.split_to(take));
-                self.payload = self
-                    .payload
-                    .saturating_sub(u64::try_from(take).unwrap_or(u64::MAX));
-                continue;
-            }
-            self.header.push(chunk.split_to(1)[0]);
-            let Some((kind, length)) = header(&self.header) else {
-                continue;
-            };
-            if kind == WEBTRANSPORT_STREAM {
-                return Err(Unframed);
-            }
-            if kind == DATA && length == 0 {
-                self.header.clear();
-            } else {
-                passed.push_back(Bytes::from(std::mem::take(&mut self.header)));
-                self.payload = length;
+            match &mut self.at {
+                At::Unframed => return Ok(Some(chunk.split_to(chunk.len().min(MAX_PIECE_BYTES)))),
+                At::Data(left) => {
+                    let most = usize::try_from(*left).unwrap_or(usize::MAX);
+                    let piece = chunk.split_to(most.min(chunk.len()).min(MAX_PIECE_BYTES));
+                    *left = left.saturating_sub(u64::try_from(piece.len()).unwrap_or(u64::MAX));
+                    if *left == 0 {
+                        self.at = At::Header;
+                    }
+                    return Ok(Some(piece));
+                }
+                At::Gathered {
+                    kind,
+                    frame,
+                    payload,
+                    whole,
+                } => {
+                    let missing = whole.saturating_sub(frame.len());
+                    frame.extend_from_slice(&chunk.split_to(missing.min(chunk.len())));
+                    if frame.len() < *whole {
+                        continue;
+                    }
+                    let agreed = holds_what_it_says(*kind, &frame[*payload..]);
+                    let frame = std::mem::take(frame).freeze();
+                    self.at = At::Header;
+                    return if agreed {
+                        Ok(Some(frame))
+                    } else {
+                        Err(Refused::Unframed)
+                    };
+                }
+                At::StreamType => {
+                    self.header.push(chunk.split_to(1)[0]);
+                    if let Some((kind, _)) = variable_integer(&self.header) {
+                        self.at = if kind == CONTROL_STREAM {
+                            At::Header
+                        } else {
+                            At::Unframed
+                        };
+                        return Ok(Some(std::mem::take(&mut self.header).into()));
+                    }
+                }
+                At::Header => {
+                    self.header.push(chunk.split_to(1)[0]);
+                    if let Some((kind, length)) = header(&self.header)
+                        && let Some(piece) = self.begin(kind, length)?
+                    {
+                        return Ok(Some(piece));
+                    }
+                }
             }
         }
-        Ok(())
+        Ok(None)
     }
 
-    /// Whether the stream stands between two frames, which is the only place it may end.
-    pub(crate) fn between_frames(&self) -> bool {
-        self.header.is_empty() && self.payload == 0
+    /// Begins the frame whose header is complete, and returns what can be passed on already.
+    fn begin(&mut self, kind: u64, length: u64) -> Result<Option<Bytes>, Refused> {
+        let header = std::mem::take(&mut self.header);
+        if kind == WEBTRANSPORT_STREAM {
+            return Err(Refused::Unframed);
+        }
+        if kind == DATA {
+            if length == 0 {
+                return Ok(None);
+            }
+            self.at = At::Data(length);
+            return Ok(Some(header.into()));
+        }
+        if length > MAX_FRAME_BYTES {
+            return Err(Refused::TooLong);
+        }
+        if length == 0 {
+            return if holds_what_it_says(kind, &[]) {
+                Ok(Some(header.into()))
+            } else {
+                Err(Refused::Unframed)
+            };
+        }
+        let payload = header.len();
+        self.at = At::Gathered {
+            kind,
+            frame: header.as_slice().into(),
+            payload,
+            whole: payload + usize::try_from(length).map_err(|_| Refused::TooLong)?,
+        };
+        Ok(None)
+    }
+
+    /// Whether the stream stands where it may end.
+    pub(crate) fn may_end(&self) -> bool {
+        self.header.is_empty() && matches!(self.at, At::StreamType | At::Header | At::Unframed)
+    }
+}
+
+/// Whether `payload` ends where `h3` stops reading it, for the frames `h3` reads by content: with
+/// less than one identifier it would wait for more of a frame that is over, and with more it
+/// would read the rest as further frames.
+fn holds_what_it_says(kind: u64, payload: &[u8]) -> bool {
+    match (kind, variable_integer(payload)) {
+        (CANCEL_PUSH | GOAWAY | MAX_PUSH_ID, identifier) => {
+            identifier.is_some_and(|(_, rest)| rest.is_empty())
+        }
+        (PUSH_PROMISE, identifier) => identifier.is_some(),
+        _ => true,
     }
 }
 
 /// The type and length of a frame header, once all of its bytes are in `bytes`.
 fn header(bytes: &[u8]) -> Option<(u64, u64)> {
-    debug_assert!(bytes.len() <= MAX_HEADER_BYTES);
     let (kind, rest) = variable_integer(bytes)?;
     let (length, _payload) = variable_integer(rest)?;
     Some((kind, length))
@@ -105,42 +240,5 @@ fn variable_integer(bytes: &[u8]) -> Option<(u64, &[u8])> {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::VecDeque;
-
-    use bytes::Bytes;
-
-    use super::FrameBoundaries;
-
-    fn followed(pieces: &[&[u8]]) -> (Vec<u8>, bool) {
-        let mut frames = FrameBoundaries::default();
-        let mut passed = VecDeque::new();
-        for piece in pieces {
-            frames
-                .follow(Bytes::copy_from_slice(piece), &mut passed)
-                .expect("framed");
-        }
-        let kept = passed.iter().flat_map(|bytes| bytes.iter().copied());
-        (kept.collect(), frames.between_frames())
-    }
-
-    #[test]
-    fn an_empty_data_frame_is_taken_out_however_its_header_is_split_or_encoded() {
-        // HEADERS(2), DATA(0), DATA(0) with a two-byte length, DATA(3), an unknown frame.
-        let stream: &[u8] = &[
-            1, 2, 9, 9, 0, 0, 0, 0x40, 0, 0, 3, b'a', b'b', b'c', 0x21, 1, 7,
-        ];
-        let kept: &[u8] = &[1, 2, 9, 9, 0, 3, b'a', b'b', b'c', 0x21, 1, 7];
-        assert_eq!(followed(&[stream]), (kept.to_vec(), true));
-        let bytewise: Vec<&[u8]> = stream.chunks(1).collect();
-        assert_eq!(followed(&bytewise), (kept.to_vec(), true));
-    }
-
-    #[test]
-    fn a_stream_inside_a_frame_is_not_between_frames() {
-        assert!(!followed(&[&[0, 5, b'a', b'b']]).1, "inside a payload");
-        assert!(!followed(&[&[0]]).1, "inside a header");
-        assert!(!followed(&[&[0, 0x40]]).1, "inside a length");
-        assert!(followed(&[&[0, 2, b'a', b'b']]).1);
-    }
-}
+#[path = "quic_frames_tests.rs"]
+mod tests;

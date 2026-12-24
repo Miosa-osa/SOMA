@@ -97,10 +97,12 @@ pub(super) struct Record {
     /// The image its machine was launched from; `None` for one recovered after a restart,
     /// whose durable record holds what the image resolved to and not the image.
     pub(super) image: Option<OciImage>,
+    /// The turn an append to one of its files takes (see [`Sandboxes::appends`]).
+    appends: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Record {
-    pub(super) const fn new(owner: Owner, clock: Clock, phase: Phase) -> Self {
+    pub(super) fn new(owner: Owner, clock: Clock, phase: Phase) -> Self {
         Self {
             owner,
             clock,
@@ -110,6 +112,7 @@ impl Record {
             uncapped: false,
             readmitted: false,
             image: None,
+            appends: Arc::default(),
         }
     }
 }
@@ -120,6 +123,15 @@ impl Sandboxes {
         if let Some(record) = self.lock().get_mut(id) {
             record.image = Some(image);
         }
+    }
+
+    /// The turn one append at a time takes at a sandbox's files; a sandbox with no record is one
+    /// no append reaches.
+    pub(in crate::runner) fn appends(&self, id: &SandboxId) -> Arc<tokio::sync::Mutex<()>> {
+        self.lock()
+            .get(id)
+            .map(|record| Arc::clone(&record.appends))
+            .unwrap_or_default()
     }
 
     /// The image a sandbox's machine was launched from, when this process launched it.

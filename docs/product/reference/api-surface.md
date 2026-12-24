@@ -250,7 +250,7 @@ body TerminalBody columns rows input wait_ms operation_id turn_wait_ms
 `POST /v1/sandboxes/{instance}/pause` accepts an empty body or an empty JSON object.
 A successful response reports `paused` for the same instance, and a repeated pause has the same result.
 The runner uses tenant ownership checks for `POST /api/v1/sandboxes/{id}/pause`.
-A pause that the host could not complete within 15 seconds, because a virtual CPU was slow to stop, is answered `503 pause_unavailable`, which is retryable, and the sandbox runs on ([ADR 0090](../../engineering/adr/0090-keep-alive-required-preparation-and-prewarm-revision.md)).
+A pause that the host could not complete within 15 seconds, because a virtual CPU or a disk of the host was slow to stop, is answered `503 pause_unavailable`, which is retryable, and the sandbox runs on ([ADR 0090](../../engineering/adr/0090-keep-alive-required-preparation-and-prewarm-revision.md)).
 Before, the KVM host ended the sandbox after 2 seconds, with the same answer.
 New guest commands receive `409` while the instance remains resident and can be inspected or destroyed.
 Every 6 hours the host runs a paused guest for a moment, normally the time of one exchange, so that it does not end itself, and pauses it again.
@@ -307,18 +307,24 @@ A service that has no way to list checkpoints answers `409 checkpoint_unsupporte
 
 `DELETE /v1/sandboxes/{instance}` accepts an empty body, or `operation_id` and from 1.18 `discard_checkpoints`.
 A sandbox with a published checkpoint is stopped and its record and checkpoints are kept, so they stay restorable and forkable.
+A fork from one is also served while the destroy is under way, and after one that was interrupted; a restore is refused until the end is recorded.
+Whether it has one is decided once its machine is released, so a checkpoint that was answered while the destroy was under way is kept too.
+Before, a checkpoint published after the destroy had listed them was deleted with the sandbox, although its caller had been answered `200`.
 From 1.18 the answer carries `retained_checkpoints`, a list of `checkpoint_id` and `state_digest`; any entry means the sandbox was stopped and kept.
 The `state` is `destroyed` in both cases.
 Such a destroy does not wait for a running command: it releases the machine under the command, the command fails, and the stop is still recorded with the checkpoints kept ([ADR 0105](../../engineering/adr/0105-bounded-termination-waits-and-launch-settlement.md)).
 It ends the machine as every other `DELETE` does, so it does not wait for the guest's writes as a stop does, and what the guest had not written to a durable volume can be lost; before, it was a graceful stop.
 On the KVM host it meets the limit described under [Limits a caller can meet](#limits-a-caller-can-meet).
 A host that cannot list the sandbox's checkpoints before the destroy stops and destroys nothing and answers a retryable `500 state_store_failure`: a listing that failed is never read as a sandbox with no checkpoints.
+A listing that fails only after the machine was released gets the same answer, with the sandbox stopped and its record kept; repeat the request.
 The member is absent when the host could not read its checkpoint store, or while files of a checkpoint whose discard began earlier are still on the host; an absent member never means nothing was kept.
 With `discard_checkpoints` true the host discards every published checkpoint of the sandbox, finishes any discard of its checkpoints that an earlier request left part way, and then destroys it.
 A discard that is not confirmed answers `503 checkpoint_discard_unconfirmed` and the sandbox is not destroyed; repeat the request.
 The discards and the destroy are not one transaction: a destroy refused after the discards leaves the sandbox as it was, without its checkpoints, and repeating the request finishes it.
+A checkpoint published between the discards and the release is kept and named in `retained_checkpoints`; repeat the request to discard it as well.
 A destroy that kept checkpoints may be repeated with the same `operation_id` and `discard_checkpoints` true, and a new `operation_id` is accepted as well (ADR 0104).
-A kept destroy whose stop was interrupted part way is finished by the same destroy sent again, where it used to be refused with `409 state_conflict` every time.
+A destroy that was interrupted part way is finished by any later destroy of the sandbox, whether or not a checkpoint was published before or since.
+Before, one that was interrupted was refused with `409 state_conflict` every time once the sandbox had a checkpoint, until its checkpoints were discarded.
 
 ## Discard a consumed checkpoint
 
@@ -370,7 +376,9 @@ A stop or a suspension so refused changed nothing, and the launch goes on.
 A `DELETE` so refused has claimed the launch: the launch does not publish its machine, rolls it back, and its create or start is answered `409 state_conflict` with `retryable` false.
 The same create sent again is answered `409 replay_unavailable`, a start sent again starts the stopped sandbox, and the same `DELETE` sent again records the destroy.
 A claimed launch that could not roll back stays between two states and refuses every create and start with `409 state_conflict`, and the `DELETE` sent again rolls it back.
-A sandbox that keeps checkpoints then still lists as launching until the start that was claimed is sent again, which puts it back to stopped and is refused, or until its checkpoints are discarded with it.
+A sandbox that keeps checkpoints is answered as stopped by that `DELETE`, also when the service died during the start or the restore and nothing had claimed it.
+That includes the restore of a checkpoint that was imported for a sandbox the host did not hold; before, its `DELETE` was answered `409 state_conflict` every time.
+Such a sandbox then still lists as launching, and cannot be forked from, until the start that was claimed is sent again, which puts back what it was started from and is refused, or until its checkpoints are discarded with it.
 A `DELETE` that gave up while the service has no record of the sandbox is answered `404 machine_not_found`; a create that had not yet written its record goes on.
 For a request that states 1.18 or later, `409 state_conflict` means only a sandbox whose state is settled and forbids the operation.
 The public runner's callers state no `soma-api-version`, so the `filesystem` and `terminal` calls it forwards are answered `409 state_conflict` for this condition.
@@ -454,6 +462,7 @@ The answers are in the loopback envelope: every member named below is under `res
 `POST /v1/sandboxes` accepts an optional `network` object with a required `egress` of `denied`, `internet` or `unrestricted`, and an optional `windowed` that defaults to `false`.
 When the object is present it replaces the network of `shape.capabilities`, so a create that needs a policy these three words cannot state leaves the object out.
 `windowed` is accepted only with `denied`, and asks for a sandbox that starts denied and holds a broker bundle a window can later open.
+The Docker and macOS backends hold no bundle and refuse such a create with `501 unsupported_backend`, as they refuse one that names `volume_id`; earlier builds started a sandbox without the bundle and answered `201` ([ADR 0108](../../engineering/adr/0108-local-suspension-custody-sealed-checkpoints-and-the-docker-contract.md)).
 An unknown key, an unknown `egress` word, and `windowed` beside any other egress are refused with `400 invalid_input`.
 A create that named a network states it back in `result.network` as `egress`, and `windowed` set to `true` when it was asked for.
 A host that cannot serve the network refuses the launch, so the member is never present for a network that is not in force.
@@ -571,6 +580,7 @@ A repeat, or any other suspension of the same sandbox, sent to the same service 
 When the first request went to another service on the same host, the repeat may wait for the sandbox's machine host before it is refused.
 A repeat of a Suspension that expired answers `410 suspension_expired`, and one of a Suspension that is no longer held answers `500 suspension_store_failed`, which says `retryable` true although no repeat changes it.
 A host whose suspension store has no usable key of its own refuses a suspension with the same code before it ends the sandbox, which runs on.
+A host that requires an encrypted disk for that store refuses a suspension, and a resume, in the same way while the store is on another; the Suspension is kept.
 So does one that cannot read its processor's description, and one whose store has less free than twice the sandbox's memory and storage together ([ADR 0034](../../engineering/adr/0034-per-sandbox-state-and-suspension.md)).
 
 `POST /v1/suspensions/{suspension}/resume` starts one sandbox from a Suspension, once ([ADR 0105](../../engineering/adr/0105-bounded-termination-waits-and-launch-settlement.md)).
@@ -581,6 +591,7 @@ One whose header or own key is damaged is kept and answers `500 suspension_store
 Its owner can discard it when only the key is damaged, and it is destroyed when it expires.
 One whose header is damaged never expires, answers its owner's `DELETE` with the same code, and only the platform can discard it.
 A discard of a Suspension that is still being sealed is refused with `409 resource_conflict`.
+A discard answered `500 suspension_store_failed` is sent again until it answers `200`, or `404 suspension_not_found`, after which nothing opens the Suspension any more; until then it may still be there, and a resume of it answers the same `500` once its key is removed.
 The resumed sandbox's `/etc/hosts` keeps the workload's own lines, and only the line that names the suspended sandbox is replaced ([ADR 0106](../../engineering/adr/0106-a-command-ends-when-its-group-lets-go-of-its-output.md)).
 A resume that answered has spent its Suspension, so the same request sent again answers `404 suspension_not_found`.
 A resume whose answer was lost while the Suspension is still held is sent again with the same `operation_id` and `instance_id`.
@@ -617,8 +628,14 @@ A cause the guest reported is in the document's `refusal`, one of `not_found`, `
 A refusal is final for the same request: the guest was reached and declined.
 `failed` is every cause the guest does not name, a full filesystem among them.
 `filesystem/remove` with `recursive` true takes as long as the tree is large, up to one hour, and the sandbox serves nothing else meanwhile, as during a command.
-A sandbox held by a machine host of an earlier build keeps the former limit of 10 seconds until it is launched again.
+A write, `filesystem/chmod` and `filesystem/rename` have the same hour, because the first change of a file that came with the image copies all of it.
+A sandbox held by a machine host of an earlier build keeps the former limit of 10 seconds, for a write, a chmod and a rename too, until it is launched again.
 One that takes longer than its limit ends the sandbox, which then reads `stopped` with the reason `machine_lost` ([ADR 0090](../../engineering/adr/0090-keep-alive-required-preparation-and-prewarm-revision.md)).
+`filesystem/remove` leaves out a `/` or `/.` at the end of `path`, so `link/` removes the link and never what it names; before, a recursive remove of it emptied the directory the link named and answered `wrong_kind`.
+A filesystem call that waits behind another operation of its sandbox when its caller closes the connection is given up and never carried out, so a save its caller gave up on does not land on a later one.
+Closing only the sending side of the connection counts as closing it while the call waits.
+On the public runner, cancelling the one request over HTTP/2 or HTTP/3 counts as closing the connection does.
+A call that was already sent to the sandbox when its caller left runs to its end ([ADR 0115](../../engineering/adr/0115-platform-only-host-routes-and-admission-refusals.md)).
 
 Since 1.18 ([ADR 0087](../../engineering/adr/0087-paged-listings-directory-modes-and-atomic-replace.md)):
 
@@ -677,20 +694,26 @@ A stop, a suspension or a destroy waits at most 30 seconds for another operation
 A stop so refused changed nothing, and a suspension so refused ended nothing but may leave the sandbox with less memory, as [Suspend a sandbox and resume it](#suspend-a-sandbox-and-resume-it) says; a destroy so refused has already closed the sandbox to new commands, or claimed the launch it waited behind, and the same destroy sent again finishes it.
 A stop or a suspension that was still releasing the machine when a destroy gave up behind it is answered `500 state_store_failure`, and the destroy sent again records the end.
 A destroy that gave up behind another destroy of the same sandbox leaves that one to finish, also when the sandbox keeps published checkpoints ([ADR 0105](../../engineering/adr/0105-bounded-termination-waits-and-launch-settlement.md)).
-A destroy that keeps published checkpoints leaves a stop it gave up behind to finish in the same way, and when that stop fails the sandbox runs on until the destroy is sent again.
+A destroy of a sandbox that keeps published checkpoints takes over a stop it gave up behind as every other destroy does; before, it left that stop to finish, and the sandbox ran on when the stop failed.
 A destroy does not wait for a running command to end by itself: it asks the backend to release the machine under it.
 The KVM host cannot do that while the command runs, because a machine there answers one caller at a time: such a destroy waits up to 120 seconds, fails with the sandbox as it was, and succeeds when sent again after the command has ended.
 A stop, a suspension and a live volume detach wait until the guest has written what it holds, for at most five minutes; a guest that has not answered by then is ended ([ADR 0090](../../engineering/adr/0090-keep-alive-required-preparation-and-prewarm-revision.md)).
 A caller that sets a timeout of its own on these routes gives them longer than that.
 Before, a stop gave the guest 5 seconds to write it, a suspension 5 and a detach 10, and the sandbox was ended with the rest unwritten.
 A `DELETE` does not wait for it, whether or not the sandbox keeps published checkpoints, so a caller that needs the last writes on a durable volume stops the sandbox first.
-A live attach or detach that found a virtual CPU slow to stop is refused, and the sandbox keeps the workspace it had.
+A live attach or detach that found a virtual CPU or a disk of the host slow to stop is refused, and the sandbox keeps the workspace it had.
 A connection beyond the service's connection limit receives `503 connection_limit`.
 These refusals are all retryable.
 
 The public runner refuses an HTTP/3 request whose body is not the one it declared (ADR 0103).
 A body that ends inside a DATA frame, or whose length differs from the request's `Content-Length`, is not served: its stream is reset with `H3_REQUEST_INCOMPLETE` or `H3_MESSAGE_ERROR`, and a streamed upload is refused as interrupted.
 A DATA frame with no payload carries no meaning and does not end a body.
+Any other HTTP/3 frame may have 16 KiB of payload: a request stream with a longer one before its headers, as its header block or inside a body the runner reads whole is reset with `H3_EXCESSIVE_LOAD`, and a connection whose control stream carries one is closed ([ADR 0112](../../engineering/adr/0112-runner-streams-journal-feed-and-intake-bounds.md)).
+Inside a streamed upload such a frame ends the body, which is refused as interrupted, and in a request the runner answers from its headers alone it is not read.
+Before, such a header block was answered `431`, as one that decodes to more than 16 KiB still is.
+The headers of an HTTP/3 request must arrive within 30 seconds, or its stream is reset with `H3_REQUEST_INCOMPLETE`.
+A connection on which 1,024 streams ended without a request takes no more requests: the client receives a GOAWAY, later streams are reset with `H3_REQUEST_REJECTED` and may be sent again on another connection, and requests the runner had begun to serve are still answered.
+A multipart upload of more than 128 parts is refused `400 INVALID_BODY` ([ADR 0056](../../engineering/adr/0056-runner-serves-the-platform-file-contract.md)).
 HTTP/1.1 and HTTP/2 requests are held to their `Content-Length` by the HTTP library.
 An HTTP/2 body whose stream is reset, with `NO_ERROR` too, is not taken for a whole one, whether or not its length was declared: a streamed upload is then discarded and the file it names stays as it was.
 
@@ -713,19 +736,29 @@ Before, a KVM sandbox was released and its command answered as a lost machine wh
 A sandbox that a machine host of an earlier build holds outside a jail keeps the five minute limit until it is launched again.
 A sandbox that a machine host of an earlier release holds, in a jail or not, and that was created without `keep_alive`, is lost after a command that ended more than 30 minutes after the request before it: the command is answered, and the next request finds no machine.
 That lasts until the sandbox is launched again.
+On the Docker and macOS development backends, a command whose container has stopped or is gone is answered `503 backend_unavailable`, where the exit status of the container client or, on macOS, `502 backend_failure` could be the answer before.
 A command sent while its sandbox is being checkpointed starts when the checkpoint has ended, so a caller's own timeout covers more than `timeout_ms`.
 A command whose sandbox served other requests for 17 minutes is given up without having been sent: nothing ran, the sandbox is kept, and the answer is `429 turn_busy`, which is retryable.
 A filesystem call, a terminal call and a suspension are answered the same way for the same condition, and a suspension so refused leaves the sandbox running.
+So is each of them when the service could not reach the sandbox's machine host for a reason of its own, such as having no file descriptor left: the request was not sent, and the sandbox is kept.
+Before, such a command or suspension was answered as one whose machine was unavailable, and the sandbox was released.
 A suspension refused for this or any other reason, whose sandbox the service could then not record as running again because its state store could not be written, answers the retryable `500 state_store_failure` instead ([ADR 0105](../../engineering/adr/0105-bounded-termination-waits-and-launch-settlement.md)).
 The sandbox then runs on but answers no command until the same suspension is sent again, or the sandbox is stopped or destroyed.
 When a destroy, or a stop that ends commands, gave up waiting behind that suspension and has claimed the sandbox meanwhile, the refused suspension answers that conflict instead: `429 turn_busy` to a request that states `soma-api-version` 1.18 or later, and `500 state_store_failure` to every other one.
 The sandbox is then recorded as ending and answers no command, and the same suspension sent again answers `409 state_conflict`, which is not retryable.
 The destroy or stop that claimed it, sent again, ends it, and so does any other destroy.
+A suspension whose sandbox was read and has ended, and whose end the state store then refused to record for about three seconds, answers `500 suspension_store_failed`: the sandbox and its memory are gone, and no repeat brings them back although it says `retryable` true.
+Before, one failed write was enough, and it was answered `500 state_store_failure`, which did not say that the sandbox had ended.
 `turn_busy` for this condition is sent to a request that states `soma-api-version` 1.18 or later; every other one receives `503 backend_unavailable`, as before, for a sandbox that is now kept.
 The MCP server answers `busy`, which is retryable; before, it answered `conflict`, which is not.
-The public runner answers `429 SANDBOX_BUSY`, which is retryable, and the `filesystem` and `terminal` calls it forwards state no API version and so receive the `503`.
+The message says only that the machine could not take the request and that nothing was done, because the caller cannot tell the causes apart: a sandbox whose machine ended while the request waited is answered this way too, and the request sent again finds that it is gone.
+The public runner answers `429 SANDBOX_BUSY`, which is retryable, without `details.sandbox_alive` for the same reason, and the `filesystem` and `terminal` calls it forwards state no API version and so receive the `503`.
 A runner's `fs/write` with `append` that stops where part of its content may already be in the file, for this or any other cause, is answered `422 FS_OPERATION_FAILED` instead, and is not to be sent again before the file is read ([ADR 0056](../../engineering/adr/0056-runner-serves-the-platform-file-contract.md)).
 Such an append writes from the size the file had when it began, so what another process adds to the file meanwhile can be overwritten.
+Appends sent to one sandbox through the runner take turns, so they do not overwrite each other.
+A runner's read of a file that is seen to have been replaced or rewritten meanwhile is answered `422 FS_OPERATION_FAILED` and may be sent again, and a download of one is cut short.
+That holds for a ranged read and one of `tail_bytes` too, whose `size` is the one the file had just before the read.
+It is seen only when more than about 60 KB were read and the first 60 KB or so of them differ on a second look, so a caller that needs one whole version of a file that is being replaced compares a checksum of its own.
 A public HTTP/3 connection that carries nothing for 300 seconds is closed, so a long and silent command is streamed or sent over HTTP/2.
 The longer time itself changed no code and no field, so it is the same whatever API version a request states.
 
@@ -743,11 +776,11 @@ The answer rests on the guest's own word, so it is no proof against a hostile wo
 `POST /v1/sandboxes/{instance}/stop` answers the same code as retryable, because the identical stop sent again records the sandbox as stopped ([ADR 0114](../../engineering/adr/0114-mcp-backend-choice-and-a-stop-that-may-be-sent-again.md)).
 
 `GET` and `PUT /v1/sandboxes/{instance}/autosize` answer `503 resize_unavailable`, which is retryable, for a sandbox that runs but could not be reached, and `404 machine_not_found` only for one this host does not hold.
-A stopped sandbox the host still holds keeps its range for its next start: `GET` answers `200` with the kept range, `PUT` with `{"enabled":false}` answers `200` and removes it, and `PUT` with a range answers `409 sandbox_not_running`, because a range is checked against the running machine.
+A stopped sandbox the host still holds keeps its range for its next start, from which it is sized again within about half a minute: `GET` answers `200` with the kept range, `PUT` with `{"enabled":false}` answers `200` and removes it, and `PUT` with a range answers `409 sandbox_not_running`, because a range is checked against the running machine.
 Before that change all three answered `404 machine_not_found` ([ADR 0111](../../engineering/adr/0111-loopback-suspension-tenancy-volume-release-and-resize-answers.md)).
 A range for a sandbox whose size can never change while it runs receives `501 unsupported_backend`.
 A sandbox with a range is read every two seconds and changed between its commands, not while one runs, so memory that one long command needs has to be there when it begins.
-What a `PATCH .../resources` sets is not undone by a change decided from the size before it ([ADR 0111](../../engineering/adr/0111-loopback-suspension-tenancy-volume-release-and-resize-answers.md)).
+What a `PATCH .../resources` sets is not undone by a change decided from the size before it, unless that change was already on its way to the machine's host when the `PATCH` arrived ([ADR 0111](../../engineering/adr/0111-loopback-suspension-tenancy-volume-release-and-resize-answers.md)).
 A guest that has used nearly all its memory and is at work is given more, one step at a time, and no more once it leaves a step untouched.
 A `max_memory_mb` that is not a whole number of 2 MiB blocks above what the sandbox started with is reached up to the last whole block.
 Reading a sandbox's size or its range, and what automatic sizing itself reads and changes, does not count as use of the sandbox, whatever API version a request states: one that nobody uses ends after 30 minutes unless it was created with `keep_alive`.

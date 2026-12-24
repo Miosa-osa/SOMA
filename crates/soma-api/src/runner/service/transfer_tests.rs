@@ -14,14 +14,14 @@ use super::{
 };
 use crate::runner::{body::StreamedBody, keys::tests::TOKEN};
 
-const FORM: &str = "multipart/form-data; boundary=Bnd";
+pub(super) const FORM: &str = "multipart/form-data; boundary=Bnd";
 
-async fn created(runner: &Runner) -> String {
+pub(super) async fn created(runner: &Runner) -> String {
     created_id(&call(runner, http::Method::POST, "/api/v1/sandboxes", "{}").await)
 }
 
 /// A form with a `path` field, when given, and one file part.
-fn form(path: Option<&str>, filename: &str, contents: &[u8]) -> Vec<u8> {
+pub(super) fn form(path: Option<&str>, filename: &str, contents: &[u8]) -> Vec<u8> {
     let mut body = Vec::new();
     if let Some(path) = path {
         body.extend_from_slice(
@@ -41,7 +41,7 @@ fn form(path: Option<&str>, filename: &str, contents: &[u8]) -> Vec<u8> {
 }
 
 /// Sends `body` as an upload, in chunks of `chunk` bytes, the way the transport hands one on.
-async fn upload(
+pub(super) async fn upload(
     runner: &Runner,
     id: &str,
     content_type: &str,
@@ -83,7 +83,7 @@ async fn upload(
 }
 
 /// Reads a download's whole streamed body, and whether its producer said it was complete.
-async fn drained(mut response: RunnerResponse) -> (Vec<u8>, bool) {
+pub(super) async fn drained(mut response: RunnerResponse) -> (Vec<u8>, bool) {
     let mut stream = response.stream.take().expect("a download is streamed");
     let mut bytes = Vec::new();
     while let Some(chunk) = stream.recv().await {

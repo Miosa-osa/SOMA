@@ -7,9 +7,10 @@
 //! mode and renamed over the destination; anything that stops the upload first waits for any
 //! in-flight transfer, discards the sibling, and leaves the destination as it was.
 //!
-//! An upload runs to its end whether or not its request is still there ([`detached::finish`]):
-//! the transport ends the body of a client that went away with a fault, and the sibling is then
-//! discarded as for any other upload that stopped.
+//! An upload's task reaches its end whether or not its request is still there
+//! ([`detached::finish`]), so its sibling is always cleaned up. Once the request is gone, no
+//! further transfer is sent and nothing is published, also when the whole body had arrived: the
+//! sibling is discarded as for any other upload that stopped.
 
 mod raw;
 mod writing;
@@ -222,11 +223,13 @@ pub(super) async fn on_guest_with<R: Send + 'static>(
     work: impl FnOnce(&mut OnFacade<'_>) -> Result<R, Stop> + Send + 'static,
 ) -> Result<R, Failed> {
     let instance_id = instance_id.clone();
+    let caller = backend.caller().cloned();
     match backend
         .call(move |facade| {
             work(&mut OnFacade {
                 facade,
                 instance_id: &instance_id,
+                caller,
             })
         })
         .await

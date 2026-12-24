@@ -45,6 +45,12 @@ The code is in `crates/soma-api/src/runner/service/create/`, and the line has th
 Before, none of these wrote a line, so a sandbox could be used and ended with no `create` in the journal.
 A fork and a restore write no line, whether or not they are answered.
 
+### Which journal the shipper sends first
+
+The journals of earlier runs ship before the one being written, whatever their names say.
+A journal is named by the clock, so one opened after the clock was set back is named before the ones that came first.
+As first built the first name was sent first, and since the journal being written is never finished, the earlier lines then waited for the next restart.
+
 ### What the shipper does past a gap
 
 A journal line that carried an offset and was skipped as unreadable leaves a gap the ingest protocol cannot declare.
@@ -98,6 +104,24 @@ One bad line for one tenant therefore stops creates for all tenants until the co
 - Request bodies that the runner reads whole are charged to a budget of 256 MiB, of which one tenant may hold 64 MiB.
   A body is charged as its bytes arrive, and a request that finds no room is answered `429 runtime_busy` with `Retry-After: 0` at once.
 - The QUIC listener answers a first packet from an address it has not validated with a retry, and counts a connection against the connection limits only when the client comes back from that address.
+
+- An HTTP/3 frame other than DATA may have 16 KiB of payload, on a request stream and on the control stream alike.
+  A longer one is refused at its header, before its payload is kept: a request stream is reset with `H3_EXCESSIVE_LOAD`, and a connection whose control stream carries one is closed.
+  That is so before the headers, for the header block and inside a body that is read whole; inside a streamed upload the refusal ends the body, which is answered as an interrupted one, and in a request that is answered from its headers alone the frame is not read.
+  `h3` 0.0.8 keeps such a frame until all of it has arrived, whatever length it declares and before any key is looked at, so as first built a client with no key could make the runner hold as much as it cared to send.
+  The runner now gathers these frames itself and hands `h3` only whole ones, and DATA in pieces of at most 64 KiB.
+- An encoded header block over 16 KiB is therefore reset, where it was answered `431`; one that is within the limit and decodes to more is still answered `431`.
+- A frame that `h3` reads by its content and whose length does not match that content is refused with `H3_FRAME_ERROR`, because `h3` would wait past its end.
+- The headers of an HTTP/3 request must arrive within 30 seconds, as those of an HTTP/1.1 request must, or its stream is reset with `H3_REQUEST_INCOMPLETE`.
+- A client may have 16 streams open that only it sends on, and no QUIC datagrams are accepted, because nothing reads them.
+- A connection on which 1,024 streams ended without a request takes no more requests, because `h3` remembers each of them for as long as the connection lasts.
+  The client is sent a GOAWAY that names the first stream that is not served, that stream and later ones are reset with `H3_REQUEST_REJECTED`, which `h3` does without remembering them, and requests already being served are answered.
+  The runner leaves it to the client to close the connection, as RFC 9114 section 5.2 has it do, and the idle limit ends one that carries nothing: closing it would discard answers that have not reached the client.
+  A client that disregards the GOAWAY keeps its one place under the connection limits, as any open connection does, and is served nothing on it.
+  A request whose headers arrived whole and are malformed or too large does not count, because `h3` forgets its stream.
+- HTTP/1.1 and HTTP/2 needed no such change.
+  By a reading of the source of `hyper` 1.11.1 and `h2` 0.4.19, header blocks, continuation frames, chunk framing and trailers are bounded there, and no test here covers that.
+- The bounds on a multipart body, which every transport shares, are in [ADR 0056](0056-runner-serves-the-platform-file-contract.md).
 
 ### What a forwarded call that was never answered is told
 
@@ -236,7 +260,10 @@ The authors of the changes reported these tests as passing against a fake facade
 - `a_stream_that_dropped_output_for_a_stalled_reader_does_not_end_as_a_whole_one`, `a_reader_that_takes_every_event_just_in_time_does_not_hold_a_finished_command` and `a_reader_that_leaves_does_not_stop_the_command_or_its_paperwork` cover the stream; the stall limit is 200 milliseconds in tests only.
 - `an_entry_past_the_queue_bound_is_dropped_and_the_queue_recovers` covers the journal.
 - `a_create_dropped_while_its_command_runs_keeps_the_sandbox_on_record`, `an_abandoned_create_takes_down_the_machine_it_was_building` and `an_early_create_dropped_before_its_answer_is_journaled` cover the line of a create nobody waited for.
-- `batches_past_a_gap_in_the_offsets_are_stalled_ones` covers the shipper.
+- `batches_past_a_gap_in_the_offsets_are_stalled_ones` covers the shipper past a gap, and `an_unshipped_epoch_ships_before_the_current_one_whatever_its_name` the order of the journals.
+- `no_stream_makes_the_runner_keep_what_a_frame_declares` in `crates/soma-api/tests/runner/h3_bounds.rs` covers the HTTP/3 bounds with raw frames over QUIC on loopback, on request streams and the control stream, and the streams that end without a request.
+  It also checks that a create begun before the limit on such streams is reached is answered after it, and that a later request is rejected.
+- `a_request_whose_headers_do_not_arrive_in_time_is_reset` covers the 30 seconds for headers with a clock moved forward; the number of client streams and the refusal of datagrams have no test, and nothing here was run on KVM.
 - `what_the_table_serves_was_true_when_it_was_last_current_and_it_always_recovers` in `crates/soma-api/src/runner/key_follow_model_tests.rs` covers the feed's invariant.
   It plays random orders of good, unreadable and regressed lines, dropped connections, restarted numbering and unfinished snapshots, and checks after each line that every key served was valid when the table was last current, and at the end that the table recovers.
   It leaves out the known limits above, tenant policies and lines that never end.

@@ -111,6 +111,21 @@ pub(crate) async fn h2(
     tcp_request(address, b"h2", method, path, token, body).await
 }
 
+/// A fresh QUIC connection that speaks HTTP/3, and the endpoint that has to outlive it.
+pub(crate) async fn quic(address: SocketAddr) -> (quinn::Endpoint, quinn::Connection) {
+    let mut endpoint =
+        quinn::Endpoint::client("127.0.0.1:0".parse().expect("address")).expect("endpoint");
+    let crypto =
+        quinn::crypto::rustls::QuicClientConfig::try_from(client_tls(&[b"h3"])).expect("QUIC TLS");
+    endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(crypto)));
+    let connection = endpoint
+        .connect(address, "localhost")
+        .expect("connect")
+        .await
+        .expect("QUIC handshake");
+    (endpoint, connection)
+}
+
 /// One HTTP/3 request on a fresh QUIC connection.
 pub(crate) async fn h3_request(
     address: SocketAddr,
@@ -130,16 +145,7 @@ pub(crate) async fn h3_frames(
     token: &str,
     frames: &[&str],
 ) -> Answer {
-    let mut endpoint =
-        quinn::Endpoint::client("127.0.0.1:0".parse().expect("address")).expect("endpoint");
-    let crypto =
-        quinn::crypto::rustls::QuicClientConfig::try_from(client_tls(&[b"h3"])).expect("QUIC TLS");
-    endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(crypto)));
-    let connection = endpoint
-        .connect(address, "localhost")
-        .expect("connect")
-        .await
-        .expect("QUIC handshake");
+    let (_endpoint, connection) = quic(address).await;
     let (mut driver, mut sender) = h3::client::new(h3_quinn::Connection::new(connection))
         .await
         .expect("h3 handshake");

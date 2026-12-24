@@ -32,6 +32,8 @@ mod flow_tests;
 mod fork;
 mod forward;
 #[cfg(test)]
+mod headers_due_tests;
+#[cfg(test)]
 mod idle_tests;
 mod intake;
 mod journal;
@@ -64,6 +66,8 @@ mod stream_tests;
 #[cfg(test)]
 mod tests;
 mod timing;
+#[cfg(test)]
+mod transfer_bounds_tests;
 #[cfg(test)]
 mod transfer_tests;
 mod tunnel;

@@ -36,7 +36,7 @@ There is no runtime probe of the host beyond that compile-time constant, which i
 The lifecycle it covers is a container lifecycle.
 `probe` reads `container system version --format json` and `container system status --format json`, requires the CLI to report a version inside `>=1.3.0,<1.4.0`, and requires the runtime service to report `running` (`crates/soma-macos/src/backend/probe.rs`).
 `run` executes one bounded command from an image and then proves force deletion before returning, treating a cleanup failure as taking precedence over a command failure because absence could not otherwise be proven (`crates/soma-macos/src/backend/one_shot.rs`).
-`create`, `start`, `execute`, `stop`, `delete`, and `inspect` cover the managed path (`crates/soma-macos/src/backend/lifecycle.rs`).
+`create`, `start`, `execute`, `stop`, `delete`, and `inspect` cover the managed path (`lifecycle.rs` and `execute.rs` in `crates/soma-macos/src/backend`).
 Ownership is enforced by requiring the inspection document to name exactly one record whose identifier matches the deterministic container name and whose `io.miosa.soma.instance` label matches the instance identity, and every control operation inspects before acting (`crates/soma-macos/src/backend/ownership.rs`).
 Networking is expressed as `--network none` or `--network default`, plus `--dns` and `--publish` arguments, and the result parser verifies that the configured and active network sets agree before reporting an attachment (`crates/soma-macos/src/backend/network.rs` and `ownership.rs`).
 

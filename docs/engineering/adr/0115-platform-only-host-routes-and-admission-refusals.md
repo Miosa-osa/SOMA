@@ -44,6 +44,22 @@ The service refuses work it cannot admit instead of letting it hold the pool:
   Two stops or suspensions may wait at one sandbox, and two destroys beside them, so stops waiting behind a command never keep a destroy out.
   One tenant may have a sixteenth of the workers, and at least one, waiting on stops and suspensions, and as much again on destroys.
   The next request receives `429 sandbox_busy` or `503 runtime_busy`, as a command does.
+- A filesystem call that waits for its turn is given up when its caller has gone away, and is never sent.
+  Nobody reads its answer, and as first built a save that its caller had given up on, and had made again, landed on the newer one when a long command ended.
+  The engine asks about ten times a second while it waits for the Instance turn, and so does the client of the KVM machine host while it waits for that host, through `soma::FileCaller`, which a request names with `FileMachineRequest::asked_by`.
+  A backend is handed the same through `soma::FileRequest::caller`, and one that does not wait need not ask.
+  The call ends as `MachineBusy`, which every caller already reads as a call that did nothing.
+  The loopback listener looks whether its client has ended the connection.
+  A client that ended only its sending side cannot be told from one that left, so it is taken for gone, but only while its call waits: a call that is served at once is never looked at.
+  The runner gives each request a mark that ends with it, because its transport drops a request whose client is gone.
+  `hyper` does that for HTTP/1.1 and HTTP/2, and over HTTP/3 the runner drops the request itself when the client stops the answer or its connection ends.
+  A client that resets only its own side of an HTTP/3 stream, after it has sent the whole request, still takes the answer and is not gone.
+  As first written, a request over HTTP/3 ran to its end without its client, so an old save could still land there.
+  A runner call that is several guest operations is also given up between two of them, so a write or an upload never publishes for a client that left, and its temporary file is removed all the same.
+  An append in place that has begun runs to its end, because part of one is worse than the whole.
+  A call that was sent is not taken back, and one whose caller leaves in the moment it is sent is carried out.
+  A call through the command line ends with its process while it waits, and one through the MCP server is not given up when its client cancels it.
+  Commands and terminal calls are not given up this way: the client of a command may leave on purpose, and the runner keeps the result of one for the journal.
 - A stop, a suspension or a destroy waits at most 30 seconds for another operation to let go of its sandbox, and then receives `429 turn_busy` when its request states API 1.18 or later.
   A request that states an earlier version, or none, receives the retryable `500 state_store_failure` that the same conflict answered before.
   A stop that gave up changed nothing.
@@ -161,6 +177,9 @@ The authors of the later bounds reported these tests as passing, against a route
 - `file_calls_at_one_sandbox_are_held_to_its_share_of_the_pool`, `a_caller_that_goes_away_keeps_its_place_until_its_call_ends`, `commands_and_forwarded_calls_are_held_to_the_tenants_share_of_the_pool` and `calls_that_wait_for_the_machines_host_are_held_to_the_sandboxes_share` in `crates/soma-api/src/runner/service/turn_tests.rs` cover the runner, on a real pool of facades wired through `Backend::sharing` and a fake host.
 
 - `a_destroy_takes_one_of_its_tenants_places_in_the_admission_the_runner_was_given` in `crates/soma-api/tests/runner/admission.rs` starts a runner through `runner::spawn` with bounds for a pool of sixteen workers, which leave one place for a tenant's destroys, and checks that a second destroy of that tenant is refused; its author reported that it fails when `spawn` stops sharing the admission and when a destroy takes no place.
+
+- `a_file_change_whose_caller_went_away_while_it_waited_is_never_sent` in `crates/soma`, `a_file_change_whose_caller_goes_away_before_its_turn_is_never_sent` in `crates/soma-local`, and `only_a_client_that_ended_its_connection_is_gone` and `a_write_whose_client_went_away_never_reaches_its_target` in `crates/soma-api` cover a filesystem call whose caller left, over a gated backend, a machine host that accepts nobody, a loopback socket and the runner's in-memory guest.
+  `a_save_its_http3_client_gave_up_on_does_not_land_on_a_newer_one` covers it over HTTP/3, for a stopped answer and for a closed connection, on a real QUIC connection and a fake facade.
 
 No test covers the bound for one tenant on stops, or on destroys on the loopback listener, and none shows a stop being starved by commands.
 The author of this record did not rerun them.

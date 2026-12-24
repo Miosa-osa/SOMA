@@ -10,6 +10,8 @@
 //! sandbox's places and one of its tenant's first (see `turn`), and is refused without a facade
 //! when either has none left.
 
+use std::sync::Arc;
+
 use soma::InstanceId;
 
 use crate::{
@@ -56,6 +58,14 @@ impl Runner {
             Ok(backend) => backend,
             Err(refused) => return *refused,
         };
+        // Kept to the end of this future, which ends early when the client goes away. A download
+        // is read on after it.
+        let request_is_here = Arc::new(());
+        let backend = if call == FileCall::Download {
+            backend
+        } else {
+            backend.asked_by(&request_is_here)
+        };
         let held = Hold {
             id,
             tenant_id: principal.key.tenant_id.clone(),
@@ -66,29 +76,45 @@ impl Runner {
             FileCall::Download => self.download(held, request, timing).await,
             FileCall::Upload => self.upload(held, request, timing).await,
             FileCall::RawUpload => self.raw_upload(held, request, timing).await,
-            _ => planned(call, held, request, timing).await,
+            _ => {
+                let appends = self.sandboxes.appends(&held.id);
+                planned(call, held, request, appends, timing).await
+            }
         }
     }
 }
 
 /// A call whose whole body is in hand, performed on one facade lease.
+///
+/// An append waits for the sandbox's other appends before it takes one: each writes where the file
+/// ended when it began, or publishes a file it found missing, so of two at once one would be lost.
+/// Its turn is held by the call and not by the request, which may go away first.
 async fn planned(
     call: FileCall,
     held: Hold,
     request: &RunnerRequest,
+    appends: Arc<tokio::sync::Mutex<()>>,
     timing: &mut Timing,
 ) -> RunnerResponse {
     let plan = match plan(call, request) {
         Ok(plan) => plan,
         Err(error) => return refused(&error),
     };
+    let turn = if plan.appends() {
+        Some(appends.lock_owned().await)
+    } else {
+        None
+    };
     let instance_id = held.instance_id;
+    let caller = held.backend.caller().cloned();
     let performed = held
         .backend
         .call(move |facade| {
+            let _turn = turn;
             plan.run(&mut OnFacade {
                 facade,
                 instance_id: &instance_id,
+                caller,
             })
         })
         .await;
@@ -134,6 +160,7 @@ pub(super) fn stopped(call: FileCall, stop: Stop) -> RunnerResponse {
         // The sandbox itself could not be reached: the same answer every per-sandbox route gives.
         Stop::Failed(failure) => RunnerResponse::platform(&outcome::failure_error(&failure)),
         Stop::PartlyAppended => refused(&FileError::partly_appended()),
+        Stop::Replaced => refused(&FileError::replaced()),
         Stop::Unexpected => {
             eprintln!(
                 "soma-api: runner file call {} got an answer it never gets",

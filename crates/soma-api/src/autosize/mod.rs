@@ -52,6 +52,8 @@ struct Entry {
     /// How often something else may have changed the size, so an answer from before is told apart.
     changes: u64,
     last_reading: Option<Reading>,
+    /// Rounds that still leave the sandbox out, because it was found not running.
+    rounds_at_rest: u32,
     last: Option<Sample>,
     history: VecDeque<Change>,
     /// Why the last reading or change did not happen, when one did not.
@@ -90,11 +92,13 @@ fn set_quiet(instance: &InstanceId, policy: Option<Policy>) {
                 known: None,
                 changes: 0,
                 last_reading: None,
+                rounds_at_rest: 0,
                 last: None,
                 history: VecDeque::new(),
                 problem: None,
             });
             entry.policy = policy;
+            entry.rounds_at_rest = 0;
         }
         None => {
             all.remove(instance.as_str());
@@ -138,6 +142,7 @@ fn idle(instance: &InstanceId) {
     if let Some(entry) = sandboxes().get_mut(instance.as_str()) {
         entry.known = None;
         entry.last_reading = None;
+        entry.rounds_at_rest = control::ROUNDS_AT_REST;
         entry.last = None;
         entry.calm = decide::Calm::default();
         entry.problem = Some("the sandbox is not running".to_owned());

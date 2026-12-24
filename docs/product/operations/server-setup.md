@@ -212,6 +212,17 @@ A runner on Linux raises its soft descriptor limit to the hard limit when it sta
 Allow a hard limit well above `max_connections` plus 1024 for each configured peer, because its machines, tunnels and files need descriptors as well.
 A runner whose limit is below what those connections alone may need writes a warning and starts ([ADR 0112](../../engineering/adr/0112-runner-streams-journal-feed-and-intake-bounds.md)).
 
+## The suspension store's key and disk
+
+A suspended sandbox is sealed under `<state root>/suspensions` with a host key that `soma-api` makes on first use.
+The key is `<state root>/suspensions.key`, so a backup of the whole state root holds what opens the Suspensions in it.
+Set `SOMA_SUSPENSION_KEY_FILE` to an absolute path outside the state root to keep it elsewhere, for the service and for every `soma` command on that state root, and have the disk it is on mounted before the service starts.
+Suspensions sealed under the key in either of the former places can still be resumed.
+Set `SOMA_SUSPENSION_ENCRYPTED_MOUNT` to the name of a device mapping, such as `data` for `/dev/mapper/data`, to refuse suspensions and resumes while the store is not on it.
+Without it nothing checks the disk, and a suspension on a plain disk writes the guest's memory there in the clear before it is sealed.
+Start the service only after the host's clock is synchronised, because a clock that is far ahead expires Suspensions early.
+[ADR 0034](../../engineering/adr/0034-per-sandbox-state-and-suspension.md) says what is checked and what a rollback does.
+
 ## Generations that must be rebuilt to take a volume
 
 A Generation takes a data volume only if it declared the volume device when it was built, and that declaration is part of its identity, so it cannot be added to an existing Generation.

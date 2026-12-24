@@ -1,7 +1,7 @@
 //! The per-sandbox routes soma-api already serves on loopback, offered on the public runner
 //! under the runner's own auth and tenant rule (contract C2).
 
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 use crate::{
     envelope::{Envelope, render},
@@ -51,7 +51,7 @@ impl Runner {
         let Some(instance_id) = id.instance_id() else {
             return RunnerResponse::platform(&PlatformError::sandbox_not_found());
         };
-        let request = Request::from_parts(
+        let mut request = Request::from_parts(
             method,
             format!("/v1/sandboxes/{}{suffix}", instance_id.as_str()),
             // The runner decided ownership above and keeps its own owners, so the loopback
@@ -64,6 +64,10 @@ impl Runner {
             Ok(backend) => backend,
             Err(refused) => return *refused,
         };
+        // Kept to the end of this future, which ends early when the client goes away.
+        let request_is_here = Arc::new(());
+        let backend = backend.asked_by(&request_is_here);
+        request.caller = backend.caller().cloned();
         match self.served(&backend, request).await {
             Ok((response, call)) => {
                 timing.call = call;

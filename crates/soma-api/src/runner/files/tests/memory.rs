@@ -43,6 +43,9 @@ pub(crate) struct MemoryGuest {
     pub(crate) unreachable: Option<ManagedFailure>,
     /// How many more operations are answered before the sandbox becomes unreachable.
     pub(crate) answers_left: Option<usize>,
+    /// What another process makes of a file, by path, behind the first record of the next read,
+    /// which opens the file again for every record.
+    pub(crate) rewritten: Option<(String, Vec<u8>)>,
     /// Every operation performed, by name, in order.
     pub(crate) log: Vec<&'static str>,
 }
@@ -219,8 +222,28 @@ impl GuestFiles for MemoryGuest {
         if let Some(failure) = failure {
             return Err(failure);
         }
-        Ok(self.answer(&operation).unwrap_or_else(FileAnswer::Refused))
+        let answer = self.answer(&operation);
+        let answer = match (answer, &self.rewritten) {
+            (Ok(FileAnswer::Read { bytes } | FileAnswer::Range { bytes, .. }), Some(_)) => {
+                let (path, now) = self.rewritten.take().expect("just seen");
+                self.seed_file(&path, &now);
+                self.answer(&operation)
+                    .map(|rest| first_record_of(&bytes, rest))
+            }
+            (answer, _) => answer,
+        };
+        Ok(answer.unwrap_or_else(FileAnswer::Refused))
     }
+}
+
+/// `read`, but with its first record from `before`.
+fn first_record_of(before: &[u8], mut read: FileAnswer) -> FileAnswer {
+    if let FileAnswer::Read { bytes } | FileAnswer::Range { bytes, .. } = &mut read {
+        let record = soma_guest::MAX_CHUNK_BYTES;
+        let rest = bytes.get(record..).unwrap_or_default();
+        *bytes = [&before[..before.len().min(record)], rest].concat();
+    }
+    read
 }
 
 fn stat(kind: FileKind, size: usize, mode: u32) -> FileAnswer {

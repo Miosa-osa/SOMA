@@ -69,6 +69,11 @@ pub(crate) enum Plan {
 }
 
 impl Plan {
+    /// Whether the call adds to a file, which depends on where the file ends.
+    pub(crate) const fn appends(&self) -> bool {
+        matches!(self, Self::Write { how, .. } if how.append)
+    }
+
     /// Checks one call's parameters.
     ///
     /// # Errors

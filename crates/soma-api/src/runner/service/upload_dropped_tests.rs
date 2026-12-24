@@ -104,3 +104,28 @@ async fn an_empty_upload_that_cannot_be_published_leaves_no_sibling_in_the_guest
     assert!(log.iter().any(|name| name.contains("rename")), "{log:?}");
     assert_eq!(siblings(&engine), 0);
 }
+
+/// A save waited behind a command, its client left and saved again, and the old one was then
+/// published over the newer one.
+#[tokio::test]
+async fn a_write_whose_client_went_away_never_reaches_its_target() {
+    let engine = Arc::new(Engine::default());
+    let runner = Arc::new(runner(&engine, r#""*""#, "null"));
+    let created = call(&runner, http::Method::POST, "/api/v1/sandboxes", "{}").await;
+    // One write is several guest operations, so its client leaves with most of them to come.
+    *engine.file_delay.lock().expect("delay") = Duration::from_millis(300);
+    let path = format!("/api/v1/sandboxes/{}/fs/write", created_id(&created));
+    let body = r#"{"path":"/tmp/a","content_base64":"b2xk"}"#;
+    let serving = Arc::clone(&runner);
+    let served = tokio::spawn(async move { call(&serving, http::Method::POST, &path, body).await });
+    let begun = || !engine.guest.lock().expect("guest").log.is_empty();
+    until("the write never began", begun).await;
+
+    served.abort();
+    assert!(served.await.is_err(), "the request is gone");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let guest = engine.guest.lock().expect("guest");
+    assert!(guest.file("/tmp/a").is_none(), "{:?}", guest.log);
+    drop(guest);
+    assert_eq!(siblings(&engine), 0);
+}

@@ -7,6 +7,9 @@
 //! nothing for [`STREAM_STALL_TIMEOUT`] ends the download. A file that shrinks while it is read
 //! ends the body short, and the transport aborts it instead of ending it, so a client never
 //! takes part of a file for the whole of it; a file that grows is sent at the length it had.
+//! A file that is replaced meanwhile, or rewritten from its start, ends the body short as well,
+//! as far as a second look at its first bytes shows it (see `files::guest::unchanged`): the look
+//! comes before the last bytes are sent, because a client that has them all takes them for whole.
 
 use std::sync::{
     Arc,
@@ -22,7 +25,7 @@ use crate::runner::{
         FileCall, OnFacade, Params, Stop,
         answer::attachment,
         error::FileError,
-        guest::{read_range, stat},
+        guest::{beginning, read_range, stat, still_begins_with},
         path::GuestPath,
         plan::required,
     },
@@ -63,6 +66,7 @@ impl Runner {
                     &mut OnFacade {
                         facade,
                         instance_id: &instance_id,
+                        caller: None,
                     },
                     &checked,
                 )
@@ -126,26 +130,38 @@ impl Reader {
             return false;
         };
         let mut offset = 0_u64;
+        let mut first = Vec::new();
         while offset < self.size {
             let length =
                 usize::try_from(self.size - offset).map_or(TRANSFER, |left| left.min(TRANSFER));
             let (instance_id, path) = (self.instance_id.clone(), self.path.clone());
+            let size = self.size;
             let read = self
                 .backend
                 .call(move |facade| {
-                    read_range(
-                        &mut OnFacade {
-                            facade,
-                            instance_id: &instance_id,
-                        },
-                        &path,
-                        offset,
-                        length,
-                    )
+                    let guest = &mut OnFacade {
+                        facade,
+                        instance_id: &instance_id,
+                        caller: None,
+                    };
+                    let (bytes, _end) = read_range(guest, &path, offset, length)?;
+                    if offset == 0 {
+                        first = beginning(&bytes).to_vec();
+                    }
+                    if offset.saturating_add(bytes.len() as u64) >= size
+                        && size > first.len() as u64
+                    {
+                        still_begins_with(guest, &path, 0, &first)?;
+                    }
+                    Ok::<_, Stop>((bytes, first))
                 })
                 .await;
-            let Ok((Ok((bytes, _end)), _)) = read else {
-                return false;
+            let bytes = match read {
+                Ok((Ok((bytes, kept)), _)) => {
+                    first = kept;
+                    bytes
+                }
+                _ => return false,
             };
             // A read that returned nothing before the stated length means the file shrank.
             if bytes.is_empty() {

@@ -37,6 +37,8 @@ pub(crate) struct Engine {
     /// The next destroy waits here until the test lets it go, as one waiting for its sandbox's
     /// turn behind a command does.
     pub(crate) destroy_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    /// The next file operation waits here as `destroy_gate` says of a destroy.
+    pub(crate) file_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     /// A ranged read at or past this offset finds the sandbox gone.
     pub(crate) reads_fail_from: Mutex<Option<u64>>,
 }
@@ -118,6 +120,10 @@ impl SandboxFacade for FakeFacade {
     }
 
     fn file(&mut self, request: FileMachineRequest) -> Result<FileOutcome, ManagedFailure> {
+        let gate = self.0.file_gate.lock().expect("gate").take();
+        if let Some(gate) = gate {
+            let _released = gate.recv();
+        }
         let operation = request.operation().clone();
         let answer = crate::files::answer(&self.0, &operation)?;
         Ok(FileOutcome {

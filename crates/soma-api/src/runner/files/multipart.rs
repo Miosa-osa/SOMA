@@ -3,16 +3,25 @@
 //! An upload's file can be larger than anything this process should hold, so the body is read as
 //! it arrives: each chunk fed in comes back as the events it completes, and a part's bytes are
 //! handed on as soon as they cannot be the start of the next delimiter. What is held at any time
-//! is one chunk and less than one delimiter of look-behind, whatever the size of the file.
+//! is one chunk and, before it, less than one delimiter of look-behind or the part of one header
+//! block that has arrived, whatever the size of the file.
 //!
-//! The body is hostile input. A part's header block is bounded, a part must name itself with a
-//! `Content-Disposition: form-data` header, and a body that ends before its closing delimiter is
-//! refused rather than taken as complete.
+//! The body is hostile input, and it is read where every tenant's requests are served, so what it
+//! costs to read grows with its length and not with how it is cut into chunks: no byte is searched
+//! again but the few that could begin the sequence looked for. A part's header block is bounded
+//! and so is the number of parts, a part must name itself with a `Content-Disposition: form-data`
+//! header, and a body that ends before its closing delimiter is refused rather than taken as
+//! complete.
 
 /// The longest header block one part may carry.
 const MAX_PART_HEADER_BYTES: usize = 16 * 1024;
+/// The most parts one body may have. An upload uses two of them.
+const MAX_PARTS: usize = 128;
 /// The longest boundary RFC 2046 allows.
 const MAX_BOUNDARY_BYTES: usize = 70;
+
+/// What ends a part's header block.
+const HEADERS_END: &[u8] = b"\r\n\r\n";
 
 /// What a fed chunk completed.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -36,7 +45,8 @@ pub(crate) struct Malformed;
 enum State {
     /// Before the first delimiter.
     Preamble,
-    /// Just after a delimiter: either the closing `--` or the line end before headers.
+    /// Just after a delimiter and any padding: either the closing `--` or the line end before
+    /// headers.
     Delimited,
     Headers,
     Part,
@@ -48,7 +58,13 @@ enum State {
 #[derive(Debug)]
 pub(crate) struct Multipart {
     delimiter: Vec<u8>,
+    /// The bytes that arrived, of which the first `read` are done with; those are let go once for
+    /// each chunk and not for each step.
     held: Vec<u8>,
+    read: usize,
+    /// How many of the bytes after `read` are known not to end a header block.
+    searched: usize,
+    parts: usize,
     state: State,
 }
 
@@ -75,6 +91,9 @@ impl Multipart {
         Some(Self {
             delimiter,
             held: b"\r\n".to_vec(),
+            read: 0,
+            searched: 0,
+            parts: 0,
             state: State::Preamble,
         })
     }
@@ -83,14 +102,17 @@ impl Multipart {
     ///
     /// # Errors
     ///
-    /// Returns [`Malformed`] for a part without a form name or with an oversized header block, or
-    /// for bytes after a delimiter that are neither a line end nor the closing `--`.
+    /// Returns [`Malformed`] for a part without a form name or with an oversized header block, for
+    /// more than [`MAX_PARTS`] parts, or for bytes after a delimiter and its padding that are
+    /// neither a line end nor the closing `--`.
     pub(crate) fn feed(&mut self, chunk: &[u8], events: &mut Vec<Event>) -> Result<(), Malformed> {
         if self.state == State::Done {
             return Ok(());
         }
         self.held.extend_from_slice(chunk);
         while self.step(events)? {}
+        self.held.drain(..self.read);
+        self.read = 0;
         Ok(())
     }
 
@@ -101,52 +123,50 @@ impl Multipart {
 
     /// Takes one step; `false` when more input is needed.
     fn step(&mut self, events: &mut Vec<Event>) -> Result<bool, Malformed> {
+        let unread = &self.held[self.read..];
         match self.state {
-            State::Preamble => {
-                if let Some(at) = find(&self.held, &self.delimiter) {
-                    self.held.drain(..at + self.delimiter.len());
-                    self.state = State::Delimited;
-                    Ok(true)
-                } else {
-                    self.keep_tail();
-                    Ok(false)
+            State::Preamble | State::Part => {
+                let found = find(unread, &self.delimiter);
+                // Without a delimiter, what could still be the start of one is kept.
+                let before =
+                    found.unwrap_or_else(|| unread.len().saturating_sub(self.delimiter.len() - 1));
+                if self.state == State::Part {
+                    if before > 0 {
+                        events.push(Event::Data(unread[..before].to_vec()));
+                    }
+                    if found.is_some() {
+                        events.push(Event::End);
+                    }
                 }
+                self.read += before;
+                if found.is_some() {
+                    self.read += self.delimiter.len();
+                    self.state = State::Delimited;
+                }
+                Ok(found.is_some())
             }
             State::Delimited => self.after_delimiter(),
             State::Headers => {
-                let Some(at) = find(&self.held, b"\r\n\r\n") else {
-                    return if self.held.len() > MAX_PART_HEADER_BYTES {
+                let Some(at) = find(&unread[self.searched..], HEADERS_END) else {
+                    self.searched = unread.len().saturating_sub(HEADERS_END.len() - 1);
+                    return if self.searched > MAX_PART_HEADER_BYTES {
                         Err(Malformed)
                     } else {
                         Ok(false)
                     };
                 };
-                if at > MAX_PART_HEADER_BYTES {
+                let at = self.searched + at;
+                if at > MAX_PART_HEADER_BYTES || self.parts == MAX_PARTS {
                     return Err(Malformed);
                 }
-                let block = String::from_utf8(self.held[..at].to_vec()).map_err(|_| Malformed)?;
-                self.held.drain(..at + 4);
-                let (name, filename) = disposition(&block).ok_or(Malformed)?;
+                let block = str::from_utf8(&unread[..at]).map_err(|_| Malformed)?;
+                let (name, filename) = disposition(block).ok_or(Malformed)?;
                 events.push(Event::Begin { name, filename });
+                self.read += at + HEADERS_END.len();
+                self.searched = 0;
+                self.parts += 1;
                 self.state = State::Part;
                 Ok(true)
-            }
-            State::Part => {
-                if let Some(at) = find(&self.held, &self.delimiter) {
-                    if at > 0 {
-                        events.push(Event::Data(self.held[..at].to_vec()));
-                    }
-                    events.push(Event::End);
-                    self.held.drain(..at + self.delimiter.len());
-                    self.state = State::Delimited;
-                    Ok(true)
-                } else {
-                    let safe = self.held.len().saturating_sub(self.delimiter.len() - 1);
-                    if safe > 0 {
-                        events.push(Event::Data(self.held.drain(..safe).collect()));
-                    }
-                    Ok(false)
-                }
             }
             State::Done => Ok(false),
         }
@@ -154,36 +174,24 @@ impl Multipart {
 
     /// After a delimiter: optional padding, then `--` to close or a line end to open a part.
     fn after_delimiter(&mut self) -> Result<bool, Malformed> {
-        let padding = self
-            .held
+        // Padding has no bound of its own, so it is done with as it arrives.
+        self.read += self.held[self.read..]
             .iter()
-            .take_while(|byte| **byte == b' ' || **byte == b'\t')
+            .take_while(|byte| matches!(byte, b' ' | b'\t'))
             .count();
-        let rest = &self.held[padding..];
-        if rest.len() < 2 {
-            return Ok(false);
-        }
-        match &rest[..2] {
-            b"--" => {
+        match self.held[self.read..].get(..2) {
+            None => return Ok(false),
+            Some(b"--") => {
+                self.read = self.held.len();
                 self.state = State::Done;
-                self.held.clear();
-                Ok(false)
             }
-            b"\r\n" => {
-                self.held.drain(..padding + 2);
+            Some(b"\r\n") => {
+                self.read += 2;
                 self.state = State::Headers;
-                Ok(true)
             }
-            _ => Err(Malformed),
+            Some(_) => return Err(Malformed),
         }
-    }
-
-    /// Keeps only what could still be the start of a delimiter.
-    fn keep_tail(&mut self) {
-        let keep = self.delimiter.len() - 1;
-        if self.held.len() > keep {
-            self.held.drain(..self.held.len() - keep);
-        }
+        Ok(true)
     }
 }
 

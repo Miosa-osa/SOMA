@@ -23,6 +23,8 @@ fn an_append_adds_to_an_existing_file_and_creates_a_missing_one() {
         (201, Some(8))
     );
     assert_eq!(guest.file("/var/log/app.log"), Some(&b"one\ntwo\n"[..]));
+    // Nothing is asked after its bytes have landed: that could wait, or fail, for no reason.
+    assert_eq!(guest.log, ["stat", "write_range", "write_range"]);
 
     write(
         &mut guest,

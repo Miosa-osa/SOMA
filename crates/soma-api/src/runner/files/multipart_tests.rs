@@ -147,3 +147,21 @@ fn the_search_finds_a_needle_at_every_position_and_nowhere_else() {
     assert_eq!(find(b"\r\n--", needle), None);
     assert_eq!(find(b"", needle), None);
 }
+
+#[test]
+fn a_body_of_endless_parts_or_padding_is_not_held() {
+    let mut reader = Multipart::for_content_type(TYPE).expect("a boundary");
+    let mut events = Vec::new();
+    let part = b"--XyZ\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx\r\n";
+    let accepted = (0..1000)
+        .take_while(|_| reader.feed(part, &mut events).is_ok())
+        .count();
+    assert_eq!(accepted, super::MAX_PARTS);
+
+    let mut reader = Multipart::for_content_type(TYPE).expect("a boundary");
+    reader.feed(b"--XyZ", &mut events).expect("a delimiter");
+    for _ in 0..64 {
+        reader.feed(&[b' '; 1024], &mut events).expect("padding");
+        assert!(reader.held.is_empty());
+    }
+}

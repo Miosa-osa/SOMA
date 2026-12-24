@@ -23,6 +23,8 @@ struct Hosts {
     asked: Mutex<HashMap<String, Vec<Option<u16>>>>,
     /// The sandbox whose host takes a request and does not answer it.
     hung: InstanceId,
+    /// The sandbox that is held and does not run.
+    stopped: InstanceId,
     release: Barrier,
     /// Whether every other host is running a command and hears nobody.
     busy: AtomicBool,
@@ -50,6 +52,9 @@ impl Machines for Hosts {
         if *instance == self.hung {
             self.release.wait();
             return Err(ResizeFailure::Unavailable);
+        }
+        if *instance == self.stopped {
+            return Err(ResizeFailure::NotFound);
         }
         if self.busy.load(Ordering::SeqCst) {
             return Err(ResizeFailure::Unavailable);
@@ -108,9 +113,11 @@ fn sized(digit: &str, max_cpu: u16) -> InstanceId {
 fn a_hung_sandbox_holds_up_no_other_and_a_busy_one_is_changed_once_it_is_free() {
     let hung = sized("a", 8);
     let other = sized("b", 8);
+    let stopped = InstanceId::new("c".repeat(32)).expect("instance");
     let hosts = Arc::new(Hosts {
         asked: Mutex::default(),
         hung: hung.clone(),
+        stopped: stopped.clone(),
         release: Barrier::new(2),
         busy: AtomicBool::new(false),
     });
@@ -145,4 +152,18 @@ fn a_hung_sandbox_holds_up_no_other_and_a_busy_one_is_changed_once_it_is_free() 
         "one request is waiting, not many"
     );
     hosts.release.wait();
+
+    // A sandbox that is not running is left out for a while, and is looked at again.
+    assert_eq!(sized("c", 8), stopped);
+    rounds_until(&machines, "the stopped one is found stopped", || {
+        view(&stopped).problem.is_some()
+    });
+    for _ in 0..10 {
+        round(&machines);
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(hosts.asked(&stopped), [None]);
+    rounds_until(&machines, "it is looked at again", || {
+        hosts.asked(&stopped).len() == 2
+    });
 }
