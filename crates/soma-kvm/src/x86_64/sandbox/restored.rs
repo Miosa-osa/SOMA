@@ -197,6 +197,7 @@ impl SandboxMachine {
                 serial_line: parts.serial_line,
                 irq: parts.irq,
                 notify: parts.notify,
+                restored: true,
             })
             .into(),
             clock: parts.clock,

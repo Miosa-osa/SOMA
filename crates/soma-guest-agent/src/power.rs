@@ -160,15 +160,16 @@ fn end(request: Request) -> ! {
         thread::sleep(Duration::from_millis(100));
     }
     descendants::sweep_strays();
-    match request {
+    let line = match request {
         Request::PowerOff | Request::Halt => {
             pid1::sync();
-            console::line(soma_guest::POWER_OFF_LINE);
+            format!("{}\n", soma_guest::POWER_OFF_LINE)
         }
         // Said again, because the host reads only the console's last lines and the processes that
         // just ended may have filled them.
-        Request::Restart | Request::CtrlAltDel => console::report(&request.announcement()),
-    }
+        Request::Restart | Request::CtrlAltDel => console::bounded_line(&request.announcement()),
+    };
+    console::last_line(&line);
     pid1::poweroff()
 }
 

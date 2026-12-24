@@ -19,24 +19,20 @@ pub(super) fn end_session(
     if machine.guest_end().is_some() {
         return Ok(Ending::ReleasedUnasked);
     }
-    let paused = machine
-        .is_paused()
-        .then_some(|| own_request::resume(machine));
-    ask_to_leave(repaired, paused, within)?;
+    ask_to_leave(repaired, || own_request::resume(machine), within)?;
     machine.mark(Milestone::Shutdown);
     Ok(Ending::ShutDown)
 }
 
-/// Asks the guest to flush what it holds and leave, running it first with `resume` when it is
-/// paused: a guest that does not run writes nothing, and a stop promises its last writes.
+/// Asks the guest to flush what it holds and leave, once `resume` has it running: a paused guest
+/// writes nothing, and a stop promises its last writes. The resume of a running machine does
+/// nothing, so nobody has to tell the two apart here.
 fn ask_to_leave<I: HostControlIo>(
     repaired: RepairedHostControl<I>,
-    resume: Option<impl FnOnce() -> Result<(), SessionError>>,
+    resume: impl FnOnce() -> Result<(), SessionError>,
     within: Duration,
 ) -> Result<(), SessionError> {
-    if let Some(resume) = resume {
-        resume()?;
-    }
+    resume()?;
     let operation = OperationId::new(fresh16()).map_err(|_| SessionError::Execute)?;
     repaired
         .shutdown_within(operation, within)
@@ -60,7 +56,7 @@ mod tests {
             running.set(true);
             Ok(())
         };
-        ask_to_leave(repaired, Some(resume), Duration::from_mins(1)).expect("acknowledged");
+        ask_to_leave(repaired, resume, Duration::from_mins(1)).expect("acknowledged");
         assert!(running.get());
         guest.join().expect("the guest was asked");
     }

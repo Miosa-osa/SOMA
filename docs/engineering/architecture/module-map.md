@@ -333,6 +333,7 @@ crates/soma-kvm/src/
       marker.rs
       mod.rs
       platform.rs
+      processor_number.rs
       profile.rs
       quiesce.rs
       restore.rs
@@ -581,6 +582,7 @@ The module itself registers no ioeventfd or irqfd, decodes no KVM exit, runs no 
 `profile.rs` builds the host profile from the live KVM and the fixed contracts, never from the snapshot being checked, and owns the machine-contract, device-contract, and CPU-template digests.
 `quiesce.rs` owns the device-side capture preconditions: link down, no vsock connection, no unserviced head on a guest-driven queue, and a final bounded drain.
 `vcpu.rs` owns the bounded MSR allowlist and the read and install order for every vCPU state group; `platform.rs` owns the interrupt controller, timer, routing, and clock.
+`processor_number.rs` states `IA32_TSC_AUX` on each restored vCPU, which no snapshot carries.
 `device.rs` converts between the live virtio slot records and the canonical device sections and proves the canonical form reproduces the live one.
 `artifacts.rs` writes each object to a private staging name, flushes it, hashes it through the handle that wrote it, and publishes with a link that fails when the name exists.
 `capture.rs` and `restore.rs` drive the codec's typed schedules; `marker.rs` records and requires the pre-launch capture point.

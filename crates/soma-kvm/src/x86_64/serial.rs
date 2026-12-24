@@ -5,7 +5,8 @@
 //! holding register append to a bounded capture buffer. A diagnostic boot's overflow is a typed
 //! failure; a serving machine's drops its oldest output instead, because a long-lived guest
 //! filling its console is not a fault. When a transmit-interrupt line is attached, enabling
-//! `THRI` raises it so tty writes do not stall.
+//! `THRI` raises it so tty writes do not stall. No register is part of a snapshot: a restored
+//! machine starts from [`Serial::rearm_transmitter`] instead (ADR 0081).
 
 mod capture;
 #[cfg(test)]
@@ -102,6 +103,20 @@ impl Serial {
             interrupt,
             tap,
         }
+    }
+
+    /// Puts the transmitter where a restored guest needs it, whatever the guest was doing.
+    ///
+    /// A snapshot carries none of these registers. Linux caches the interrupt-enable register and
+    /// writes it only on a change, so a guest captured while it transmitted believes `THRI` is on,
+    /// never writes it again, and waits for ever for an interrupt a fresh model does not raise.
+    /// `THRI` is therefore on and one interrupt is raised. A guest that was not transmitting finds
+    /// nothing to send, and its next change of the register states its own value.
+    ///
+    /// The line must already be routed, after the captured interrupt controller is installed.
+    pub(crate) fn rearm_transmitter(&mut self) {
+        self.ier = IER_THRI;
+        self.raise();
     }
 
     pub(crate) fn output(&self) -> &[u8] {

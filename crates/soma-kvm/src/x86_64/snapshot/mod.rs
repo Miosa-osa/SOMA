@@ -25,6 +25,7 @@ mod marker;
 mod objects;
 #[allow(unsafe_code)]
 mod platform;
+mod processor_number;
 mod profile;
 mod quiesce;
 mod restore;

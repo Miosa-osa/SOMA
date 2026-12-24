@@ -132,3 +132,27 @@ fn unknown_offsets_are_counted_and_harmless() {
     assert_eq!(serial.counters().other_reads, 1);
     assert_eq!(serial.into_output(), Vec::<u8>::new());
 }
+
+/// The guest side here is what Linux does: it has `THRI` cached from before the capture, so it
+/// never writes the register again and sends its next bytes only when an interrupt asks for them.
+#[test]
+fn a_restored_guest_that_was_transmitting_drains_without_writing_ier() {
+    let line = EventFd::new(libc::EFD_NONBLOCK).unwrap();
+    let observer = line.try_clone().unwrap();
+    let mut serial = Serial::serving(Some(line), None);
+    serial.rearm_transmitter();
+    for byte in b"rest of the line\n" {
+        assert_eq!(observer.read().unwrap(), 1, "the guest is asked for a byte");
+        assert_eq!(serial.read(2), IIR_THRI);
+        serial.write(0, *byte).unwrap();
+    }
+    assert_eq!(serial.output(), b"rest of the line\n");
+    assert_eq!(serial.counters().ier_writes, 0);
+
+    // With nothing left to send the guest turns the interrupt off, and the model is quiet.
+    serial.write(1, 0).unwrap();
+    assert_eq!(observer.read().unwrap(), 1);
+    assert_eq!(serial.read(2), IIR_NO_INTERRUPT);
+    serial.write(0, b'x').unwrap();
+    assert!(observer.read().is_err());
+}

@@ -248,7 +248,9 @@ fn restore_vcpus(
         return Ok(vcus);
     };
     let first_state = &captured_vcpus[0];
-    vcpu::write_configuration(first_vcpu, &cpuid.for_vcpu(0)?, first_state)?;
+    let first_template = cpuid.for_vcpu(0)?;
+    vcpu::write_configuration(first_vcpu, &first_template, first_state)?;
+    processor_number::write(first_vcpu, &first_template, 0)?;
 
     if !rest_vcpus.is_empty() {
         let vcpu0_tsc = tsc::msr_value(first_state.msrs(), tsc::MSR_IA32_TSC);
@@ -262,6 +264,7 @@ fn restore_vcpus(
         for (index, (vcpu, captured)) in rest_vcpus.iter().zip(&captured_vcpus[1..]).enumerate() {
             let template = cpuid.for_vcpu(index + 1)?;
             tsc::write_secondary_configuration(vcpu, &template, captured, vcpu0_tsc_adjust)?;
+            processor_number::write(vcpu, &template, index + 1)?;
             if let Some(offset) = reference_offset {
                 let applied =
                     tsc::write_tsc_offset(vcpu, offset).map_err(|errno| SnapshotError::Ioctl {

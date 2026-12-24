@@ -31,7 +31,7 @@ use super::{
     error::{Artifact, SnapshotError},
     marker,
     objects::SnapshotObjects,
-    platform, profile, vcpu,
+    platform, processor_number, profile, vcpu,
 };
 use crate::snapshot::{
     Digest, compatibility,

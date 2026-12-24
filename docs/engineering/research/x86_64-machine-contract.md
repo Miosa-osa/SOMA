@@ -114,6 +114,7 @@ Version 1 exposes one vCPU with no topology and certifies no host cache geometry
 
 A snapshot also carries a bounded allowlist of model-specific registers, intersected with `KVM_GET_MSR_INDEX_LIST`.
 `IA32_XSS` and `IA32_SPEC_CTRL` are part of it: a machine restored with the extended-supervisor-state register back at zero faults in `XRSTORS` the first time a task returns to user mode, and a machine restored without the speculation-control register would run with weaker mitigations than the machine that was captured.
+`IA32_TSC_AUX` is not part of it and is written at restore with the processor's index; `IA32_S_CET`, `IA32_TSX_CTRL` and `IA32_UMWAIT_CONTROL` are not part of it and are lost ([ADR 0082](../adr/0082-restore-installs-the-host-cpu-template.md)).
 
 ## Required KVM capabilities
 

@@ -53,6 +53,8 @@ struct Prepared {
     serial_line: EventFd,
     irq: IrqLines,
     notify: NotifyFds,
+    /// Whether the guest continues from a snapshot, which holds no register of the console model.
+    restored: bool,
 }
 
 /// Declared in the order it must be released: a vCPU run that is dropped stops its vCPU with a
@@ -221,6 +223,7 @@ impl SandboxMachine {
                 serial_line,
                 irq,
                 notify,
+                restored: false,
             })
             .into(),
             clock,

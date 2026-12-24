@@ -33,6 +33,19 @@ A jailed worker narrows its filter only when the broker sends `Seal`, which is a
 Decide whether the worker should seal itself before the first `KVM_RUN` and keep `Seal` as an acknowledgement.
 It was not attempted because only a KVM host can show that the narrow filter admits every call from restore to Ready, and a missed call would end every jailed launch.
 
+### Keep a guest kernel's branch tracking and disabled TSX across a restore
+
+A snapshot does not carry `IA32_S_CET`, so on a host whose KVM offers indirect branch tracking a restored guest kernel runs without it ([ADR 0082](0082-restore-installs-the-host-cpu-template.md)).
+Capturing the register makes the builds that check the allowlist without listing it, those from commit `180503a` on, refuse a snapshot taken on such a host.
+Builds before that commit have no check and install the register if the host's KVM accepts it.
+Masking the feature in the CPU template changes the template digest there, which older builds refuse as well.
+Decide which of the two, and in which release, so that a build that accepts such snapshots is on every host before one writes them.
+Branch tracking matters only on hosts with Linux 6.18 or later, which the review of the KVM sources named and nothing here has run on.
+
+`IA32_TSX_CTRL` is lost in the same way, on a host that itself runs with TSX on: the pinned kernels turn TSX off at boot, and a restored guest has it on again.
+Capturing it has the same effect on the same builds.
+Decide it together with the first, and whether to audit the allowlist against every register the pinned kernels write.
+
 ### Name a full filesystem to the caller
 
 The guest agent reports `ENOSPC`, `EDQUOT` and `EIO` as `failed`, the cause it uses for everything it does not name, so a caller cannot tell a full disk from any other failure.
@@ -229,6 +242,7 @@ The one rule that covers all of them: before a process of a new build is started
 | Volume owner records of `soma-api` | An older service writes the record before the host daemon has accepted the attach, so one killed meanwhile can leave a record for a tenant that was refused; it stands until the state directory is cleared or the platform acts on the volume. | [ADR 0053](0053-durable-data-volume.md) |
 | Sandbox and volume owner records of `soma-api` | An older service takes and heeds no lock for the identity a request works on, so its sweep can forget the owner of a launch of the new service that has no record yet, and the new service's sweep that of a launch in flight in the older one. The tenant is then shut out of its running sandbox, and another tenant that names the identity could take it. | [ADR 0055](0055-release-terminal-machine-records.md) |
 | The volume root of `soma-hostd` | A start takes back every create that did not end. An older daemon takes no lock on its pool ledger, so a create it is still working on is removed under it by the start of a new one. Two daemons of this build with different ledgers on one volume root do the same. | [ADR 0053](0053-durable-data-volume.md) |
+| Unanswered restores on the volume root of `soma-hostd` | An older daemon refuses to revert a restore this build detached, and answers the request that reverts one without its checkpoint as unknown, so a staged replacement keeps its volume busy until a daemon of this build starts in a later boot. | [ADR 0063](0063-portable-resident-recovery.md) |
 | The `soma-netd` state root | The ledger's retention and the recovered endpoints rest on one broker for one state root; an older broker reads no `.ports` file and prunes nothing. | [ADR 0083](0083-network-ledger-retention-and-port-records.md) |
 | Host firewall tables of bundles an older `soma-netd` prepared | A bundle keeps the host table it was prepared with, and reconciliation reports it as consistent. After the upgrade the published ports of a sandbox that was already running still time out for a client with a private address, 100.64.0.0/10 included. Launch such a sandbox again. | [ADR 0038](0038-published-ports-become-reachable-only-at-activation.md) |
 

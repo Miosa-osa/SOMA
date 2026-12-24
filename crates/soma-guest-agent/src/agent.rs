@@ -17,7 +17,8 @@ pub const REPAIR_POINT_LINE: &str = "awaiting launch material";
 
 /// Console line the agent prints once a suspended session is retired and it is parked again.
 ///
-/// The host reads the machine into a Suspension only after this exact line.
+/// It is a diagnostic: the host reads the machine once it has the acknowledgement of the suspend
+/// request, which is sent before this line, so a Suspension may hold it half written.
 pub const SUSPENSION_POINT_LINE: &str = "suspended, awaiting launch material";
 
 /// Interval between launch-page probes while the agent is parked at the repair point.
@@ -96,7 +97,7 @@ pub fn run() -> ! {
     console::report(&tuning::apply().to_string());
     tuning::clear_boot_log();
     pid1::sync();
-    console::report(REPAIR_POINT_LINE);
+    console::announce(REPAIR_POINT_LINE);
     // Every pass of this loop is one Instance's life on this machine: the first from the
     // capture point, every later one from a suspension point (ADR 0034), which is the same
     // disconnected wait. A resume writes fresh launch material and gets new entropy,

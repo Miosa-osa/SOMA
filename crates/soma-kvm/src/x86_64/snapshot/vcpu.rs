@@ -36,7 +36,12 @@ const MSR_TSC_DEADLINE: u32 = 0x0000_06e0;
 /// register back at zero takes a general-protection fault the first time a task returns to
 /// user mode. `IA32_SPEC_CTRL` is not optional either: dropping it would silently restore a
 /// machine with weaker speculation mitigations than the one that was captured.
-const MSR_ALLOWLIST: [u32; 26] = [
+///
+/// The list is part of snapshot compatibility: a build with [`check_msrs`] refuses a snapshot that
+/// carries a register outside its own list, so an entry added here makes those builds refuse new
+/// ones. `IA32_TSC_AUX` is therefore stated at restore by `processor_number::write`. ADR 0082 names
+/// the registers that are known to be lost, and what builds before that check do.
+pub(super) const MSR_ALLOWLIST: [u32; 26] = [
     0x0000_0010, // IA32_TSC
     0x0000_003b, // IA32_TSC_ADJUST
     0x0000_0048, // IA32_SPEC_CTRL

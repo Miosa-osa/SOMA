@@ -167,6 +167,7 @@ impl SandboxMachine {
                     serial_line,
                     mut irq,
                     mut notify,
+                    restored: _,
                 } = prepared;
                 drop(vcpus);
                 notify.unregister(&self.machine.vm);

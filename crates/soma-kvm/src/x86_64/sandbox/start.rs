@@ -61,6 +61,7 @@ impl SandboxMachine {
             serial_line,
             irq,
             notify,
+            restored,
         } = prepared;
         let workers: Vec<_> = vcpus
             .into_iter()
@@ -75,10 +76,13 @@ impl SandboxMachine {
                 (vcpu, dispatch)
             })
             .collect();
-        let ports = PortBusHandle::new(PortBus::new(Serial::serving(
-            Some(serial_line),
-            self.console.clone(),
-        )));
+        let mut serial = Serial::serving(Some(serial_line), self.console.clone());
+        if restored {
+            // The line is routed and the captured interrupt controller is installed by now, so
+            // this reaches the guest as soon as a vCPU runs.
+            serial.rearm_transmitter();
+        }
+        let ports = PortBusHandle::new(PortBus::new(serial));
         // An Instance with an assigned bundle has its TAP attached before this point, so the
         // device thread can watch it from its first wakeup.
         let event_loop = EventLoop::spawn(
