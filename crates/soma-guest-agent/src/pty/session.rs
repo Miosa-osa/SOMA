@@ -196,19 +196,40 @@ fn kill(pid: i32) {
 }
 
 /// Waits for the terminal to have something to say, for at most the caller's bounded wait.
+///
+/// The wait is taken in slices of [`pid1::REAP_INTERVAL`] with the periodic reap between them.
+/// A caller may long-poll a quiet terminal back to back for as long as the wire allows one read
+/// to wait, and then this is the only wait the agent ever makes; taken in one piece it would
+/// leave an exited orphan a zombie for that whole time. The shell is held, so the reap steps
+/// around it.
 fn ready(fd: RawFd, wait_millis: u32) -> bool {
-    let mut poller = libc::pollfd {
-        fd,
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    let timeout = libc::c_int::try_from(wait_millis).unwrap_or(libc::c_int::MAX);
-    // SAFETY: the pointer and count describe exactly one live `pollfd` holding a descriptor
-    // this session owns for the duration of the call.
-    let ready = unsafe { libc::poll(&raw mut poller, 1, timeout) };
-    // A hang-up is readable news: the buffered output still has to be drained before the end
-    // of the stream can be reported, and only a read can tell those two apart.
-    ready > 0
+    let until = Instant::now() + Duration::from_millis(u64::from(wait_millis));
+    loop {
+        let slice = until
+            .saturating_duration_since(Instant::now())
+            .min(pid1::REAP_INTERVAL);
+        // Rounded up, so the last fraction of a millisecond is one wait and not a spin.
+        let timeout =
+            libc::c_int::try_from(slice.as_nanos().div_ceil(1_000_000)).unwrap_or(libc::c_int::MAX);
+        let mut poller = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: the pointer and count describe exactly one live `pollfd` holding a descriptor
+        // this session owns for the duration of the call.
+        let ready = unsafe { libc::poll(&raw mut poller, 1, timeout) };
+        // A hang-up is readable news: the buffered output still has to be drained before the
+        // end of the stream can be reported, and only a read can tell those two apart.
+        if ready > 0 {
+            return true;
+        }
+        let interrupted = std::io::Error::last_os_error().kind() == ErrorKind::Interrupted;
+        if (ready < 0 && !interrupted) || Instant::now() >= until {
+            return false;
+        }
+        pid1::reap_due();
+    }
 }
 
 fn set_nonblocking(fd: RawFd) {

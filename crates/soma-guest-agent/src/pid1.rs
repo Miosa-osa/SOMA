@@ -2,12 +2,22 @@
 //!
 //! As init, the kernel ignores every signal with default disposition, so the agent installs no
 //! terminal signal handlers and no shell.
-//! Orphan reaping is explicit and only runs at points where no executor is waiting on a child,
-//! because a background `waitpid(-1)` would steal the executor's exit status.
+//! Orphan reaping is explicit and runs on the one thread that waits on the agent's own
+//! children, so no wait races another. A child the agent still waits on is registered with
+//! [`crate::held`], and the reap steps around it, because a `waitpid(-1)` that collected it
+//! would take the exit status its owner is waiting for.
+//!
+//! The reap runs when a command ends and, through [`reap_due`], about once a second in every
+//! wait the agent makes: for the next request, for a command's output, and for a command's
+//! exit. An orphan that exits between commands, or during a long one, is therefore collected
+//! within about [`REAP_INTERVAL`] instead of staying a zombie until the next command ends
+//! (SOMA#214).
 
 #![allow(unsafe_code)]
 
 use std::panic;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use crate::{console, held};
 
@@ -67,13 +77,66 @@ pub fn poweroff() -> ! {
 
 /// Reaps every already-exited orphan as PID 1 and returns the number reaped.
 ///
-/// Callers must invoke this only while no other child is being awaited elsewhere.
-/// A child some owner registered with [`crate::held`] is not an orphan and is left to it.
+/// Callers must be the thread that waits on the agent's own children, and every such child
+/// still awaited must be registered with [`crate::held`]: it is not an orphan and is left to
+/// its owner.
 pub fn reap_orphans() -> usize {
     if !is_pid1() {
         return 0;
     }
     held::reap_others()
+}
+
+/// Longest an exited orphan stays unreaped while the agent waits, give or take one wait.
+///
+/// An exited process that nobody has reaped still answers `kill -0`, so a guest program that
+/// watches a detached process that way sees it as running for exactly this long.
+pub const REAP_INTERVAL: Duration = Duration::from_secs(1);
+
+/// When the periodic reap last ran.
+static LAST_REAP: Mutex<Pacer> = Mutex::new(Pacer::new(REAP_INTERVAL));
+
+/// Reaps exited orphans if [`REAP_INTERVAL`] has passed since the last periodic reap.
+///
+/// Every wait the agent makes calls this, under the same rule as [`reap_orphans`]. Between two
+/// due calls it costs one clock read, so a wait may call it on every pass.
+pub fn reap_due() -> usize {
+    if !is_pid1() {
+        return 0;
+    }
+    let due = LAST_REAP
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .due(Instant::now());
+    if due { held::reap_others() } else { 0 }
+}
+
+/// Lets work that is asked for on every pass of a loop run once per interval.
+#[derive(Clone, Copy, Debug)]
+pub struct Pacer {
+    interval: Duration,
+    last: Option<Instant>,
+}
+
+impl Pacer {
+    #[must_use]
+    pub const fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            last: None,
+        }
+    }
+
+    /// Whether the work is due at `now`; a due answer starts the next interval.
+    pub fn due(&mut self, now: Instant) -> bool {
+        let due = self
+            .last
+            .is_none_or(|last| now.saturating_duration_since(last) >= self.interval);
+        if due {
+            self.last = Some(now);
+        }
+        due
+    }
 }
 
 #[cfg(test)]
@@ -84,5 +147,17 @@ mod tests {
     fn a_test_process_is_never_treated_as_init() {
         assert!(!is_pid1());
         assert_eq!(reap_orphans(), 0);
+        assert_eq!(reap_due(), 0);
+    }
+
+    #[test]
+    fn paced_work_is_due_at_once_and_then_once_per_interval() {
+        let start = Instant::now();
+        let mut pacer = Pacer::new(REAP_INTERVAL);
+        assert!(pacer.due(start));
+        assert!(!pacer.due(start + REAP_INTERVAL / 2));
+        assert!(pacer.due(start + REAP_INTERVAL));
+        assert!(!pacer.due(start + REAP_INTERVAL + REAP_INTERVAL / 2));
+        assert!(pacer.due(start + REAP_INTERVAL * 3));
     }
 }

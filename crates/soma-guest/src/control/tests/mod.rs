@@ -4,6 +4,7 @@ mod host_long_arguments;
 mod host_pty;
 mod host_ranged;
 mod host_ranged_pipeline;
+mod host_replace;
 mod host_secret;
 mod host_streaming;
 mod host_workspace;

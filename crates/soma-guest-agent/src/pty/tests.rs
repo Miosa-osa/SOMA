@@ -228,6 +228,34 @@ fn a_read_with_nothing_ready_answers_with_an_empty_chunk() {
     assert_eq!(terminal.perform(&PtyRequest::Close), PtyOutcome::Closed);
 }
 
+/// A read that waits longer than one slice of its wait still answers with output that arrives
+/// after the first slice, and answers when it arrives rather than at the end of the wait.
+#[test]
+fn a_long_read_returns_output_that_arrives_after_its_first_slice() {
+    let mut terminal = opened(80, 24);
+    // The quotes keep the echo of the typed line from containing the word the command prints.
+    type_line(&mut terminal, "sleep 3; echo la''te");
+    while !matches!(
+        terminal.perform(&PtyRequest::Read {
+            wait_millis: READ_WAIT_MILLIS
+        }),
+        PtyOutcome::Output { ref bytes, .. } if bytes.is_empty()
+    ) {}
+
+    let started = Instant::now();
+    let outcome = terminal.perform(&PtyRequest::Read {
+        wait_millis: 30_000,
+    });
+
+    let PtyOutcome::Output { bytes, end: false } = outcome else {
+        panic!("expected live output, got {outcome:?}");
+    };
+    assert!(String::from_utf8_lossy(&bytes).contains("late"));
+    assert!(started.elapsed() > crate::pid1::REAP_INTERVAL);
+    assert!(started.elapsed() < PATIENCE);
+    assert_eq!(terminal.perform(&PtyRequest::Close), PtyOutcome::Closed);
+}
+
 /// The terminal starts from the same persisted environment a direct command does, and reads it
 /// when the session opens, so a change is seen by the next session with no restart.
 #[test]

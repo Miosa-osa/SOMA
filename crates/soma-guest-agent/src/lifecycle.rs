@@ -12,6 +12,7 @@ use soma_guest::{
 
 use crate::executor::{self, ExecutorFault, OutputSink, SinkFault};
 use crate::filesystem;
+use crate::pid1;
 use crate::pty::Terminal;
 use crate::repair::{Controller, Fault, Poisoned, Ready, Suspending};
 use crate::shutdown;
@@ -159,6 +160,10 @@ pub fn serve<I: ControlIo>(
     // that the loop owns it for exactly as long as it owns the session.
     let mut terminal = Terminal::new();
     loop {
+        // The wait below reaps while it is idle; this covers a caller whose requests arrive
+        // faster than that wait ever times out. A request that itself waits, a command or a
+        // terminal read, reaps inside its own wait, since this runs only once per request.
+        pid1::reap_due();
         let (next, request) = match control.next_request(Instant::now() + IDLE_CEILING) {
             Ok(request) => request,
             Err(error) if error.class() == ControlFailureClass::Io => match reconnect() {

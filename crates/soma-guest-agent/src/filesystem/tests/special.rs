@@ -40,9 +40,9 @@ fn a_kernel_file_shorter_than_its_reported_size_ends_where_its_bytes_do() {
     // `/sys` attributes report a whole page and hold one line, so a size-derived flag said
     // "more to come" and the next chunk was empty.
     let path = Path::new("/sys/devices/system/cpu/online");
-    let Ok(expected) = fs::read(path) else {
-        return;
-    };
+    // Every Linux the agent's tests run on has this attribute, and without it the case would
+    // pass having read nothing.
+    let expected = fs::read(path).expect("the sysfs attribute this case reads");
 
     let (bytes, end) = read_parts(&read(path, 0, 4096));
 

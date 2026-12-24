@@ -2,9 +2,14 @@
 //! the command names, its own process group, one bounded poll loop over both pipes with exact
 //! accounting, absolute deadline, and a bounded reap of everything the command leaves behind.
 //!
-//! A command is over when its own process exits. Output is read until both pipes close or, when
-//! something else still holds them, for a short drain after that exit; the status reported is
-//! the process's own.
+//! A command is over when its own process has exited and nothing left in its process group
+//! holds its output pipes. Output is read until both pipes close or, when only something outside
+//! that group still holds them, for a short drain after the exit; the status reported is the
+//! process's own. A group member that keeps a pipe past the deadline makes the command a
+//! timeout, as a command that never exited is. That timeout is like every other: it also ends
+//! what the command moved out of its group, so `setsid server >log 2>&1 & tail -f log & echo up`
+//! loses the correctly detached `server` because `tail` kept a pipe (see [`crate::survivors`]).
+//! A group that keeps starting processes is treated as still holding (see [`writers`]).
 //!
 //! No output is queued and no reader thread exists, so a hostile process that writes without
 //! end cannot grow the agent beyond one fixed buffer plus one admitted chunk.
@@ -18,6 +23,7 @@ use soma_guest::{GuestCommand, TerminalStatus};
 
 use crate::descendants;
 use crate::environment::{InvalidInvocation, Invocation};
+use crate::held;
 use crate::output::{Ending, OutputBudget, terminal_status};
 use crate::pid1;
 use crate::processes;
@@ -25,9 +31,11 @@ use crate::survivors;
 use crate::timings::{self, Step};
 
 mod exit;
+mod lapse;
 mod pipes;
 mod rlimit;
 mod wait;
+mod writers;
 
 /// Time the killed process group is given to die while its pipes are drained.
 pub const KILL_GRACE: Duration = Duration::from_millis(500);
@@ -47,6 +55,10 @@ pub const TIMEOUT_DRAIN: Duration = Duration::from_millis(100);
 /// the sink. The wait is for whoever else still holds the pipes: a daemon the command started on
 /// purpose keeps them open for as long as it lives, and waiting for it turned a command that had
 /// exited zero into one that timed out.
+///
+/// "Whoever else" is a process outside the command's group. One the command left inside its
+/// group with a pipe open (`sh -c 'worker & echo started'`) is still the command writing: it is
+/// read from for as long as it holds the pipe, and looked for once per this interval.
 pub const EXIT_DRAIN: Duration = Duration::from_millis(100);
 /// Longest the reap that ends a command waits for what it killed to leave the process table.
 ///
@@ -140,6 +152,9 @@ pub fn execute(
         let _ = child.wait();
         return Err(ExecutorFault::ProcessGroup);
     }
+    // The command's own process is the agent's to collect, so the reaps that run while its
+    // output is streamed and its exit is awaited (`pid1::reap_due`) step around it.
+    let held = held::hold(process_group);
     let descriptor = exit::open(&child);
     let mut budget = OutputBudget::new(command.output_bytes());
     let streamed = timings::measure(Step::Stream, || {
@@ -160,6 +175,8 @@ pub fn execute(
             process_group,
         )
     });
+    // The wait is over, so what is left of the command is collected by whichever reap finds it.
+    drop(held);
     // A command that closed its output and then ran past its deadline timed out like any other;
     // the kill that ended it is the agent's own and says nothing about the command.
     let timed_out = streamed.timed_out || waited.overran;
@@ -170,7 +187,8 @@ pub fn execute(
         // A normal exit takes only the command's process group, so intentionally detached
         // daemons (`setsid`/`nohup`, e.g. `dockerd`, dev servers, headless Chrome) survive it.
         // A command that ran over or was cut off also loses what it moved out of its group,
-        // and nothing else in the guest does (see `crate::survivors`).
+        // and nothing else in the guest does (see `crate::survivors`). That includes a command
+        // whose own process exited zero and whose group then held a pipe to the deadline.
         if timed_out || streamed.limit_hit || streamed.sink_failed {
             survivors::sweep_command_strays(survivors::SURVIVORS_FILE, since, until);
         }

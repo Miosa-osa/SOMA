@@ -61,16 +61,28 @@ fn the_command_sweep_is_inert_outside_pid_one() {
     assert_eq!(sweep_command_strays(SURVIVORS_FILE, 0, Instant::now()), 0);
 }
 
-// The sweep under test is what reaps these children, as init does for any orphan.
+// The sweep under test is what reaps the stray, as init does for any orphan.
 #[allow(clippy::zombie_processes)]
 #[test]
-fn as_pid_one_the_command_sweep_keeps_the_survivor_and_kills_the_stray() {
-    // Only meaningful as init, which a test run is not; the container run in the
-    // browser-default runbook starts this binary as PID 1 to exercise it.
-    if !pid1::is_pid1() {
+fn the_command_sweep_keeps_the_listed_survivor_and_kills_and_collects_the_stray() {
+    // The sweep signals what its table shows and collects any child, so it runs in a process
+    // whose only children are this test's, over a table of exactly those children. Init's
+    // table is the whole guest, which no test run may be handed.
+    if !crate::alone::alone(
+        "survivors::tests::the_command_sweep_keeps_the_listed_survivor_and_kills_and_collects_the_stray",
+    ) {
         return;
     }
+    let own = i32::try_from(std::process::id()).expect("pid");
+    let children = || -> Vec<Process> {
+        processes::table()
+            .into_iter()
+            .filter(|process| process.parent == own)
+            .collect()
+    };
     let since = processes::ticks_since_boot();
+    // `setsid` execs `sleep` in place when it is not a group leader, so the child's id is
+    // the session id.
     let survivor = std::process::Command::new("/usr/bin/setsid")
         .args(["/bin/sleep", "60"])
         .spawn()
@@ -79,24 +91,25 @@ fn as_pid_one_the_command_sweep_keeps_the_survivor_and_kills_the_stray() {
         .arg("60")
         .spawn()
         .expect("stray");
-    // `setsid` execs `sleep` in place when it is not a group leader, so the child's id is
-    // the session id either way.
     let directory = tempfile::tempdir().expect("a directory for the list");
     let list = directory.path().join("survivors");
     fs::write(&list, format!("{}\n", survivor.id())).expect("list");
-    thread::sleep(Duration::from_millis(100));
+    assert_eq!(children().len(), 2, "both children are in the table");
 
-    sweep_command_strays(
+    let reaped = sweep(
         list.to_str().expect("utf8 path"),
         since,
         Instant::now() + Duration::from_secs(5),
+        children,
     );
 
-    let alive = |pid: u32| {
-        fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| !stat.contains(") Z "))
-    };
-    assert!(alive(survivor.id()), "the listed survivor was killed");
-    assert!(!alive(stray.id()), "the stray outlived the sweep");
-    // SAFETY: killing the one child this test started.
+    let row = |pid: u32| fs::read_to_string(format!("/proc/{pid}/stat")).ok();
+    assert_eq!(reaped, 1, "exactly the stray was collected");
+    assert!(row(stray.id()).is_none(), "the stray outlived the sweep");
+    assert!(
+        row(survivor.id()).is_some_and(|stat| !stat.contains(") Z ")),
+        "the listed survivor was killed"
+    );
+    // SAFETY: killing the one child this test started and still has.
     unsafe { libc::kill(i32::try_from(survivor.id()).expect("pid"), libc::SIGKILL) };
 }

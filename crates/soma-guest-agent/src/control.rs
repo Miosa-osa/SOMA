@@ -11,27 +11,26 @@ use std::io::{self, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use soma_guest::ControlIo;
 
-use crate::ioctl;
+use crate::pid1;
 use crate::timings::{self, Step};
 
 pub use soma_guest::CONTROL_VSOCK_PORT;
 
+mod cid;
+
+use cid::await_local_cid;
+#[cfg(test)]
+use cid::{CID_POLL, FIRST_CID_POLL, await_cid_with, cid_polls};
+
 const MIN_TIMEOUT: Duration = Duration::from_millis(1);
-/// First wait after a vsock context-identifier read still reports the captured CID.
+/// Longest one read waits for the peer before the idle work runs and the read is taken again.
 ///
-/// The transport-reset event that makes the driver re-read the CID is handled within
-/// microseconds of the resume, so a flat 2 ms first wait was paid in full by every instance that
-/// lost the race, which is more of them under host load.
-const FIRST_CID_POLL: Duration = Duration::from_micros(50);
-/// Longest wait between context-identifier reads, for a driver that stays stale.
-const CID_POLL: Duration = Duration::from_millis(2);
-const VSOCK_DEVICE: &str = "/dev/vsock";
-const IOCTL_VM_SOCKETS_GET_LOCAL_CID: libc::c_ulong = 0x7b9;
+/// It is what an idle guest pays for not being asleep for a day: one wake-up per slice.
+pub const IDLE_SLICE: Duration = pid1::REAP_INTERVAL;
 
 /// Redacted transport failure.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -84,6 +83,7 @@ impl DeadlineStream for UnixStream {
 pub struct StreamIo<S: DeadlineStream> {
     stream: S,
     poisoned: bool,
+    idle: fn(),
 }
 
 impl<S: DeadlineStream> StreamIo<S> {
@@ -92,7 +92,18 @@ impl<S: DeadlineStream> StreamIo<S> {
         Self {
             stream,
             poisoned: false,
+            idle: || {},
         }
+    }
+
+    /// Runs `idle` each time a read has waited [`IDLE_SLICE`] for the peer and got nothing.
+    ///
+    /// The agent spends most of its life in one read, waiting up to a day for the next request,
+    /// and this is how the work that must not wait for a request still gets done.
+    #[must_use]
+    pub const fn while_idle(mut self, idle: fn()) -> Self {
+        self.idle = idle;
+        self
     }
 
     fn remaining(&self, deadline: Instant) -> Result<Duration, IoFault> {
@@ -129,14 +140,16 @@ impl<S: DeadlineStream> StreamIo<S> {
     fn fill(&mut self, bytes: &mut [u8], deadline: Instant) -> Result<(), IoFault> {
         let mut filled = 0;
         while filled < bytes.len() {
+            // The deadline is checked here on every pass, so a wait taken in slices still ends
+            // at it.
             let remaining = self.remaining(deadline)?;
             self.stream
-                .set_read_timeout(remaining)
+                .set_read_timeout(remaining.min(IDLE_SLICE))
                 .map_err(|_| IoFault::Io)?;
             match self.stream.read(&mut bytes[filled..]) {
                 Ok(0) => return Err(IoFault::Io),
                 Ok(count) => filled += count,
-                Err(error) if is_timeout(&error) => return Err(IoFault::Expired),
+                Err(error) if is_timeout(&error) => (self.idle)(),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(_) => return Err(IoFault::Io),
             }
@@ -219,62 +232,11 @@ pub fn connect_vsock(
         return Err(TransportError::Connect(last_errno()));
     }
     timings::record(Step::VsockConnect, opened.elapsed());
-    Ok(StreamIo::new(stream))
-}
-
-/// Waits until the vsock device reports exactly the assigned CID, or the deadline passes.
-///
-/// On a cold boot the driver already read the assigned CID from configuration space, so the
-/// first attempt succeeds. After a snapshot restore the VMM installs a fresh CID and queues
-/// the transport-reset event that makes the driver re-read it, so the guest may briefly still
-/// report the captured CID; polling turns that ordering into a bounded wait instead of a
-/// spurious mismatch, and a genuinely wrong CID still fails closed at the deadline.
-fn await_local_cid(expected: u32, deadline: Instant) -> Result<(), TransportError> {
-    await_cid_with(expected, deadline, read_local_cid, thread::sleep)
-}
-
-/// The waits between context-identifier reads: [`FIRST_CID_POLL`], doubling, saturating at
-/// [`CID_POLL`]. Endless; the caller's deadline ends the wait.
-fn cid_polls() -> impl Iterator<Item = Duration> {
-    std::iter::successors(Some(FIRST_CID_POLL), |poll| {
-        Some(poll.saturating_mul(2).min(CID_POLL))
-    })
-}
-
-fn await_cid_with(
-    expected: u32,
-    deadline: Instant,
-    mut read: impl FnMut() -> Result<u32, TransportError>,
-    mut pause: impl FnMut(Duration),
-) -> Result<(), TransportError> {
-    let mut polls = cid_polls();
-    loop {
-        if read()? == expected {
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            return Err(TransportError::CidMismatch);
-        }
-        pause(polls.next().unwrap_or(CID_POLL));
-    }
-}
-
-fn read_local_cid() -> Result<u32, TransportError> {
-    let device = std::fs::File::open(VSOCK_DEVICE)
-        .map_err(|error| TransportError::Socket(errno_of(&error)))?;
-    let mut cid: u32 = 0;
-    // SAFETY: `IOCTL_VM_SOCKETS_GET_LOCAL_CID` writes one `u32` into the valid local.
-    let result = unsafe {
-        libc::ioctl(
-            device.as_raw_fd(),
-            ioctl::request(IOCTL_VM_SOCKETS_GET_LOCAL_CID),
-            &raw mut cid,
-        )
-    };
-    if result != 0 {
-        return Err(TransportError::Socket(last_errno()));
-    }
-    Ok(cid)
+    // Waiting for the next request is where an idle guest sits, so it is also where an orphan
+    // that exits between commands is collected (SOMA#214).
+    Ok(StreamIo::new(stream).while_idle(|| {
+        pid1::reap_due();
+    }))
 }
 
 fn errno_of(error: &io::Error) -> i32 {

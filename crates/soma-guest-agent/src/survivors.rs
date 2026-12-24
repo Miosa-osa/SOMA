@@ -5,6 +5,11 @@
 //! output, or lost its sink is different: whatever it moved out of its group is still running the
 //! work that was just refused, so the agent sweeps for it.
 //!
+//! "Hit its deadline" includes a command whose own process exited, even with status zero, while
+//! a member of its process group kept an output pipe open until the deadline. Such a command is
+//! reported as timed out and swept like any other, so a daemon it detached correctly is ended
+//! too unless it is named in [`SURVIVORS_FILE`] or lives in a spared cgroup.
+//!
 //! That sweep once killed every process in the guest, which took the caller's terminal and
 //! every daemon an earlier command had started along with the one command at fault. It now ends
 //! only what the command itself started, told apart by when a process was born and whom it
@@ -18,6 +23,7 @@ use std::fs;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::held;
 use crate::pid1;
 use crate::processes::{self, Process};
 
@@ -44,12 +50,20 @@ pub fn sweep_command_strays(survivors: &str, since: u64, until: Instant) -> usiz
     if !pid1::is_pid1() {
         return 0;
     }
+    sweep(survivors, since, until, processes::table)
+}
+
+/// The sweep itself, over the process table `table` reads on every pass.
+///
+/// Whoever calls this must be entitled to signal every row that table can hold and to collect
+/// every child of this process; init is, over the whole guest.
+fn sweep(survivors: &str, since: u64, until: Instant, table: impl Fn() -> Vec<Process>) -> usize {
     let text = fs::read_to_string(survivors).unwrap_or_default();
     let ids = survivor_ids(&text);
     let cgroups = spared_cgroups(&text);
     let mut reaped = 0;
     loop {
-        let targets: Vec<i32> = strays(since, &ids, &processes::table())
+        let targets: Vec<i32> = strays(since, &ids, &table())
             .into_iter()
             .filter(|pid| {
                 cgroups.is_empty()
@@ -59,10 +73,11 @@ pub fn sweep_command_strays(survivors: &str, since: u64, until: Instant) -> usiz
             .collect();
         for pid in &targets {
             // SAFETY: `kill` with a positive identifier has no memory preconditions; the
-            // identifier was read from `/proc` and is neither this process nor a reserved value.
+            // identifier was read from the process table, which holds neither this process nor
+            // init (see `processes::table`).
             unsafe { libc::kill(*pid, libc::SIGKILL) };
         }
-        reaped += pid1::reap_orphans();
+        reaped += held::reap_others();
         if targets.is_empty() || Instant::now() >= until {
             return reaped;
         }

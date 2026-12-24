@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use crate::descendants;
 use crate::output::Ending;
+use crate::pid1;
 
 use super::exit::{self, Watched};
 
@@ -76,6 +77,7 @@ pub(super) fn poll_for_child(child: &mut Child, until: Instant, process_group: i
         match child.try_wait() {
             Ok(Some(status)) => return exited(ending(status)),
             Ok(None) if Instant::now() < until => {
+                pid1::reap_due();
                 thread::sleep(waits.next().unwrap_or(WAIT_POLL));
             }
             Ok(None) => return kill(child, process_group),

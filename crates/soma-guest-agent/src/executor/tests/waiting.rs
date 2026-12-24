@@ -154,3 +154,43 @@ fn the_sleep_schedule_still_bounds_a_wait_the_kernel_will_not_watch() {
     assert!(started.elapsed() < Duration::from_secs(5));
     let _ = running.wait();
 }
+
+/// Records, when the command's first output arrives, whether the process that wrote it is held.
+#[derive(Default)]
+struct HeldProbe {
+    seen: Option<(i32, bool)>,
+}
+
+impl crate::executor::OutputSink for HeldProbe {
+    fn stdout(&mut self, bytes: &[u8]) -> Result<(), crate::executor::SinkFault> {
+        let pid = std::str::from_utf8(bytes)
+            .ok()
+            .and_then(|text| text.trim().parse::<i32>().ok());
+        if let (None, Some(pid)) = (self.seen, pid) {
+            self.seen = Some((pid, crate::held::holds(pid)));
+        }
+        Ok(())
+    }
+
+    fn stderr(&mut self, _bytes: &[u8]) -> Result<(), crate::executor::SinkFault> {
+        Ok(())
+    }
+}
+
+/// The init-wide reap now also runs while a command is running, so the command's own process
+/// has to be held for that long or the reap would take its exit status (SOMA#214).
+#[test]
+fn a_running_command_is_held_out_of_the_orphan_reap_until_its_exit_is_collected() {
+    let mut probe = HeldProbe::default();
+    let completion = execute(
+        &command("/bin/sh", &["-c", "echo $$; sleep 0.2; exit 5"], 5_000, 64),
+        &mut probe,
+    )
+    .expect("executor");
+
+    let (pid, held_while_running) = probe.seen.expect("the command printed its process id");
+    assert_eq!(pid, completion.process_group);
+    assert!(held_while_running, "the running command was not held");
+    assert!(!crate::held::holds(pid), "the hold outlived the command");
+    assert_eq!(completion.status, TerminalStatus::Exited(5));
+}

@@ -12,9 +12,12 @@
 //! holds it, and a daemon the command started on purpose holds it for good, so once the child
 //! has exited the loop waits [`EXIT_DRAIN`] for anything more and then stops: the command is
 //! over, and its status is the child's.
-//! That bound is on waiting for other holders only. What the pipes held when the child exited
-//! is the command's own output and is owed to the caller, so it is read out however long the
-//! sink takes, up to the output allowance and the command's deadline.
+//! That bound is on waiting for holders outside the command's process group only. What the
+//! pipes held when the child exited is the command's own output and is owed to the caller, so
+//! it is read out however long the sink takes, up to the output allowance and the command's
+//! deadline. A process the child left in its own group with a pipe still open (see
+//! [`super::writers`]) is the command still writing, so the loop reads on until that process
+//! lets go or the deadline ends the command as a timeout.
 
 #![allow(unsafe_code)]
 
@@ -26,7 +29,10 @@ use std::time::{Duration, Instant};
 
 use crate::descendants;
 use crate::output::OutputBudget;
+use crate::pid1;
 
+use super::lapse::{Lapse, lapse};
+use super::writers::Pipes;
 use super::{EXIT_DRAIN, KILL_GRACE, OutputSink, RESIDENT_OUTPUT_BYTES, SinkFault, TIMEOUT_DRAIN};
 
 /// Upper bound on one `poll` wait so a lost wake-up cannot stall the loop.
@@ -73,6 +79,7 @@ pub(super) fn stream(
     .into_iter()
     .flatten()
     .collect();
+    let pipes = Pipes::of(sources.iter().map(|source| &source.file));
     let mut observed = Streamed {
         limit_hit: false,
         timed_out: false,
@@ -90,20 +97,28 @@ pub(super) fn stream(
     // No drain, whatever started it, may run later than this: the report has a deadline too.
     let last_drain = deadline + TIMEOUT_DRAIN;
     while !sources.is_empty() {
+        // A long command must not keep the guest's exited orphans waiting for its own end.
+        pid1::reap_due();
         let timeout = match wait_millis(observed.kill_by) {
             Some(timeout) => timeout,
             None if killed => break,
-            // The wait for other holders is over. Only what the child itself left is read on,
-            // without waiting, since those bytes are already in the pipes.
-            None if exited && !sources.iter().any(|source| source.owed > 0) => break,
-            None if exited && Instant::now() < deadline => 0,
-            // The deadline, with the child still running or its own output still undelivered.
-            None => {
-                observed.timed_out = true;
-                killed = true;
-                kill(&mut observed, process_group, TIMEOUT_DRAIN, last_drain);
-                continue;
-            }
+            None => match lapse(exited, owed(&sources), deadline, || {
+                pipes.held_in(process_group)
+            }) {
+                Lapse::Done => break,
+                // Those bytes are already in the pipes, so they are read without waiting.
+                Lapse::ReadOn => 0,
+                Lapse::WaitOn => {
+                    observed.kill_by = (Instant::now() + EXIT_DRAIN).min(deadline);
+                    continue;
+                }
+                Lapse::TimedOut => {
+                    observed.timed_out = true;
+                    killed = true;
+                    kill(&mut observed, process_group, TIMEOUT_DRAIN, last_drain);
+                    continue;
+                }
+            },
         };
         let mut fds: Vec<libc::pollfd> = sources.iter().map(Source::pollfd).collect();
         fds.extend(exit.map(readable));
@@ -151,6 +166,10 @@ pub(super) fn stream(
         }
     }
     observed
+}
+
+fn owed(sources: &[Source]) -> bool {
+    sources.iter().any(|source| source.owed > 0)
 }
 
 fn kill(observed: &mut Streamed, process_group: i32, drain: Duration, last_drain: Instant) {

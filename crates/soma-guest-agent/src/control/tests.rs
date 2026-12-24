@@ -140,3 +140,27 @@ fn a_cid_that_never_matches_fails_closed_at_the_deadline() {
     );
     assert!(matches!(outcome, Err(TransportError::CidMismatch)));
 }
+
+static IDLE_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The agent waits up to a day for its next request, so the wait itself has to give the idle
+/// work its turn, and must still deliver what arrives afterwards (SOMA#214).
+#[test]
+fn a_read_that_waits_runs_the_idle_work_and_still_takes_what_arrives_later() {
+    let (local, mut peer) = UnixStream::pair().expect("socket pair");
+    let mut io = StreamIo::new(local).while_idle(|| {
+        IDLE_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    });
+    let writer = thread::spawn(move || {
+        thread::sleep(super::IDLE_SLICE + Duration::from_millis(200));
+        peer.write_all(b"late").expect("peer write");
+        peer
+    });
+
+    let mut buffer = [0; 4];
+    io.read_exact(&mut buffer, Instant::now() + super::IDLE_SLICE * 10)
+        .expect("the read outlives its idle slices");
+    assert_eq!(&buffer, b"late");
+    assert!(IDLE_RUNS.load(std::sync::atomic::Ordering::Relaxed) >= 1);
+    drop(writer.join().expect("writer"));
+}

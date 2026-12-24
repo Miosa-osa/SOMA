@@ -13,7 +13,7 @@ use std::os::fd::OwnedFd;
 use std::process::Child;
 use std::time::Instant;
 
-use crate::pidfd;
+use crate::{pid1, pidfd};
 
 /// How one watched wait ended.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -36,9 +36,19 @@ pub(super) fn open(child: &Child) -> Option<OwnedFd> {
 
 /// Waits until the child behind `descriptor` exits or `until` passes.
 pub(super) fn watch(descriptor: Option<&OwnedFd>, until: Instant) -> Watched {
-    match descriptor {
-        Some(descriptor) if pidfd::exited(descriptor, until) => Watched::Exited,
-        Some(_) => Watched::Deadline,
-        None => Watched::Unwatchable,
+    let Some(descriptor) = descriptor else {
+        return Watched::Unwatchable;
+    };
+    // A command that closed its output and runs on is waited for here, possibly for a long
+    // time, so the wait is taken in slices with the periodic reap between them.
+    loop {
+        let slice = until.min(Instant::now() + pid1::REAP_INTERVAL);
+        if pidfd::exited(descriptor, slice) {
+            return Watched::Exited;
+        }
+        if slice >= until {
+            return Watched::Deadline;
+        }
+        pid1::reap_due();
     }
 }

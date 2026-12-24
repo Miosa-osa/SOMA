@@ -6,6 +6,7 @@
 //! to spin when the guest reports no progress, have to be got right once.
 
 mod outcome;
+mod replace;
 
 pub use outcome::{WholeFileRead, WholeFileWrite};
 

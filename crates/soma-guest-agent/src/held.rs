@@ -36,13 +36,20 @@ impl Drop for Hold {
     }
 }
 
+/// Whether `pid` is held right now.
+#[cfg(test)]
+pub fn holds(pid: i32) -> bool {
+    held().contains(&pid)
+}
+
 fn held() -> Vec<i32> {
     HELD.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
 /// Reaps every child that has exited and is not held, without blocking, and returns the count.
 ///
-/// Callers are init and must not be waiting on a child elsewhere (see [`crate::pid1`]).
+/// Callers are init, on the thread that waits on the agent's own children, and every child
+/// still awaited is held (see [`crate::pid1`]).
 /// With nothing held this is the plain wait for any child. Otherwise each exited child is
 /// looked at before it is collected, and once the kernel offers a held one, which it would
 /// then offer forever, the rest are found in the process table instead.
@@ -143,5 +150,41 @@ mod tests {
         drop(hold);
         assert_eq!(reap_listed(&rows), 1, "a released child was not collected");
         assert!(exited_row(pid).is_empty());
+    }
+
+    #[test]
+    fn the_reap_of_every_child_steps_around_a_held_one_until_it_is_released() {
+        // The reap waits for any child, so it runs where the only children are this test's.
+        if !crate::alone::alone(
+            "held::tests::the_reap_of_every_child_steps_around_a_held_one_until_it_is_released",
+        ) {
+            return;
+        }
+        let exited = || {
+            let child = Command::new("/bin/true").spawn().expect("a child");
+            let pid = i32::try_from(child.id()).expect("a process identifier");
+            // Collected by the reap under test, as init collects an orphan.
+            std::mem::forget(child);
+            assert!(exited_row(pid).first().is_some_and(|row| row.zombie));
+            pid
+        };
+        let (kept, other) = (exited(), exited());
+        let hold = hold(kept);
+
+        assert_eq!(
+            reap_others(),
+            1,
+            "exactly the child nobody holds is collected"
+        );
+        assert!(exited_row(other).is_empty(), "the other child was left");
+        assert!(
+            exited_row(kept).first().is_some_and(|row| row.zombie),
+            "the held child was collected from under its owner"
+        );
+        assert_eq!(reap_others(), 0, "a held child is never collected");
+
+        drop(hold);
+        assert_eq!(reap_others(), 1, "a released child was not collected");
+        assert!(exited_row(kept).is_empty());
     }
 }
