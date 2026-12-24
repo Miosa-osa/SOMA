@@ -164,10 +164,12 @@ fn backend_error(kind: BackendFailureKind) -> ApiError {
             "backend operation is unsupported",
             false,
         ),
+        BackendFailureKind::VolumeBusy if named_codes_known() => answering::volume_busy(),
+        BackendFailureKind::MachineBusy => answering::machine_busy(),
         // Not retryable: a capability this host does not have does not appear because a caller
         // asked again. Clearing it takes operator action, and a client that reads `retryable`
         // as permission to keep asking would loop forever.
-        BackendFailureKind::Unavailable => ApiError::new(
+        BackendFailureKind::Unavailable | BackendFailureKind::VolumeBusy => ApiError::new(
             503,
             "backend_unavailable",
             "backend capability is unavailable",

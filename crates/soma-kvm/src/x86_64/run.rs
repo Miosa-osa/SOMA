@@ -23,8 +23,11 @@ pub enum GuestExit {
     Halt,
     /// The guest triple-faulted or otherwise reached `KVM_EXIT_SHUTDOWN`.
     Shutdown,
-    /// The guest pulsed the keyboard-controller CPU-reset line, as `reboot=k` does.
+    /// The guest pulsed the keyboard-controller CPU-reset line, as `reboot=k` does, and its agent
+    /// had not said that anybody inside asked for that.
     Reset,
+    /// The guest reset its machine just after its agent printed that a restart was asked for.
+    Restart,
     /// The guest reset its machine just after its agent printed the power-off line: a shutdown.
     PowerOff,
     /// SOMA stopped the vCPU because the expected serial sentinel arrived.
@@ -39,18 +42,22 @@ pub enum GuestExit {
 /// How a guest ended its own machine, when it did.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GuestEnd {
-    /// The guest pulsed the reset line: a restart from inside.
+    /// The guest reset its machine because a restart was asked for inside it.
     Reboot,
-    /// The guest wrote the power-off byte: a shutdown from inside.
+    /// The guest reset its machine because a shutdown was asked for inside it.
     PowerOff,
+    /// The machine was reset and nobody inside had asked: a guest kernel that crashed, or an agent
+    /// that gave its session up. It is lost, and never a reason to boot the guest again.
+    Lost,
 }
 
 impl GuestExit {
-    /// The end this exit is, when the guest asked for it from inside.
+    /// The end this exit is, when the guest reset its own machine.
     #[must_use]
     pub const fn guest_end(self) -> Option<GuestEnd> {
         match self {
-            Self::Reset => Some(GuestEnd::Reboot),
+            Self::Reset => Some(GuestEnd::Lost),
+            Self::Restart => Some(GuestEnd::Reboot),
             Self::PowerOff => Some(GuestEnd::PowerOff),
             Self::Halt | Self::Shutdown | Self::Sentinel | Self::Paused => None,
         }
@@ -61,7 +68,12 @@ impl GuestExit {
     pub const fn ended_by_the_guest(self) -> bool {
         matches!(
             self,
-            Self::Halt | Self::Shutdown | Self::Reset | Self::PowerOff | Self::Sentinel
+            Self::Halt
+                | Self::Shutdown
+                | Self::Reset
+                | Self::Restart
+                | Self::PowerOff
+                | Self::Sentinel
         )
     }
 }
@@ -115,15 +127,10 @@ pub(crate) fn run(
             },
             Ok(VcpuExit::IoIn(port, data)) => bus.io_in(port, data),
             Ok(VcpuExit::IoOut(port, data)) => match bus.io_out(port, data)? {
-                // A shutdown from inside ends the machine through the same reset; the agent's
-                // console line just before it is what says it was a shutdown (SOMA#258).
+                // Every end of the guest is this one reset; the agent's console line just before it
+                // is what says that somebody inside asked, and for what (SOMA#258).
                 PortEvent::Reset => {
-                    let powered_off = bus.with_serial(|serial| shut_down(serial.output()));
-                    return Ok(if powered_off {
-                        GuestExit::PowerOff
-                    } else {
-                        GuestExit::Reset
-                    });
+                    return Ok(bus.with_serial(|serial| reset_exit(serial.output())));
                 }
                 PortEvent::Continue => {
                     // The console is the only device on the port bus, so the sentinel is checked
@@ -165,22 +172,38 @@ fn unexpected(exit: &VcpuExit<'_>) -> MachineError {
     MachineError::new(Phase::Run, MachineErrorKind::UnexpectedExit(classify(exit)))
 }
 
-/// True when `output` ends with `expected` followed by at most one line terminator.
 /// The console line the guest agent prints just before a shutdown's reset; the same text as
 /// `soma_guest::POWER_OFF_LINE`, which the agent prints.
 pub const POWER_OFF_LINE: &str = "soma-guest-agent: power off";
 
-/// Whether the agent's power-off line is among the console's last lines.
+/// The console lines the guest agent prints when a restart is asked for inside its guest; the
+/// same text as `soma_guest::RESTART_REQUEST_LINES`.
+const RESTART_REQUEST_LINES: [&str; 2] = [
+    "soma-guest-agent: guest requested Restart",
+    "soma-guest-agent: guest requested CtrlAltDel",
+];
+
+/// Which exit a reset is, from what the agent said among the console's last lines.
 ///
-/// The kernel prints its own lines between the agent's and the reset, so the line is looked for
-/// in the tail rather than only at the end.
-fn shut_down(output: &[u8]) -> bool {
+/// The kernel prints its own lines between the agent's and the reset, so the lines are looked for
+/// in the tail rather than only at the end. A reset nobody spoke for is a plain [`GuestExit::Reset`].
+fn reset_exit(output: &[u8]) -> GuestExit {
     const TAIL: usize = 4096;
     let tail = &output[output.len().saturating_sub(TAIL)..];
-    tail.split(|byte| *byte == b'\n')
-        .any(|line| line.strip_suffix(b"\r").unwrap_or(line) == POWER_OFF_LINE.as_bytes())
+    let said = |expected: &str| {
+        tail.split(|byte| *byte == b'\n')
+            .any(|line| line.strip_suffix(b"\r").unwrap_or(line) == expected.as_bytes())
+    };
+    if said(POWER_OFF_LINE) {
+        GuestExit::PowerOff
+    } else if RESTART_REQUEST_LINES.into_iter().any(said) {
+        GuestExit::Restart
+    } else {
+        GuestExit::Reset
+    }
 }
 
+/// True when `output` ends with `expected` followed by at most one line terminator.
 fn ends_with(output: &[u8], expected: &[u8]) -> bool {
     let trimmed = output
         .strip_suffix(b"\r\n")
@@ -210,21 +233,32 @@ fn classify(exit: &VcpuExit<'_>) -> String {
 #[cfg(test)]
 mod tests {
 
-    /// A reset after the agent's power-off line is a shutdown, even with kernel lines after it;
-    /// a reset without it is a restart (SOMA#258).
+    /// The agent's line decides, even with kernel lines after it. A guest whose session broke, or
+    /// whose kernel crashed, resets the same way and is lost rather than restarted.
     #[test]
-    fn only_a_reset_after_the_power_off_line_is_a_shutdown() {
+    fn a_reset_is_what_the_agent_said_was_asked_for_and_otherwise_a_lost_machine() {
         let shutdown = b"soma-guest-agent: ready\r\nsoma-guest-agent: power off\r\n[ 9.1] reboot: Restarting system\r\n";
-        assert!(super::shut_down(shutdown));
-        let restart = b"soma-guest-agent: ready\r\n[ 9.1] reboot: Restarting system\r\n";
-        assert!(!super::shut_down(restart));
-        assert!(!super::shut_down(b"echo soma-guest-agent: power off now\n"));
+        assert_eq!(reset_exit(shutdown), GuestExit::PowerOff);
+        let restart =
+            b"soma-guest-agent: guest requested Restart\r\n[ 9.1] reboot: Restarting system\r\n";
+        assert_eq!(reset_exit(restart).guest_end(), Some(GuestEnd::Reboot));
+        for unasked in [
+            &b"soma-guest-agent: poisoned by Control after []\r\n[ 9.1] reboot: Restarting system\r\n"[..],
+            b"soma-guest-agent: ready\r\n[ 9.1] Kernel panic - not syncing\r\n",
+            b"echo soma-guest-agent: power off now\n",
+        ] {
+            assert_eq!(reset_exit(unasked).guest_end(), Some(GuestEnd::Lost));
+        }
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[test]
-    fn the_power_off_line_is_the_one_the_guest_agent_prints() {
+    fn the_lines_are_the_ones_the_guest_agent_prints() {
         assert_eq!(super::POWER_OFF_LINE, soma_guest::POWER_OFF_LINE);
+        assert_eq!(
+            super::RESTART_REQUEST_LINES,
+            soma_guest::RESTART_REQUEST_LINES
+        );
     }
     use super::*;
 

@@ -11,7 +11,7 @@ use soma_kvm::{
 };
 
 use super::{
-    Session, SessionError,
+    Session, SessionError, ceiling,
     session::{Request, Response},
 };
 
@@ -92,7 +92,7 @@ impl CheckpointJob {
 }
 
 impl Session {
-    /// Runs a checkpoint while retaining the same live session.
+    /// Runs a checkpoint that may take `deadline` while retaining the same live session.
     ///
     /// # Errors
     ///
@@ -114,7 +114,7 @@ impl Session {
             self.poison(SessionError::Gone);
             return Err(CheckpointJobError::SourceUnconfirmed);
         }
-        match self.await_response(deadline) {
+        match self.await_response(ceiling::behind_own_request(deadline)) {
             Ok(Response::Checkpointed(Ok(manifest))) => Ok(*manifest),
             Ok(
                 Response::Checkpointed(Err(CheckpointJobError::CaptureRefused))

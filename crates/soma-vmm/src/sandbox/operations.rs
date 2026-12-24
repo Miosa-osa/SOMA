@@ -11,11 +11,30 @@
 
 use std::time::Duration;
 
-use soma_guest::{GuestCommand, TerminalStatus};
+use soma_guest::{EXECUTE_DELIVERY_GRACE, GuestCommand, TerminalStatus};
 
 use super::memory::{MemoryError, MemoryLevel};
-use super::session::{BOOT_DEADLINE, FILE_CEILING, PTY_CEILING, Request, Response};
-use super::{Completed, Session, SessionError};
+use super::session::{Request, Response};
+use super::{Completed, Session, SessionError, ceiling};
+use crate::control::file_work;
+
+/// How long the host waits for `command` before it takes the session for gone.
+///
+/// The guest ends the command at its own timeout and answers `TimedOut`, so this bounds a session
+/// that has stopped answering and not the command. Everyone who waits for a command adds to this
+/// and never states a number of its own, so no wait can end before the one inside it.
+#[must_use]
+pub fn command_ceiling(command: &GuestCommand) -> Duration {
+    let timeout = Duration::from_millis(u64::from(command.timeout_millis()));
+    ceiling::behind_own_request(timeout + COMMAND_SLACK)
+}
+
+/// Room for the exchange inside this wait to end first and say why.
+///
+/// That exchange, not this, is what limits a late report: it reads one for
+/// [`EXECUTE_DELIVERY_GRACE`] after the command's timeout, and a later one costs the sandbox.
+const COMMAND_SLACK: Duration = Duration::from_secs(30);
+const _: () = assert!(COMMAND_SLACK.as_secs() > EXECUTE_DELIVERY_GRACE.as_secs());
 
 impl Session {
     /// Pauses guest execution and keeps the machine resident. Replaying a completed pause succeeds.
@@ -31,7 +50,7 @@ impl Session {
         self.requests
             .send(Request::Pause)
             .map_err(|_| self.poison(SessionError::Gone))?;
-        match self.await_response(BOOT_DEADLINE) {
+        match self.await_response(ceiling::PAUSE) {
             Ok(Response::Paused) => Ok(()),
             Ok(Response::Failed(error)) | Err(error) => Err(self.poison(error)),
             Ok(_) => Err(self.poison(SessionError::Pause)),
@@ -51,14 +70,14 @@ impl Session {
         self.requests
             .send(Request::Resume)
             .map_err(|_| self.poison(SessionError::Gone))?;
-        match self.await_response(BOOT_DEADLINE) {
+        match self.await_response(ceiling::PAUSE) {
             Ok(Response::Resumed) => Ok(()),
             Ok(Response::Failed(error)) | Err(error) => Err(self.poison(error)),
             Ok(_) => Err(self.poison(SessionError::Resume)),
         }
     }
 
-    /// Runs one bounded command and returns its typed result.
+    /// Runs one bounded command and returns its typed result, within [`command_ceiling`].
     ///
     /// # Errors
     ///
@@ -67,15 +86,12 @@ impl Session {
     /// [`SessionError::GuestAgentOutdated`], [`SessionError::CommandRefused`] and
     /// [`SessionError::GuestPaused`] are refusals of a command that started nothing, and leave the
     /// session usable.
-    pub fn execute(
-        &mut self,
-        command: GuestCommand,
-        deadline: Duration,
-    ) -> Result<Completed, SessionError> {
+    pub fn execute(&mut self, command: GuestCommand) -> Result<Completed, SessionError> {
         if self.poisoned {
             return Err(SessionError::Poisoned);
         }
         self.settle()?;
+        let deadline = command_ceiling(&command);
         self.requests
             .send(Request::Execute(command))
             .map_err(|_| self.poison(SessionError::Gone))?;
@@ -94,14 +110,24 @@ impl Session {
     /// Runs one bounded command like [`Self::execute`], and calls `on_output` with each
     /// authenticated chunk while the command is still running.
     ///
-    /// `deadline` bounds the whole command, not the gap between two chunks, so a command that
-    /// prints forever is still ended. The callback runs on the calling thread between two
+    /// [`command_ceiling`] bounds the whole command, not the gap between two chunks, so a command
+    /// that prints forever is still ended. The callback runs on the calling thread between two
     /// receives and must not block.
     ///
     /// # Errors
     ///
     /// Returns the terminal session failure under the conditions [`Self::execute`] does.
     pub fn execute_streaming(
+        &mut self,
+        command: GuestCommand,
+        on_output: impl FnMut(soma_guest::OutputSource, &[u8]),
+    ) -> Result<Completed, SessionError> {
+        let deadline = command_ceiling(&command);
+        self.stream_within(command, deadline, on_output)
+    }
+
+    /// Streams one command from a machine that may take `deadline` in all.
+    pub(super) fn stream_within(
         &mut self,
         command: GuestCommand,
         deadline: Duration,
@@ -136,6 +162,7 @@ impl Session {
     ///
     /// A filesystem operation is bounded by the session's own file deadline rather than the
     /// command ceiling: it runs no program, so the time a command may take says nothing about it.
+    /// A recursive remove is given the guest's own budget for it on top.
     ///
     /// # Errors
     ///
@@ -149,10 +176,11 @@ impl Session {
             return Err(SessionError::Poisoned);
         }
         self.settle()?;
+        let within = ceiling::FILE + file_work(&operation);
         self.requests
             .send(Request::File(operation))
             .map_err(|_| self.poison(SessionError::Gone))?;
-        match self.await_response(FILE_CEILING) {
+        match self.await_response(within) {
             Ok(Response::FileAnswered(answer)) => Ok(*answer),
             Ok(Response::GuestPaused) => Err(SessionError::GuestPaused),
             // Every other outcome leaves the answer uncertain, and an uncertain filesystem answer
@@ -180,7 +208,7 @@ impl Session {
         self.requests
             .send(Request::Pty(operation))
             .map_err(|_| self.poison(SessionError::Gone))?;
-        match self.await_response(PTY_CEILING) {
+        match self.await_response(ceiling::PTY) {
             Ok(Response::PtyAnswered(answer)) => Ok(*answer),
             Ok(Response::GuestPaused) => Err(SessionError::GuestPaused),
             // An uncertain terminal answer is one a caller must not attribute to the request it
@@ -227,7 +255,7 @@ impl Session {
         self.requests
             .send(request)
             .map_err(|_| self.poison(SessionError::Gone))?;
-        match self.await_response(MEMORY_CEILING) {
+        match self.await_response(ceiling::MEMORY) {
             Ok(Response::Memory(outcome)) => Ok(outcome),
             Ok(Response::GuestPaused) => Err(SessionError::GuestPaused),
             Ok(Response::Failed(error)) | Err(error) => Err(self.poison(error)),
@@ -255,6 +283,3 @@ fn unless_refused(completed: Completed, printed: bool) -> Result<Completed, Sess
         Ok(completed)
     }
 }
-
-/// How long one memory request or read has to answer: a flag write and a counter read.
-const MEMORY_CEILING: Duration = Duration::from_secs(5);

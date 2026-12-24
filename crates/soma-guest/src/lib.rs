@@ -61,10 +61,11 @@ pub use capture_warm::{
     MAX_WARM_PLAN_BYTES, WarmCommand,
 };
 pub use control::{
-    CONTROL_VSOCK_PORT, ControlError, ControlFailureClass, ControlIo, ControlStage, ExecuteOutcome,
-    GUEST_API_PROBE_PREFIX, GuestApi, GuestControl, GuestRequest, HostControl, HostControlIo,
-    MAX_PROBE_NONCE_BYTES, OutputSource, RangeRead, RangeWrite, RepairedHostControl,
-    SecretPlacement, SecretStage, WholeFileRead, WholeFileWrite,
+    CONTROL_VSOCK_PORT, ControlError, ControlFailureClass, ControlIo, ControlStage,
+    EXECUTE_DELIVERY_GRACE, ExecuteOutcome, GUEST_API_PROBE_PREFIX, GuestApi, GuestControl,
+    GuestRequest, HostControl, HostControlIo, MAX_PROBE_NONCE_BYTES, OutputSource,
+    RECURSIVE_REMOVE_BUDGET, RangeRead, RangeWrite, RepairedHostControl, SecretPlacement,
+    SecretStage, WholeFileRead, WholeFileWrite,
 };
 pub use error::Error;
 pub(crate) use handshake::{
@@ -117,7 +118,7 @@ pub const POWER_OFF_LINE: &str = "soma-guest-agent: power off";
 /// The console lines a guest agent prints when a restart is asked for inside its guest.
 ///
 /// The agent also resets the machine when its session with the host breaks, and prints neither
-/// then, which is how the host tells the two resets apart after an operation failed.
+/// then, which is how the host tells a restart from a lost machine.
 pub const RESTART_REQUEST_LINES: [&str; 2] = [
     "soma-guest-agent: guest requested Restart",
     "soma-guest-agent: guest requested CtrlAltDel",

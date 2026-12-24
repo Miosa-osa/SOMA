@@ -13,7 +13,7 @@ use soma_guest::GuestCommand;
 use soma_vmm::control::{
     MAX_OUTPUT_WINDOW_BYTES, MAX_REQUEST_BYTES, Outcome, OutputStream, OutputWindow, Request,
 };
-use soma_vmm::sandbox::Completed;
+use soma_vmm::sandbox::{Completed, command_ceiling};
 use soma_vmm::{
     Argument, Execute, ExecuteContext, ExecutionLimits, OperationId, OutputBytes, Program,
     TimeoutMillis,
@@ -23,8 +23,12 @@ use super::outcome;
 use super::{ATTESTATION_CEILING, Jailed};
 use crate::backend::kvm::identity::fresh16;
 
-/// How much longer than its own deadline one command may take before the worker is gone.
-const COMMAND_SLACK: Duration = Duration::from_secs(60);
+/// How long the supervisor waits for `command` before it takes the worker for gone.
+///
+/// It is longer than the worker's own wait, so a worker that gives its session up says so itself.
+pub(in crate::backend::kvm) fn supervised_ceiling(command: &GuestCommand) -> Duration {
+    command_ceiling(command) + Duration::from_secs(30)
+}
 
 impl Jailed {
     /// Runs one bounded command inside the jailed machine and reads its output back.
@@ -45,7 +49,7 @@ impl Jailed {
         let operation =
             OperationId::new(fresh16()).map_err(|_| BackendFailureKind::WorkloadRejected)?;
         let request = self.execute_request(operation, command, false)?;
-        let within = Duration::from_millis(u64::from(command.timeout_millis())) + COMMAND_SLACK;
+        let within = supervised_ceiling(command);
         let answered = self.control.ask(&request, within);
         let (status, stdout_bytes, stderr_bytes) = match answered {
             Ok(reply) => match outcome::executed(&reply) {
@@ -88,7 +92,7 @@ impl Jailed {
         command: &GuestCommand,
         sink: soma::OutputSink<'_>,
     ) -> Result<Completed, BackendFailureKind> {
-        let within = Duration::from_millis(u64::from(command.timeout_millis())) + COMMAND_SLACK;
+        let within = supervised_ceiling(command);
         self.stream_within(command, sink, within)
     }
 

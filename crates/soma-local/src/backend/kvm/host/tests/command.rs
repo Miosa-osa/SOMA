@@ -1,0 +1,117 @@
+//! What a caller of a buffered command must be ready for: its longest run and its largest answer.
+
+use std::{io::BufReader, os::unix::net::UnixListener, thread, time::Duration};
+
+use soma::{BackendFailureKind, CommandStatus, ExecutionLimits};
+use soma_guest::GuestCommand;
+use soma_vmm::sandbox::command_ceiling;
+
+use super::{ONE, channel, instance};
+use crate::backend::kvm::{
+    checkpoint::CHECKPOINT_CEILING,
+    evidence::{CommandParts, WireContext},
+    host::{
+        self, HostFailure,
+        command::answer_ceiling,
+        transport::ask,
+        wire::{Answer, Call, MAX_LINE_BYTES},
+    },
+    jailed::supervised_ceiling,
+};
+
+/// The caller gave up after five and a half minutes whatever the command's timeout was, and the
+/// sandbox of a command that was still running was released for it.
+#[test]
+fn every_wait_around_a_command_outlasts_the_one_inside_it() {
+    for timeout_ms in [1, 299_000, 330_000, soma_guest::MAX_TIMEOUT_MILLIS] {
+        let command = GuestCommand::new(b"/bin/true".to_vec(), Vec::new(), timeout_ms, 1)
+            .expect("an admitted timeout");
+        let guest = Duration::from_millis(u64::from(timeout_ms));
+        let session = command_ceiling(&command);
+        let supervisor = supervised_ceiling(&command);
+        assert!(session > guest);
+        assert!(supervisor > session);
+        assert!(answer_ceiling(timeout_ms) > supervisor);
+    }
+    // A checkpoint takes no Instance turn, so the host may be serving one first.
+    assert!(host::TURN_CEILING > CHECKPOINT_CEILING);
+}
+
+/// A recursive remove whose caller had died kept its host busy for up to an hour. The next
+/// command gave up behind it, its machine was released for an outcome nobody observed, and the
+/// host still ran the command and then the release once the remove had ended.
+#[test]
+fn a_call_whose_turn_does_not_come_was_never_asked() {
+    let directory = tempfile::tempdir().expect("directory");
+    let id = instance(ONE);
+    let listener = UnixListener::bind(channel::socket_path(directory.path(), &id)).expect("bind");
+    let call = Call::Cleanup {
+        instance_id: id.clone(),
+        forced: true,
+    };
+    let (turn, within) = (Duration::from_millis(200), Duration::from_mins(1));
+
+    // The host is busy: it holds its socket and accepts nobody.
+    let asked = ask(directory.path(), &id, &call, turn, within);
+    assert!(matches!(
+        asked,
+        Err(HostFailure::Refused(BackendFailureKind::MachineBusy))
+    ));
+
+    let (stream, _) = listener.accept().expect("the caller that gave up");
+    let heard = channel::hear::<Call>(&stream, Duration::from_secs(10), MAX_LINE_BYTES);
+    assert!(heard.is_none(), "nothing is left for the host to serve");
+}
+
+/// What the host does first must not be taken from the time the answer has.
+#[test]
+fn the_wait_for_an_answer_starts_when_the_host_listens() {
+    let directory = tempfile::tempdir().expect("directory");
+    let id = instance(ONE);
+    let listener = UnixListener::bind(channel::socket_path(directory.path(), &id)).expect("bind");
+    let host = thread::spawn(move || {
+        thread::sleep(Duration::from_secs(2));
+        let (stream, _) = listener.accept().expect("a client");
+        let heard = channel::hear::<Call>(&stream, Duration::from_secs(10), MAX_LINE_BYTES);
+        assert!(matches!(heard, Some(Call::Pause { .. })));
+        channel::answer(&stream, &Answer::Paused)
+    });
+    let call = Call::Pause {
+        instance_id: id.clone(),
+    };
+    let (turn, within) = (Duration::from_mins(1), Duration::from_secs(1));
+    let answer = ask(directory.path(), &id, &call, turn, within);
+    assert!(matches!(answer, Ok(Answer::Paused)));
+    host.join().expect("host").expect("written");
+}
+
+/// Every byte crosses as up to four characters, so an admitted output near the limit was a line
+/// the caller refused to read, and its sandbox was released.
+#[test]
+fn the_largest_admitted_output_is_read_whole() {
+    let size = usize::try_from(ExecutionLimits::MAX_OUTPUT_BYTES).expect("fits");
+    let directory = tempfile::tempdir().expect("directory");
+    let id = instance(ONE);
+    let listener = UnixListener::bind(channel::socket_path(directory.path(), &id)).expect("bind");
+    let host = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("a client");
+        let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+        channel::read_line::<Call>(&mut reader).expect("a call");
+        let answer = Answer::Executed {
+            status: CommandStatus::Exited { code: 0 },
+            stdout: vec![0xff; size],
+            stderr: Vec::new(),
+        };
+        channel::write_line(&mut stream, &answer)
+    });
+    let parts = CommandParts {
+        program: b"/bin/true".to_vec(),
+        arguments: Vec::new(),
+        timeout_ms: 1_000,
+        max_output_bytes: ExecutionLimits::MAX_OUTPUT_BYTES,
+        context: WireContext::default(),
+    };
+    let executed = host::execute(directory.path(), &id, parts).expect("the answer is read");
+    assert!(executed.stdout.len() == size && executed.stdout.iter().all(|byte| *byte == 0xff));
+    host.join().expect("host").expect("written");
+}

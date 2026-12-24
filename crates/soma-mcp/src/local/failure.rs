@@ -143,8 +143,10 @@ const fn map_run_failure_kind(kind: RunFailureKind) -> RuntimeFailureKind {
             }
             BackendFailureKind::Unavailable
             | BackendFailureKind::CapacityExhausted
+            | BackendFailureKind::VolumeBusy
             | BackendFailureKind::PreparedPoolShort => RuntimeFailureKind::Unavailable,
             BackendFailureKind::ResourceConflict
+            | BackendFailureKind::MachineBusy
             | BackendFailureKind::SandboxPaused
             | BackendFailureKind::CheckpointIncompatible => RuntimeFailureKind::Conflict,
             BackendFailureKind::WorkloadRejected

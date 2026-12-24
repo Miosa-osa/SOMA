@@ -25,7 +25,7 @@ fn capturing(releases: impl IntoIterator<Item = Release>) -> (Engine<Capturing>,
     let (inner, calls) = TestBackend::new(Mode::Happy);
     let backend = Capturing {
         inner,
-        fails: false,
+        fails: None,
         checkpoints: Arc::default(),
         releases: releases.into_iter().collect(),
     };
@@ -75,7 +75,7 @@ fn a_suspended_instance_keeps_its_record_until_its_checkpoints_are_discarded() {
     let checkpoints = Arc::new(AtomicBool::new(true));
     let mut engine = Engine::new(Capturing {
         inner,
-        fails: false,
+        fails: None,
         checkpoints: Arc::clone(&checkpoints),
         releases: std::collections::VecDeque::new(),
     });

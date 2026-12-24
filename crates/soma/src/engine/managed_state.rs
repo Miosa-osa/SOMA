@@ -12,6 +12,15 @@ use super::{
 /// record of the Instance it waits for.
 const LAUNCH_CHECK: Duration = Duration::from_millis(100);
 
+/// The pauses between the attempts of [`Engine::persist_machine`], about three seconds in all.
+const WRITE_RETRIES: [Duration; 5] = [
+    Duration::from_millis(100),
+    Duration::from_millis(200),
+    Duration::from_millis(400),
+    Duration::from_millis(800),
+    Duration::from_millis(1600),
+];
+
 impl<B, S: StateStore> Engine<B, S> {
     /// Waits for the one turn at `instance_id`'s machine; see [`StateStore::turn`].
     pub(super) fn take_turn(
@@ -91,6 +100,38 @@ impl<B, S: StateStore> Engine<B, S> {
         self.state
             .compare_exchange(&machine.instance_id, revision, record)
             .map_err(store_failure)
+    }
+
+    /// Replaces the record like [`Self::replace_machine`], and tries again while the store is
+    /// unavailable, which a full or failing disk is.
+    ///
+    /// This is for the writes around a command, whose Instance turn the caller holds. A record
+    /// that wrongly stays executing reads as a command its process abandoned, and the next call
+    /// releases the machine for it, so one failed write would cost a sandbox nothing is wrong
+    /// with. A store that is still failing after [`WRITE_RETRIES`] is reported as before.
+    ///
+    /// A failed attempt may have written its record before it failed. Every later attempt then
+    /// conflicts with it, so a conflict after a failure reads the record, and the one that was
+    /// being written is this write's success.
+    pub(super) fn persist_machine(
+        &mut self,
+        revision: StateRevision,
+        machine: &DurableMachine,
+    ) -> Result<StateRevision, ManagedFailure> {
+        let mut pauses = WRITE_RETRIES.into_iter();
+        let mut outcome = self.replace_machine(revision, machine);
+        while let Err(ManagedFailure::StateStore(StateStoreFailureKind::Unavailable)) = &outcome {
+            let Some(pause) = pauses.next() else { break };
+            std::thread::sleep(pause);
+            outcome = self.replace_machine(revision, machine);
+            if outcome.as_ref().is_err_and(is_store_conflict)
+                && let Ok(Some(stored)) = self.load_machine(&machine.instance_id)
+                && stored.machine == *machine
+            {
+                return Ok(stored.revision);
+            }
+        }
+        outcome
     }
 }
 

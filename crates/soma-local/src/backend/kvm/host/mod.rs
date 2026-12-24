@@ -43,6 +43,7 @@ use soma::{
     BackendFailureKind, CleanupEvidence, CommandStatus, EffectiveNetwork, FileAnswer,
     FileOperation, InstanceId, MachineState, PtyAnswer, PtyOperation, SandboxLiveness,
 };
+use soma_vmm::sandbox::ceiling;
 
 pub(crate) use bootstrap::host_machine;
 pub(in crate::backend) use client_launch::LaunchHandoff;
@@ -53,7 +54,7 @@ pub(in crate::backend::kvm) use serve::worker_is_running;
 pub(crate) use sterile::{
     PrewarmPlan, TargetPlan, install_sets, prewarm as prewarm_machine_hosts, snapshot,
 };
-use transport::{ask, await_close, exchange, open};
+use transport::{ask, await_close, open, read_answer};
 pub(crate) use tunnel::open_tunnel;
 use wire::{Answer, Call};
 pub(in crate::backend::kvm) use wire::{HeadSpanWire, Launched};
@@ -69,18 +70,27 @@ pub(super) enum Role {
     Hosted(PathBuf),
 }
 
-/// How long a caller waits for the answer to one bounded command.
+/// How long a request that does real work waits for its host to begin with it.
 ///
-/// It exceeds the ceiling the host itself puts on a command, so a host that answers late is
-/// still heard rather than reported as broken by the process that asked it.
-const EXECUTE_CEILING: Duration = Duration::from_secs(330);
-/// How long a caller waits for an inspection or a release.
-pub(super) const CONTROL_CEILING: Duration = Duration::from_secs(120);
+/// It outlasts a checkpoint, the longest thing a healthy host does for another caller of this
+/// Instance without the Instance turn. It need not outlast everything that can be in front, such
+/// as a recursive remove whose caller died: a request whose turn does not come was never sent, so
+/// giving up is a refusal that changed nothing. Every ceiling below starts when the turn has come.
+const TURN_CEILING: Duration =
+    super::checkpoint::CHECKPOINT_CEILING.saturating_add(Duration::from_mins(2));
+/// The same for every other request.
+const CONTROL_TURN: Duration = Duration::from_mins(2);
+/// How long a caller waits for one filesystem operation, without its
+/// [`file_work`](soma_vmm::control::file_work).
+const FILE_CEILING: Duration = ceiling::behind_own_request(Duration::from_secs(330));
+/// How long a caller waits for an inspection, a release or any other request with no wait of its
+/// own, which includes the worker's own request to its guest that may be in front of it.
+pub(super) const CONTROL_CEILING: Duration = ceiling::behind_own_request(Duration::from_secs(120));
 /// How long a caller waits for one terminal operation.
 ///
 /// A read states the longest it will wait for its first byte, so the ceiling is that bound with
 /// room for the exchange around it.
-const PTY_CEILING: Duration = Duration::from_millis(soma::MAX_PTY_WAIT_MILLIS as u64 + 60_000);
+const PTY_CEILING: Duration = ceiling::PTY.saturating_add(Duration::from_secs(30));
 
 /// One completed command as it crossed back from the host.
 pub(super) struct Executed {
@@ -123,9 +133,9 @@ pub(super) enum HostFailure {
 
 /// Asks the host holding this Instance for one bounded filesystem operation.
 ///
-/// A whole-file transfer is several guest records, so it is given the command ceiling rather
-/// than the control one: it can take about as long as a command and for the same reason, which
-/// is that the guest is doing real work for the whole of it.
+/// A whole-file transfer is several guest records, so it is given longer than the control ceiling:
+/// the guest is doing real work for the whole of it. A recursive remove adds the budget
+/// the guest has for it, as every wait inside this one does.
 pub(super) fn file(
     directory: &Path,
     instance: &InstanceId,
@@ -135,7 +145,8 @@ pub(super) fn file(
         instance_id: instance.clone(),
         operation: operation.clone(),
     };
-    match ask(directory, instance, &call, EXECUTE_CEILING)? {
+    let ceiling = FILE_CEILING + soma_vmm::control::file_work(operation);
+    match ask(directory, instance, &call, TURN_CEILING, ceiling)? {
         Answer::FileAnswered { answer } => Ok(answer),
         Answer::Refused(refusal) => Err(HostFailure::Refused(refusal.into())),
         _ => Err(HostFailure::Refused(BackendFailureKind::GuestFailure)),
@@ -156,7 +167,7 @@ pub(super) fn pty(
         instance_id: instance.clone(),
         operation: operation.clone(),
     };
-    match ask(directory, instance, &call, PTY_CEILING)? {
+    match ask(directory, instance, &call, TURN_CEILING, PTY_CEILING)? {
         Answer::PtyAnswered { answer } => Ok(answer),
         Answer::Refused(refusal) => Err(HostFailure::Refused(refusal.into())),
         _ => Err(HostFailure::Refused(BackendFailureKind::GuestFailure)),
@@ -179,7 +190,7 @@ pub(super) fn inspect(
     let call = Call::Inspect {
         instance_id: instance.clone(),
     };
-    match ask(directory, instance, &call, CONTROL_CEILING)? {
+    match ask(directory, instance, &call, CONTROL_TURN, CONTROL_CEILING)? {
         Answer::Inspected { state, network } => Ok((state, network)),
         Answer::Refused(refusal) => Err(HostFailure::Refused(refusal.into())),
         _ => Err(HostFailure::Refused(BackendFailureKind::Unavailable)),
@@ -187,9 +198,14 @@ pub(super) fn inspect(
 }
 
 /// How long a suspension may take: reading every byte of guest memory and the private head.
-const SUSPEND_CEILING: Duration = Duration::from_mins(11);
+///
+/// The host gives the machine a time for it, and this caller has to outwait that.
+const SUSPEND_CEILING: Duration = ceiling::SUSPEND.saturating_add(Duration::from_mins(2));
 
 /// Asks the host holding `instance` to suspend it into `staging`; `false` is a refusal.
+///
+/// A suspension whose turn never came fails with [`BackendFailureKind::MachineBusy`], and the
+/// machine runs on.
 pub(super) fn suspend(
     directory: &Path,
     instance: &InstanceId,
@@ -199,7 +215,7 @@ pub(super) fn suspend(
         instance_id: instance.clone(),
         staging,
     };
-    match ask(directory, instance, &call, SUSPEND_CEILING)? {
+    match ask(directory, instance, &call, TURN_CEILING, SUSPEND_CEILING)? {
         Answer::Suspended => Ok(true),
         Answer::SuspendRefused => Ok(false),
         Answer::Refused(refusal) => Err(HostFailure::Refused(refusal.into())),
@@ -212,9 +228,9 @@ pub(super) fn suspend(
 /// The host removes its socket and releases the guest before closing the connection.
 ///
 /// The host answers one caller at a time. A release sent while it serves a command waits behind
-/// that command, and this caller gives up after [`CONTROL_CEILING`]. So a destroy does not end a
-/// command that is running on a hosted machine: it fails, and succeeds when sent again once the
-/// command has ended. Ending it sooner needs a way into the host that does not wait for the
+/// that command, and this caller gives up after [`CONTROL_TURN`] without having sent it. So a
+/// destroy does not end a command that is running on a hosted machine: it fails, and succeeds
+/// when sent again once the command has ended. Ending it sooner needs a way into the host that does not wait for the
 /// command. The host has one, its door, and it takes an egress close and nothing else.
 pub(super) fn cleanup(
     directory: &Path,
@@ -225,8 +241,16 @@ pub(super) fn cleanup(
         instance_id: instance.clone(),
         forced,
     };
-    let mut stream = open(directory, instance, CONTROL_CEILING)?;
-    let evidence = match exchange(&mut stream, &call)? {
+    let mut stream = open(directory, instance, &call, CONTROL_TURN, CONTROL_CEILING)
+        // Whoever asked for the release may have run something, so its failure must not be read
+        // as one of an operation that did nothing.
+        .map_err(|failure| match failure {
+            HostFailure::Refused(BackendFailureKind::MachineBusy) => {
+                HostFailure::Refused(BackendFailureKind::Unavailable)
+            }
+            other => other,
+        })?;
+    let evidence = match read_answer(&stream)? {
         Answer::Cleaned { evidence } => evidence,
         Answer::Refused(refusal) => return Err(HostFailure::Refused(refusal.into())),
         _ => return Err(HostFailure::Refused(BackendFailureKind::CleanupFailure)),

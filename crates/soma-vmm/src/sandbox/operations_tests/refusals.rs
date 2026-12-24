@@ -1,7 +1,6 @@
 //! Which ending of a command the session reads as a refusal that started nothing.
 
 use std::sync::mpsc::channel;
-use std::time::Duration;
 
 use soma_guest::{OutputSource, TerminalStatus};
 
@@ -44,11 +43,10 @@ fn answered(
         pending: None,
         head_reads: Vec::new(),
     };
-    let within = Duration::from_secs(5);
     let answer = if streaming {
-        session.execute_streaming(command(), within, |_, _| {})
+        session.execute_streaming(command(), |_, _| {})
     } else {
-        session.execute(command(), within)
+        session.execute(command())
     };
     drop(received);
     (answer.map(|ran| ran.status), session.is_usable())

@@ -131,7 +131,11 @@ pub(super) fn left_on_its_own<E>(exit: &Result<soma_kvm::x86_64::GuestExit, E>) 
     use soma_kvm::x86_64::GuestExit;
     matches!(
         exit,
-        Ok(GuestExit::Halt | GuestExit::Shutdown | GuestExit::Reset | GuestExit::Sentinel)
+        Ok(GuestExit::Halt
+            | GuestExit::Shutdown
+            | GuestExit::Reset
+            | GuestExit::Restart
+            | GuestExit::Sentinel)
     )
 }
 

@@ -7,12 +7,16 @@ use soma_guest::TerminalStatus;
 use super::super::{REAP_BUDGET, TIMEOUT_DRAIN};
 use super::{command, run};
 
+/// What the drain and the reap after a deadline may take together: a quarter of the second for
+/// which a host built before the delivery grace was raised still reads the report.
+const AFTER_A_DEADLINE: Duration = Duration::from_millis(250);
+
 #[test]
 fn a_pipe_held_outside_the_group_cannot_delay_the_report_past_the_delivery_grace() {
     // `setsid` moves the sleeper out of the command's group, so killing the group leaves it
     // holding the command's stdout. Before the drain after a deadline was bounded by
     // `TIMEOUT_DRAIN`, this waited the whole `KILL_GRACE` and the terminal report missed the
-    // host's delivery deadline (deadline + `DELIVERY_GRACE`), which lost the Instance.
+    // agent's delivery deadline of then, half a second, which lost the Instance.
     let timeout = Duration::from_millis(200);
     let started = Instant::now();
     let (completion, _) = run(&command(
@@ -25,10 +29,10 @@ fn a_pipe_held_outside_the_group_cannot_delay_the_report_past_the_delivery_grace
 
     assert_eq!(completion.status, TerminalStatus::TimedOut);
     assert!(
-        elapsed < timeout + crate::lifecycle::DELIVERY_GRACE / 2,
+        elapsed < timeout + AFTER_A_DEADLINE,
         "the report must leave room inside the delivery grace, took {elapsed:?}"
     );
     // The worst case after a deadline, a drain and then a reap that both run to their bounds,
-    // still leaves half of the grace for the report itself.
-    assert!(TIMEOUT_DRAIN + REAP_BUDGET <= crate::lifecycle::DELIVERY_GRACE / 2);
+    // still leaves most of that second for the report itself.
+    assert!(TIMEOUT_DRAIN + REAP_BUDGET <= AFTER_A_DEADLINE);
 }

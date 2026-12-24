@@ -5,7 +5,6 @@
 //! them apart is what lets the two launch paths share this half without sharing the other.
 
 use std::sync::mpsc::{Receiver, Sender};
-use std::time::Duration;
 
 use soma_guest::{GuestApi, GuestCommand, OperationId, RepairedHostControl};
 use soma_kvm::head_reads::HeadSpan;
@@ -18,7 +17,11 @@ use super::super::session::{Completed, Request, Response, SessionError};
 use super::Ending;
 use super::suspend::{self, Step};
 use super::wait::{self, Next};
-use super::{files, pty};
+use super::{
+    files,
+    own_request::{self, OwnRequest},
+    pty,
+};
 
 /// Announces Ready and serves bounded commands until the owner shuts the sandbox down.
 ///
@@ -66,16 +69,24 @@ fn serve_ready<'a>(
     // decode is answered `ExecuteRefused` with nothing sent.
     let mut guest_api: Option<GuestApi> = None;
     let mut workspace = super::workspace::Workspace::default();
+    let mut own = OwnRequest::new();
 
     // A closed channel is an ordinary end: the owner dropped the session, as a shutdown would.
     loop {
-        let request = match wait::next(|| machine.guest_end(), requests) {
+        let request = match wait::next(|| machine.guest_end(), own.due(), requests) {
             Next::Request(request) => request,
             Next::TooLate(end) => return Ok(Served::Ended(Ending::GuestLeft(end))),
             Next::GuestEnded(end) => return Ok(Served::Ended(Ending::GuestEnded(end))),
+            Next::GuestDue => {
+                let Ok(next) = own.serve(machine, repaired) else {
+                    return Ok(Served::Ended(Ending::Silent));
+                };
+                repaired = next;
+                continue;
+            }
             Next::Closed => break,
         };
-        if wait::refused_while_paused(machine.is_paused(), &request) {
+        if wait::refused_while_paused(own.left_paused(machine.is_paused()), &request) {
             responses
                 .send(Response::GuestPaused)
                 .map_err(|_| SessionError::Gone)?;
@@ -111,10 +122,7 @@ fn serve_ready<'a>(
                 let outcome = memory::apply(&memory::device_of(machine), bytes);
                 Response::Memory(outcome)
             }
-            Request::GetMemory => {
-                let level = memory::level(&memory::device_of(machine));
-                Response::Memory(Ok(level))
-            }
+            Request::GetMemory => Response::Memory(Ok(memory::level(&memory::device_of(machine)))),
             Request::File(operation) => {
                 let (next, answer) =
                     files::perform(repaired, &operation, soma::MAX_FILE_BYTES, &mut guest_api)?;
@@ -131,13 +139,13 @@ fn serve_ready<'a>(
             // the session is being addressed by something that does not own it.
             Request::Assign(_) => return Err(SessionError::Execute),
             Request::Pause => {
-                machine
-                    .pause(Duration::from_secs(2))
-                    .map_err(|_| SessionError::Pause)?;
+                own_request::pause(machine)?;
+                own.settled_by_owner();
                 Response::Paused
             }
             Request::Resume => {
-                resume(machine)?;
+                own_request::resume(machine)?;
+                own.settled_by_owner();
                 Response::Resumed
             }
             Request::Workspace(change) => {
@@ -177,13 +185,6 @@ fn send_ready(responses: &Sender<Response>, head_reads: &[HeadSpan]) -> Result<(
             head_reads: head_reads.to_vec(),
         })
         .map_err(|_| SessionError::Gone)
-}
-
-fn resume(machine: &SandboxMachine) -> Result<(), SessionError> {
-    machine.resume().map_err(|error| {
-        eprintln!("soma-vmm: resident resume failed: {error}");
-        SessionError::Resume
-    })
 }
 
 fn end_session(

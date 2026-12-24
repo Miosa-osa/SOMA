@@ -18,10 +18,20 @@ use crate::repair::{Controller, Fault, Poisoned, Ready, Suspending};
 use crate::shutdown;
 use crate::timings::{self, Step};
 
-/// Longest idle wait for the next authenticated request before the guest fails closed.
-pub const IDLE_CEILING: Duration = Duration::from_hours(24);
+/// Longest wait for `Prepare`, which the host sends as soon as the session is authenticated.
+pub const PREPARE_CEILING: Duration = Duration::from_hours(24);
+/// How long a repaired guest waits for its next request: for as long as the machine exists.
+///
+/// A host that has nothing to ask is not a host that is gone. The process that holds the session
+/// also holds the machine, so its end is the machine's, and a session it gives up is closed, which
+/// ends the wait at once. Ending the machine here would only destroy a workload nobody disturbed.
+pub const REQUEST_WAIT: Duration = Duration::from_hours(24 * 365 * 100);
 /// Delivery grace added to a command timeout for its output and terminal report.
-pub const DELIVERY_GRACE: Duration = Duration::from_millis(500);
+///
+/// An agent that cannot deliver the report ends its session, and the Instance with it, so this
+/// leaves room for a vCPU that is not scheduled for a while. It is less than the host's
+/// [`soma_guest::EXECUTE_DELIVERY_GRACE`], so a report the agent still sends is still read.
+pub const DELIVERY_GRACE: Duration = Duration::from_secs(5);
 /// Budget for the single `RepairComplete` report.
 pub const REPORT_BUDGET: Duration = Duration::from_secs(5);
 /// Delivery budget for the single outcome that answers a terminal request.
@@ -108,7 +118,7 @@ fn run_command<I: ControlIo>(
 ///
 /// Returns the fault that must poison the guest.
 pub fn prepare<I: ControlIo>(control: GuestControl<I>) -> Result<GuestControl<I>, Fault> {
-    prepare_before(control, Instant::now() + IDLE_CEILING)
+    prepare_before(control, Instant::now() + PREPARE_CEILING)
 }
 
 pub(crate) fn prepare_before<I: ControlIo>(
@@ -166,7 +176,7 @@ pub fn serve<I: ControlIo>(
         // faster than that wait ever times out. A request that itself waits, a command or a
         // terminal read, reaps inside its own wait, since this runs only once per request.
         pid1::reap_due();
-        let (next, request) = match control.next_request(Instant::now() + IDLE_CEILING) {
+        let (next, request) = match control.next_request(Instant::now() + REQUEST_WAIT) {
             Ok(request) => request,
             Err(error) if error.class() == ControlFailureClass::Io => match reconnect() {
                 Ok(connected) => {
@@ -252,9 +262,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_guest_nobody_asks_anything_outlives_every_host() {
+        assert!(REQUEST_WAIT > Duration::from_hours(24 * 365 * 10));
+        assert!(Instant::now().checked_add(REQUEST_WAIT).is_some());
+    }
+
+    #[test]
     fn budgets_are_failure_ceilings_not_latency_targets() {
-        assert_eq!(IDLE_CEILING, Duration::from_hours(24));
-        assert_eq!(DELIVERY_GRACE, Duration::from_millis(500));
+        assert_eq!(PREPARE_CEILING, Duration::from_hours(24));
+        assert_eq!(DELIVERY_GRACE, Duration::from_secs(5));
+        assert!(DELIVERY_GRACE < soma_guest::EXECUTE_DELIVERY_GRACE);
         assert!(REPORT_BUDGET <= Duration::from_secs(5));
         assert!(OUTCOME_BUDGET <= Duration::from_secs(5));
         assert!(TERMINAL_BUDGET <= Duration::from_secs(5));

@@ -66,9 +66,13 @@ Response fields and error codes are held to the rule above by each route's integ
 These rules belong to the public runner under `/api/v1` and to its feed and journal with the control plane, so they are versioned by the runner protocol and not by `soma-api-version`.
 A runner that enforces them names protocol 2 in the `soma-runner-protocol` header (ADRs 0088 and 0089).
 
-A feed line that does not name its event, because it is not JSON, is not UTF-8 or runs past 64 KiB, may have been a revoke, so the runner asks for a full snapshot and answers every create, restore and fork `503 feed_stale` until it has ended, at most once a minute for such lines.
-A line of that sort that arrives while a full snapshot is awaited or under way does so only if that snapshot has not opened within a minute, or has not ended within five ([ADR 0112](../../engineering/adr/0112-runner-streams-journal-feed-and-intake-bounds.md)).
-The line was skipped before, or only ended the connection, and the refusal and its code are the ones the runner already gave for a revoke it could not read.
+The runner counts its key table as current up to the last heartbeat, or the beginning of the last completed snapshot, with no line lost since ([ADR 0112](../../engineering/adr/0112-runner-streams-journal-feed-and-intake-bounds.md)).
+It answers every create, restore and fork `503 feed_stale` before the first snapshot has ended, once the table has not been current for `feed_stale_after_seconds`, and while a full snapshot it asked for over a lost line has not ended.
+A line it cannot use, or whose `seq` is not above the last one, makes it ask for that snapshot, at most once a minute.
+It does not wait for that minute over a line that may take access away and was not applied: a `key_revoke` that names no readable key, or, outside a snapshot, a `tenant_policy` or `key_upsert`, also when only its `seq` was wrong.
+A `key_revoke` whose `key_hash` can be read is applied at once, whatever its `seq`.
+A key the table does not hold is answered `503 feed_stale`, not `401`, until a first snapshot has ended.
+`feed_age_ms` in `/healthz` is the time since the table was last current; it was the time since the last line of any kind.
 
 A `key_upsert` feed event may carry `scopes`, a list of scope strings.
 An absent or null `scopes` leaves the key unrestricted unless the runner's configuration sets `require_key_scopes` to `true`, in which case the key is refused on every route.
@@ -247,6 +251,8 @@ body TerminalBody columns rows input wait_ms operation_id turn_wait_ms
 A successful response reports `paused` for the same instance, and a repeated pause has the same result.
 The runner uses tenant ownership checks for `POST /api/v1/sandboxes/{id}/pause`.
 New guest commands receive `409` while the instance remains resident and can be inspected or destroyed.
+Every 6 hours the host runs a paused guest for a moment, normally the time of one exchange, so that it does not end itself, and pauses it again.
+The moment is as long as the guest takes to answer, at most two minutes, and longer when the host cannot stop a virtual CPU at once; the sandbox reads `paused` and refuses commands meanwhile ([ADR 0090](../../engineering/adr/0090-keep-alive-required-preparation-and-prewarm-revision.md)).
 
 `POST /v1/sandboxes/{instance}/resume` accepts an empty body or an empty JSON object.
 A successful response reports `running` for the same instance, and repeat resume has the same result.
@@ -398,7 +404,8 @@ No record holds the field, so it covers only the machine the request starts.
 A restore, a fork or a resume that leaves it out returns the machine to the 30 minute idle ceiling, whatever its create asked for, so a caller that keeps a sandbox alive states the field on each of them.
 A sandbox with a volume that is stopped and started again by a create is kept only when that create states the field, and it may state it whether or not the first create did.
 A guest that reboots is started again by the same machine host and stays kept, on a new root disk of its Generation.
-A machine that resets because an exchange with its guest failed is not a guest that reboots: it is not started again and reads `stopped` with the reason `machine_lost`.
+A guest that reboots is one asked to by `reboot`, `shutdown -r` or a signal to its init.
+A machine that resets for any other reason is not started again and reads `stopped` with the reason `machine_lost`: its guest kernel crashed, an exchange with its guest failed, or a program made the `reboot` system call itself instead of asking init.
 A sandbox that was restored, forked or resumed is not started again, because its saved disk would be missing: its host releases the machine, and the sandbox reads `stopped` with the reason `machine_lost` ([ADR 0090](../../engineering/adr/0090-keep-alive-required-preparation-and-prewarm-revision.md)).
 A sandbox that is started again has the volume it has at that moment, not the one its create named.
 If the volume was detached while the sandbox ran, or the host's volume store does not confirm that the sandbox has it attached, the machine is not started again and the sandbox reads `stopped` with the reason `machine_lost` ([ADR 0098](../../engineering/adr/0098-volume-destroy-names-its-instance-and-launch-ownership-switch.md)).
@@ -409,7 +416,11 @@ The volume keeps its data.
 A create of the same identity boots a lost sandbox again, also when it was lost while a command ran, which used to be refused with `409 state_conflict` ([ADR 0091](../../engineering/adr/0091-unfinished-operations-answer-operation-in-progress.md)).
 The public runner's restore route refuses the field with `400 invalid_input`, as its create does not accept it.
 A create repeated with the same `operation_id` and with `keep_alive` added or removed is refused with `409 state_conflict` while the first machine runs, so a `201` is never the answer for a machine that was not launched as the repeat asks.
-The guest agent has its own ceiling of 24 hours without a request from the host, which this field does not change, and an inspection is not such a request.
+A sandbox may go without any request for as long as it is kept: its host asks the guest something small of its own every 6 hours, which is no activity of the caller and renews no idle limit.
+A sandbox whose guest does not answer within two minutes reads `stopped` with the reason `machine_lost`.
+A request that arrives while the host waits for that answer is served after it.
+None of this holds for a sandbox held by a machine host of an earlier build, until it is launched again: when 24 hours pass without a request that reaches its guest, such as a command, its guest resets it.
+One started by a create then comes back on an empty root disk, as it does after a reset for any other reason, and any other reads `stopped`, so until then it needs one such request a day, which an inspection is not.
 
 `require_prepared` set to `true` refuses the create unless a prepared machine serves it.
 A host whose pool has no machine ready for the shape refuses with `409 prepared_pool_short` and `retryable` true: the pool refills on its own, so the same host may serve the request later and another host may serve it now.
@@ -518,7 +529,11 @@ An attach, a detach, a destroy or a read of a volume waits while that volume is 
 An attach that creates a volume also waits while the host creates another one, so that each is admitted on the free space the one before it left.
 An attach and a destroy of one volume are also served one at a time, whichever service on the host receives them, so a repeat waits for the request before it.
 Each of those waits ends after 60 seconds with `409 VolumeBusy`, whatever API version the request states; nothing was changed then, and the same request can be sent again.
-A host whose volume root lacks the room to copy the disk of a checkpoint and keep its reserve refuses the restore, the fork or the import before it copies, with the answer it gives when the copy itself fails.
+A host whose volume root lacks the room to copy the disk of a checkpoint and keep its reserve refuses the restore or the fork before it copies, with the retryable `503 capacity_exhausted`, whatever API version the request states.
+A restore or a fork that the volume store refuses as busy is answered `409 VolumeBusy` with `retryable` true to a request that states `soma-api-version` 1.18 or later, and `503 backend_unavailable` with `retryable` false, as before, to every other one.
+The launch has failed, and the host may have copied the whole disk before it refused, so neither the refusal nor a repeat is always quick: a fork that is sent again states a new `operation_id`.
+A volume store can also be busy for longer, for example when the child sandbox already owns a volume, so a caller bounds how often it asks again.
+Earlier builds answered both conditions as `503 backend_unavailable`.
 After a restart of the host daemon during a check, the volume can answer `409 VolumeBusy` until that check has ended.
 An attach of a volume that a running machine holds answers `409 VolumeBusy` as well, also for the sandbox that owns it; before, that answered `409 VolumeFsckFailed`.
 One that names a sandbox of another tenant is answered `404 machine_not_found` before the volume is looked at.
@@ -589,6 +604,9 @@ Every `filesystem` route takes a JSON body with an absolute `path` and answers `
 A cause the guest reported is in the document's `refusal`, one of `not_found`, `denied`, `wrong_kind`, `already_exists`, `not_empty`, `too_large`, `unsupported` and `failed`, and the operation did not happen.
 A refusal is final for the same request: the guest was reached and declined.
 `failed` is every cause the guest does not name, a full filesystem among them.
+`filesystem/remove` with `recursive` true takes as long as the tree is large, up to one hour, and the sandbox serves nothing else meanwhile, as during a command.
+A sandbox held by a machine host of an earlier build keeps the former limit of 10 seconds until it is launched again.
+One that takes longer than its limit ends the sandbox, which then reads `stopped` with the reason `machine_lost` ([ADR 0090](../../engineering/adr/0090-keep-alive-required-preparation-and-prewarm-revision.md)).
 
 Since 1.18 ([ADR 0087](../../engineering/adr/0087-paged-listings-directory-modes-and-atomic-replace.md)):
 
@@ -634,6 +652,12 @@ A runner egress close that is refused for want of a place or a worker leaves the
 A runner destroy is counted among its tenant's destroys in the same way, so a tenant with a sixteenth of the workers, and at least one, already waiting on destroys receives `429 TENANT_BUSY` for the next, and the sandbox it named is left as it was.
 The same admission can answer `429 SANDBOX_BUSY` when two destroys of that one sandbox already wait; the runner claims a sandbox for one destroy at a time before it asks, so that takes destroys of the same sandbox waiting on the loopback listener.
 The destroy the runner's reaper sends for an expired sandbox is the runner's own and takes no tenant's place.
+From the moment a destroy, a caller's or the reaper's, has claimed a runner sandbox, every command, held call, timeout extension and further destroy sent to that sandbox, a restore of it and a fork onto it are answered the retryable `409 SANDBOX_BUSY` with `retry_after_ms` 200 ([ADR 0116](../../engineering/adr/0116-runner-project-scope-and-lifetime-ledger.md)).
+A held call is a read of one sandbox, a file call, a terminal call, a read or change of its resources, a pause, a resume, a stop, a checkpoint, an egress call or the dial of a tunnel.
+A fork onto a sandbox is one sent again with the `operation_id` that made that sandbox; a fork from a claimed source is not refused for the claim.
+Once the sandbox is gone, or its hard deadline has passed, the held calls and the extension are answered `404`.
+So are the restore and the fork past the hard deadline, and for the ten minutes the runner remembers a sandbox that is gone; after that they are answered as for a sandbox it holds no record of.
+Before, a claimed sandbox did not refuse a held call, an extension, a restore or a fork: each went on, and could be answered as served on a sandbox that was then destroyed.
 A runner call beyond its sandbox's share is answered `429 SANDBOX_BUSY` and one beyond its tenant's share `429 TENANT_BUSY`, before any worker is taken; both are retryable and carry `retry_after_ms`.
 A place on the runner is held until the call it was taken for has ended, whether or not its caller is still connected.
 A stop, a suspension or a destroy waits at most 30 seconds for another operation, most often a running command, to let go of its sandbox, and then receives `429 turn_busy`.
@@ -666,6 +690,19 @@ A call without the field waits for as long as the operation ahead of it takes.
 Terminal reads that wait for output may hold half of the service's workers between them.
 A read beyond that is still answered as a read that waited, up to 100 milliseconds later than its output arrived.
 The bound is one count over both listeners, because the public runner forwards its `terminal/read` to the same workers: a read relayed by the runner takes a place in it, and one beyond it is answered the same way.
+
+A command may use the whole of the `timeout_ms` it was admitted with, up to 3600000, and its sandbox is kept ([ADR 0108](../../engineering/adr/0108-local-suspension-custody-sealed-checkpoints-and-the-docker-contract.md)).
+Before, a KVM sandbox was released and its command answered as a lost machine when the command ran, or a streamed one was silent, for more than about five and a half minutes, and in some cases when it wrote close to 16 MiB of output.
+A sandbox that a machine host of an earlier build holds outside a jail keeps the five minute limit until it is launched again.
+A sandbox that a machine host of an earlier release holds, in a jail or not, and that was created without `keep_alive`, is lost after a command that ended more than 30 minutes after the request before it: the command is answered, and the next request finds no machine.
+That lasts until the sandbox is launched again.
+A command sent while its sandbox is being checkpointed starts when the checkpoint has ended, so a caller's own timeout covers more than `timeout_ms`.
+A command whose sandbox served other requests for 17 minutes is given up without having been sent: nothing ran, the sandbox is kept, and the answer is `429 turn_busy`, which is retryable.
+A filesystem call, a terminal call and a suspension are answered the same way for the same condition, and a suspension so refused leaves the sandbox running.
+`turn_busy` for this condition is sent to a request that states `soma-api-version` 1.18 or later; every other one receives `503 backend_unavailable`, as before, for a sandbox that is now kept.
+The public runner answers `429 SANDBOX_BUSY`, which is retryable, and the `filesystem` and `terminal` calls it forwards state no API version and so receive the `503`.
+A public HTTP/3 connection that carries nothing for 300 seconds is closed, so a long and silent command is streamed or sent over HTTP/2.
+The longer time itself changed no code and no field, so it is the same whatever API version a request states.
 
 `413 output_limit` and `504 guest_timeout` on `POST /v1/sandboxes/{instance}/commands` mean the command ran until the guest stopped it.
 The `result` of either refusal is the report a completed command returns, with `execution` reading `output_limit_exceeded` or `timed_out` and `stdout` and `stderr` holding what the command had written.

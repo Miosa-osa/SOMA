@@ -20,7 +20,12 @@ pub(super) struct FailingCasStore {
     inner: MemoryStateStore,
     failures: Arc<BTreeSet<usize>>,
     calls: Arc<AtomicUsize>,
+    /// Whether a failing exchange writes its record before it fails.
+    writes: bool,
 }
+
+/// Every attempt a command that follows a launch makes to record its end.
+pub(super) const COMMAND_END: [usize; 6] = [3, 4, 5, 6, 7, 8];
 
 impl FailingCasStore {
     pub(super) fn new<const N: usize>(failures: [usize; N]) -> Self {
@@ -28,6 +33,15 @@ impl FailingCasStore {
             inner: MemoryStateStore::new(),
             failures: Arc::new(failures.into_iter().collect()),
             calls: Arc::new(AtomicUsize::new(0)),
+            writes: false,
+        }
+    }
+
+    /// The same, but a failing exchange has published its record when it fails.
+    pub(super) fn after_writing<const N: usize>(failures: [usize; N]) -> Self {
+        Self {
+            writes: true,
+            ..Self::new(failures)
         }
     }
 }
@@ -53,6 +67,10 @@ impl StateStore for FailingCasStore {
     ) -> Result<StateRevision, StateStoreFailure> {
         let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
         if self.failures.contains(&call) {
+            if self.writes {
+                self.inner
+                    .compare_exchange(instance_id, expected, replacement)?;
+            }
             return Err(StateStoreFailure::new(StateStoreFailureKind::Unavailable));
         }
         self.inner

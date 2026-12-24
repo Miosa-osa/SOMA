@@ -29,7 +29,7 @@ use cid::{CID_POLL, FIRST_CID_POLL, await_cid_with, cid_polls};
 const MIN_TIMEOUT: Duration = Duration::from_millis(1);
 /// Longest one read waits for the peer before the idle work runs and the read is taken again.
 ///
-/// It is what an idle guest pays for not being asleep for a day: one wake-up per slice.
+/// It is what an idle guest pays for not being asleep for good: one wake-up per slice.
 pub const IDLE_SLICE: Duration = pid1::REAP_INTERVAL;
 
 /// Redacted transport failure.
@@ -98,7 +98,7 @@ impl<S: DeadlineStream> StreamIo<S> {
 
     /// Runs `idle` each time a read has waited [`IDLE_SLICE`] for the peer and got nothing.
     ///
-    /// The agent spends most of its life in one read, waiting up to a day for the next request,
+    /// The agent spends most of its life in one read, waiting for the next request,
     /// and this is how the work that must not wait for a request still gets done.
     #[must_use]
     pub const fn while_idle(mut self, idle: fn()) -> Self {

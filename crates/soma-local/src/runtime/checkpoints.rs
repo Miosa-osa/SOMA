@@ -68,14 +68,18 @@ impl LocalRuntime {
     ///
     /// # Errors
     ///
-    /// Refuses an unavailable workspace, changed destination, or invalid capture.
+    /// Refuses an unavailable workspace, changed destination, or invalid capture. A volume store
+    /// without room for the workspace is [`crate::ImportRefusal::NoSpace`], and the identical
+    /// import can be sent again once it has some. [`crate::ImportRefusal::Busy`] is a store that
+    /// was busy, where a repeat can succeed, or a destination that already owns a volume, where it
+    /// cannot until that volume is gone; the store does not say which.
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     pub fn import_cold_workspace(
         &self,
         expected: &crate::CheckpointReceipt,
         stage: &std::path::Path,
         target: &crate::ColdWorkspaceTarget,
-    ) -> Result<(), crate::CheckpointFailure> {
+    ) -> Result<(), crate::ImportRefusal> {
         let _lease = self.checkpoint_lease(expected)?;
         crate::backend::import_cold_workspace(stage, expected, target)
     }

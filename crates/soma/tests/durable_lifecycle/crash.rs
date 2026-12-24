@@ -4,7 +4,9 @@
 use soma::{Engine, ManagedFailure, ManagedStateError, StopMachineRequest};
 
 use crate::{
-    fixtures::{FailingCasStore, execute_request, instance, launch_request, operation},
+    fixtures::{
+        COMMAND_END, FailingCasStore, execute_request, instance, launch_request, operation,
+    },
     support::{Mode, TestBackend},
 };
 
@@ -86,7 +88,7 @@ fn a_crashed_machine_is_booted_again_by_a_create_of_its_identity() {
 #[test]
 fn a_machine_lost_during_a_command_is_booted_again_by_a_create_of_its_identity() {
     // The launch publishes, the command starts, and its end is never written.
-    let store = FailingCasStore::new([3]);
+    let store = FailingCasStore::new(COMMAND_END);
     let (live, _) = TestBackend::new(Mode::Happy);
     let mut first = Engine::with_state_store(live.clone(), store.clone());
     first

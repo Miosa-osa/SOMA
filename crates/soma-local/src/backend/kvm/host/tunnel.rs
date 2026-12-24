@@ -26,7 +26,7 @@ use super::{Answer, Call, HostFailure, channel, open};
 use crate::TunnelFailure;
 use crate::backend::kvm::KvmBackend;
 
-/// How long a caller waits for the host to dial the guest and answer.
+/// How long a caller waits for the host to listen to it, and then to dial the guest and answer.
 const OPEN_CEILING: Duration = Duration::from_secs(5);
 /// The longest answer line either side accepts.
 const MAX_ANSWER: usize = 4096;
@@ -38,15 +38,17 @@ pub(crate) fn open_tunnel(
     instance: &InstanceId,
     port: u16,
 ) -> Result<UnixStream, TunnelFailure> {
-    let mut stream = open(directory, instance, OPEN_CEILING).map_err(|failure| match failure {
-        HostFailure::Absent => TunnelFailure::NotFound,
-        HostFailure::Refused(_) => TunnelFailure::Unavailable,
-    })?;
     let call = Call::Tunnel {
         instance_id: instance.clone(),
         port,
     };
-    channel::write_line(&mut stream, &call).map_err(|()| TunnelFailure::Unavailable)?;
+    let mut stream =
+        open(directory, instance, &call, OPEN_CEILING, OPEN_CEILING).map_err(|failure| {
+            match failure {
+                HostFailure::Absent => TunnelFailure::NotFound,
+                HostFailure::Refused(_) => TunnelFailure::Unavailable,
+            }
+        })?;
     let line = read_exact_line(&mut stream).ok_or(TunnelFailure::Unavailable)?;
     match serde_json::from_slice::<Answer>(&line) {
         Ok(Answer::Tunneled) => {

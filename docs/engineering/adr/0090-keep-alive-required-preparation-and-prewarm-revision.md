@@ -56,6 +56,12 @@ Every other failure of a command ends it: an exchange that broke off or timed ou
 The other exchanges need no such rule, because what a guest or a device refuses there is an answer and not a failure:
 
 - A file operation the guest cannot be sent, or that the guest refuses, is answered as refused; only a broken exchange fails.
+  A recursive remove is one request to the guest and as much work as its tree is large, so its exchange has one hour, the longest a command may run, where every other file request has 10 seconds.
+  Each wait around that one, in the worker, in the process that owns the worker and in the caller of the machine host, is longer by the same hour, so the wait nearest the guest ends first.
+  The time is the host's, so guests of every agent build have it, and the sandbox serves nothing else meanwhile, as during a command.
+  It is compiled into the worker, so a sandbox held by a worker of an earlier build keeps the 10 seconds until it is launched again.
+  A remove that takes longer than the hour still ends the machine.
+  As first built it had the 10 seconds too, and a large tree cost the sandbox.
 - A terminal call is checked against the protocol's bounds before a worker is asked, and the guest's refusal is an answer; only a broken exchange fails.
 - A memory request fails only when the worker's own machine thread gives no answer, since the device's refusal is an answer.
 - A workspace change fails when the exchange broke, when the machine could not be paused or resumed for it, or when a refused change could not be rolled back; a refusal that was rolled back is an answer.
@@ -70,13 +76,14 @@ A guest that ends its machine under an operation is told apart from a lost machi
 The worker sends no request to a guest that has already ended the machine.
 It answers the failure and exits with status 8 or 9, so a reboot is started again in place as below and a shutdown reads as one.
 It exits the same way after a checkpoint whose pause met the guest's end.
-An operation that failed is different, because an agent whose session broke resets its own machine, and that reset looks like a restart.
-After such a failure the worker exits with status 8 only when the agent printed its power-off line, and with status 9 only when the machine reset and the agent had said on the console that a restart was asked for inside the guest.
-Every other reset after a failure is a lost machine, status 10, and is not started again.
+A reset alone does not say that anybody asked for it, because an agent whose session broke resets its own machine too.
+So the worker exits with status 8 only when the machine reset and the agent had printed its power-off line, and with status 9 only when the agent had said on the console that a restart was asked for inside the guest.
+Every other reset is a lost machine, status 10, and is not started again, whether an operation was in progress or not.
 That includes the reset of an agent that says neither, of a guest kernel that crashed, of a program that called `reboot` itself instead of asking the agent, and of a shutdown cut short before its line.
 A guest can print the line without a restart, which gains it a restart of its own machine that it can have by asking.
-A reset with no operation in progress is taken for a restart whatever caused it, as before.
-As first built it exited with status 10 in both cases, and the end was noticed only when no request arrived in the 250 ms between two looks.
+As first built a reset with no operation in progress was taken for a restart whatever caused it, so a kept machine whose agent or kernel had failed came back on an empty root disk and read as running.
+The agent prints its line for a restart a second time just before the reset, because the host reads only the last 4096 bytes of the console; an older agent prints it once, about three seconds earlier, and a restart whose line was pushed out by then reads as lost.
+As first built the worker exited with status 10 for a reboot and for a shutdown that an operation met, and the end was noticed only when no request arrived in the 250 ms between two looks.
 The operation itself still fails, and a failed command makes the engine release the sandbox, so a command that reboots its own guest ends that sandbox and not only its machine.
 A request to stop or destroy a guest that has already ended is answered without asking the guest.
 
@@ -142,6 +149,37 @@ The enum is exhaustive, so a backend or surface outside this repository that mat
 The launch frame between `soma-api` and a machine host carries `keep_alive` only when it is set.
 A machine host built before ADR 0079 refuses a frame that carries it, so a machine asked to stay is never held by a host that would reap it.
 
+## A guest nobody asks anything
+
+An agent built before this change ends its session, and resets its machine, when 24 hours pass without a request from its host.
+That limit is compiled into every Generation captured with it, and neither an inspection nor traffic on the sandbox's own ports is such a request.
+As first built such a machine lost its processes after a day, and one started by a create was booted again on an empty root disk.
+
+The worker now sends every guest one request of its own every 6 hours, whatever its caller does.
+It is the guest API level probe of [ADR 0051](0051-guest-api-level-and-ranged-files.md), an ordinary read that agents of every level answer and that changes nothing in the guest.
+It is sent only between two requests of the caller, and is neither journaled nor counted as activity, so the 30 minute idle ceiling and the runner's idle timers are unchanged.
+The guest has two minutes to answer it, where a caller's file request has 10 seconds, because nobody waits for the answer and a guest that is only starved or behind a stalled disk must not lose its machine to it.
+A guest that stays silent for all of that time, closes its session or stops has failed, and its sandbox reads as lost.
+As first built it had the 10 seconds of a caller's request.
+
+One thread answers the owner and sends this request, so a request of the owner can arrive behind it and wait for it, at most two and a half minutes.
+Every wait for the answer of a Ready session, in the worker, in the process that owns the worker and in the caller of the machine host, therefore has that time on top of its own.
+The times are together in `crates/soma-vmm/src/sandbox/ceiling.rs`, and the outer waits are derived from them.
+As first built a memory request waited five seconds and an abort ten, so one sent behind a slow answer gave up a machine whose guest had answered in time.
+
+A paused guest's clock goes on, so an old agent would end itself as soon as it is resumed after a day.
+The worker therefore runs a paused machine for this one answer every 6 hours and pauses it again.
+Its workload runs for that moment too, normally the time of one exchange and at most two minutes, and the sandbox reads `paused` and refuses commands throughout.
+A virtual CPU that does not leave the guest within 15 seconds does not cost the machine: that pause is taken back, the guest runs on, and the worker tries again five seconds later until the guest is paused or its owner resumes it.
+As first built the worker used the pause its owner asks for, which has two seconds and ends the process when they pass.
+A suspended sandbox has no machine and no session, and its agent waits without a limit, so nothing is sent.
+
+An agent built from this change on has no such limit: it waits for as long as its machine exists, because the process that holds the session holds the machine, and a session its host gives up is closed.
+The worker does not tell the two apart and sends its request to both, because no guest API level says which one answers.
+A machine that is held by a machine host and worker of an earlier build is still under the limit until it is launched again, because that worker sends nothing.
+After 24 hours without a guest request its agent resets it, that worker reports a restart, and that host boots a machine started by a create again on an empty root disk and lets any other read as lost.
+Until it is launched again such a sandbox needs one request a day that reaches its guest, such as a command, and one that is paused for a day ends itself when it is resumed.
+
 ## Trust
 
 `keep_alive` removes a reaper, so a caller that sets it and forgets the machine leaks it until someone destroys it.
@@ -150,14 +188,14 @@ Capacity admission is unchanged, so a leaked machine is visible in `GET /v1/capa
 
 ## Not decided here
 
-The guest agent ends a session that receives no authenticated request for 24 hours, and that ceiling is compiled into every captured Generation.
-`keep_alive` does not change it, so a kept machine still needs one guest request a day, which any command provides.
-An inspection is answered by the machine host and does not reach the guest.
-What the guest does when that ceiling passes was not established for this decision.
-Removing it needs a guest protocol decision and a KVM run.
+Whether a restart asked for inside a guest should bring back the root disk it had stays open, as above.
 
 None of this was exercised on a KVM host.
 `a_refused_command_keeps_the_machine_serving` in `crates/soma-vmm/src/tests/pause.rs`, `only_an_invocation_the_agent_refused_outright_is_a_refused_command` in `crates/soma-vmm/src/sandbox/operations_tests/refusals.rs` and `a_command_the_worker_refused_reads_as_the_refusal_and_keeps_the_handle` in `crates/soma-local/src/backend/kvm/jailed/streaming_tests.rs` hold the refusals, over a test platform, a scripted session and a scripted worker.
+`a_reset_is_what_the_agent_said_was_asked_for_and_otherwise_a_lost_machine` in `crates/soma-kvm/src/x86_64/run.rs` holds which resets are restarts, from console text.
+`a_guest_nobody_uses_is_asked_well_within_its_limit_and_before_the_owner` in `crates/soma-vmm/src/sandbox/worker/wait.rs` holds when the worker's own request is due, and `a_guest_nobody_asks_anything_outlives_every_host` in `crates/soma-guest-agent` that a new agent has no limit; no test sends that request to a machine, running or paused.
+`every_wait_for_a_ready_session_outlasts_the_workers_own_request` and `a_guest_that_could_not_be_paused_again_stays_the_owners_paused_guest_until_it_is` in `crates/soma-vmm` hold the waits behind that request and the retried pause, the second over a scripted attempt, and `a_probe_with_a_budget_ends_with_it` in `crates/soma-guest` that the exchange has the time it is given.
+`only_a_recursive_remove_is_given_the_time_its_tree_takes` in `crates/soma-guest` and `everyone_who_waits_for_a_recursive_remove_outwaits_the_guest` in `crates/soma-vmm` hold the times of a remove; none removes a large tree.
 `a_request_to_a_guest_that_ended_is_not_sent_to_it`, `only_a_restart_asked_for_inside_the_guest_is_its_own_end_after_a_failure` and `a_worker_whose_operation_met_the_guests_own_end_exits_as_the_guest_ended_it` in `crates/soma-vmm`, with `only_a_restart_prints_a_line_the_host_reads_as_one` in `crates/soma-guest-agent`, hold the pieces of the guest's own end; no test here drives a guest that reboots under a request.
 The tests cover the request path, the pool claim, the idle decision, the wire frame, the revision and the refusal mapping, on a host without `/dev/kvm`.
 `a_host_ends_with_its_dead_worker` and `a_host_asked_to_stay_ends_with_its_dead_worker_too` in `crates/soma-local/src/backend/kvm/host/serve/worker_tests.rs` drive the serve loop and its watcher over a child process that lives and is then killed.

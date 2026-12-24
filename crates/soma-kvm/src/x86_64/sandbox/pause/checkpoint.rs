@@ -1,4 +1,5 @@
-//! Recoverable pause for live checkpoint capture so a busy vCPU never poisons the source VM.
+//! Recoverable pause, so a busy vCPU never costs the machine a live checkpoint is taken of or one
+//! its worker pauses on its own.
 
 use std::{sync::atomic::Ordering, time::Duration};
 
@@ -23,6 +24,18 @@ pub(in crate::x86_64) enum PauseAttempt {
 }
 
 impl SandboxMachine {
+    /// Stops guest execution as [`Self::pause`] does, or leaves the guest running.
+    ///
+    /// `false` is a vCPU that did not leave `KVM_RUN` within `grace`: the pause was taken back and
+    /// the machine runs on, where [`Self::pause`] ends the process.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`Self::pause`] does, and when the guest could not be run on.
+    pub fn try_pause(&self, grace: Duration) -> Result<bool, MachineError> {
+        Ok(self.try_pause_for_checkpoint(grace)? == PauseAttempt::Paused)
+    }
+
     /// Attempts a recoverable pause for live checkpoint capture.
     ///
     /// If any vCPU fails to leave `KVM_RUN` within `grace` while every other vCPU paused cleanly,

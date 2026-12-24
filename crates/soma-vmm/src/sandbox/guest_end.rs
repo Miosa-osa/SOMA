@@ -2,7 +2,7 @@
 //!
 //! A worker process holds exactly one machine, so once the guest has shut down or restarted, the
 //! process has nothing left to hold, and its exit status is how it tells the process that
-//! supervises it which of the two the guest asked for. The machine is already finished when the
+//! supervises it which of the two the guest asked for, or that it asked for neither. The machine is already finished when the
 //! status is chosen. Only a process that opted in exits: a test or an embedder that runs a
 //! sandbox inside a longer-lived process keeps running, and its session simply ends.
 
@@ -14,9 +14,11 @@ use soma_kvm::x86_64::GuestEnd;
 pub const GUEST_POWER_OFF_STATUS: i32 = 8;
 /// The worker's exit status for a guest that restarted from inside.
 pub const GUEST_REBOOT_STATUS: i32 = 9;
+/// The worker's exit status for a machine that is lost: nobody inside asked for its end.
+pub const MACHINE_LOST_STATUS: i32 = 10;
 
 static EXIT_ON_GUEST_END: AtomicBool = AtomicBool::new(false);
-/// The last end a guest of this process asked for and has not been answered yet.
+/// The last end of a guest of this process that has not been dealt with yet.
 static OBSERVED: AtomicU8 = AtomicU8::new(0);
 
 /// Makes this process exit, with the status naming the end, when its guest ends the machine.
@@ -30,6 +32,7 @@ pub const fn status(end: GuestEnd) -> i32 {
     match end {
         GuestEnd::PowerOff => GUEST_POWER_OFF_STATUS,
         GuestEnd::Reboot => GUEST_REBOOT_STATUS,
+        GuestEnd::Lost => MACHINE_LOST_STATUS,
     }
 }
 
@@ -39,6 +42,7 @@ pub const fn from_status(status: i32) -> Option<GuestEnd> {
     match status {
         GUEST_POWER_OFF_STATUS => Some(GuestEnd::PowerOff),
         GUEST_REBOOT_STATUS => Some(GuestEnd::Reboot),
+        MACHINE_LOST_STATUS => Some(GuestEnd::Lost),
         _ => None,
     }
 }
@@ -81,7 +85,7 @@ mod tests {
 
     #[test]
     fn each_guest_end_has_its_own_status_and_reads_back() {
-        for end in [GuestEnd::PowerOff, GuestEnd::Reboot] {
+        for end in [GuestEnd::PowerOff, GuestEnd::Reboot, GuestEnd::Lost] {
             assert_eq!(from_status(status(end)), Some(end));
         }
         assert_ne!(status(GuestEnd::PowerOff), status(GuestEnd::Reboot));

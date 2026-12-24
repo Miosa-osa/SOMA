@@ -54,7 +54,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                         request_fingerprint: fingerprint.clone(),
                     },
                 );
-                let revision = self.replace_machine(revision, &executing)?;
+                let revision = self.persist_machine(revision, &executing)?;
                 Ok(ExecutionAdmission {
                     revision,
                     active: *active,

@@ -3,14 +3,17 @@
 use std::{cell::Cell, marker::PhantomData};
 
 use crate::{
+    envelope::ApiError,
     http::request::Request,
     version::{API_VERSION_HEADER, ApiVersion},
 };
 
 /// The first API version whose callers are sent the refusal codes that version added for
 /// conditions an earlier one already answered: `operation_in_progress` (ADR 0091), the capture
-/// refusals `sandbox_paused`, `memory_plugged` and `volume_not_attached` (ADR 0093), and
-/// `turn_busy` from a stop, a suspension or a destroy (ADR 0115).
+/// refusals `sandbox_paused`, `memory_plugged` and `volume_not_attached` (ADR 0093),
+/// `turn_busy` from a stop, a suspension or a destroy (ADR 0115) and from any operation whose
+/// machine host was busy for the whole wait (ADR 0108), and `VolumeBusy` from a restore or a
+/// fork (ADR 0053).
 ///
 /// A caller that states an earlier version, or none, was written against a service that
 /// answered each of those conditions with another code, and is still answered that way: a code
@@ -59,4 +62,34 @@ impl Drop for Answering {
 /// [`IN_PROGRESS_SINCE`] lists.
 pub(super) fn since_in_progress() -> bool {
     SINCE_IN_PROGRESS.get()
+}
+
+/// The refusal of an operation whose machine host served other requests for the whole wait, to a
+/// caller that knows it. Every other one is answered as for a host that did not answer.
+///
+/// The request was never sent to the host, so sending it again cannot do anything twice.
+pub(super) fn machine_busy() -> ApiError {
+    if !since_in_progress() {
+        return super::backend_error(soma::BackendFailureKind::Unavailable);
+    }
+    ApiError::new(
+        429,
+        "turn_busy",
+        "the sandbox's machine served other requests for the whole wait; nothing was done, retry",
+        true,
+    )
+}
+
+/// The refusal of a restore or a fork that the host's volume store was too busy for, to a
+/// caller that knows it. Every other one is answered as for a store that could not be used.
+///
+/// The store usually lets go, so asking again is worth it a bounded number of times. The code is
+/// the one the volume routes answer for the condition (ADR 0053).
+pub(super) fn volume_busy() -> ApiError {
+    ApiError::new(
+        409,
+        "VolumeBusy",
+        "the host's volume store is busy with this volume or another one",
+        true,
+    )
 }

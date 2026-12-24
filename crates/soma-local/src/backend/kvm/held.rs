@@ -10,8 +10,6 @@
 //! filter that kills every syscall a server needs. The first remains because a host that cannot
 //! build a jail must be able to say so rather than silently serve one lifecycle as the other.
 
-use std::time::Duration;
-
 use soma::{
     BackendFailureKind, CleanupMethod, FileAnswer, FileOperation, InstanceId, PtyAnswer,
     PtyOperation,
@@ -77,10 +75,9 @@ impl Held {
     pub(super) fn execute(
         &mut self,
         command: GuestCommand,
-        deadline: Duration,
     ) -> Result<Completed, BackendFailureKind> {
         match self {
-            Self::Resident(session) => session.execute(command, deadline).map_err(failure_kind),
+            Self::Resident(session) => session.execute(command).map_err(failure_kind),
             Self::Jailed(jailed) => jailed.execute(&command),
         }
     }
@@ -90,12 +87,11 @@ impl Held {
     pub(super) fn execute_streaming(
         &mut self,
         command: GuestCommand,
-        deadline: Duration,
         sink: soma::OutputSink<'_>,
     ) -> Result<Completed, BackendFailureKind> {
         match self {
             Self::Resident(session) => session
-                .execute_streaming(command, deadline, |source, bytes| {
+                .execute_streaming(command, |source, bytes| {
                     sink(
                         match source {
                             soma_guest::OutputSource::Stdout => soma::OutputChannel::Stdout,

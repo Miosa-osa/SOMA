@@ -27,6 +27,8 @@ fn every_refusal_means_the_same_kind_on_both_sides() {
         BackendFailureKind::Unsupported,
         BackendFailureKind::Unavailable,
         BackendFailureKind::ResourceConflict,
+        BackendFailureKind::CapacityExhausted,
+        BackendFailureKind::VolumeBusy,
         BackendFailureKind::WorkloadRejected,
         BackendFailureKind::GuestAgentOutdated,
         BackendFailureKind::SandboxPaused,
@@ -271,6 +273,7 @@ fn a_hosted_windowed_launch_is_only_served_attached_to_a_bundle() {
 }
 
 mod abandoned;
+mod command;
 mod cpu_tier;
 mod keep_alive;
 mod liveness;

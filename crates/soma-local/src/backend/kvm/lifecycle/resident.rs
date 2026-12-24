@@ -9,7 +9,7 @@ use soma_guest::GuestCommand;
 use crate::backend::kvm::{KvmBackend, host};
 
 use super::super::evidence::command_status;
-use super::{COMMAND_CEILING, Force, Ran, lookup};
+use super::{Force, Ran, lookup};
 
 impl KvmBackend {
     /// Runs one bounded command over the authenticated session this process holds.
@@ -19,7 +19,7 @@ impl KvmBackend {
         command: GuestCommand,
     ) -> Result<Ran, BackendFailureKind> {
         let live = self.running_for(instance)?;
-        let completed = live.held.execute(command, COMMAND_CEILING)?;
+        let completed = live.held.execute(command)?;
         let status = command_status(completed.status).ok_or(BackendFailureKind::GuestFailure)?;
         Ok((status, completed.stdout, completed.stderr))
     }
@@ -33,9 +33,7 @@ impl KvmBackend {
         sink: soma::OutputSink<'_>,
     ) -> Result<Ran, BackendFailureKind> {
         let live = self.running_for(instance)?;
-        let completed = live
-            .held
-            .execute_streaming(command, COMMAND_CEILING, sink)?;
+        let completed = live.held.execute_streaming(command, sink)?;
         let status = command_status(completed.status).ok_or(BackendFailureKind::GuestFailure)?;
         Ok((status, completed.stdout, completed.stderr))
     }

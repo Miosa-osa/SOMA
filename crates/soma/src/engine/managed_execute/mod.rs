@@ -148,7 +148,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 active: Box::new(active),
             },
         );
-        if let Err(failure) = self.replace_machine(admission.revision, &next) {
+        if let Err(failure) = self.persist_machine(admission.revision, &next) {
             return Err(store_operation_failure(
                 &failure,
                 receipt,
@@ -164,8 +164,9 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
     /// What one backend failure leaves behind.
     ///
     /// A workload that was refused started no process: the runtime would not carry it to the
-    /// machine, or the guest agent answered that it would not start it. Every other backend failure is either one the machine was
-    /// in the middle of or one whose state nobody observed, and an unknown machine is released.
+    /// machine, the machine's turn did not come in time, or the guest agent answered that it would
+    /// not start it. Every other backend failure is either one the machine was in the middle of or
+    /// one whose state nobody observed, and an unknown machine is released.
     ///
     /// `Unsupported` says two things, and the backend says which. A backend that cannot deliver a
     /// command's context (environment, working directory, user, standard input) refuses a command
@@ -181,7 +182,8 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             BackendFailureKind::WorkloadRejected
             | BackendFailureKind::ShapeMisfit
             | BackendFailureKind::GuestAgentOutdated
-            | BackendFailureKind::SandboxPaused => CommandDisposition::RefusedBeforeRun,
+            | BackendFailureKind::SandboxPaused
+            | BackendFailureKind::MachineBusy => CommandDisposition::RefusedBeforeRun,
             BackendFailureKind::Unsupported
                 if !request.command.context().is_empty()
                     && !self.backend.delivers_command_context() =>

@@ -17,6 +17,7 @@ pub(in crate::backend::kvm::host) enum Refusal {
     WorkloadRejected,
     ShapeMisfit,
     CapacityExhausted,
+    VolumeBusy,
     PreparedPoolShort,
     PreparedNotOffered,
     CheckpointIncompatible,
@@ -32,12 +33,14 @@ impl From<BackendFailureKind> for Refusal {
     fn from(kind: BackendFailureKind) -> Self {
         match kind {
             BackendFailureKind::Unsupported => Self::Unsupported,
-            BackendFailureKind::Unavailable => Self::Unavailable,
+            // A host never says it is busy: a caller finds that out before it sends a request.
+            BackendFailureKind::Unavailable | BackendFailureKind::MachineBusy => Self::Unavailable,
             BackendFailureKind::ResourceConflict => Self::ResourceConflict,
             BackendFailureKind::SandboxPaused => Self::SandboxPaused,
             BackendFailureKind::WorkloadRejected => Self::WorkloadRejected,
             BackendFailureKind::ShapeMisfit => Self::ShapeMisfit,
             BackendFailureKind::CapacityExhausted => Self::CapacityExhausted,
+            BackendFailureKind::VolumeBusy => Self::VolumeBusy,
             BackendFailureKind::PreparedPoolShort => Self::PreparedPoolShort,
             BackendFailureKind::PreparedNotOffered => Self::PreparedNotOffered,
             BackendFailureKind::CheckpointIncompatible => Self::CheckpointIncompatible,
@@ -61,6 +64,7 @@ impl From<Refusal> for BackendFailureKind {
             Refusal::WorkloadRejected => Self::WorkloadRejected,
             Refusal::ShapeMisfit => Self::ShapeMisfit,
             Refusal::CapacityExhausted => Self::CapacityExhausted,
+            Refusal::VolumeBusy => Self::VolumeBusy,
             Refusal::PreparedPoolShort => Self::PreparedPoolShort,
             Refusal::PreparedNotOffered => Self::PreparedNotOffered,
             Refusal::CheckpointIncompatible => Self::CheckpointIncompatible,

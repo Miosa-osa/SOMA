@@ -5,7 +5,8 @@ use soma::{
 
 use crate::{
     fixtures::{
-        StaticStore, execute_request, instance, launch_request, operation, valid_active_record,
+        FailingCasStore, StaticStore, execute_request, instance, launch_request, operation,
+        valid_active_record,
     },
     support::{Mode, TestBackend},
 };
@@ -121,4 +122,31 @@ fn a_full_replay_ledger_forgets_the_oldest_and_keeps_running_commands() {
             .count(),
         2_048
     );
+}
+
+/// The write that ends a command failed once, by itself or after it had published the record, and
+/// the sandbox was released by the next command, which read the record as an abandoned one. The
+/// write that begins a command has the same second case.
+#[test]
+fn a_command_keeps_its_sandbox_when_one_of_its_record_writes_fails() {
+    for store in [
+        FailingCasStore::new([3]),
+        FailingCasStore::after_writing([3]),
+        FailingCasStore::after_writing([2]),
+    ] {
+        let (backend, calls) = TestBackend::new(Mode::Happy);
+        let mut engine = Engine::with_state_store(backend, store);
+        engine
+            .launch_machine(launch_request(operation('1'), instance()))
+            .expect("launch");
+        for digit in ['4', '5'] {
+            engine
+                .execute_machine(execute_request(operation(digit), instance()))
+                .expect("the command ran and its end is recorded");
+        }
+        assert_eq!(
+            *calls.lock().expect("call log poisoned"),
+            ["resolve", "launch", "execute", "execute"]
+        );
+    }
 }

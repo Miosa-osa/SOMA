@@ -17,8 +17,8 @@
 //! fails at once, and the machine stops running then rather than when the command would have
 //! ended. The command is lost, and its caller is told that the machine is unavailable. A machine
 //! that is not in a jail has no process of its own to kill, and stays until the request being
-//! served ends, which for a command is at most five minutes
-//! ([`COMMAND_CEILING`](crate::backend::kvm::lifecycle::COMMAND_CEILING)).
+//! served ends, which for a command is its own timeout, up to an hour, and thirty seconds more
+//! ([`command_ceiling`](soma_vmm::sandbox::command_ceiling)).
 //!
 //! The loop may instead be waiting for a caller that has stopped reading its answer, which
 //! killing the worker does not end. That wait ends by itself: a caller that has not taken a whole

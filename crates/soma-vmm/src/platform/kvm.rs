@@ -42,12 +42,6 @@ use super::{
 
 pub(crate) use resources::MachineResources;
 
-/// How much longer than its own deadline one command may take before the session is gone.
-///
-/// The guest enforces the command's timeout itself and answers with `TimedOut`, so this bounds
-/// a session that has stopped answering at all rather than the command.
-const COMMAND_SLACK: Duration = Duration::from_secs(30);
-
 /// One machine, from the descriptors it was given to the evidence it leaves.
 pub(crate) struct KvmPlatform {
     /// Taken by the restore; `None` afterwards, so a second Launch cannot rebuild the machine.
@@ -148,11 +142,9 @@ impl Platform for KvmPlatform {
             .session
             .as_mut()
             .ok_or_else(|| PlatformFailure::new(Recovery::RepairHost))?;
-        let limits = execute.limits();
         let command = guest_command(execute)?;
-        let deadline = Duration::from_millis(u64::from(limits.timeout().get())) + COMMAND_SLACK;
         let completed = session
-            .execute_streaming(command, deadline, |source, bytes| {
+            .execute_streaming(command, |source, bytes| {
                 sink(
                     match source {
                         soma_guest::OutputSource::Stdout => crate::control::OutputStream::Stdout,

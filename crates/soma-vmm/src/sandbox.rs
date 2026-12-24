@@ -17,6 +17,7 @@
 //! once it narrows.
 
 mod assign;
+pub mod ceiling;
 mod checkpoint;
 mod file;
 pub mod guest_end;
@@ -45,10 +46,9 @@ pub use identity::{
     FIRST_GUEST_CID, GUEST_MAC, fresh16, guest_cid_for, link_down_network, now_unix_nanos,
 };
 pub use memory::{MemoryControl, MemoryError, MemoryLevel, NoMemoryDevice};
+pub use operations::command_ceiling;
 pub use pending::PendingActivation;
 pub use sealed_activation::ActivationChannel;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub use session::PTY_CEILING;
 pub use session::{
     Activation, ActivationJob, BOOT_DEADLINE, Completed, EXIT_GRACE, Session, SessionError,
     SuspendTarget, Suspension, Teardown,

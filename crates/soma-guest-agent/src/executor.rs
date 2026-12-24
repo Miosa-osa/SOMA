@@ -43,11 +43,12 @@ pub const KILL_GRACE: Duration = Duration::from_millis(500);
 /// How long the pipes are drained after a command's deadline, before the reap.
 ///
 /// The terminal report must reach the host within [`crate::lifecycle::DELIVERY_GRACE`] of the
-/// deadline, or the session is lost with the Instance. A process the command moved out of its
-/// group (`setsid`, `timeout`, a daemon) can keep the command's pipe open after the group is
-/// killed, and a drain of the whole [`KILL_GRACE`] would spend the delivery allowance. So after a
-/// deadline the drain is a fraction of it, and no drain of any kind runs later than this long
-/// past the deadline.
+/// deadline, or the session is lost with the Instance, and a host built before that grace was
+/// raised reads it for one second only. A process the command moved out of its group (`setsid`,
+/// `timeout`, a daemon) can keep the command's pipe open after the group is killed, and a drain
+/// of the whole [`KILL_GRACE`] would spend half of what such a host allows. So after a deadline
+/// the drain is a fraction of it, and no drain of any kind runs later than this long past the
+/// deadline.
 pub const TIMEOUT_DRAIN: Duration = Duration::from_millis(100);
 /// How long the pipes are drained after the command's own process has exited.
 ///
@@ -67,7 +68,7 @@ pub const EXIT_DRAIN: Duration = Duration::from_millis(100);
 /// Longest the reap that ends a command waits for what it killed to leave the process table.
 ///
 /// Together with [`TIMEOUT_DRAIN`] this is the most a command can cost after its deadline, and
-/// it leaves half of the delivery grace for the report itself. A killed process that takes
+/// it leaves three quarters of that second for the report itself. A killed process that takes
 /// longer (a large address space, a thread stuck in the kernel) is left to the next reap.
 pub const REAP_BUDGET: Duration = Duration::from_millis(150);
 /// Resident bytes one command may cost the agent beyond its fixed stacks and the sink.

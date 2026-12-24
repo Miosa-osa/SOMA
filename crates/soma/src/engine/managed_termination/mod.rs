@@ -149,6 +149,11 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                     self.back_to_active(instance_id, &admission);
                     return Err(ManagedFailure::Backend(BackendFailureKind::Unsupported));
                 }
+                // Its turn never came, so it was not sent and the guest was told nothing.
+                Err(failure) if failure.kind() == BackendFailureKind::MachineBusy => {
+                    self.back_to_active(instance_id, &admission);
+                    return Err(ManagedFailure::Backend(BackendFailureKind::MachineBusy));
+                }
                 Err(_) => suspend_failed = true,
             }
         }

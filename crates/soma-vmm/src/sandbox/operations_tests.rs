@@ -75,7 +75,7 @@ fn chunks_arrive_in_order_before_the_completed_command() {
     });
     let mut seen = Vec::new();
     let result = session
-        .execute_streaming(command(), Duration::from_secs(5), |source, bytes| {
+        .execute_streaming(command(), |source, bytes| {
             seen.push((source, bytes.to_vec()));
         })
         .expect("completes");
@@ -111,7 +111,7 @@ fn a_command_that_never_ends_is_bounded_by_the_whole_deadline_not_the_gap_betwee
         }
     });
     let mut chunks = 0_u32;
-    let result = session.execute_streaming(command(), Duration::from_millis(100), |_, _| {
+    let result = session.stream_within(command(), Duration::from_millis(100), |_, _| {
         chunks += 1;
     });
     assert_eq!(result.err(), Some(SessionError::Gone));
@@ -133,7 +133,7 @@ fn an_unexpected_reply_poisons_the_session() {
             })
             .expect("send");
     });
-    let result = session.execute_streaming(command(), Duration::from_secs(5), |_, _| {});
+    let result = session.execute_streaming(command(), |_, _| {});
     assert_eq!(result.err(), Some(SessionError::Execute));
     assert!(!session.is_usable());
     drop(session);
@@ -147,7 +147,7 @@ fn a_failure_the_machine_reports_poisons_the_session_with_that_reason() {
             .send(Response::Failed(SessionError::Gone))
             .expect("send");
     });
-    let result = session.execute_streaming(command(), Duration::from_secs(5), |_, _| {});
+    let result = session.execute_streaming(command(), |_, _| {});
     assert_eq!(result.err(), Some(SessionError::Gone));
     assert!(!session.is_usable());
     drop(session);
@@ -158,7 +158,7 @@ fn a_failure_the_machine_reports_poisons_the_session_with_that_reason() {
 fn a_poisoned_session_refuses_a_streaming_command_without_sending_it() {
     let (mut session, stand_in) = session_playing(|_| {});
     session.poisoned = true;
-    let result = session.execute_streaming(command(), Duration::from_secs(5), |_, _| {});
+    let result = session.execute_streaming(command(), |_, _| {});
     assert_eq!(result.err(), Some(SessionError::Poisoned));
     drop(session);
     assert!(stand_in.join().expect("stand-in").is_empty());
@@ -190,15 +190,13 @@ fn a_command_the_guest_cannot_decode_is_refused_and_the_session_runs_the_next_on
         head_reads: Vec::new(),
     };
 
-    let refused = session.execute(command(), Duration::from_secs(5));
+    let refused = session.execute(command());
     assert_eq!(refused.err(), Some(SessionError::GuestAgentOutdated));
     assert!(
         session.is_usable(),
         "a refusal before sending keeps the session"
     );
-    let ran = session
-        .execute(command(), Duration::from_secs(5))
-        .expect("the next command runs");
+    let ran = session.execute(command()).expect("the next command runs");
     assert_eq!(ran.status, TerminalStatus::Exited(0));
     drop(session);
     stand_in.join().expect("stand-in");
@@ -235,7 +233,7 @@ fn a_paused_session_refuses_guest_operations_and_remains_usable_for_lifecycle_re
 
     session.pause().expect("worker confirmed the pause");
     assert_eq!(
-        session.execute(command(), Duration::from_secs(5)).err(),
+        session.execute(command()).err(),
         Some(SessionError::GuestPaused)
     );
     assert!(session.is_usable());
@@ -249,4 +247,50 @@ fn a_paused_session_refuses_guest_operations_and_remains_usable_for_lifecycle_re
     session.resume().expect("resume the original machine");
     session.resume().expect("retry resume");
     session.abort().expect("destroy the resumed machine").wait();
+}
+
+#[test]
+fn everyone_who_waits_for_a_recursive_remove_outwaits_the_guest() {
+    use super::ceiling;
+    use crate::control::{FILE_CONTROL_CEILING, file_work};
+
+    let work = |recursive| {
+        file_work(&soma::FileOperation::Remove {
+            path: b"/build".to_vec(),
+            recursive,
+        })
+    };
+    // The worker's own request to the guest may be in front of this one.
+    let inside = soma_guest::RECURSIVE_REMOVE_BUDGET + ceiling::OWN_REQUEST;
+    assert!(ceiling::FILE + work(true) > inside);
+    assert!(FILE_CONTROL_CEILING + work(true) > ceiling::FILE + work(true));
+    assert_eq!(work(false), Duration::ZERO);
+}
+
+/// A memory read behind the worker's own request gave a healthy sandbox up after five seconds.
+#[test]
+fn every_wait_for_a_ready_session_outlasts_the_workers_own_request() {
+    use super::{BOOT_DEADLINE, EXIT_GRACE, ceiling, command_ceiling};
+
+    // A guest that is only slow has minutes, and a vCPU as long to leave as under a checkpoint.
+    assert!(ceiling::OWN_EXCHANGE >= Duration::from_mins(1));
+    assert!(ceiling::OWN_PAUSE_GRACE >= Duration::from_secs(15));
+    let own = ceiling::OWN_EXCHANGE + ceiling::OWN_PAUSE_GRACE;
+    let command_time = Duration::from_millis(u64::from(command().timeout_millis()));
+    for (wait, work) in [
+        (ceiling::MEMORY, Duration::from_secs(5)),
+        (ceiling::PAUSE, BOOT_DEADLINE),
+        (ceiling::FILE, Duration::from_secs(120)),
+        (
+            ceiling::PTY,
+            Duration::from_millis(u64::from(soma::MAX_PTY_WAIT_MILLIS)),
+        ),
+        (ceiling::WORKSPACE, Duration::from_secs(90)),
+        (ceiling::SUSPEND, Duration::from_mins(11)),
+        (ceiling::STOP, BOOT_DEADLINE + EXIT_GRACE),
+        (ceiling::ABORT, EXIT_GRACE),
+        (command_ceiling(&command()), command_time),
+    ] {
+        assert!(wait > own + work, "{wait:?} for {work:?}");
+    }
 }

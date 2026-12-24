@@ -1,12 +1,11 @@
 //! The session operation for the declared durable workspace slot.
 
 use std::fs::File;
-use std::time::Duration;
 
 use soma_guest::WorkspaceOutcome;
 
 use super::session::{Request, Response};
-use super::{Session, SessionError};
+use super::{Session, SessionError, ceiling};
 
 /// A live change to an existing workspace slot.
 pub enum WorkspaceChange {
@@ -36,7 +35,7 @@ impl Session {
         self.requests
             .send(Request::Workspace(change))
             .map_err(|_| self.poison(SessionError::Gone))?;
-        match self.await_response(Duration::from_secs(90)) {
+        match self.await_response(ceiling::WORKSPACE) {
             Ok(Response::Workspace(outcome)) => Ok(outcome),
             Ok(Response::GuestPaused) => Err(SessionError::GuestPaused),
             Ok(Response::Failed(error)) | Err(error) => Err(self.poison(error)),

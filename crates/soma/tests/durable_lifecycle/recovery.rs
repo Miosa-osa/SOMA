@@ -4,7 +4,9 @@ use soma::{
 };
 
 use crate::{
-    fixtures::{FailingCasStore, execute_request, instance, launch_request, operation},
+    fixtures::{
+        COMMAND_END, FailingCasStore, execute_request, instance, launch_request, operation,
+    },
     support::{Mode, TestBackend},
 };
 
@@ -35,7 +37,7 @@ fn interrupted_launch_is_rolled_back_before_exact_retry() {
 #[test]
 fn interrupted_execute_is_cleaned_and_never_run_twice() {
     let (backend, calls) = TestBackend::new(Mode::Happy);
-    let store = FailingCasStore::new([3]);
+    let store = FailingCasStore::new(COMMAND_END);
     let instance = instance();
     let mut first = Engine::with_state_store(backend.clone(), store.clone());
     first
@@ -75,7 +77,7 @@ fn interrupted_execute_is_cleaned_and_never_run_twice() {
 #[test]
 fn a_stop_that_finds_an_interrupted_command_succeeds_when_sent_again() {
     let (backend, calls) = TestBackend::new(Mode::Happy);
-    let store = FailingCasStore::new([3]);
+    let store = FailingCasStore::new(COMMAND_END);
     let instance = instance();
     let mut first = Engine::with_state_store(backend.clone(), store.clone());
     first

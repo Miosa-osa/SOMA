@@ -1,7 +1,8 @@
 //! Workspace, pause, resume, checkpoint, resize and egress requests to a hosted worker.
 
 use super::{
-    Answer, BackendFailureKind, CONTROL_CEILING, Call, HostFailure, InstanceId, Path, ask,
+    Answer, BackendFailureKind, CONTROL_CEILING, CONTROL_TURN, Call, HostFailure, InstanceId, Path,
+    TURN_CEILING, ask,
 };
 
 /// Sends an attachment or detachment for the owning process to serialize.
@@ -14,7 +15,7 @@ pub(crate) fn workspace(
         instance_id: instance.clone(),
         request: request.encode(),
     };
-    match ask(directory, instance, &request, CONTROL_CEILING) {
+    match ask(directory, instance, &request, CONTROL_TURN, CONTROL_CEILING) {
         Ok(Answer::WorkspaceVolume(reply)) => {
             soma_hostd::Reply::decode(&reply).map_err(|_| BackendFailureKind::GuestFailure)
         }
@@ -30,7 +31,7 @@ pub(crate) fn pause(directory: &Path, instance: &InstanceId) -> Result<(), crate
     let call = Call::Pause {
         instance_id: instance.clone(),
     };
-    match ask(directory, instance, &call, CONTROL_CEILING) {
+    match ask(directory, instance, &call, CONTROL_TURN, CONTROL_CEILING) {
         Ok(Answer::Paused) => Ok(()),
         Ok(Answer::PauseRefused(failure)) => Err(failure),
         Err(HostFailure::Absent) => Err(crate::PauseFailure::NotFound),
@@ -43,7 +44,7 @@ pub(crate) fn resume(directory: &Path, instance: &InstanceId) -> Result<(), crat
     let call = Call::Resume {
         instance_id: instance.clone(),
     };
-    match ask(directory, instance, &call, CONTROL_CEILING) {
+    match ask(directory, instance, &call, CONTROL_TURN, CONTROL_CEILING) {
         Ok(Answer::Resumed) => Ok(()),
         Ok(Answer::ResumeRefused(failure)) => {
             eprintln!("soma: owning host refused resident resume: {failure:?}");
@@ -72,7 +73,7 @@ pub(crate) fn checkpoint(
         operation_id: operation.clone(),
     };
     let ceiling = super::super::checkpoint::CHECKPOINT_CEILING + CONTROL_CEILING;
-    match ask(directory, instance, &call, ceiling) {
+    match ask(directory, instance, &call, TURN_CEILING, ceiling) {
         Ok(Answer::Checkpointed(receipt))
             if &receipt.instance_id == instance && &receipt.checkpoint_id == operation =>
         {
@@ -94,7 +95,7 @@ pub(crate) fn resize(
         instance_id: instance.clone(),
         request,
     };
-    match ask(directory, instance, &call, CONTROL_CEILING) {
+    match ask(directory, instance, &call, CONTROL_TURN, CONTROL_CEILING) {
         Ok(Answer::Resized(outcome)) => Ok(outcome),
         Ok(Answer::ResizeRefused(failure)) => Err(failure),
         Err(HostFailure::Absent) => Err(crate::ResizeFailure::NotFound),
@@ -124,7 +125,7 @@ pub(crate) fn set_egress(
     let closed = (!request.open)
         .then(|| super::window::knock(directory, instance, &call, CONTROL_CEILING))
         .flatten();
-    match closed.unwrap_or_else(|| ask(directory, instance, &call, CONTROL_CEILING)) {
+    match closed.unwrap_or_else(|| ask(directory, instance, &call, CONTROL_TURN, CONTROL_CEILING)) {
         Ok(Answer::EgressSet(outcome)) => Ok(outcome),
         Ok(Answer::EgressRefused(failure)) => Err(failure),
         Err(HostFailure::Absent) => Err(crate::EgressSetFailure::NotFound),

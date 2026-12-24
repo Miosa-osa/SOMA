@@ -179,6 +179,7 @@ impl Backend for TestBackend {
         let refusal = match mode {
             Mode::WorkloadRejected => Some(BackendFailureKind::WorkloadRejected),
             Mode::GuestAgentOutdated => Some(BackendFailureKind::GuestAgentOutdated),
+            Mode::MachineBusy => Some(BackendFailureKind::MachineBusy),
             Mode::Unsupported | Mode::SessionLost => Some(BackendFailureKind::Unsupported),
             _ => None,
         };

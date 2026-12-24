@@ -26,11 +26,11 @@ use soma::{
 };
 use support::{Mode, TestBackend};
 
-/// The test backend, answering a suspension as a capturing backend would, or losing the machine
-/// after the guest acknowledged when `fails` is set.
+/// The test backend, answering a suspension as a capturing backend would, or failing one with
+/// the kind in `fails`.
 struct Capturing {
     inner: TestBackend,
-    fails: bool,
+    fails: Option<BackendFailureKind>,
     /// How the next cleanups end, before any that succeeds.
     releases: VecDeque<Release>,
     /// Whether the Instance has published checkpoints on this host.
@@ -108,8 +108,8 @@ impl Backend for Capturing {
         request: SuspendRequest<'_>,
     ) -> Result<SuspendObservation, BackendFailure> {
         assert_eq!(request.staging(), Path::new("/staging"));
-        if self.fails {
-            return Err(BackendFailure::new(BackendFailureKind::Unavailable, 0));
+        if let Some(kind) = self.fails {
+            return Err(BackendFailure::new(kind, 0));
         }
         Ok(SuspendObservation::Suspended)
     }
@@ -180,7 +180,7 @@ fn a_suspended_instance_ends_with_a_replayable_suspended_receipt() {
     let (backend, calls) = TestBackend::new(Mode::Happy);
     let mut engine = Engine::new(Capturing {
         inner: backend,
-        fails: false,
+        fails: None,
         checkpoints: Arc::default(),
         releases: VecDeque::new(),
     });
@@ -217,13 +217,46 @@ fn a_suspended_instance_ends_with_a_replayable_suspended_receipt() {
     );
 }
 
+/// The machine served another request for the whole wait, so the guest was told nothing.
+#[test]
+fn a_suspension_whose_turn_never_came_leaves_the_instance_running() {
+    let (backend, calls) = TestBackend::new(Mode::Happy);
+    let mut engine = Engine::new(Capturing {
+        inner: backend,
+        fails: Some(BackendFailureKind::MachineBusy),
+        checkpoints: Arc::default(),
+        releases: VecDeque::new(),
+    });
+    let instance = launch(&mut engine);
+
+    let refused = engine
+        .suspend_machine(&suspend(&instance, '5'))
+        .expect_err("refused");
+    assert_eq!(
+        refused,
+        ManagedFailure::Backend(BackendFailureKind::MachineBusy)
+    );
+    engine
+        .execute_machine(ExecuteMachineRequest::new(
+            operation('6'),
+            instance,
+            DirectCommand::new("/usr/local/bin/node", ["--version"]).expect("command"),
+            ExecutionLimits::new(30_000, 16 * 1024 * 1024).expect("limits"),
+        ))
+        .expect("still runs");
+    assert_eq!(
+        *calls.lock().expect("call log poisoned"),
+        ["resolve", "launch", "execute"]
+    );
+}
+
 /// A failed suspension has nothing to resume, so a stop must not answer with its failed receipt.
 #[test]
 fn an_instance_whose_suspension_failed_can_still_be_stopped() {
     let (backend, calls) = TestBackend::new(Mode::Happy);
     let mut engine = Engine::new(Capturing {
         inner: backend,
-        fails: true,
+        fails: Some(BackendFailureKind::Unavailable),
         checkpoints: Arc::default(),
         releases: VecDeque::new(),
     });

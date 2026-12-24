@@ -3,6 +3,11 @@ pub enum BackendFailureKind {
     Unsupported,
     Unavailable,
     ResourceConflict,
+    /// The machine served other requests for as long as this one waited for its turn.
+    ///
+    /// The request was never sent to the machine, so nothing ran and nothing changed, and the
+    /// same request may be sent again. A backend that sent it answers [`Self::Unavailable`].
+    MachineBusy,
     /// The request was refused because the sandbox is paused.
     SandboxPaused,
     WorkloadRejected,
@@ -17,6 +22,12 @@ pub enum BackendFailureKind {
     /// Apart from [`Self::WorkloadRejected`], which is a request no host would run, so a caller
     /// places this one elsewhere instead of fixing the request.
     CapacityExhausted,
+    /// The host's volume store was busy: another request held the volume, the Instance or the
+    /// store's turn for longer than one waits, or the volume is in use. The request can be sent
+    /// again a bounded number of times, because a volume can stay in use (ADR 0053).
+    ///
+    /// Apart from [`Self::ResourceConflict`], which a live holder keeps until it ends.
+    VolumeBusy,
     /// The launch required a prepared machine and none was ready for its shape, so nothing was
     /// built. Another host, or this one once its pool refills, may serve it.
     PreparedPoolShort,

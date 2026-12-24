@@ -145,6 +145,7 @@ pub(crate) struct ExitLedger {
 const NO_GUEST_END: u8 = 0;
 const GUEST_REBOOT: u8 = 1;
 const GUEST_POWER_OFF: u8 = 2;
+const GUEST_LOST: u8 = 3;
 
 impl ExitLedger {
     pub(crate) fn new() -> Self {
@@ -165,6 +166,7 @@ impl ExitLedger {
         let value = match end {
             GuestEnd::Reboot => GUEST_REBOOT,
             GuestEnd::PowerOff => GUEST_POWER_OFF,
+            GuestEnd::Lost => GUEST_LOST,
         };
         let _ignored = self.guest_end.compare_exchange(
             NO_GUEST_END,
@@ -179,6 +181,7 @@ impl ExitLedger {
         match self.guest_end.load(Ordering::Acquire) {
             GUEST_REBOOT => Some(GuestEnd::Reboot),
             GUEST_POWER_OFF => Some(GuestEnd::PowerOff),
+            GUEST_LOST => Some(GuestEnd::Lost),
             _ => None,
         }
     }

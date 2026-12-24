@@ -106,6 +106,62 @@ A sync that fails fails the checkpoint.
 - When the live cgroup root cannot be opened or locked, the cleanup of an Instance nobody serves fails with a cleanup failure unless its leaf is provably absent.
   Before, it reported the leaf vacated and the cleanup complete, and the engine released an identity nobody had looked at.
 
+### A caller outwaits the command it asked for
+
+A command may be admitted with a timeout of up to an hour.
+A layer that stops waiting before the command has ended leaves an outcome nobody observed, and the engine releases the machine for it.
+As built before, the client of a machine host stopped after 330 seconds and a machine outside a jail after 300, whatever the command's timeout was, so a longer command cost its sandbox.
+
+Each wait is now derived from the command's own timeout and is longer than the one inside it.
+
+| Who waits | For how long |
+| --- | --- |
+| The guest agent | the timeout, a quarter of a second at most to end the process group, and until 5 seconds after the timeout to deliver the report; half a second in a Generation captured before this change |
+| The host's end of the guest exchange | the timeout and 10 seconds, `EXECUTE_DELIVERY_GRACE` in `crates/soma-guest/src/control/deadline.rs` |
+| The machine's session, in a jail or outside one | the timeout and 30 seconds, and 150 seconds for a request of the worker's own that may be in front, `command_ceiling` in `crates/soma-vmm/src/sandbox/operations.rs` |
+| The supervisor of a jailed worker | 30 seconds more than the session, then up to 30 seconds for each window of the output it reads back |
+| The client of the machine host, once the host has taken the command | the timeout and seven and a half minutes, for each line of the answer, `answer_ceiling` in `crates/soma-local/src/backend/kvm/host/command.rs` |
+| The client of the machine host, before that | 17 minutes, after which nothing was sent, `TURN_CEILING` in `crates/soma-local/src/backend/kvm/host/mod.rs` |
+| The engine, the loopback API and the runner | until the backend answers; neither has a clock on a command, and one whose caller has gone runs to its end |
+
+- The time a reader of a streamed command takes is not counted by the supervisor or by the client.
+  The serve loop and the runner bound it over the whole stream.
+- A machine host answers one caller at a time, and the Instance turn does not keep every other request away.
+  A checkpoint and a workspace change take no turn, more than one checkpoint can be waiting, and a request whose caller died, such as a recursive remove of up to an hour, is served to its end after its turn was freed.
+  So no fixed allowance for what is in front holds, and a client does not send its request until the host listens to it (`crates/soma-local/src/backend/kvm/host/transport.rs`).
+  It first writes more blanks than the socket holds unread, and that write ends only when the host has accepted the connection and begun to read.
+  A client whose write does not end in time closes the connection.
+  Its request was never sent, so the host never serves it, and neither a command nor a release that somebody gave up on runs later.
+- A command given up this way is `BackendFailureKind::MachineBusy`, a refusal that ran nothing: the sandbox is kept, and the same command may be sent again.
+  The loopback API answers `429 turn_busy`, retryable, to a request that states 1.18 or later, and `503 backend_unavailable`, as before, to every other one.
+  The runner answers `429 SANDBOX_BUSY`, and the command line `turn_busy`.
+- A machine host that hangs before it takes a command costs its caller 17 minutes and no sandbox.
+  One that takes it and never answers keeps its caller, and the Instance turn that caller holds, for the timeout and seven and a half minutes, where it was 330 seconds before.
+  A destroy that ends commands does not wait for the turn, but its release waits for the same host, fails after two minutes as it did, and is sent again.
+  A release that failed so is no longer left with the host, so only the destroy sent again ends the machine.
+  A host that died closes its connection, and its caller learns that at once.
+- A report that reaches the host more than 10 seconds after the command's timeout still costs the sandbox, as does one the guest agent cannot deliver within its own limit.
+  Before this change the host allowed one second.
+- A service or a command line that dies while its command waits or runs leaves the record of a command nobody is running, and the next command releases the machine for it, as before.
+- The time a jailed command's output takes to cross is bounded for each window and not in all, and the client gives all of it four minutes.
+  A supervisor that is slower than that for 16 MiB still costs the sandbox.
+- An answer may be as long as four times the largest output a command may keep, and one mebibyte more.
+  Output crosses as a JSON array of numbers, up to four characters for a byte.
+  With the former limit of 64 MiB a result close to 16 MiB of bytes above 99 was refused by the client, and its sandbox was released.
+
+Every request to a machine host waits for its turn the same way, and its own time starts when the host listens.
+
+- A filesystem call, a terminal call, a suspension and a checkpoint wait 17 minutes for their turn, which outlasts one checkpoint.
+  A suspension whose turn does not come leaves the sandbox running and is answered like the command above; before this rule it released the sandbox.
+- A pause, a resume, a resize, a workspace change, an inspection and a release wait two minutes for their turn, and an egress change does too when it goes to the host's own socket.
+  None of these takes the Instance turn, so one that is sent while the host runs a longer command is still answered as failed or unconfirmed, but the host no longer applies it later.
+  A checkpoint that gave up is answered as unconfirmed, although none was made.
+- What a host has begun it finishes, whether or not its caller still waits.
+  A workspace change needs several answers of the host daemon, and one of them is waited for without a limit, so its caller can be told of a failure and the change still be applied.
+  It does not release the sandbox.
+- A public HTTP/3 connection that carries nothing for 300 seconds is closed by its transport, so a buffered command that is silent for longer loses its answer there.
+  The command and its sandbox are not affected.
+
 ### What the Docker backend answers
 
 The rules are in `crates/soma-local/src/backend/docker`.
@@ -151,12 +207,24 @@ These changes were type-checked and their status mapping was tested on Linux; no
 - A mark left by this build is ignored by an older build, so a resume interrupted before a rollback is not settled until this build runs again.
 - An older build seals a Suspension under a random identity, so a suspension it answered or lost is not found by its repeat here, and one this build sealed is not found by a repeat sent to an older build.
   A resume or a discard by the identity that was answered works in either build.
+- A machine host keeps running across an upgrade of the service, so a client and its host can be of different builds.
+  A new client of an older host whose machine is in a jail gets the whole timeout and answers of any admitted size, because that host already waited for the command's own timeout and wrote answers without a limit.
+  Waiting for the turn needs nothing of the host, because a host of every build drops a line of blanks, so it holds with an older one as well.
+  A machine host of an earlier release, in a jail or not, ends a machine launched without `keep_alive` when a command ends more than 30 minutes after the request before it.
+  It asks itself to stop once 30 minutes have passed since a request last ended, reads that when the command is over, and does not look again whether the machine was used.
+  The caller has its answer by then, the record reads active, and the sandbox is gone at the next request.
+  A client cannot prevent it, because the host serves nothing while the command runs; it lasts until the Instance is launched again.
+  An older host also reads a command's report for one second after its timeout, and not for ten.
+  An older host whose machine is not in a jail still ends every command after 300 seconds and releases the machine; the client cannot tell such a host apart, and only a new launch of the Instance ends that.
+  An older client of a new host still stops after 330 seconds and refuses an answer over 64 MiB, as it always did.
+  It sends its request at once, so what it gave up on is still served, a release included.
 - The directory lock on socket names excludes only processes of this build.
   A process built before it unlinks a name it could not connect to, and a machine host built before it unlinks its Instance's name by path when it leaves, whoever holds the name by then.
   Machine hosts keep running across an upgrade, so such a host can take the name of a host of this build.
   A host of this build looks at its own name every fifteen seconds; one whose name is gone or names another socket shuts its listener and releases its machine, and removes neither the name nor the jail record unless they are still its own (`crates/soma-local/src/backend/kvm/host/serve/named.rs`).
   It kills the machine's jailed worker in the same step, so a command that is running does not keep the machine alive: the command is lost and its caller is told the machine is unavailable.
-  A machine that is not in a jail has no worker to kill, so its host leaves when the request it is serving ends, which for a command is at most five minutes.
+  A machine that is not in a jail has no worker to kill, so its host leaves when the request it is serving ends, which for a command is its own timeout, up to an hour, and thirty seconds more.
+  A machine host of an earlier build ends such a command, and releases its machine, after five minutes whatever its timeout.
   A caller that stays connected and stops reading its answer adds to both: the host gives such a caller up when it has not taken a whole line two and a half minutes after the line was begun, and releases the machine only then (`answer_within` in `crates/soma-local/src/backend/kvm/host/channel.rs`).
   The lines of one streamed command's output share one such limit, and the line that ends the stream has its own.
   As first written, this record did not name that case, and the host waited for such a caller without a limit.
@@ -189,6 +257,11 @@ The authors of the changes reported these tests as passing.
 - `a_caller_that_takes_a_line_too_slowly_is_given_up` in the same file covers one that takes a line in pieces.
 - `a_suspension_is_refused_beforehand_for_what_its_capture_would_refuse`, `a_networked_machine_whose_guest_acknowledged_a_suspend_can_be_read` and `a_suspend_never_reaches_a_paused_guest` cover what is refused before the guest is told and the link gate, on the device bus and the session and not on a machine.
 - `a_grown_sandbox_that_was_not_suspended_is_given_its_memory_back` and `a_suspension_withdraws_memory_that_was_offered_and_never_plugged` cover the sizing of the loopback API against a route double.
+- `every_wait_around_a_command_outlasts_the_one_inside_it` in `crates/soma-local/src/backend/kvm/host/tests/command.rs` compares the waits of the session, the supervisor and the client for timeouts up to the largest; no command was run for longer than the former limits.
+- `a_call_whose_turn_does_not_come_was_never_asked` and `the_wait_for_an_answer_starts_when_the_host_listens` in the same file cover the turn, over real sockets with a listener in the place of a host.
+  Neither the turn nor the longer delivery limits have run with a machine, because nothing here ran on KVM.
+- `a_command_that_was_never_sent_leaves_the_sandbox_serving` and `a_suspension_whose_turn_never_came_leaves_the_instance_running` in `crates/soma/tests` cover what the engine does with it, over a test backend.
+- `the_largest_admitted_output_is_read_whole` in the same file covers the longest answer, over a socket in the place of a host.
 - `a_command_stopped_with_its_machine_is_a_failure_that_names_why` covers the macOS status mapping.
 
 The tests in `crates/soma-local/tests/docker_lifecycle.rs` need a Docker daemon and are ignored without one; no gate runs them and no run of them is retained.

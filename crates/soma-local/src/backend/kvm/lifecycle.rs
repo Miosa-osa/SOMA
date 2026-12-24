@@ -11,8 +11,6 @@
 //! Neither changes what happens here, so the per-Instance identity, the sterile assignment, and
 //! the Noise session are established exactly once either way.
 
-use std::time::Duration;
-
 use soma::{
     BackendFailure, BackendFailureKind, CommandStatus, EffectiveNetwork, InstanceId, MachineShape,
     OperationId,
@@ -23,9 +21,6 @@ use super::{
     KvmBackend, claim, evidence::effective_network, fit, held::Held, host::Launched,
     identity::LaunchIdentity, network::Egress, prepared::PreparedGeneration, start::Launching,
 };
-
-/// How long one bounded command may take before the session is considered gone.
-pub(in crate::backend::kvm) const COMMAND_CEILING: Duration = Duration::from_secs(300);
 
 /// Whether a release may end the machine without asking the guest.
 #[derive(Clone, Copy)]

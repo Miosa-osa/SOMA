@@ -114,19 +114,22 @@ fn a_command_the_runtime_would_not_take_leaves_the_sandbox_serving() {
 }
 
 #[test]
-fn a_command_the_guest_agent_cannot_decode_leaves_the_sandbox_serving() {
-    let mut sandbox = launched(Mode::GuestAgentOutdated);
+fn a_command_that_was_never_sent_leaves_the_sandbox_serving() {
+    for (mode, kind) in [
+        (
+            Mode::GuestAgentOutdated,
+            BackendFailureKind::GuestAgentOutdated,
+        ),
+        (Mode::MachineBusy, BackendFailureKind::MachineBusy),
+    ] {
+        let mut sandbox = launched(mode);
+        let phase = FailurePhase::Command;
 
-    let failure = sandbox.refused('4', 16 * 1024 * 1024);
+        let failure = sandbox.refused('4', 16 * 1024 * 1024);
 
-    assert_eq!(
-        failure.kind(),
-        RunFailureKind::Backend {
-            phase: FailurePhase::Command,
-            kind: BackendFailureKind::GuestAgentOutdated,
-        }
-    );
-    sandbox.still_serves_commands();
+        assert_eq!(failure.kind(), RunFailureKind::Backend { phase, kind });
+        sandbox.still_serves_commands();
+    }
 }
 
 #[test]
@@ -186,6 +189,7 @@ fn the_receipt_of_a_kept_sandbox_is_valid_and_says_nothing_was_released() {
     for (mode, digit) in [
         (Mode::WorkloadRejected, '4'),
         (Mode::GuestAgentOutdated, '4'),
+        (Mode::MachineBusy, '4'),
         (Mode::SpawnFailed, '5'),
         (Mode::Timeout, '6'),
         (Mode::OutputLimit, '7'),

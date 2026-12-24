@@ -1,13 +1,8 @@
-use std::time::Duration;
-
 use soma::BackendFailureKind;
 use soma_vmm::control::{Outcome, Request};
-use soma_vmm::sandbox::{MemoryError, MemoryLevel};
+use soma_vmm::sandbox::{MemoryError, MemoryLevel, ceiling};
 
-use super::Jailed;
-
-/// How long one memory exchange may take: the worker answers from the device at once.
-const MEMORY_CEILING: Duration = Duration::from_secs(10);
+use super::{Jailed, WORKER_SLACK};
 
 impl Jailed {
     /// Asks the worker's memory device to plug `requested` bytes in total, or with `None` reads
@@ -22,10 +17,8 @@ impl Jailed {
         if !self.is_usable() {
             return Err(BackendFailureKind::Unavailable);
         }
-        match self
-            .control
-            .ask(&Request::Memory(self.instance, requested), MEMORY_CEILING)
-        {
+        let request = Request::Memory(self.instance, requested);
+        match self.control.ask(&request, ceiling::MEMORY + WORKER_SLACK) {
             Ok(Outcome::Memory(answer)) => Ok(answer),
             Ok(Outcome::Rejected(_)) => Ok(Err(MemoryError::NoDevice)),
             _ => Err(self.poison(BackendFailureKind::GuestFailure)),

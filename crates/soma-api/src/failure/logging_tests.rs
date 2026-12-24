@@ -31,6 +31,10 @@ fn an_unfinished_operation_has_its_own_retryable_code_from_the_version_that_adde
     };
     let before = (409, "state_conflict", false);
     let since = (409, "operation_in_progress", true);
+    let refused = |kind| {
+        let error = managed_error(&ManagedFailure::Backend(kind));
+        (error.status(), error.body().code, error.body().retryable)
+    };
     assert_eq!(between(), before, "no request is answered");
     for (stated, expected) in [
         (None, before),
@@ -44,6 +48,13 @@ fn an_unfinished_operation_has_its_own_retryable_code_from_the_version_that_adde
     ] {
         let answering = Answering::request(&stating(stated));
         assert_eq!(between(), expected, "{stated:?}");
+        let [volume, machine] = if expected == since {
+            [(409, "VolumeBusy", true), (429, "turn_busy", true)]
+        } else {
+            [(503, "backend_unavailable", false); 2]
+        };
+        assert_eq!(refused(BackendFailureKind::VolumeBusy), volume);
+        assert_eq!(refused(BackendFailureKind::MachineBusy), machine);
         assert_eq!(answer(ManagedStateError::OperationConflict), before);
         // A request served inside another ends without ending the outer one.
         drop(Answering::request(&stating(Some("1.18"))));

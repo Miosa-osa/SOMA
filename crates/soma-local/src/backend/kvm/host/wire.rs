@@ -21,7 +21,12 @@ use std::path::PathBuf;
 use crate::backend::kvm::lifecycle::LaunchTuning;
 
 /// The largest line either side will read, so neither can spend the other's memory.
-pub(super) const MAX_LINE_BYTES: u64 = 64 << 20;
+///
+/// Output crosses as a JSON array of numbers, which costs up to four characters for a byte: three
+/// digits and a comma. So this is four times the most output one command may keep, and a mebibyte
+/// for what stands around it. A smaller limit loses the answer of a command that ran, and with it
+/// the machine.
+pub(super) const MAX_LINE_BYTES: u64 = 4 * soma::ExecutionLimits::MAX_OUTPUT_BYTES + (1 << 20);
 
 /// Generation and shape facts an identity-free host consumes before request traffic begins.
 #[derive(Serialize, Deserialize)]

@@ -1,13 +1,13 @@
-use std::{os::fd::AsFd as _, time::Duration};
+use std::os::fd::AsFd as _;
 
 use soma::BackendFailureKind;
 use soma_guest::WorkspaceOutcome;
 use soma_vmm::{
     control::{Outcome, Request},
-    sandbox::WorkspaceChange,
+    sandbox::{WorkspaceChange, ceiling},
 };
 
-use super::Jailed;
+use super::{Jailed, WORKER_SLACK};
 
 impl Jailed {
     pub(in crate::backend::kvm) fn change_workspace(
@@ -17,7 +17,7 @@ impl Jailed {
         if !self.is_usable() {
             return Err(BackendFailureKind::Unavailable);
         }
-        let within = Duration::from_secs(95);
+        let within = ceiling::WORKSPACE + WORKER_SLACK;
         let reply = match change {
             WorkspaceChange::Detach => self.control.ask(
                 &Request::Workspace {

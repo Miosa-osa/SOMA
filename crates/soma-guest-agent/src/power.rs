@@ -11,7 +11,8 @@
 //! keyboard controller's reset line (`pid1::poweroff`): the guest kernel has no power-off without
 //! ACPI, and its lockdown refuses port access. A power-off or halt prints
 //! [`soma_guest::POWER_OFF_LINE`] on the console first, which the VMM reads at the reset as a
-//! guest shutdown; without it the reset is a restart, and the host starts the same Instance again.
+//! guest shutdown. A restart says so on the console too ([`soma_guest::RESTART_REQUEST_LINES`]),
+//! and the host starts the same Instance again; a reset after neither line is a lost machine.
 //!
 //! A handler only writes the signal's number to a pipe, which is async-signal-safe; a thread
 //! reads it and does the work. Handlers are reset on `exec`, so no process the agent starts
@@ -159,9 +160,14 @@ fn end(request: Request) -> ! {
         thread::sleep(Duration::from_millis(100));
     }
     descendants::sweep_strays();
-    if matches!(request, Request::PowerOff | Request::Halt) {
-        pid1::sync();
-        console::line(soma_guest::POWER_OFF_LINE);
+    match request {
+        Request::PowerOff | Request::Halt => {
+            pid1::sync();
+            console::line(soma_guest::POWER_OFF_LINE);
+        }
+        // Said again, because the host reads only the console's last lines and the processes that
+        // just ended may have filled them.
+        Request::Restart | Request::CtrlAltDel => console::report(&request.announcement()),
     }
     pid1::poweroff()
 }

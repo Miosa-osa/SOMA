@@ -8,7 +8,7 @@ use std::{
 
 use soma::{BackendFailureKind, FileAnswer, FileOperation};
 use soma_vmm::control::{
-    FILE_CONTROL_CEILING, Outcome, Request, read_file_answer, write_file_request,
+    FILE_CONTROL_CEILING, Outcome, Request, file_work, read_file_answer, write_file_request,
 };
 
 use super::Jailed;
@@ -21,10 +21,11 @@ impl Jailed {
         if self.poisoned {
             return Err(BackendFailureKind::Unavailable);
         }
+        let ceiling = FILE_CONTROL_CEILING + file_work(operation);
         let (mut local, peer) = UnixStream::pair().map_err(|_| BackendFailureKind::Unavailable)?;
         local
-            .set_read_timeout(Some(FILE_CONTROL_CEILING))
-            .and_then(|()| local.set_write_timeout(Some(FILE_CONTROL_CEILING)))
+            .set_read_timeout(Some(ceiling))
+            .and_then(|()| local.set_write_timeout(Some(ceiling)))
             .map_err(|_| BackendFailureKind::Unavailable)?;
         let start = Instant::now();
         self.control
@@ -36,7 +37,7 @@ impl Jailed {
             .and_then(|()| read_file_answer(&mut local));
         // An older worker closes the socket and acknowledges an unknown request. This
         // is a capability refusal, so it must not poison a machine that is still usable.
-        let remaining = FILE_CONTROL_CEILING.saturating_sub(start.elapsed());
+        let remaining = ceiling.saturating_sub(start.elapsed());
         match self
             .control
             .receive(remaining)

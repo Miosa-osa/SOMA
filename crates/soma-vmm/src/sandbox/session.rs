@@ -71,18 +71,6 @@ impl Outcome {
 pub const BOOT_DEADLINE: Duration = Duration::from_secs(60);
 /// How long the guest has to leave `KVM_RUN` after it acknowledges shutdown.
 pub const EXIT_GRACE: Duration = Duration::from_secs(10);
-/// How long one whole filesystem operation has to answer.
-///
-/// A whole-file transfer is several bounded records rather than one, so the ceiling covers the
-/// loop and not a single exchange; the guest protocol bounds each record inside it.
-pub(super) const FILE_CEILING: Duration = Duration::from_secs(120);
-
-/// How long one terminal operation has to answer.
-///
-/// It is the longest wait a read may ask for, plus room for the exchange around it. A terminal
-/// call is one record in each direction and the only one that ever waits is a read, which states
-/// its own bound; anything beyond that is a session that is not answering.
-pub const PTY_CEILING: Duration = Duration::from_millis(soma::MAX_PTY_WAIT_MILLIS as u64 + 30_000);
 
 /// A live sandbox, addressed over channels.
 pub struct Session {

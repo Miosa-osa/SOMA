@@ -110,7 +110,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             }
         };
         let next = durable_with_phase(&request.instance_id, phase);
-        self.replace_machine(admission.revision, &next).map(|_| ())
+        self.persist_machine(admission.revision, &next).map(|_| ())
     }
 
     /// Releases the machine of a command nobody is running any more, and records how it ended.

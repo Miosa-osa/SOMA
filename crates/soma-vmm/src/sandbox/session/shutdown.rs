@@ -9,7 +9,8 @@ use std::thread::JoinHandle;
 
 use soma_kvm::x86_64::SandboxEvidence;
 
-use super::{BOOT_DEADLINE, EXIT_GRACE, Request, Response, Session, SessionError};
+use super::super::ceiling;
+use super::{Request, Response, Session, SessionError};
 
 impl Session {
     /// Releases the machine and returns its evidence.
@@ -31,7 +32,7 @@ impl Session {
         self.requests
             .send(Request::Shutdown)
             .map_err(|_| SessionError::Gone)?;
-        let evidence = match self.await_response(BOOT_DEADLINE + EXIT_GRACE) {
+        let evidence = match self.await_response(ceiling::STOP) {
             Ok(Response::Finished(evidence)) => Ok(*evidence),
             Ok(Response::Failed(error)) | Err(error) => Err(error),
             Ok(_) => Err(SessionError::Gone),
@@ -66,7 +67,7 @@ impl Session {
         self.requests
             .send(Request::Abort)
             .map_err(|_| SessionError::Gone)?;
-        match self.await_response(EXIT_GRACE) {
+        match self.await_response(ceiling::ABORT) {
             Ok(Response::Halted) => Ok(Teardown {
                 thread: self.thread.take(),
             }),

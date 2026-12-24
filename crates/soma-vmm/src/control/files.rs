@@ -6,6 +6,7 @@
 //! accepts legacy pure-JSON frames (which never begin with [`BINARY_MAGIC`]).
 
 use std::io::{self, Read, Write};
+use std::time::Duration;
 
 use soma::{FileAnswer, FileOperation, MAX_FILE_BYTES};
 
@@ -18,7 +19,23 @@ const MAX_FRAME: usize = 4 * MAX_FILE_BYTES + MAX_HEADER_FRAME;
 /// Fixed overhead inside a binary frame: 1 magic byte + 4-byte header length + 4-byte payload length.
 const BINARY_OVERHEAD: usize = 1 + 4 + 4;
 
-pub const FILE_CONTROL_CEILING: std::time::Duration = std::time::Duration::from_secs(125);
+/// How long a worker's owner waits for one filesystem operation, without its [`file_work`].
+pub const FILE_CONTROL_CEILING: Duration =
+    crate::sandbox::ceiling::FILE.saturating_add(Duration::from_secs(5));
+
+/// How much longer than its ceiling everyone who waits for `operation` waits.
+///
+/// A recursive remove is as much work as its tree is large. Each wait around the guest adds the
+/// guest's own budget for it, so the waits keep their order and the guest's always ends first.
+#[must_use]
+pub const fn file_work(operation: &FileOperation) -> Duration {
+    match operation {
+        FileOperation::Remove {
+            recursive: true, ..
+        } => soma_guest::RECURSIVE_REMOVE_BUDGET,
+        _ => Duration::ZERO,
+    }
+}
 
 /// Sends a checked operation on the socket attached to the file control request.
 ///

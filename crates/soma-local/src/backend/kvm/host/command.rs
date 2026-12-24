@@ -1,21 +1,33 @@
 //! Driving one command on a hosted machine, buffered or streaming.
 
-use std::{io::BufReader, path::Path};
+use std::{io::BufReader, path::Path, time::Duration};
 
 use soma::{BackendFailureKind, InstanceId};
+use soma_vmm::sandbox::ceiling;
 
 use crate::backend::kvm::evidence::CommandParts;
 
 use super::transport::{ask, open};
 use super::{
-    EXECUTE_CEILING, Executed, HostFailure, channel,
+    Executed, HostFailure, TURN_CEILING, channel,
     wire::{Answer, Call},
 };
 
-/// Claims the host that will hold one machine, and returns what its launch established.
+/// How long a caller waits for its host to answer a command that may take `timeout_ms`, from when
+/// the host has taken it.
 ///
-/// The host process exists before the machine, so a live machine never belongs to a process that
-/// is about to exit.
+/// A caller that stops waiting leaves an outcome nobody observed, and the machine is released for
+/// it. So this wait must outlast every wait inside it: the supervisor's, which exceeds the
+/// command's timeout by a minute and the worker's own request to its guest that may be in front,
+/// and then the read of a jailed command's output. What the host
+/// serves first is not in it, because a command is sent only when its turn has come and one whose
+/// turn never comes costs nothing ([`TURN_CEILING`]). A host that died closes the connection and
+/// is seen at once, so only one that hangs costs its caller all of this.
+pub(in crate::backend::kvm) fn answer_ceiling(timeout_ms: u32) -> Duration {
+    Duration::from_millis(u64::from(timeout_ms)) + ceiling::OWN_REQUEST + Duration::from_mins(5)
+}
+
+/// Asks the host holding this Instance to run one bounded command, and waits for its end.
 pub(in crate::backend::kvm) fn execute(
     directory: &Path,
     instance: &InstanceId,
@@ -46,7 +58,8 @@ pub(in crate::backend::kvm) fn execute(
             context,
         }
     };
-    match ask(directory, instance, &call, EXECUTE_CEILING)? {
+    let within = answer_ceiling(timeout_ms);
+    match ask(directory, instance, &call, TURN_CEILING, within)? {
         Answer::Executed {
             status,
             stdout,
@@ -64,9 +77,10 @@ pub(in crate::backend::kvm) fn execute(
 /// Runs a command on the hosted machine, delivering each output chunk to `sink` as the host
 /// forwards it.
 ///
-/// The read timeout applies to each line, so a command that stays silent longer than the ceiling
-/// fails the way a buffered command that outlives it does. The chunks are checked against the
-/// byte counts the final line names; a host that sends more or fewer is not trusted.
+/// [`answer_ceiling`] applies to each line, and the time `sink` takes falls between two of them, so
+/// neither a silent command nor a slow reader ends the wait while the command may still run. The
+/// chunks are checked against the byte counts the final line names; a host that sends more or
+/// fewer is not trusted.
 pub(in crate::backend::kvm) fn execute_streaming(
     directory: &Path,
     instance: &InstanceId,
@@ -89,9 +103,8 @@ pub(in crate::backend::kvm) fn execute_streaming(
         context,
     };
     let unavailable = || HostFailure::Refused(BackendFailureKind::Unavailable);
-    let mut stream = open(directory, instance, EXECUTE_CEILING)?;
-    channel::write_line(&mut stream, &call).map_err(|()| unavailable())?;
-    let mut reader = BufReader::new(stream.try_clone().map_err(|_| unavailable())?);
+    let within = answer_ceiling(timeout_ms);
+    let mut reader = BufReader::new(open(directory, instance, &call, TURN_CEILING, within)?);
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     loop {
         match channel::read_line::<Answer>(&mut reader).ok_or_else(unavailable)? {

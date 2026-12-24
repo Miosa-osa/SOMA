@@ -16,12 +16,12 @@ use crate::backend::kvm::identity::hex16;
 
 /// How long a registered Instance is declared to live.
 ///
-/// The Host delivers this to the worker as the Instance deadline. This Backend has no lifetime
-/// of its own to declare, because its sandbox lives until the invocation that owns it cleans
-/// it up, so the declared value is the one bound the Backend does enforce: the ceiling of a
-/// single bounded command. A larger number would be an assertion nothing here keeps.
-pub(in crate::backend::kvm) const DECLARED_LIFETIME: Duration =
-    crate::backend::kvm::lifecycle::COMMAND_CEILING;
+/// The Host carries this to the worker as the Instance deadline, and neither ends anything at it.
+/// This Backend has no lifetime of its own to declare, because its sandbox lives until the
+/// invocation that owns it cleans it up. It bounds no command: a command may run for longer. The
+/// value is part of the frame, so another one would make the replay of a launch that an earlier
+/// build registered read as a changed intent.
+pub(in crate::backend::kvm) const DECLARED_LIFETIME: Duration = Duration::from_secs(300);
 
 /// The Instance identity as the Host names it.
 ///

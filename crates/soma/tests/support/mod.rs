@@ -24,6 +24,8 @@ pub enum Mode {
     CommandFailure,
     /// The machine will not take the command at all, before running anything.
     WorkloadRejected,
+    /// The machine's turn did not come, so the command was refused with nothing sent.
+    MachineBusy,
     /// The guest's agent cannot decode the command, so it was refused with nothing sent.
     GuestAgentOutdated,
     /// The backend delivers no command context, and refuses the command as unsupported.

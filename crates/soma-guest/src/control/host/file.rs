@@ -20,8 +20,17 @@ impl<I: HostControlIo> RepairedHostControl<I> {
     /// # Errors
     ///
     /// Returns a redacted File error after poisoning the transport exactly once.
-    pub fn file(mut self, request: FileRequest) -> Result<(Self, FileOutcome), ControlError> {
-        let deadline = deadline::file();
+    pub fn file(self, request: FileRequest) -> Result<(Self, FileOutcome), ControlError> {
+        let deadline = deadline::file_request(&request);
+        self.file_until(request, deadline)
+    }
+
+    /// Issues one filesystem request that must be answered by `deadline`.
+    pub(super) fn file_until(
+        mut self,
+        request: FileRequest,
+        deadline: Instant,
+    ) -> Result<(Self, FileOutcome), ControlError> {
         let operation = self.send_file_request(request, deadline)?;
         let outcome = self.receive_file_outcome(operation, deadline)?;
         Ok((self, outcome))

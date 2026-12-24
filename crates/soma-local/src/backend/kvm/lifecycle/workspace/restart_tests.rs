@@ -131,7 +131,7 @@ fn a_detached_volume_is_not_attached_again_by_a_guest_restart() {
 /// Listens as the daemon does, answers `replies`, one connection and `thought` each, and then
 /// takes one more request that it never answers. It gives up after [`SILENCE`], so a caller with no limit fails
 /// its test and does not hang it.
-fn falls_silent(socket: &Path, replies: Vec<Reply>, thought: Duration) {
+pub(in crate::backend::kvm) fn falls_silent(socket: &Path, replies: Vec<Reply>, thought: Duration) {
     use rustix::net::{
         AddressFamily, RecvFlags, SendFlags, SocketAddrUnix, SocketType, accept, bind, listen,
         recv, send, socket as open,

@@ -36,18 +36,21 @@ use soma::{BackendFailureKind, InstanceId};
 use soma_guest::LaunchNetwork;
 use soma_jail::{JailHandle, ProbeReport};
 use soma_vmm::control::{Outcome, Request};
-use soma_vmm::sandbox::{ActivationChannel, PendingActivation};
+use soma_vmm::sandbox::{ActivationChannel, PendingActivation, ceiling};
 use soma_vmm::{
     ContractVersion, DeclaredDevices, DiskBytes, Generation, GenerationId, HotplugBytes,
     InstanceId as VmmInstanceId, Launch, MachineSpec, MemoryBytes, OperationId, VcpuCount,
 };
 
 pub(super) use anchors::Anchors;
+#[cfg(test)]
+pub(super) use command::supervised_ceiling;
 pub(super) use primed::PrimedJailed;
 #[cfg(test)]
 pub(super) use release::Left;
 pub(super) use release::{leaf_of, leave, take_left};
 
+use super::host::CONTROL_CEILING;
 use super::identity::{fresh16, instance_bytes};
 use super::network::Egress;
 use super::prepared::PreparedGeneration;
@@ -56,10 +59,21 @@ use super::prepared::PreparedGeneration;
 pub(super) const ATTESTATION_CEILING: Duration = Duration::from_secs(30);
 /// How long a launch has to reach an authenticated Ready inside the jail.
 const LAUNCH_CEILING: Duration = Duration::from_secs(180);
+/// How much longer than the worker the supervisor waits, so a worker that gives its session up says
+/// so itself.
+const WORKER_SLACK: Duration = Duration::from_secs(15);
 /// How long a release has to finish and prove it.
-const STOP_CEILING: Duration = Duration::from_secs(90);
+const STOP_CEILING: Duration = ceiling::STOP.saturating_add(WORKER_SLACK);
 /// How long the reconciliation of a jail may take before it is reported as incomplete.
 const RECONCILE_CEILING: Duration = Duration::from_secs(10);
+// The caller of a machine host waits longer than the host waits for its worker.
+const _: () = assert!(
+    STOP_CEILING.as_secs() + RECONCILE_CEILING.as_secs() < CONTROL_CEILING.as_secs()
+        && ceiling::PAUSE.as_secs() + WORKER_SLACK.as_secs() < CONTROL_CEILING.as_secs()
+        && ceiling::WORKSPACE.as_secs() + WORKER_SLACK.as_secs() < CONTROL_CEILING.as_secs()
+        && ceiling::MEMORY.as_secs() + WORKER_SLACK.as_secs() < CONTROL_CEILING.as_secs(),
+    "a caller must not give a machine host up while it waits for its worker"
+);
 /// Bytes in one mebibyte.
 const MIB: u64 = 1024 * 1024;
 

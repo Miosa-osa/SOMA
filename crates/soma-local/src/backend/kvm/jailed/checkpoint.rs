@@ -4,12 +4,12 @@ use soma::BackendFailureKind;
 use soma_kvm::snapshot::Digest;
 use soma_vmm::{
     control::{Outcome, Request},
-    sandbox::CheckpointJob,
+    sandbox::{CheckpointJob, ceiling},
 };
 
 use crate::CheckpointFailure;
 
-use super::Jailed;
+use super::{Jailed, WORKER_SLACK};
 
 impl Jailed {
     pub(in crate::backend::kvm) fn checkpoint(
@@ -29,7 +29,8 @@ impl Jailed {
         let reply = self.control.ask_with_files(
             &Request::Checkpoint(job.source),
             &descriptors,
-            super::super::checkpoint::CHECKPOINT_CEILING + std::time::Duration::from_secs(15),
+            ceiling::behind_own_request(super::super::checkpoint::CHECKPOINT_CEILING)
+                + WORKER_SLACK,
         );
         match reply {
             Ok(Outcome::Checkpointed(instance, digest)) if instance == self.instance => {

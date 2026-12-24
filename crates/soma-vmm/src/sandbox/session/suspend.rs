@@ -6,15 +6,10 @@
 //! asked to suspend, and the session stays exactly as usable as it was. Anything else
 //! ends the session, because after an acknowledged Suspend the guest no longer holds it.
 
-use std::time::Duration;
-
 use soma_kvm::x86_64::CaptureOutcome;
 
+use super::super::ceiling;
 use super::{Request, Response, Session, SessionError, SuspendTarget};
-
-/// How long a suspension may take: the acknowledgement, the pause, and reading every byte of
-/// guest memory and the private head.
-const SUSPEND_CEILING: Duration = Duration::from_mins(11);
 
 /// What a suspension request came to.
 #[derive(Debug)]
@@ -41,7 +36,7 @@ impl Session {
         self.requests
             .send(Request::Suspend(Box::new(target)))
             .map_err(|_| SessionError::Gone)?;
-        match self.await_response(SUSPEND_CEILING) {
+        match self.await_response(ceiling::SUSPEND) {
             // A paused guest cannot retire its session, and was asked nothing: it stays paused.
             Ok(Response::SuspendRefused | Response::GuestPaused) => Ok(Suspension::Refused),
             Ok(Response::Suspended(captured)) => {

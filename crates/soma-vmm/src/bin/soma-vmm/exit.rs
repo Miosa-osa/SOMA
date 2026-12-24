@@ -28,7 +28,8 @@ pub const GUEST_POWER_OFF: i32 = 8;
 pub const GUEST_REBOOT: i32 = 9;
 /// An operation on the machine failed and ended it, so this worker holds nothing any more. A guest
 /// that resets its machine because the operation broke its session ends here too: nobody inside
-/// asked for that restart.
+/// asked for that restart. The sandbox exits with it as `MACHINE_LOST_STATUS` when that happens
+/// between two requests, or when the guest does not answer the worker's own.
 pub const MACHINE_LOST: i32 = 10;
 /// The build target is not one this worker runs on.
 pub const UNSUPPORTED: i32 = 6;

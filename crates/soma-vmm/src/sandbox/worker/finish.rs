@@ -28,6 +28,9 @@ pub enum Ending {
     /// The guest had ended the machine before the owner's request could be served, and the owner is
     /// still to be answered.
     GuestLeft(GuestEnd),
+    /// The guest did not answer the worker's own request ([`super::wait`]), so its machine ends and
+    /// no owner is waiting to be told.
+    Silent,
     /// An operation of the Ready machine failed, which ends it.
     ///
     /// A guest cut off by a broken exchange resets its machine itself, so a reset here is the
@@ -74,10 +77,15 @@ pub fn report(
             super::super::guest_end::observed(*end);
             let _ignored = responses.send(Response::Failed(SessionError::Gone));
         }
+        Ok(Ending::Silent) => {
+            let evidence = sandbox.finish(grace);
+            super::super::timeline::dump_failure(&hex(instance), &evidence, "silent guest");
+            super::super::guest_end::ended(ended.unwrap_or(GuestEnd::Lost));
+        }
         Ok(Ending::Failed(error)) | Err(error) => {
             let evidence = sandbox.finish(grace);
             if outcome.is_ok()
-                && let Some(end) = end_under_failure(ended, &evidence.vcpus, &evidence.serial)
+                && let Some(end) = end_under_failure(ended, &evidence.vcpus)
             {
                 super::super::guest_end::observed(end);
             }
@@ -101,6 +109,7 @@ const fn exit_grace(outcome: &Result<Ending, SessionError>, ended: Option<GuestE
             Ending::Aborted
             | Ending::ReleasedUnasked
             | Ending::Suspended(..)
+            | Ending::Silent
             | Ending::GuestEnded(_)
             | Ending::GuestLeft(_),
         ) => Duration::ZERO,
@@ -112,30 +121,15 @@ const fn exit_grace(outcome: &Result<Ending, SessionError>, ended: Option<GuestE
 /// finished or while it left.
 ///
 /// The agent resets the machine too, when the host's broken exchange or a fault of its own ends
-/// its session, and that is a lost machine. So a reset counts as a restart only when `console`
-/// shows that one was asked for inside the guest. A power-off is already told by its own line.
+/// its session, and that is a lost machine, which the failure itself already says.
 fn end_under_failure<E>(
     ended: Option<GuestEnd>,
     vcpus: &[Result<GuestExit, E>],
-    console: &[u8],
 ) -> Option<GuestEnd> {
     let mut exits = vcpus.iter().filter_map(|exit| exit.as_ref().ok());
     ended
         .or_else(|| exits.find_map(|exit| exit.guest_end()))
-        .filter(|end| *end == GuestEnd::PowerOff || restart_requested(console))
-}
-
-/// Whether the agent's line for a restart asked for from inside is among the console's last ones.
-fn restart_requested(console: &[u8]) -> bool {
-    const TAIL: usize = 4096;
-    console[console.len().saturating_sub(TAIL)..]
-        .split(|byte| *byte == b'\n')
-        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
-        .any(|line| {
-            soma_guest::RESTART_REQUEST_LINES
-                .iter()
-                .any(|asked| line == asked.as_bytes())
-        })
+        .filter(|end| *end != GuestEnd::Lost)
 }
 
 /// The Instance identity as the lowercase hexadecimal the receipt reports.
@@ -174,21 +168,20 @@ mod tests {
         assert_eq!(exit_grace(&failed, None), EXIT_GRACE);
         assert_eq!(exit_grace(&failed, Some(GuestEnd::Reboot)), Duration::ZERO);
 
-        let cut_off =
-            b"soma-guest-agent: ready\r\nsoma-guest-agent: poisoned by Control after []\r\n";
-        let asked =
-            b"soma-guest-agent: guest requested Restart\r\n[ 9.1] reboot: Restarting system\r\n";
         // The vCPU that reset the machine need not be the first, and the others are kicked.
-        let vcpus = [Err(()), Ok(GuestExit::Halt), Ok(GuestExit::Reset)];
-        let reboot = Some(GuestEnd::Reboot);
-        for (ended, vcpus) in [(None, &vcpus[..]), (reboot, &vcpus[..2])] {
-            assert_eq!(end_under_failure(ended, vcpus, cut_off), None);
-            assert_eq!(end_under_failure(ended, vcpus, asked), reboot);
+        let vcpus = |reset| [Err(()), Ok(GuestExit::Halt), Ok(reset)];
+        for (reset, end, expected) in [
+            (GuestExit::Reset, GuestEnd::Lost, None),
+            (GuestExit::Restart, GuestEnd::Reboot, Some(GuestEnd::Reboot)),
+            (
+                GuestExit::PowerOff,
+                GuestEnd::PowerOff,
+                Some(GuestEnd::PowerOff),
+            ),
+        ] {
+            assert_eq!(end_under_failure(None, &vcpus(reset)), expected);
+            assert_eq!(end_under_failure(Some(end), &vcpus(reset)[..2]), expected);
         }
-        assert_eq!(end_under_failure(None, &vcpus[..2], asked), None);
-        assert_eq!(
-            end_under_failure(Some(GuestEnd::PowerOff), &vcpus, cut_off),
-            Some(GuestEnd::PowerOff)
-        );
+        assert_eq!(end_under_failure(None, &vcpus(GuestExit::Halt)), None);
     }
 }

@@ -1,4 +1,5 @@
 use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::{
     FileFailure, FileOutcome, FileRequest, GUEST_API_PROBE_PREFIX, GuestApi, GuestMessage,
@@ -72,6 +73,17 @@ fn an_unusable_nonce_is_legacy_and_sends_nothing() {
         assert_eq!(api, GuestApi::Legacy);
         assert_eq!(observed.poison(), 0);
     }
+}
+
+/// The deadline reaches the transport, so a host nobody waits behind can give a slow guest longer.
+#[test]
+fn a_probe_with_a_budget_ends_with_it() {
+    let (host, _raw, observed) = repaired_host();
+    let asked = Instant::now();
+    let failure = host.probe_guest_api_within(b"abc123", Duration::from_millis(50));
+    assert!(failure.is_err());
+    assert_eq!(observed.poison(), 1);
+    assert!(asked.elapsed() < Duration::from_secs(5));
 }
 
 #[test]

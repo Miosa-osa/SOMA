@@ -107,6 +107,16 @@ A destroy of a record whose launch failed is refused the same way, although noth
 A termination sent again under its own operation identity against a record left `Terminating` is refused the same way, where the cleanup used to be asked of the wrong backend.
 In each case the record is left as it was for the backend it names.
 
+### The writes around a command are tried again
+
+A record left executing says that the process running the command is gone, and the next command, or a destroy, releases the machine for it.
+As built before, one failed write at the end of a command left that record, so a full disk for a moment cost a sandbox whose command had ended well.
+
+The write that begins a command and the write that ends one are now tried up to six times over about three seconds while the store answers `Unavailable`, with the Instance turn still held (`persist_machine` in `crates/soma/src/engine/managed_state.rs`).
+A failed attempt can have published its record before it failed, and the next one then conflicts with it.
+A conflict after a failed attempt therefore reads the record, and takes the record it was writing for its success.
+A store that fails for longer than that leaves the record executing as before, and the next command releases the machine: the engine cannot tell that record from one of a process that died.
+
 ### A launch holds the Instance turn
 
 A launch, a restore, a fork and a workspace start take the Instance turn before they are admitted and hold it until they answer.
@@ -318,6 +328,7 @@ Tests named here drive public interfaces with an in-memory store and a test back
 `a_failed_launch_over_a_stopped_record_is_not_read_as_having_run`, `a_launch_left_launching_is_not_read_as_never_ran_once_its_host_is_gone` and `a_record_of_another_launch_does_not_settle_this_one` pin the settlement, and failed against the first form of the method.
 `a_destroy_over_a_launch_left_launching_does_not_settle_it_as_never_ran` pins the destroyed record.
 `a_destroy_still_waiting_when_a_launch_ends_releases_the_machine_it_built` in `destroy_behind_launch.rs`, and `a_destroy_of_a_launch_left_launching_is_refused_to_another_backend`, `a_destroy_of_a_launch_that_failed_is_refused_to_another_backend` and `a_repeat_of_a_destroy_left_unfinished_is_refused_to_another_backend` in `crates/soma/tests/durable_lifecycle/launching.rs` pin the turn a launch holds and the backend check.
+`a_command_keeps_its_sandbox_when_one_of_its_record_writes_fails` in `crates/soma/tests/durable_lifecycle/persistence.rs` pins the writes around a command.
 `a_repeat_that_fails_over_an_attempt_that_ran_does_not_settle_the_launch_as_never_ran` and `a_repeat_refused_for_want_of_a_prepared_machine_keeps_the_record_of_an_attempt_that_ran` pin the mark.
 `a_launch_left_launching_then_destroyed_then_released_never_reads_as_a_whole_suspension` and `a_repeat_that_failed_over_an_unsettled_attempt_does_not_settle_the_attempt_before_it` in `crates/soma-local/src/runtime/suspension/here/tests.rs` pin what the local runtime makes of each settlement, and `a_mark_remembers_that_its_resume_was_sent_again_over_an_unsettled_attempt` in `crates/soma-local/src/suspension/tests.rs` pins that the note outlives its writer.
 They drive the function `resume_here` and `recover` decide by.
