@@ -46,6 +46,9 @@ fn launch_values_no_broker_could_have_leased_are_refused() {
 }
 
 /// Answers each connection's first request with the next reply, and counts the releases asked for.
+///
+/// A connection it has answered stays open and is not read again, as the real broker's is while it
+/// still carries out a release it answered early; a request sent there anyway is a failure.
 pub(in crate::backend::kvm) fn broker(
     socket: &std::path::Path,
     replies: Vec<Reply>,
@@ -59,10 +62,17 @@ pub(in crate::backend::kvm) fn broker(
     bind(&listener, &SocketAddrUnix::new(socket).expect("address")).expect("bind");
     listen(&listener, 4).expect("listen");
     std::thread::spawn(move || {
-        let connection = accept(&listener).expect("the lease's connection");
+        let mut answered = Vec::new();
         let mut releases = 0;
         for reply in replies {
+            let connection = accept(&listener).expect("a connection for one request");
             let mut frame = [0_u8; 512];
+            for earlier in &answered {
+                assert!(
+                    !recv(earlier, &mut frame, RecvFlags::DONTWAIT).is_ok_and(|(read, _)| read > 0),
+                    "a request was sent where nobody reads"
+                );
+            }
             let (length, _) = recv(&connection, &mut frame, RecvFlags::empty()).expect("request");
             if matches!(
                 Request::decode(&frame[..length]),
@@ -71,6 +81,7 @@ pub(in crate::backend::kvm) fn broker(
                 releases += 1;
             }
             send(&connection, &reply.encode(), SendFlags::NOSIGNAL).expect("reply");
+            answered.push(connection);
         }
         releases
     })
@@ -128,6 +139,7 @@ impl Lease {
             },
             tap: None,
             released: true,
+            asked: false,
             settled: std::sync::Arc::default(),
         }
     }

@@ -81,7 +81,8 @@ impl Jailed {
     /// any chunk, which is read as the command having been turned down.
     ///
     /// The time `sink` takes is the reader's and not the worker's, so it is not counted: a
-    /// reader that stalls past the command's own end still finds the answer that is waiting.
+    /// reader that stalls past the command's own end still finds the answer that is waiting. Whoever
+    /// gives a `sink` bounds what it takes over the whole stream, as the serve loop does.
     pub(in crate::backend::kvm) fn execute_streaming(
         &mut self,
         command: &GuestCommand,

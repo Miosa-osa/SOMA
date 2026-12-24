@@ -160,6 +160,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             .ok_or(ManagedFailure::StateStore(
                 crate::StateStoreFailureKind::Conflict,
             ))?;
+        let stored = self.settle_before_launch(&request.instance_id, stored)?;
         // Whatever this launch replaces or rolls back below may be a machine an earlier attempt
         // of the same operation ran, so its own failure must not read as "never ran".
         let relaunched = leaves_launch_unknown(&stored.machine, &request.operation_id);

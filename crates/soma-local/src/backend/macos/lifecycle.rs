@@ -179,7 +179,9 @@ impl MacBackend {
 
     /// Deletes the container, or answers `None` when the runtime holds none under this name.
     ///
-    /// A process that deleted it and died left a record that only a later one can settle.
+    /// A process that deleted it and died left a record that only a later one can settle. So a
+    /// release whose ports could not be verified after the delete fails once, and sent again finds
+    /// nothing and answers `None`: only the container named the ports (ADR 0108).
     fn release(
         &mut self,
         operation: &soma::OperationId,

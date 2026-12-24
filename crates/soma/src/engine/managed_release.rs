@@ -2,7 +2,9 @@
 //!
 //! A terminal record is written only after the machine's cleanup completed, so it owes the host
 //! nothing, except that of a suspension whose release did not complete. The backend is asked for
-//! that release again before such a record is judged, and it is kept until the backend confirms.
+//! that release again before such a record is judged, and it is kept until the backend confirms or
+//! answers that it holds nothing of the Instance. The second is not proof that the release
+//! finished: a backend that has forgotten what it could not release answers the same (ADR 0096).
 //! What a record that owes nothing still holds is the evidence a repeated operation replays, and
 //! that evidence is bounded by a retention rule the caller applies, because only the caller knows
 //! how long a repeated request can still arrive. This module supplies the two halves such a rule needs: a

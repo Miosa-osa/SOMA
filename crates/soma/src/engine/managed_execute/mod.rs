@@ -44,6 +44,9 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
     /// delivered before the command has been validated, so a caller that must not act on
     /// unverified output waits for the returned execution.
     ///
+    /// The Instance turn is held until this returns, so `sink` must bound the time it takes over
+    /// the whole command: a destroy waits behind it.
+    ///
     /// # Errors
     ///
     /// Returns the typed failures `execute_machine` returns.

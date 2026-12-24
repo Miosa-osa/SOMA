@@ -5,7 +5,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use soma::{DestroyMachineRequest, Engine, MachineRelease, StopMachineRequest, TerminalStatus};
+use soma::{
+    DestroyMachineRequest, Engine, LaunchMachineRequest, MachineRelease, MachineShape,
+    ManagedFailure, ManagedStateError, OciImage, StopMachineRequest, TerminalStatus,
+};
 
 use super::{
     Capturing, Release, launch, operation,
@@ -142,5 +145,36 @@ fn the_release_of_a_record_asks_again_for_what_its_suspension_owes() {
         engine.release_machine(&instance),
         Ok(MachineRelease::Released)
     );
+    assert_eq!(cleanups(&calls), 3);
+}
+
+/// A create of the same identity met a record in its way and was refused for good, although asking
+/// the backend was all that was left to do.
+#[test]
+fn a_create_over_a_suspension_asks_for_what_it_owes_and_then_launches() {
+    let (mut engine, calls) = capturing([Release::Unconfirmed, Release::Unconfirmed]);
+    let instance = launch(&mut engine);
+    let suspended = engine
+        .suspend_machine(&suspend(&instance, '5'))
+        .expect("the capture succeeded");
+
+    let create = || {
+        LaunchMachineRequest::new(
+            operation('8'),
+            instance.clone(),
+            OciImage::parse("node:22").expect("image"),
+            MachineShape::new(1, 1_024, 8_192).expect("shape"),
+        )
+    };
+    assert_eq!(
+        engine.launch_machine(create()).err(),
+        Some(ManagedFailure::State(ManagedStateError::RecoveryRequired))
+    );
+    assert_eq!(
+        engine.suspend_machine(&suspend(&instance, '5')),
+        Ok(suspended),
+        "the suspension is still what the record says"
+    );
+    engine.launch_machine(create()).expect("launched");
     assert_eq!(cleanups(&calls), 3);
 }

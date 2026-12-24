@@ -1,6 +1,6 @@
 //! One call at a time: reading it, answering it, and the release that ends the host.
 
-use std::{net::Shutdown, os::unix::net::UnixStream};
+use std::{net::Shutdown, os::unix::net::UnixStream, time::Instant};
 
 use soma::{BackendFailureKind, InstanceId};
 use soma_guest::GuestCommand;
@@ -193,6 +193,9 @@ fn stream_command(
         return Some(Answer::Refused(BackendFailureKind::WorkloadRejected.into()));
     };
     let mut caller_gone = false;
+    // One for the whole stream: a caller that took every line just in time would otherwise hold
+    // the loop for as long again for each line already on its way.
+    let mut left = channel::ANSWER_STALL;
     let mut sink = |channel: soma::OutputChannel, bytes: &[u8]| {
         if caller_gone {
             return;
@@ -201,7 +204,10 @@ fn stream_command(
             channel: channel.into(),
             bytes: bytes.to_vec(),
         };
-        if channel::answer(stream, &chunk).is_err() {
+        let began = Instant::now();
+        let taken = channel::answer_within(stream, &chunk, left);
+        left = left.saturating_sub(began.elapsed());
+        if taken.is_err() {
             caller_gone = true;
             let _ignored = stream.shutdown(Shutdown::Both);
         }

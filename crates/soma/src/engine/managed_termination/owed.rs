@@ -1,9 +1,9 @@
 //! What a suspension still owes the host, and how it is paid.
 //!
 //! A machine that was read is `Suspended` even when its release did not complete (ADR 0034), so
-//! its record can owe the host something although the Instance has ended. A stop, a destroy and
-//! the release of the record all ask the backend for that release again before they do anything
-//! else.
+//! its record can owe the host something although the Instance has ended. A stop, a destroy, the
+//! release of the record and a launch over it all ask the backend for that release again before
+//! they do anything else.
 //!
 //! The record says `Suspended` the whole time. It is replaced once, when the backend confirms, by
 //! the same suspension with its cleanup complete. A process that dies while it asks, or a backend
@@ -117,6 +117,37 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 }
             }
             stored => Ok(stored),
+        }
+    }
+
+    /// Finishes the release `stored` owes, for a launch that found the record in its way and holds
+    /// the Instance turn. A record that owes nothing, or whose machine another backend had, is
+    /// returned as it is.
+    ///
+    /// # Errors
+    ///
+    /// [`ManagedStateError::RecoveryRequired`] when the backend did not confirm: the record did
+    /// not refuse the launch, so the caller asks again.
+    pub(in crate::engine) fn settle_before_launch(
+        &mut self,
+        instance_id: &InstanceId,
+        stored: VersionedMachine,
+    ) -> Result<VersionedMachine, ManagedFailure> {
+        let here = matches!(
+            &stored.machine.phase,
+            DurablePhase::Terminal { basis, .. } if matches!(
+                basis.as_ref(),
+                TerminalBasis::Active { active } if active.backend() == self.backend.kind()
+            )
+        );
+        if !here || !owes_release(&stored.machine.phase) {
+            return Ok(stored);
+        }
+        match self.ask_for_owed_release(instance_id, stored)? {
+            Asked::Paid(stored) => Ok(stored),
+            Asked::StillOwed { .. } => {
+                Err(ManagedFailure::State(ManagedStateError::RecoveryRequired))
+            }
         }
     }
 

@@ -85,3 +85,46 @@ fn a_destroy_sent_again_finds_the_host_until_the_broker_confirms_the_release() {
     assert_eq!(releases.join().expect("broker"), 3);
     assert_eq!(fs::read_dir(sockets.path()).expect("directory").count(), 0);
 }
+
+/// A backend whose machine is gone, and whose network the broker at `broker_socket` has already
+/// answered once is not released.
+fn owing(broker_socket: &Path, instance: &InstanceId) -> KvmBackend {
+    let mut backend = KvmBackend::owned_as(Role::MachineHost, None, Some(OsStr::new("off")))
+        .expect("a backend that registers nothing");
+    let (supervisor, _far) = ControlSocket::pair().expect("pair");
+    let jailed = Jailed::for_test(supervisor);
+    let mut live = Live::for_test(instance, held::Held::Jailed(Box::new(jailed)));
+    live.egress = Egress::Leased(Box::new(Lease::for_test(broker_socket).unreleased()));
+    backend.live = Some(live);
+    let _released = backend.cleanup_resident(instance, requests::force_for(true));
+    assert!(backend.owes_network());
+    backend
+}
+
+/// Nobody asks this host for anything: it asks the broker again by itself, and leaves once the
+/// broker confirms or, when it never does, once its patience runs out.
+#[test]
+fn a_host_nobody_asks_settles_by_itself_or_gives_up() {
+    let instance = InstanceId::new("0123456789abcdef0123456789abcdef").expect("instance");
+    let often = Duration::from_millis(5);
+    for (confirmed, patience) in [
+        (true, Duration::from_mins(10)),
+        (false, Duration::from_millis(50)),
+    ] {
+        let directory = tempfile::tempdir().expect("directory");
+        let broker_socket = directory.path().join("broker.sock");
+        let mut replies =
+            vec![Reply::Released { complete: false }; if confirmed { 2 } else { 256 }];
+        replies.extend(confirmed.then_some(Reply::Released { complete: true }));
+        let _broker = broker(&broker_socket, replies);
+        let mut backend = owing(&broker_socket, &instance);
+        let socket = channel::socket_path(directory.path(), &instance);
+        let listener = channel::bind(&socket).expect("the host binds its name");
+
+        let bounds = (often, patience);
+        let caller = settle_within(&listener, &socket, &mut backend, &instance, bounds);
+
+        assert!(caller.is_none());
+        assert_eq!(backend.owes_network(), !confirmed);
+    }
+}

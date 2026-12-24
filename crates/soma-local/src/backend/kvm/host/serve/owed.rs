@@ -65,12 +65,23 @@ pub(super) fn settle(
     backend: &mut KvmBackend,
     instance: &InstanceId,
 ) -> Option<UnixStream> {
+    settle_within(listener, socket, backend, instance, (AGAIN, PATIENCE))
+}
+
+/// The same, asking by itself every `again` and leaving after `patience`.
+fn settle_within(
+    listener: &UnixListener,
+    socket: &Path,
+    backend: &mut KvmBackend,
+    instance: &InstanceId,
+    (again, patience): (Duration, Duration),
+) -> Option<UnixStream> {
     // The standard library offers a timeout only on a stream; it is the same option on any
     // socket, and it bounds the accept below.
     let bounded = listener.try_clone().and_then(|listener| {
-        UnixStream::from(OwnedFd::from(listener)).set_read_timeout(Some(AGAIN))
+        UnixStream::from(OwnedFd::from(listener)).set_read_timeout(Some(again))
     });
-    let end = Instant::now() + PATIENCE;
+    let end = Instant::now() + patience;
     let mut asked = Instant::now();
     while bounded.is_ok() && Instant::now() < end {
         match listener.accept() {
@@ -98,7 +109,7 @@ pub(super) fn settle(
             Err(_) => break,
         }
         // Callers that keep coming must not keep the broker from being asked.
-        if asked.elapsed() >= AGAIN {
+        if asked.elapsed() >= again {
             if backend.settle_network(instance) != CleanupDisposition::Incomplete {
                 return None;
             }

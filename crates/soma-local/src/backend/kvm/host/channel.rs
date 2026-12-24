@@ -36,8 +36,9 @@ const MAX_SOCKET_PATH_BYTES: usize = 108;
 /// The loop writes every answer itself, so a caller that stops reading and stays connected would
 /// otherwise hold it for good, and with it the release of the machine. It is longer than the two
 /// minutes for which the runner waits on its own reader before it drops output (ADR 0112), so a
-/// caller that is only waiting is not given up.
-const ANSWER_STALL: Duration = if cfg!(test) {
+/// caller that is only waiting is not given up. The lines of one stream's output share it, as the
+/// events of one stream share the runner's two minutes.
+pub(super) const ANSWER_STALL: Duration = if cfg!(test) {
     Duration::from_millis(200)
 } else {
     Duration::from_secs(150)

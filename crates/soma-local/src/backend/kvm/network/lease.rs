@@ -25,8 +25,10 @@ pub(in crate::backend::kvm) struct Lease {
     activation: PendingActivation,
     /// Taken exactly once, by the machine that attaches it.
     tap: Option<std::fs::File>,
-    /// Whether the broker confirmed the release; until it has, every release asks again.
+    /// Whether the broker confirmed the release; until then, every release asks again.
     released: bool,
+    /// Whether it was asked to; a repeat goes on a fresh connection.
+    asked: bool,
     /// Where a background activation reports, so release and dials can wait for it.
     settled: std::sync::Arc<Settled>,
 }
@@ -120,6 +122,7 @@ impl Lease {
             },
             tap: Some(std::fs::File::from(tap)),
             released: false,
+            asked: false,
             settled: std::sync::Arc::default(),
         })
     }
@@ -260,10 +263,14 @@ impl Lease {
             bundle: self.bundle,
             generation: self.generation,
         };
-        self.released = matches!(
-            self.call(&request),
-            Ok((Reply::Released { complete: true }, _))
-        );
+        // A broker that answered early may read this connection no more until it is done.
+        if std::mem::replace(&mut self.asked, true)
+            && let Ok(fresh) = BrokerClient::connect(&self.socket)
+        {
+            self.connection = fresh;
+        }
+        let answer = self.call(&request);
+        self.released = matches!(answer, Ok((Reply::Released { complete: true }, _)));
         if self.released {
             Released::Complete
         } else {
