@@ -2,6 +2,7 @@ use std::time::Instant;
 
 use super::{FeedEvent, ProjectScope, Wildcard};
 use crate::runner::feed_client::LineReader;
+use crate::runner::keys::Scopes;
 use crate::runner::keys::{
     KeyTable,
     tests::{TENANT, TOKEN, hash_of},
@@ -25,6 +26,7 @@ fn parses_every_contract_event() {
             tenant_id: "t".to_owned(),
             user_id: None,
             projects: ProjectScope::Wildcard(Wildcard::All),
+            scopes: Scopes::Unstated,
             rate_per_s: None,
         }
     );

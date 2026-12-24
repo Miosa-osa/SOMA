@@ -69,8 +69,9 @@ impl Clock {
         Self {
             idle: lifetime.idle,
             last_activity: created,
-            hard_deadline: lifetime.max.map(|max| created + max),
-            tenant_hard_deadline: lifetime.tenant_max.map(|max| created + max),
+            // A lifetime too long to be a moment on this clock is one that never ends.
+            hard_deadline: lifetime.max.and_then(|max| created.checked_add(max)),
+            tenant_hard_deadline: lifetime.tenant_max.and_then(|max| created.checked_add(max)),
         }
     }
 
@@ -125,7 +126,7 @@ impl Clock {
     /// Passing `None` (`timeout: 0`) clears the request timeout and idle timer while preserving
     /// any tenant `max_lifetime_seconds` cap.
     pub fn extend(&mut self, timeout: Option<Duration>, now: Instant) {
-        self.hard_deadline = timeout.map(|duration| now + duration);
+        self.hard_deadline = timeout.and_then(|duration| now.checked_add(duration));
         if timeout.is_none() {
             self.idle = None;
         }
@@ -135,7 +136,9 @@ impl Clock {
     /// When the sandbox ends unless extended, or `None` if nothing will end it.
     #[must_use]
     pub fn deadline(&self) -> Option<Instant> {
-        let idle = self.idle.map(|idle| self.last_activity + idle);
+        let idle = self
+            .idle
+            .and_then(|idle| self.last_activity.checked_add(idle));
         let earliest = |a: Option<Instant>, b: Option<Instant>| match (a, b) {
             (Some(x), Some(y)) => Some(x.min(y)),
             (x, y) => x.or(y),

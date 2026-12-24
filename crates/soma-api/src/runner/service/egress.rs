@@ -264,7 +264,7 @@ impl Runner {
                     &PlatformError::exec_busy(),
                 )));
             }
-            Err(Unavailable::NotFound | Unavailable::Destroyed(..)) => {
+            Err(Unavailable::NotFound | Unavailable::Overdue | Unavailable::Destroyed(..)) => {
                 return Err(Box::new(RunnerResponse::platform(
                     &PlatformError::sandbox_not_found(),
                 )));

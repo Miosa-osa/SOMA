@@ -91,6 +91,8 @@ pub enum Route {
     PauseSandbox(InstanceId),
     ResumeSandbox(InstanceId),
     CheckpointSandbox(InstanceId),
+    /// `GET` lists the checkpoints a sandbox has published on this host (ADR 0093).
+    ListCheckpoints(InstanceId),
     DiscardCheckpoint(InstanceId),
     RestoreSandbox(InstanceId),
     ForkSandbox(InstanceId),
@@ -126,6 +128,8 @@ pub enum Route {
     Version,
     /// Moving a capture to and from off-host storage; the platform tenant only (ADR 0077).
     CheckpointTransfer(TransferRoute),
+    /// Reads a sandbox's network record, or opens or closes its egress window (ADR 0096).
+    Network(InstanceId, NetworkRoute),
 }
 
 impl Route {
@@ -140,6 +144,7 @@ impl Route {
             Self::PauseSandbox(_) => "sandbox.pause",
             Self::ResumeSandbox(_) => "sandbox.resume",
             Self::CheckpointSandbox(_) => "sandbox.checkpoint",
+            Self::ListCheckpoints(_) => "sandbox.checkpoint.list",
             Self::DiscardCheckpoint(_) => "sandbox.checkpoint.discard",
             Self::RestoreSandbox(_) => "sandbox.restore",
             Self::ForkSandbox(_) => "sandbox.fork",
@@ -163,6 +168,7 @@ impl Route {
             Self::Volume(operation, _) => operation.name(),
             Self::Version => crate::version::VERSION_OPERATION,
             Self::CheckpointTransfer(transfer) => transfer.operation(),
+            Self::Network(_, network) => network.operation(),
         }
     }
 }
@@ -207,14 +213,9 @@ pub fn resolve(request: &Request) -> Result<Route, ApiError> {
         ["v1", "sandboxes", instance, "resume"] => {
             post_only(request, Route::ResumeSandbox(path_instance_id(instance)?))
         }
-        ["v1", "sandboxes", instance, "checkpoints"] => post_only(
-            request,
-            Route::CheckpointSandbox(path_instance_id(instance)?),
-        ),
-        ["v1", "sandboxes", instance, "checkpoints", "discard"] => post_only(
-            request,
-            Route::DiscardCheckpoint(path_instance_id(instance)?),
-        ),
+        ["v1", "sandboxes", instance, "checkpoints", rest @ ..] => {
+            checkpoints(request, path_instance_id(instance)?, rest)
+        }
         ["v1", "sandboxes", instance, "restore"] => {
             post_only(request, Route::RestoreSandbox(path_instance_id(instance)?))
         }
@@ -235,6 +236,9 @@ pub fn resolve(request: &Request) -> Result<Route, ApiError> {
             _ => Err(ApiError::method_not_allowed()),
         },
         ["v1", "sandboxes", instance, "autosize"] => autosize(request, instance),
+        ["v1", "sandboxes", instance, "network", rest @ ..] => {
+            network::resolve(request.method, path_instance_id(instance)?, rest)
+        }
         ["v1", "sandboxes", instance, "commands"] => {
             post_only(request, Route::RunCommand(path_instance_id(instance)?))
         }
@@ -285,8 +289,10 @@ fn resolve_transfer(method: Method, rest: &[&str]) -> Result<Route, ApiError> {
 }
 
 mod methods;
+pub mod network;
 mod operations;
 pub mod transfer;
-use methods::{autosize, get_only, post_only, prepared, tunnel};
+use methods::{autosize, checkpoints, get_only, post_only, prepared, tunnel};
+pub use network::NetworkRoute;
 use operations::{filesystem_operation, terminal_operation};
 pub use transfer::{TransferArtifact, TransferRoute};

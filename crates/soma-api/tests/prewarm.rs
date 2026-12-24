@@ -33,6 +33,7 @@ fn the_desired_set_and_what_exists_can_be_read() {
     assert!(result["targets"].is_array());
     assert!(result["uncovered_demand"].is_array());
     for field in [
+        "revision",
         "source",
         "budget_mib",
         "committed_mib",
@@ -72,6 +73,20 @@ fn a_host_that_prepares_nothing_refuses_a_set_by_name() {
     assert_eq!(status, 501);
     assert_eq!(answer["error"]["code"], "prewarm_unsupported");
     assert_eq!(answer["error"]["retryable"], false);
+}
+
+/// The precondition is part of the body, so it reaches the host instead of being refused as an
+/// unknown field.
+#[test]
+fn a_set_may_name_the_revision_it_replaces() {
+    let (status, answer) = prewarm_call(&identified(
+        "PUT",
+        "/v1/prewarm",
+        r#"{"targets":[{"reference":"node:22","count":2}],"if_revision":"0123"}"#,
+    ));
+
+    assert_eq!(status, 501);
+    assert_eq!(answer["error"]["code"], "prewarm_unsupported");
 }
 
 #[test]

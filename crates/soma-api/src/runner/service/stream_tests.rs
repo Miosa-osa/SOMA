@@ -187,6 +187,15 @@ async fn a_reader_that_leaves_does_not_stop_the_command_or_its_paperwork() {
     release.send(()).expect("release the command");
 
     wait_for(runner.journal(), 1);
+    // Leaving is not a stall: the command is journaled as the command it was, not as a stream
+    // that dropped output for a reader who took nothing for the stall limit.
+    let journal = std::fs::read_to_string(runner.journal().path()).expect("journal");
+    let line: serde_json::Value =
+        serde_json::from_str(journal.lines().next().expect("a line")).expect("JSON");
+    assert_eq!(
+        (&line["status"], &line["exit_code"]),
+        (&200.into(), &0.into())
+    );
     let again = call(
         &runner,
         http::Method::POST,
@@ -195,4 +204,57 @@ async fn a_reader_that_leaves_does_not_stop_the_command_or_its_paperwork() {
     )
     .await;
     assert_eq!(again.status, 200, "the sandbox was given back");
+}
+
+// The journal wait blocks its thread, so the runner's own task needs a thread of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stream_that_dropped_output_for_a_stalled_reader_does_not_end_as_a_whole_one() {
+    use super::flow_tests::StreamScript;
+    use soma::OutputChannel;
+
+    let engine = Arc::new(Engine::default());
+    let (release, gate) = std::sync::mpsc::channel();
+    // More output than the stream buffers, so a reader that stops reading stalls the producer.
+    *engine.stream_script.lock().expect("script") = Some(StreamScript {
+        chunks: (0..24)
+            .map(|index| (OutputChannel::Stdout, format!("{index}\n").into_bytes()))
+            .collect(),
+        gate,
+    });
+    let runner = runner(&engine, r#""*""#, "null");
+    let id = sandbox(&runner).await;
+    let mut streamed = call(
+        &runner,
+        http::Method::POST,
+        &format!("/api/v1/sandboxes/{id}/exec/stream"),
+        r#"{"command":"stall"}"#,
+    )
+    .await;
+    let mut events = streamed.stream.take().expect("a streamed body");
+    let _first = next_event(&mut events).await;
+    release.send(()).expect("release the command");
+
+    // The reader takes nothing more until the command is over and journaled.
+    wait_for(runner.journal(), 1);
+    let journal = std::fs::read_to_string(runner.journal().path()).expect("journal");
+    let line: serde_json::Value =
+        serde_json::from_str(journal.lines().next().expect("a line")).expect("JSON");
+    assert_eq!(
+        line["status"], 408,
+        "the stream is not journaled as delivered"
+    );
+    assert_eq!(
+        line["exit_code"], 0,
+        "the command itself still ran to its end"
+    );
+
+    let mut text = String::new();
+    while let Some(chunk) = events.recv().await {
+        text.push_str(std::str::from_utf8(&chunk).expect("UTF-8"));
+    }
+    assert!(!text.contains("\"23\\n\""), "the last output was dropped");
+    assert!(
+        !text.contains("event: exit"),
+        "a cut-off stream has no exit"
+    );
 }

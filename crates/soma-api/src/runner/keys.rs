@@ -7,7 +7,7 @@ use std::{
 use sha2::{Digest, Sha256};
 
 pub use crate::runner::principal::{
-    Joined, KeyRecord, Principal, Projects, Refusal, Tenant, TenantPolicy,
+    Joined, KeyRecord, Principal, Projects, Refusal, Scopes, Tenant, TenantPolicy,
 };
 use entries::Entries;
 
@@ -150,6 +150,7 @@ impl KeyTable {
                 tenant_id,
                 user_id,
                 projects,
+                scopes,
                 rate_per_s,
                 ..
             } => {
@@ -159,15 +160,15 @@ impl KeyTable {
                     tenant_id: tenant_id.clone(),
                     user_id: user_id.clone(),
                     projects: projects.to_projects(),
+                    scopes: scopes.clone(),
                     rate_per_second: *rate_per_s,
                 };
                 state.target().upsert_key(hash, record);
             }
             FeedEvent::KeyRevoke { key_hash, .. } => {
                 let hash = decode_sha256_hex(key_hash).ok_or(FeedViolation::MalformedKeyHash)?;
-                // A revoke reaches the live table even mid-snapshot. The snapshot that is
-                // being built may have listed the key before the revoke, and the live table
-                // must not keep serving it until that snapshot ends.
+                // A revoke reaches the live table even mid-snapshot: the snapshot being built may
+                // have listed the key first, and the live table must not serve it until it ends.
                 state.live.keys.remove(&hash);
                 if let Some(staging) = state.staging.as_mut() {
                     staging.keys.remove(&hash);

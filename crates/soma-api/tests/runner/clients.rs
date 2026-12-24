@@ -119,6 +119,17 @@ pub(crate) async fn h3_request(
     token: &str,
     body: &str,
 ) -> Answer {
+    h3_frames(address, (method, path), token, &[body]).await
+}
+
+/// One HTTP/3 request whose body goes out as the given DATA frames, each one delivered before
+/// the next is written, as a client that produces its body in pieces sends it.
+pub(crate) async fn h3_frames(
+    address: SocketAddr,
+    (method, path): (&str, &str),
+    token: &str,
+    frames: &[&str],
+) -> Answer {
     let mut endpoint =
         quinn::Endpoint::client("127.0.0.1:0".parse().expect("address")).expect("endpoint");
     let crypto =
@@ -140,10 +151,16 @@ pub(crate) async fn h3_request(
         .body(())
         .expect("request");
     let mut stream = sender.send_request(request).await.expect("send");
-    stream
-        .send_data(Bytes::from(body.to_owned()))
-        .await
-        .expect("send body");
+    for (sent, frame) in frames.iter().enumerate() {
+        if sent > 0 {
+            // Long enough for a server that took the last frame for the end to answer on it.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        stream
+            .send_data(Bytes::from((*frame).to_owned()))
+            .await
+            .expect("send body");
+    }
     stream.finish().await.expect("finish");
     let response = stream.recv_response().await.expect("response");
     let mut bytes = Vec::new();

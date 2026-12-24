@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::runner::principal::{Principal, Projects};
+use crate::runner::principal::{Placement, Principal, Projects};
 
 /// Who a sandbox belongs to, as the runner recorded it at create.
 #[derive(Clone, Debug)]
@@ -16,7 +16,11 @@ pub struct Owner {
     pub tenant_id: String,
     /// The creating key; absent for a sandbox recovered from the state store after a restart.
     pub key_id: Option<String>,
+    /// The project the create named, which is what the journal carries.
     pub project_id: Option<String>,
+    /// The entry of the creating key's scope a create that named no project was placed in. It
+    /// confines the sandbox and is never journaled: it need not be a project.
+    pub scope_id: Option<String>,
     pub created: Instant,
     /// The tenant's live sandbox counter; the sandbox gives its slot back when it ends.
     pub slot: Arc<AtomicI64>,
@@ -27,6 +31,7 @@ impl PartialEq for Owner {
         self.tenant_id == other.tenant_id
             && self.key_id == other.key_id
             && self.project_id == other.project_id
+            && self.scope_id == other.scope_id
             && self.created == other.created
     }
 }
@@ -34,22 +39,37 @@ impl PartialEq for Owner {
 impl Eq for Owner {}
 
 impl Owner {
+    /// The scope entry the sandbox is in: the project it named, else the entry it was placed in.
+    #[must_use]
+    pub fn scope(&self) -> Option<&str> {
+        self.project_id.as_deref().or(self.scope_id.as_deref())
+    }
+
+    /// Where the sandbox is recorded, for what is made from its state and lives beside it.
+    #[must_use]
+    pub fn placement(&self) -> Placement {
+        Placement {
+            project_id: self.project_id.clone(),
+            scope_id: self.scope_id.clone(),
+        }
+    }
+
     pub(crate) fn give_back_slot(&self) {
         self.slot.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
-/// Who is asking for a sandbox: a tenant, and the projects the asking key is scoped to.
+/// Who is asking for a sandbox: a tenant, and the key that asks.
 ///
-/// A sandbox answers only to its own tenant, and within the tenant only to a key whose project
-/// scope covers the project the sandbox was created in. A sandbox created in no project is
-/// reachable by every key of its tenant: a scoped key may create one, and one recovered after a
-/// restart may have lost its project, so refusing them would strand sandboxes their own creator
-/// made.
+/// A sandbox answers only to its own tenant, and within the tenant only to a key whose scope
+/// covers the entry the sandbox is in: the project its create named, or the entry of its maker's
+/// scope it was placed in. A sandbox in no entry is outside every scoped key, with one exception:
+/// the key that created it. That exception keeps a sandbox made before creates were placed
+/// reachable by its maker; a scoped key's create has been placed in its scope ever since.
 #[derive(Clone, Copy, Debug)]
 pub struct Caller<'a> {
     tenant_id: &'a str,
-    projects: Option<&'a Projects>,
+    key: Option<(&'a str, &'a Projects)>,
 }
 
 impl Caller<'_> {
@@ -57,9 +77,10 @@ impl Caller<'_> {
     #[must_use]
     pub fn owns(&self, owner: &Owner) -> bool {
         owner.tenant_id == self.tenant_id
-            && self
-                .projects
-                .is_none_or(|projects| projects.allows(owner.project_id.as_deref()))
+            && self.key.is_none_or(|(key_id, projects)| {
+                projects.reaches(owner.scope())
+                    || (owner.scope().is_none() && owner.key_id.as_deref() == Some(key_id))
+            })
     }
 }
 
@@ -68,7 +89,7 @@ impl<'a> From<&'a str> for Caller<'a> {
     fn from(tenant_id: &'a str) -> Self {
         Self {
             tenant_id,
-            projects: None,
+            key: None,
         }
     }
 }
@@ -77,7 +98,7 @@ impl<'a> From<&'a Principal> for Caller<'a> {
     fn from(principal: &'a Principal) -> Self {
         Self {
             tenant_id: &principal.key.tenant_id,
-            projects: Some(&principal.key.projects),
+            key: Some((&principal.key.key_id, &principal.key.projects)),
         }
     }
 }
@@ -88,9 +109,14 @@ pub enum Unavailable {
     /// Not here, not this caller's, or still being created: all answer 404 alike, so a caller
     /// learns nothing about sandboxes it does not own.
     NotFound,
+    /// Recorded, the caller's, and past its hard deadline: the reaper has not reached it yet.
+    /// A caller is answered as for [`Self::NotFound`]; it is kept apart because the record is
+    /// still here, so a restore or a fork must not take the sandbox for one this runner lost.
+    Overdue,
     Busy,
-    /// Already destroyed: the owner, and how long the sandbox lived.
-    Destroyed(Owner, Duration),
+    /// Already destroyed: the owner, and how long the sandbox lived. The owner is boxed so that a
+    /// refusal stays small enough to return by value.
+    Destroyed(Box<Owner>, Duration),
     /// The launch this sandbox was answered for failed, so the sandbox was never created.
     LaunchFailed(LaunchFailure),
 }

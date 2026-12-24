@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use soma::{DestroyMachineRequest, ManagedFailure, ManagedStateError};
+use soma::{DestroyMachineRequest, ManagedFailure, ManagedStateError, StateStoreFailureKind};
 
 use crate::{
     runner::{
@@ -62,7 +62,7 @@ impl Runner {
                 // A repeated destroy answers as the first one did, and is not paperwork again.
                 return RunnerResponse::new(200, destroyed_body(&id, lifetime));
             }
-            Err(Unavailable::NotFound) => {
+            Err(Unavailable::NotFound | Unavailable::Overdue) => {
                 let error = PlatformError::sandbox_not_found();
                 return with_journal(RunnerResponse::platform(&error), journal(404, None, None));
             }
@@ -114,6 +114,7 @@ impl Runner {
                 RunnerResponse::platform(&PlatformError::destroy_outcome_unknown(code))
             }
             Released::Busy => RunnerResponse::runtime_busy(),
+            Released::Held => RunnerResponse::platform(&PlatformError::destroy_busy()),
         };
         with_journal(response, journal(status, Some(&owner), lifetime))
     }
@@ -158,9 +159,17 @@ impl Runner {
                     }
                 }
                 Ok((Err(failure), call)) => {
+                    // Still recorded, and ready, so the destroy sent again and the reaper can
+                    // each claim it. The engine is what refuses it commands in between.
                     sandboxes.release(&id);
+                    let outcome = match failure {
+                        ManagedFailure::StateStore(StateStoreFailureKind::Conflict) => {
+                            Released::Held
+                        }
+                        other => Released::Failed(failure_code(&other)),
+                    };
                     Release {
-                        outcome: Released::Failed(failure_code(&failure)),
+                        outcome,
                         timing: Some(call),
                     }
                 }
@@ -229,6 +238,10 @@ enum Released {
     Gone(Instant),
     Failed(&'static str),
     Busy,
+    /// Another operation still held the sandbox when the destroy gave up waiting for it
+    /// ([`crate::local::TERMINATION_TURN_WAIT`]). The engine has recorded that the sandbox is
+    /// ending, so no command starts on it, and a destroy sent again finishes it.
+    Held,
 }
 
 impl Released {
@@ -239,6 +252,7 @@ impl Released {
             Self::Gone(at) => (200, Some(at.saturating_duration_since(created))),
             Self::Failed(_) => (503, None),
             Self::Busy => (429, None),
+            Self::Held => (409, None),
         }
     }
 }

@@ -51,6 +51,9 @@ pub struct FilesystemReport {
     /// Whether the directory held more entries than this listing carries.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub more_entries: Option<bool>,
+    /// The `offset` that continues this listing, present when `more_entries` is true.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<u64>,
     /// `"unavailable"` when the guest could not report size, mode, and time for the listing.
     ///
     /// A client must read an entry without `size` as unknown, never as zero.
@@ -87,6 +90,7 @@ impl FilesystemReport {
             byte_length: None,
             entries: None,
             more_entries: None,
+            next_offset: None,
             metadata: None,
             exists: None,
             kind: None,
@@ -128,6 +132,22 @@ impl FilesystemReport {
             FileAnswer::Refused(refusal) => report.refusal = Some(FileRefusal::code(*refusal)),
         }
         report
+    }
+}
+
+impl FilesystemReport {
+    /// Names where the next listing starts, for a listing that began at `offset`.
+    ///
+    /// A listing that says more remain while carrying nothing would name its own offset again,
+    /// and a caller that followed it would never finish, so that one names no continuation.
+    #[must_use]
+    pub fn continued_from(mut self, offset: u32) -> Self {
+        let carried = self.entries.as_ref().map_or(0, Vec::len);
+        if self.more_entries == Some(true) && carried > 0 {
+            let carried = u64::try_from(carried).unwrap_or(u64::MAX);
+            self.next_offset = Some(u64::from(offset).saturating_add(carried));
+        }
+        self
     }
 }
 

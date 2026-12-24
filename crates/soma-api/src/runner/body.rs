@@ -22,7 +22,7 @@ use bytes::{Buf, Bytes};
 use http_body_util::BodyExt;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::runner::limits::BODY_READ_TIMEOUT;
+use crate::runner::{limits::BODY_READ_TIMEOUT, quic_stream::RecvStream};
 
 /// Chunks buffered between the transport and the reader.
 ///
@@ -118,24 +118,54 @@ pub async fn pump_hyper(mut body: hyper::body::Incoming, feeder: Feeder, limit: 
 }
 
 /// Feeds an HTTP/3 request body into `sender`, as [`pump_hyper`] does.
-pub async fn pump_h3(
-    mut stream: h3::server::RequestStream<h3_quinn::RecvStream, Bytes>,
+///
+/// `declared` is the request's `Content-Length`, when it sent one. HTTP/3 frames a body without
+/// it, so nothing below this checks it: a body that ends at any other length is a malformed
+/// request (RFC 9114 section 4.1.2) and ends with a fault, not as a complete upload.
+pub(crate) async fn pump_h3(
+    mut stream: h3::server::RequestStream<RecvStream, Bytes>,
     feeder: Feeder,
     limit: u64,
+    declared: Option<u64>,
 ) {
     let Some(sender) = feeder.wait().await else {
         return;
     };
     let mut carried = 0_u64;
     loop {
-        let chunk = match tokio::time::timeout(BODY_READ_TIMEOUT, stream.recv_data()).await {
-            Ok(Ok(Some(mut data))) => Ok(data.copy_to_bytes(data.remaining())),
-            Ok(Ok(None)) => return,
-            Ok(Err(_)) => Err(BodyFault::Broken),
+        let chunk = match tokio::time::timeout(BODY_READ_TIMEOUT, h3_data(&mut stream)).await {
+            Ok(Ok(Some(data))) => Ok(data),
+            Ok(Ok(None)) if declared.is_none_or(|declared| declared == carried) => return,
+            Ok(Ok(None) | Err(_)) => Err(BodyFault::Broken),
             Err(_) => Err(BodyFault::Stalled),
         };
         if !forward(&sender, chunk, &mut carried, limit).await {
             return;
+        }
+    }
+}
+
+/// The next bytes of an HTTP/3 request body, or `None` once the client has ended it.
+///
+/// `recv_data` answers `None` for a DATA frame with no payload, and for a stream finished
+/// inside a DATA frame, exactly as it does for the end of the body. Neither reaches it here:
+/// the stream it reads is a [`RecvStream`], which takes an empty frame out and fails a stream
+/// that ends inside a frame. So its `None` is the end of the body, and it is asked for nothing
+/// after that: `h3` 0.0.8 asserts, and so ends the process, when it is asked for the next frame
+/// of a stream that ended inside one.
+///
+/// # Errors
+///
+/// Returns the stream failure, which includes a body that ends inside a frame.
+pub(crate) async fn h3_data(
+    stream: &mut h3::server::RequestStream<RecvStream, Bytes>,
+) -> Result<Option<Bytes>, h3::error::StreamError> {
+    loop {
+        let Some(mut data) = stream.recv_data().await? else {
+            return Ok(None);
+        };
+        if data.has_remaining() {
+            return Ok(Some(data.copy_to_bytes(data.remaining())));
         }
     }
 }

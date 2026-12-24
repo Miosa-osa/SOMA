@@ -15,6 +15,13 @@ pub(super) fn create<F: SandboxFacade + ?Sized>(
 ) -> Result<Response, ApiError> {
     let body = parse::<CreateSandboxBody>(body)?;
     let named_volume = body.volume_id.clone();
+    // The tier a create named is stated back on success, so a caller can tell a service that
+    // read the field from one that never did. It is the word of the request, not a weight read
+    // from the machine: the engine refuses a replay that adds or removes `eco` (ADR 0101), and
+    // whether a cgroup took the weight is not known here.
+    let cpu_tier =
+        crate::wire::CpuTier::parse(body.cpu_tier.as_deref())?.map(crate::wire::CpuTier::word);
+    let network = body.network;
     let (instance_id, request) = body.into_facade()?;
     // The identity is the caller's before anything is built on it, and a create that fails
     // gives a newly taken identity back.
@@ -26,6 +33,7 @@ pub(super) fn create<F: SandboxFacade + ?Sized>(
         request,
         named_volume.as_deref(),
         tenant,
+        (cpu_tier, network),
     );
     if claimed && created.is_err() {
         super::scope::release_launch(facade, &instance_id, tenant);
@@ -39,6 +47,7 @@ fn launch<F: SandboxFacade + ?Sized>(
     request: soma::LaunchMachineRequest,
     named_volume: Option<&str>,
     tenant: &crate::tenant::TenantId,
+    (cpu_tier, network): (Option<&'static str>, Option<crate::wire::NetworkBody>),
 ) -> Result<Response, ApiError> {
     // A start that names its volume binds that file and no other: the host resolves it from the
     // volume this Instance owns, and a disagreement between the two is refused rather than
@@ -66,6 +75,11 @@ fn launch<F: SandboxFacade + ?Sized>(
         return Err(MissingCapability::DurableMachineHosting.error());
     }
     let outcome = facade.launch(request).map_err(|f| managed_error(&f))?;
+    // Recorded only now: the launch is what proves the network, and a create replayed for a
+    // sandbox that is up keeps the window this service still has to close.
+    if let Some(named) = network {
+        crate::egress::created(instance_id, named.egress.word(), named.windowed);
+    }
     // A created sandbox answers 201, matching what a provider contract expects of a create call
     // that produced a new addressable resource.
     Ok(Response::new(
@@ -73,10 +87,11 @@ fn launch<F: SandboxFacade + ?Sized>(
         render(&Envelope::success(
             "sandbox.create",
             &SandboxReport {
-                instance_id: outcome.instance_id,
-                state: "ready",
                 volume,
                 fsck,
+                cpu_tier,
+                network: network.map(crate::wire::NetworkBody::echo),
+                ..SandboxReport::new(outcome.instance_id, "ready")
             },
             Some(&outcome.receipt),
         )),

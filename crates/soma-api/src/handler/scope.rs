@@ -28,6 +28,7 @@ pub(crate) const fn addressed(route: &Route) -> Option<&InstanceId> {
         | Route::PauseSandbox(id)
         | Route::ResumeSandbox(id)
         | Route::CheckpointSandbox(id)
+        | Route::ListCheckpoints(id)
         | Route::DiscardCheckpoint(id)
         | Route::RestoreSandbox(id)
         | Route::ForkSandbox(id)
@@ -38,6 +39,7 @@ pub(crate) const fn addressed(route: &Route) -> Option<&InstanceId> {
         | Route::Filesystem(id, _)
         | Route::Terminal(id, _)
         | Route::Tunnel(id, _)
+        | Route::Network(id, _)
         | Route::Resources(id, _) => Some(id),
         _ => None,
     }

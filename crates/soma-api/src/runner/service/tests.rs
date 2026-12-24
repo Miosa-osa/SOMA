@@ -132,14 +132,17 @@ fn routes_only_the_contract_paths() {
 #[test]
 fn a_bare_create_is_accepted_with_defaults() {
     let parsed = CreateParams::parse(
-        br#"{"size":"xs","wait":true,"response_format":"compact","persistent":false,"runtime_profile":"soma","project_id":"p-1","metadata":{"a":"b"}}"#,
+        br#"{"size":"xs","wait":true,"response_format":"compact","persistent":false,"runtime_profile":"soma","project_id":"11111111-1111-4111-8111-111111111111","metadata":{"a":"b"}}"#,
         3_600,
         &launch(),
         true,
     )
     .expect("accepted");
 
-    assert_eq!(parsed.project_id.as_deref(), Some("p-1"));
+    assert_eq!(
+        parsed.project_id.as_deref(),
+        Some("11111111-1111-4111-8111-111111111111")
+    );
     assert_eq!(parsed.timeout_seconds, 3_600);
     assert_eq!(
         CreateParams::parse(br#"{"timeout":0}"#, 3_600, &launch(), true)
@@ -182,6 +185,7 @@ fn a_create_the_fast_lane_would_not_serve_is_refused() {
         r#"{"timeout":-1}"#,
         r#"{"timeout_sec":"60"}"#,
         r#"{"project_id":7}"#,
+        r#"{"project_id":"my-app"}"#,
         "[1]",
         "not json",
     ] {
@@ -239,7 +243,7 @@ fn a_create_field_the_platform_does_not_define_is_refused_by_name() {
 #[test]
 fn every_field_the_platform_defines_is_still_accepted() {
     for body in [
-        r#"{"project_id":"p-1","timeout_sec":60,"region":"us","tags":{},"metadata":{},"disk_size_mb":4096,"idle_timeout_sec":0,"workspace_id":null,"agent_runtime_profile_id":null,"revision":null,"workdir":"/workspace"}"#,
+        r#"{"project_id":"11111111-1111-4111-8111-111111111111","timeout_sec":60,"region":"us","tags":{},"metadata":{},"disk_size_mb":4096,"idle_timeout_sec":0,"workspace_id":null,"agent_runtime_profile_id":null,"revision":null,"workdir":"/workspace"}"#,
         r#"{"size":"xs","wait":true,"response_format":"compact","persistent":false,"runtime_profile":"soma","timeout":0,"cpu_count":1,"memory_mb":512,"auto_start":false}"#,
     ] {
         assert!(

@@ -1,6 +1,6 @@
 use std::{io, net::SocketAddr, sync::Arc, time::Instant};
 
-use bytes::{Buf, Bytes, BytesMut};
+use bytes::{Bytes, BytesMut};
 
 use crate::runner::{
     body::{self, StreamedBody},
@@ -8,6 +8,7 @@ use crate::runner::{
         BODY_READ_TIMEOUT, IDLE_TIMEOUT, MAX_HEADER_BYTES, MAX_STREAMS_PER_CONNECTION, PerIp,
         Place, QUIC_CONNECTION_WINDOW_BYTES, QUIC_STREAM_WINDOW_BYTES, TLS_HANDSHAKE_TIMEOUT,
     },
+    quic_stream,
     service::{BodyRoom, Runner, RunnerRequest, RunnerResponse},
     tls::CertificateStore,
     transport::{
@@ -76,7 +77,7 @@ pub async fn serve_quic(
             };
             let Ok(mut connection) = h3::server::builder()
                 .max_field_section_size(u64::from(MAX_HEADER_BYTES))
-                .build::<_, Bytes>(h3_quinn::Connection::new(connection))
+                .build::<_, Bytes>(quic_stream::Connection::new(connection))
                 .await
             else {
                 return;
@@ -92,7 +93,7 @@ pub async fn serve_quic(
 }
 
 async fn serve_h3_request(
-    resolver: h3::server::RequestResolver<h3_quinn::Connection, Bytes>,
+    resolver: h3::server::RequestResolver<quic_stream::Connection, Bytes>,
     runner: &Runner,
 ) -> Result<(), h3::error::StreamError> {
     let received = Instant::now();
@@ -106,16 +107,17 @@ async fn serve_h3_request(
     );
     // An upload is handed on as it arrives; every other body is read whole first.
     let mut room = None;
+    let declared = request
+        .headers()
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok()?.parse::<usize>().ok());
     let read = if let Some(limit) = runner.streamed_limit(method, path, key) {
         let (sender, streamed) = StreamedBody::channel();
-        tokio::spawn(body::pump_h3(incoming, sender, limit));
+        let declared = declared.and_then(|declared| u64::try_from(declared).ok());
+        tokio::spawn(body::pump_h3(incoming, sender, limit, declared));
         Some(Ok((Bytes::new(), Some(streamed))))
     } else {
         let limit = runner.body_limit(method, path, key);
-        let declared = request
-            .headers()
-            .get(http::header::CONTENT_LENGTH)
-            .and_then(|value| value.to_str().ok()?.parse::<usize>().ok());
         if limit == 0 || declared == Some(0) {
             // Answered from its headers: a request the runner refuses whatever its body says,
             // or one that has no body. Nothing is read and nothing is held.
@@ -127,11 +129,22 @@ async fn serve_h3_request(
             let mut held = runner.body_room(key);
             let read = read_body(&mut incoming, limit, &mut held);
             match tokio::time::timeout(BODY_READ_TIMEOUT, read).await {
+                // HTTP/3 frames a body without its `Content-Length`, so a body of another
+                // length arrives whole. It is a malformed request (RFC 9114 section 4.1.2):
+                // the stream is reset, and the runner never sees a body cut short as complete.
+                Ok(Ok(Ok(body))) if declared.is_some_and(|declared| declared != body.len()) => {
+                    stream.stop_stream(h3::error::Code::H3_MESSAGE_ERROR);
+                    return Ok(());
+                }
                 Ok(Ok(body)) => {
                     room = Some(held);
                     Some(body.map(|body| (body, None)))
                 }
-                Ok(Err(error)) => return Err(error),
+                Ok(Err(error)) => {
+                    // The body failed or stopped inside a frame: there is no request to answer.
+                    stream.stop_stream(h3::error::Code::H3_REQUEST_INCOMPLETE);
+                    return Err(error);
+                }
                 Err(_) => None,
             }
         }
@@ -141,7 +154,7 @@ async fn serve_h3_request(
         .get(http::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
-    let mut response = match read {
+    let response = match read {
         Some(Ok((body, streamed))) => {
             let (parts, ()) = request.into_parts();
             runner
@@ -165,6 +178,15 @@ async fn serve_h3_request(
     };
     // The body's room in the budget is held for as long as the request held the body.
     drop(room);
+    answer(&mut stream, response, runner).await
+}
+
+/// Sends the runner's answer, and journals the request once it is out.
+async fn answer(
+    stream: &mut h3::server::RequestStream<h3_quinn::SendStream<Bytes>, Bytes>,
+    mut response: RunnerResponse,
+    runner: &Runner,
+) -> Result<(), h3::error::StreamError> {
     let mut head = http::Response::new(());
     *head.status_mut() = http::StatusCode::from_u16(response.status)
         .unwrap_or(http::StatusCode::INTERNAL_SERVER_ERROR);
@@ -202,19 +224,15 @@ async fn serve_h3_request(
 /// Reads a request body up to the cap, charging `room` for each piece as it arrives; a body that
 /// is too long, or that there is no room for, is answered, not read to the end.
 async fn read_body(
-    stream: &mut h3::server::RequestStream<h3_quinn::RecvStream, Bytes>,
+    stream: &mut h3::server::RequestStream<quic_stream::RecvStream, Bytes>,
     limit: usize,
     room: &mut BodyRoom,
 ) -> Result<Result<Bytes, RunnerResponse>, h3::error::StreamError> {
     let mut body = BytesMut::new();
-    while let Some(mut chunk) = stream.recv_data().await? {
-        while chunk.has_remaining() {
-            let piece = chunk.chunk();
-            if let Err(why) = room.keep(&mut body, piece, limit) {
-                return Ok(Err(unkept(why)));
-            }
-            let read = piece.len();
-            chunk.advance(read);
+    // The end is the client's, not an empty or unfinished frame's: see `body::h3_data`.
+    while let Some(chunk) = body::h3_data(stream).await? {
+        if let Err(why) = room.keep(&mut body, &chunk, limit) {
+            return Ok(Err(unkept(why)));
         }
     }
     Ok(Ok(body.freeze()))

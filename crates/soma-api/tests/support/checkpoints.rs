@@ -1,0 +1,36 @@
+//! What the route double holds for the checkpoint routes: a store, and one launch record.
+
+/// The published checkpoints and the recorded launch of the one sandbox the double serves.
+#[derive(Default)]
+pub struct CheckpointFake {
+    /// What the host has published; a destroy leaves it, as a host that keeps checkpoints does.
+    pub published: Vec<soma_local::CheckpointReceipt>,
+    /// The shape and name the sandbox's durable record holds.
+    pub recorded_shape: Option<soma::MachineShape>,
+    pub recorded_name: Option<soma::MachineName>,
+    /// Every restore that reached the engine, as it was asked.
+    pub restored: Vec<soma::LaunchMachineRequest>,
+    /// Every checkpoint a discard removed, in order.
+    pub discarded: Vec<soma::OperationId>,
+    /// An earlier discard retired a checkpoint and its files could not be removed, so no
+    /// listing shows it.
+    pub unfinished_discard: bool,
+}
+
+impl CheckpointFake {
+    /// Publishes one checkpoint of the fixture sandbox under `id`.
+    pub fn publish(&mut self, id: &str) {
+        let digest = |fill: &str| format!("sha256:{}", fill.repeat(64));
+        self.published.push(soma_local::CheckpointReceipt {
+            instance_id: soma::InstanceId::new(super::FIXTURE_INSTANCE_ID).expect("instance"),
+            checkpoint_id: soma::OperationId::new(id).expect("checkpoint"),
+            generation_id: soma::GenerationId::new(digest("1")).expect("generation"),
+            state_digest: digest("2"),
+            memory_digest: digest("3"),
+            memory_bytes: 4096,
+            overlay_bytes: 0,
+            overlay_digest: None,
+            volume: None,
+        });
+    }
+}

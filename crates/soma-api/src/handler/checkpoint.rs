@@ -1,7 +1,11 @@
 use soma::{InstanceId, OperationId};
-use soma_local::CheckpointFailure;
 
 use crate::{envelope::ApiError, facade::SandboxFacade, http::response::Response};
+
+mod launched;
+mod published;
+pub(crate) mod refusal;
+pub(super) use published::list;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -15,36 +19,9 @@ pub(super) fn serve<F: SandboxFacade + ?Sized>(
     body: &[u8],
 ) -> Result<Response, ApiError> {
     let body: CheckpointBody = super::parse(body)?;
-    let receipt =
-        facade
-            .checkpoint(instance, &body.operation_id)
-            .map_err(|failure| match failure {
-                CheckpointFailure::NotFound => ApiError::not_found(),
-                CheckpointFailure::Unsupported => ApiError::new(
-                    409,
-                    "checkpoint_unsupported",
-                    "checkpoint capture is unavailable for this sandbox",
-                    false,
-                ),
-                CheckpointFailure::CaptureRefused => ApiError::new(
-                    409,
-                    "checkpoint_refused",
-                    "the sandbox did not meet checkpoint capture requirements",
-                    false,
-                ),
-                CheckpointFailure::Storage => ApiError::new(
-                    503,
-                    "checkpoint_storage_unavailable",
-                    "the host did not confirm checkpoint publication",
-                    true,
-                ),
-                CheckpointFailure::Unconfirmed => ApiError::new(
-                    503,
-                    "checkpoint_unconfirmed",
-                    "the host did not confirm the sandbox state",
-                    true,
-                ),
-            })?;
+    let receipt = facade
+        .checkpoint(instance, &body.operation_id)
+        .map_err(refusal::capture)?;
     Ok(super::success(200, "sandbox.checkpoint", &receipt, None))
 }
 
@@ -63,26 +40,7 @@ pub(super) fn discard<F: SandboxFacade + ?Sized>(
     let body: DiscardBody = super::parse(body)?;
     facade
         .discard_checkpoint(instance, &body.checkpoint_id, &body.state_digest)
-        .map_err(|failure| match failure {
-            CheckpointFailure::Unsupported => ApiError::new(
-                409,
-                "checkpoint_discard_unsupported",
-                "checkpoint storage is unavailable",
-                false,
-            ),
-            CheckpointFailure::CaptureRefused => ApiError::new(
-                409,
-                "checkpoint_identity_mismatch",
-                "checkpoint receipt identity did not match",
-                false,
-            ),
-            _ => ApiError::new(
-                503,
-                "checkpoint_discard_unconfirmed",
-                "the host did not confirm checkpoint removal",
-                true,
-            ),
-        })?;
+        .map_err(refusal::discard)?;
     Ok(super::success(
         200,
         "sandbox.checkpoint.discard",
@@ -101,8 +59,12 @@ pub(crate) struct RestoreBody {
     operation_id: OperationId,
     checkpoint_id: OperationId,
     image: String,
-    shape: soma::MachineShape,
+    /// Left out, the sandbox restores with the shape and name its record holds (ADR 0093).
+    shape: Option<soma::MachineShape>,
     name: Option<soma::MachineName>,
+    /// Asks the host not to end the restored machine for idleness; no record holds it (ADR 0102).
+    #[serde(default)]
+    keep_alive: bool,
 }
 
 pub(super) fn restore<F: SandboxFacade + ?Sized>(
@@ -133,12 +95,21 @@ fn try_restore<F: SandboxFacade + ?Sized>(
         return Err(super::MissingCapability::DurableMachineHosting.error());
     }
     let body: RestoreBody = super::parse(body)?;
+    // The runner ends a sandbox by its own lifetime rules, and its create accepts no such field.
+    if body.keep_alive && owner.is_some() {
+        return Err(ApiError::invalid("`keep_alive` is not accepted here"));
+    }
     let _launching = crate::owners::launching(&instance);
     let image = soma::OciImage::parse(body.image)
         .map_err(|_| ApiError::invalid("the image reference is not a valid OCI reference"))?;
-    let mut request =
-        soma::LaunchMachineRequest::new(body.operation_id, instance, image, body.shape);
-    if let Some(name) = owner.or(body.name) {
+    let shape = launched::shape(facade, &instance, body.shape)?;
+    let name = match owner {
+        Some(owner) => Some(owner),
+        None => launched::name(facade, &instance, body.name)?,
+    };
+    let mut request = soma::LaunchMachineRequest::new(body.operation_id, instance, image, shape)
+        .with_keep_alive(body.keep_alive);
+    if let Some(name) = name {
         request = request.with_name(name);
     }
     let result = facade
@@ -160,8 +131,12 @@ pub(crate) struct ForkBody {
     checkpoint_id: OperationId,
     instance_id: InstanceId,
     image: String,
-    shape: soma::MachineShape,
-    name: soma::MachineName,
+    /// Left out, the child takes the shape and name the source's record holds (ADR 0093).
+    shape: Option<soma::MachineShape>,
+    name: Option<soma::MachineName>,
+    /// Asks the host not to end the child for idleness; the source's own choice is not copied.
+    #[serde(default)]
+    keep_alive: bool,
 }
 
 pub(super) fn fork<F: SandboxFacade + ?Sized>(
@@ -181,12 +156,17 @@ pub(super) fn fork<F: SandboxFacade + ?Sized>(
     }
     let image = soma::OciImage::parse(body.image)
         .map_err(|_| ApiError::invalid("the image reference is not a valid OCI reference"))?;
+    let shape = launched::shape(facade, source, body.shape)?;
+    let name = launched::name(facade, source, body.name)?.ok_or_else(|| {
+        ApiError::invalid("the source was created without a name; state `name` for the fork")
+    })?;
     let destination = body.instance_id.clone();
     let _launching = crate::owners::launching(&destination);
     let claimed = super::scope::claim_launch(facade, &destination, tenant)?;
     let request =
-        soma::LaunchMachineRequest::new(body.operation_id, body.instance_id, image, body.shape)
-            .with_name(body.name);
+        soma::LaunchMachineRequest::new(body.operation_id, body.instance_id, image, shape)
+            .with_name(name)
+            .with_keep_alive(body.keep_alive);
     let result = facade
         .fork(request, source, &body.checkpoint_id)
         .map_err(|failure| {

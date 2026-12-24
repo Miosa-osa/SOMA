@@ -9,6 +9,7 @@
 
 use std::{
     collections::HashMap,
+    hash::Hash,
     sync::{Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
@@ -54,44 +55,52 @@ struct Entry {
     window: Option<Window>,
 }
 
-/// The windows of one runner.
-#[derive(Debug, Default)]
-pub struct Windows {
-    inner: Mutex<HashMap<SandboxId, Entry>>,
+/// The windows of one service, by the identity it knows a sandbox by: the runner's sandbox id,
+/// or the Instance id on the loopback listener.
+#[derive(Debug)]
+pub struct Windows<K = SandboxId> {
+    inner: Mutex<HashMap<K, Entry>>,
 }
 
-impl Windows {
-    fn lock(&self) -> MutexGuard<'_, HashMap<SandboxId, Entry>> {
+impl<K> Default for Windows<K> {
+    fn default() -> Self {
+        Self {
+            inner: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+impl<K: Clone + Eq + Hash> Windows<K> {
+    fn lock(&self) -> MutexGuard<'_, HashMap<K, Entry>> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Records the network a sandbox was created with, when the create named one.
-    pub fn created(&self, id: &SandboxId, base: &'static str, windowed: bool) {
-        self.lock().insert(
-            id.clone(),
-            Entry {
-                base: Some(base),
-                windowed,
-                window: None,
-            },
-        );
+    ///
+    /// A window already recorded for the identity is kept: a create replayed for a sandbox that
+    /// is up must not lose the window the service still has to close.
+    pub fn created(&self, id: &K, base: &'static str, windowed: bool) {
+        let mut windows = self.lock();
+        let entry = windows.entry(id.clone()).or_default();
+        entry.base = Some(base);
+        entry.windowed = windowed;
     }
 
     /// Whether the runner knows this sandbox as windowed.
     #[must_use]
-    pub fn is_windowed(&self, id: &SandboxId) -> bool {
+    pub fn is_windowed(&self, id: &K) -> bool {
         self.lock().get(id).is_some_and(|entry| entry.windowed)
     }
 
     /// What the create named, when it named one.
     #[must_use]
-    pub fn base(&self, id: &SandboxId) -> Option<&'static str> {
+    pub fn base(&self, id: &K) -> Option<&'static str> {
         self.lock().get(id).and_then(|entry| entry.base)
     }
 
     /// Marks a window as due now, so the next sweep closes it again. Used when a close was
     /// asked and not confirmed: the window stays recorded until the broker says it is shut.
-    pub fn expire_now(&self, id: &SandboxId) {
+    pub fn expire_now(&self, id: &K) {
         if let Some(window) = self
             .lock()
             .get_mut(id)
@@ -104,7 +113,7 @@ impl Windows {
 
     /// The window open on a sandbox, if any.
     #[must_use]
-    pub fn current(&self, id: &SandboxId) -> Option<Window> {
+    pub fn current(&self, id: &K) -> Option<Window> {
         self.lock().get(id).and_then(|entry| entry.window.clone())
     }
 
@@ -112,7 +121,7 @@ impl Windows {
     ///
     /// The window is recorded before the broker is asked, so a runner that dies or loses the
     /// answer still has it to close.
-    pub fn begin_open(&self, id: &SandboxId, wanted: Window) -> Opening {
+    pub fn begin_open(&self, id: &K, wanted: Window) -> Opening {
         let mut windows = self.lock();
         let entry = windows.entry(id.clone()).or_default();
         match &entry.window {
@@ -130,7 +139,7 @@ impl Windows {
     }
 
     /// The broker confirmed the window; it is open until it expires.
-    pub fn opened(&self, id: &SandboxId, window_id: &str) {
+    pub fn opened(&self, id: &K, window_id: &str) {
         if let Some(window) = self
             .lock()
             .get_mut(id)
@@ -142,26 +151,26 @@ impl Windows {
     }
 
     /// Forgets the window on a sandbox, whatever its id: egress is denied again.
-    pub fn closed(&self, id: &SandboxId) {
+    pub fn closed(&self, id: &K) {
         if let Some(entry) = self.lock().get_mut(id) {
             entry.window = None;
         }
     }
 
     /// Forgets a sandbox that no longer exists.
-    pub fn forget(&self, id: &SandboxId) {
+    pub fn forget(&self, id: &K) {
         self.lock().remove(id);
     }
 
     /// Every sandbox the runner holds a record for, windowed or not.
     #[must_use]
-    pub fn known(&self) -> Vec<SandboxId> {
+    pub fn known(&self) -> Vec<K> {
         self.lock().keys().cloned().collect()
     }
 
     /// The sandboxes whose window has run out (or never finished opening), to be closed.
     #[must_use]
-    pub fn expired(&self, now: Instant) -> Vec<SandboxId> {
+    pub fn expired(&self, now: Instant) -> Vec<K> {
         self.lock()
             .iter()
             .filter(|(_, entry)| {
@@ -187,111 +196,4 @@ pub fn valid_window_id(id: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn sandbox() -> SandboxId {
-        SandboxId::mint('a')
-    }
-
-    fn window(id: &str, lasting: Duration) -> Window {
-        Window {
-            id: id.to_owned(),
-            dns: true,
-            expires: Instant::now() + lasting,
-            opening: false,
-        }
-    }
-
-    #[test]
-    fn a_window_is_opened_once_and_the_same_id_is_the_same_window() {
-        let windows = Windows::default();
-        let id = sandbox();
-        windows.created(&id, "denied", true);
-
-        assert_eq!(
-            windows.begin_open(&id, window("w1", Duration::from_secs(30))),
-            Opening::Fresh
-        );
-        // A second call while the first is still being opened must not be answered as done.
-        assert_eq!(
-            windows.begin_open(&id, window("w1", Duration::from_secs(30))),
-            Opening::InFlight
-        );
-        windows.opened(&id, "w1");
-        let Opening::Already(open) = windows.begin_open(&id, window("w1", Duration::from_secs(99)))
-        else {
-            panic!("the same id is the same window");
-        };
-        // And it extends nothing: the second request's longer ttl is ignored.
-        assert!(open.expires < Instant::now() + Duration::from_secs(40));
-    }
-
-    #[test]
-    fn a_second_window_is_refused_while_one_is_open() {
-        let windows = Windows::default();
-        let id = sandbox();
-        windows.created(&id, "denied", true);
-        assert_eq!(
-            windows.begin_open(&id, window("w1", Duration::from_secs(30))),
-            Opening::Fresh
-        );
-        windows.opened(&id, "w1");
-
-        assert!(matches!(
-            windows.begin_open(&id, window("w2", Duration::from_secs(30))),
-            Opening::Conflict(open) if open.id == "w1"
-        ));
-        windows.closed(&id);
-        assert_eq!(
-            windows.begin_open(&id, window("w2", Duration::from_secs(30))),
-            Opening::Fresh
-        );
-    }
-
-    #[test]
-    fn an_expired_window_is_found_for_closing_and_a_live_one_is_not() {
-        let windows = Windows::default();
-        let (gone, live, never_opened) = (sandbox(), sandbox(), sandbox());
-        for id in [&gone, &live, &never_opened] {
-            windows.created(id, "denied", true);
-        }
-        windows.begin_open(&gone, window("w", Duration::ZERO));
-        windows.begin_open(&live, window("w", Duration::from_mins(5)));
-        let now = Instant::now() + Duration::from_millis(1);
-
-        assert_eq!(windows.expired(now), vec![gone.clone()]);
-        // A window that never finished opening is closed the same way once it runs out.
-        windows.opened(&gone, "w");
-        windows.closed(&gone);
-        assert!(windows.expired(now).is_empty());
-    }
-
-    #[test]
-    fn only_sandboxes_created_windowed_are_known_as_windowed() {
-        let windows = Windows::default();
-        let (windowed, plain, plain_named) = (sandbox(), sandbox(), sandbox());
-        windows.created(&windowed, "denied", true);
-        windows.created(&plain_named, "denied", false);
-
-        assert!(windows.is_windowed(&windowed));
-        assert!(!windows.is_windowed(&plain));
-        assert!(
-            !windows.is_windowed(&plain_named),
-            "a named denied sandbox is not windowed"
-        );
-        assert_eq!(windows.base(&plain_named), Some("denied"));
-        assert_eq!(windows.base(&plain), None);
-        windows.forget(&windowed);
-        assert!(!windows.is_windowed(&windowed));
-    }
-
-    #[test]
-    fn a_window_id_is_short_and_plain() {
-        assert!(valid_window_id("0b9f2a4e-1c3d-4e5f-8a7b-9c0d1e2f3a4b"));
-        assert!(valid_window_id("call_17.retry-2"));
-        for bad in ["", "has space", "a/b", "line\nbreak", "ü", &"x".repeat(65)] {
-            assert!(!valid_window_id(bad), "{bad:?}");
-        }
-    }
-}
+mod tests;

@@ -1,9 +1,10 @@
 //! Extend, recover, list and count the sandboxes this runner holds.
 
 use super::{
-    Caller, Clock, Duration, HashMap, Instant, Lifetime, Moment, Ordering, Owner, Phase, Record,
-    SandboxId, Sandboxes, Saved, Starting, Unavailable,
+    Caller, Clock, Duration, HashMap, HashSet, Instant, Lifetime, Moment, Ordering, Owner, Phase,
+    Record, SandboxId, Sandboxes, Saved, Starting, Unavailable,
 };
+use crate::runner::principal::Placement;
 
 /// Where a sandbox stands for one caller, whatever phase its record is in.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -11,8 +12,8 @@ pub enum Reach {
     /// This runner holds no record of it. Whether the caller may touch it is then a question for
     /// the state store's tenant label, which is all that is left to ask.
     Unrecorded,
-    /// The caller may address it; with the project it was created in.
-    Within(Option<String>),
+    /// The caller may address it; with where it is recorded.
+    Within(Placement),
     /// It is recorded, and it is another tenant's or outside the caller's projects.
     Outside,
 }
@@ -29,9 +30,7 @@ impl Sandboxes {
         let caller = caller.into();
         match self.lock().get(id) {
             None => Reach::Unrecorded,
-            Some(record) if caller.owns(&record.owner) => {
-                Reach::Within(record.owner.project_id.clone())
-            }
+            Some(record) if caller.owns(&record.owner) => Reach::Within(record.owner.placement()),
             Some(_) => Reach::Outside,
         }
     }
@@ -42,7 +41,9 @@ impl Sandboxes {
     ///
     /// # Errors
     ///
-    /// Returns why the sandbox cannot be addressed.
+    /// Returns why the sandbox cannot be addressed. A hard deadline that has passed is not
+    /// moved: the sandbox would have ended at it had no command been running, and an extend
+    /// that revived it would turn a sandbox that answers "not found" back into one that serves.
     pub fn extend<'a>(
         &self,
         id: &SandboxId,
@@ -55,16 +56,22 @@ impl Sandboxes {
             .get_mut(id)
             .filter(|record| caller.owns(&record.owner))
             .ok_or(Unavailable::NotFound)?;
+        let now = Instant::now();
         match record.phase {
+            Phase::Ready | Phase::Busy if record.clock.hard_expired(now) => {
+                Err(Unavailable::Overdue)
+            }
             Phase::Ready | Phase::Busy => {
-                record.clock.extend(idle, Instant::now());
-                self.remember(id, record);
-                Ok(record.clock.deadline())
+                record.clock.extend(idle, now);
+                let deadline = record.clock.deadline();
+                drop(records);
+                self.settle(id);
+                Ok(deadline)
             }
             Phase::Creating | Phase::Starting(_) => Err(Unavailable::NotFound),
             Phase::Failed { failure, .. } => Err(Unavailable::LaunchFailed(failure)),
             Phase::Destroyed { at } => Err(Unavailable::Destroyed(
-                record.owner.clone(),
+                Box::new(record.owner.clone()),
                 at.saturating_duration_since(record.owner.created),
             )),
         }
@@ -78,22 +85,32 @@ impl Sandboxes {
     /// no entry for it under this tenant: such a sandbox is marked as owing its tenant's cap,
     /// which [`Self::cap_unrecorded`] applies once the cap is known. The mark is kept in the
     /// entry written for it here, so a restart before the cap was known still owes it.
+    ///
+    /// An id a create of this process reserved is never adopted. Such a sandbox is either still
+    /// recorded, or its create gave it up and its machine is being taken down: a recovery that
+    /// runs while the runner serves can find that machine in a listing taken a moment earlier,
+    /// and adopting it would count a sandbox that does not exist against its tenant.
     pub fn recover(&self, id: SandboxId, owner: Owner, lifetime: Lifetime) {
+        if self.minted_here(&id) {
+            return;
+        }
+        let saved = self
+            .ledger
+            .as_ref()
+            .and_then(|ledger| ledger.load(&id))
+            .filter(|saved| saved.tenant_id == owner.tenant_id);
+        let unrecorded = saved.is_none();
+        let settled = unrecorded.then(|| id.clone());
         let mut records = self.lock();
         let std::collections::hash_map::Entry::Vacant(vacant) = records.entry(id) else {
             return;
         };
-        let id = vacant.key();
-        let saved = self
-            .ledger
-            .as_ref()
-            .and_then(|ledger| ledger.load(id))
-            .filter(|saved| saved.tenant_id == owner.tenant_id);
         let record = if let Some(saved) = saved {
             let (created, clock) = saved.resume(Moment::now());
             let owner = Owner {
                 key_id: saved.key_id,
                 project_id: saved.project_id,
+                scope_id: saved.scope_id,
                 created,
                 ..owner
             };
@@ -104,11 +121,14 @@ impl Sandboxes {
             let clock = Clock::start(lifetime, owner.created);
             let mut record = Record::new(owner, clock, Phase::Ready);
             record.uncapped = true;
-            self.remember(id, &record);
             record
         };
         record.owner.slot.fetch_add(1, Ordering::AcqRel);
         vacant.insert(record);
+        drop(records);
+        if let Some(id) = settled {
+            self.settle(&id);
+        }
     }
 
     /// Gives every sandbox recovered without a ledger entry its tenant's lifetime cap, counted
@@ -117,41 +137,53 @@ impl Sandboxes {
     /// `max_lifetime` answers `None` while the tenant's policy has not arrived, and the sandbox
     /// keeps waiting; `Some(None)` is a tenant with no cap.
     pub fn cap_unrecorded(&self, max_lifetime: impl Fn(&str) -> Option<Option<Duration>>) {
+        let mut capped = Vec::new();
         for (id, record) in self.lock().iter_mut().filter(|(_, record)| record.uncapped) {
             let Some(cap) = max_lifetime(&record.owner.tenant_id) else {
                 continue;
             };
             record.uncapped = false;
-            if let Some(cap) = cap {
-                record.clock.cap(record.owner.created + cap);
+            // A cap too long to be a moment on this clock is one that never comes.
+            if let Some(deadline) = cap.and_then(|cap| record.owner.created.checked_add(cap)) {
+                record.clock.cap(deadline);
             }
-            // Written either way: the entry stops saying a cap is owed.
-            self.remember(id, record);
+            capped.push(id.clone());
+        }
+        // Settled either way: the entry stops saying a cap is owed.
+        for id in &capped {
+            self.settle(id);
         }
     }
 
-    /// Removes the ledger entries of sandboxes this registry does not hold.
+    /// Removes the ledger entries of sandboxes this registry does not hold and `owed` does not
+    /// name.
     ///
-    /// The registry is locked for the whole of it. Every entry is written under the same lock as
-    /// its record is made, so no entry can appear between the look at the registry and the
-    /// removal.
-    pub fn prune_ledger(&self) {
+    /// `owed` is the sandboxes the state store still has but a recovery could not adopt: a
+    /// record it could not read, a release still in flight. Their entries are kept, because the
+    /// start that can read them again needs the deadline, key and project they hold.
+    pub fn prune_ledger(&self, owed: &HashSet<SandboxId>) {
         if let Some(ledger) = &self.ledger {
-            let records = self.lock();
-            ledger.prune(|id| records.contains_key(id));
+            ledger.prune(|id| owed.contains(id) || self.lock().contains_key(id));
         }
     }
 
-    pub(super) fn remember(&self, id: &SandboxId, record: &Record) {
+    /// Brings the ledger's entry for `id` in line with its record as it stands now: an entry for
+    /// a sandbox the host holds, none for one that ended or was never created.
+    ///
+    /// It is called after the registry's lock is released, never under it: the write is a file
+    /// operation, and every call on every sandbox of this runner takes that lock.
+    pub(super) fn settle(&self, id: &SandboxId) {
         if let Some(ledger) = &self.ledger {
-            let saved = Saved::of(&record.owner, &record.clock, record.uncapped, Moment::now());
-            ledger.save(id, &saved);
-        }
-    }
-
-    pub(super) fn forget(&self, id: &SandboxId) {
-        if let Some(ledger) = &self.ledger {
-            ledger.forget(id);
+            ledger.settle(id, || {
+                let records = self.lock();
+                let record = records.get(id).filter(|record| record.phase.live())?;
+                Some(Saved::of(
+                    &record.owner,
+                    &record.clock,
+                    record.uncapped,
+                    Moment::now(),
+                ))
+            });
         }
     }
 
@@ -180,7 +212,7 @@ impl Sandboxes {
             Phase::Starting(launch) => Ok(Some(launch.clone())),
             Phase::Failed { failure, .. } => Err(Unavailable::LaunchFailed(*failure)),
             Phase::Destroyed { at } => Err(Unavailable::Destroyed(
-                record.owner.clone(),
+                Box::new(record.owner.clone()),
                 at.saturating_duration_since(record.owner.created),
             )),
             Phase::Creating | Phase::Ready | Phase::Busy => Ok(None),

@@ -9,18 +9,25 @@
 //! An event carries text, so a chunk that ends inside a multi-byte character holds the partial
 //! character back until the next chunk completes it ([`Utf8Splitter`]). A stream with no output
 //! sends no `stdout` or `stderr` event at all; it used to send one empty event of each.
+//!
+//! A stream ends with `exit` only when every piece of output before it was handed to the
+//! reader. A reader that takes nothing for the stall limit loses the output that follows, and
+//! that stream ends with an `error` event (`STREAM_OUTPUT_DROPPED`, carrying the exit code in
+//! its details) or, if the reader is still not reading, with no closing event at all. A reader
+//! that closed the stream is a different thing: nobody is left to tell, the command runs to
+//! its end, and it is journaled as the command it was, with its exit code.
 
 use std::{sync::Arc, time::Duration, time::Instant};
 
 use bytes::Bytes;
 use serde::Serialize;
-use tokio::sync::mpsc;
+use tokio::sync::mpsc::{self, error::SendTimeoutError};
 
 use crate::runner::{
     backend::{Backend, Busy},
     journal::{EntryKind, Journal},
     keys::Principal,
-    limits::STREAM_STALL_TIMEOUT,
+    limits,
     public_wire::PlatformError,
     sandboxes::Sandboxes,
 };
@@ -41,6 +48,13 @@ use super::{
 const KEEPALIVE: Duration = Duration::from_secs(10);
 /// Events buffered for a slow reader before the producer waits.
 const STREAM_BUFFER: usize = 16;
+/// How long one event waits for its reader. The tests stall a reader on purpose, so they wait
+/// a fraction of a second for what a deployment waits two minutes for.
+const STREAM_STALL_TIMEOUT: Duration = if cfg!(test) {
+    Duration::from_millis(200)
+} else {
+    limits::STREAM_STALL_TIMEOUT
+};
 
 #[derive(Serialize)]
 struct Text<'a> {
@@ -129,18 +143,25 @@ impl Run {
         let runtime = tokio::runtime::Handle::current();
         let call = self.backend.call(move |facade| {
             let (mut stdout, mut stderr) = (Utf8Splitter::default(), Utf8Splitter::default());
-            let mut reader_gone = false;
+            // `Some(true)`: the reader stalled and output was dropped. `Some(false)`: the
+            // reader closed the stream, so nothing more is sent and nothing was owed to it.
+            let mut stopped = None;
             let mut send = |name: &str, text: String| {
-                if text.is_empty() || reader_gone {
+                if text.is_empty() || stopped.is_some() {
                     return;
                 }
                 let data = crate::runner::public_wire::encode(&Text { text: &text });
                 // The command runs on a blocking thread, so waiting for a slow reader here is
                 // backpressure on the guest exchange. A reader that takes nothing for the stall
                 // limit is gone: the command runs on to its own end and its output is dropped,
-                // instead of this thread, its lease and the sandbox waiting on the reader.
+                // instead of this thread, its lease and the sandbox waiting on the reader. The
+                // drop is reported with the result, so the stream cannot end as a whole one.
                 let sent = events.send_timeout(frame(name, &data), STREAM_STALL_TIMEOUT);
-                reader_gone = runtime.block_on(sent).is_err();
+                stopped = match runtime.block_on(sent) {
+                    Ok(()) => None,
+                    Err(SendTimeoutError::Timeout(_)) => Some(true),
+                    Err(SendTimeoutError::Closed(_)) => Some(false),
+                };
             };
             let result = facade.execute_streaming(request, &mut |channel, bytes| match channel {
                 soma::OutputChannel::Stdout => send("stdout", stdout.push(bytes)),
@@ -148,7 +169,7 @@ impl Run {
             });
             send("stdout", stdout.finish());
             send("stderr", stderr.finish());
-            result
+            (result, stopped == Some(true))
         });
         tokio::pin!(call);
         let mut keepalive = tokio::time::interval(KEEPALIVE);
@@ -164,15 +185,21 @@ impl Run {
         };
         self.sandboxes.release(id);
         match outcome {
-            Ok((Ok(executed), _)) => {
-                if let Some(code) = exit_code(executed.status) {
+            Ok(((Ok(executed), dropped), _)) => match exit_code(executed.status) {
+                // An `exit` says the output before it is all there is. After a drop that is
+                // false, and a reader that came back would take a cut-off stream for a whole
+                // one, so the stream ends with an error that says what happened.
+                Some(code) if dropped => {
+                    let (status, _) = self.error(&output_dropped(code)).await;
+                    (status, Some(code))
+                }
+                Some(code) => {
                     self.event("exit", &Exit { exit_code: code }).await;
                     (200, Some(code))
-                } else {
-                    self.error(&PlatformError::agent_unavailable()).await
                 }
-            }
-            Ok((Err(failure), _)) => self.error(&failure_error(&failure)).await,
+                None => self.error(&PlatformError::agent_unavailable()).await,
+            },
+            Ok(((Err(failure), _), _)) => self.error(&failure_error(&failure)).await,
             Err(Busy) => {
                 let busy = PlatformError::new(
                     429,
@@ -201,6 +228,18 @@ impl Run {
     async fn last(&self, event: Bytes) {
         let _sent = self.sender.send_timeout(event, STREAM_STALL_TIMEOUT).await;
     }
+}
+
+/// The closing error of a stream whose reader stalled: the command ran, and `exit_code` is how
+/// it ended, but output after the stall was not delivered.
+fn output_dropped(exit_code: i32) -> PlatformError {
+    PlatformError::new(
+        408,
+        "STREAM_OUTPUT_DROPPED",
+        "the reader took no output for the stall limit, so later output was dropped; the command ran to its end",
+        false,
+    )
+    .with_details(serde_json::json!({ "exit_code": exit_code }))
 }
 
 /// One SSE event. JSON never holds a raw newline, so the data is always one `data:` line.

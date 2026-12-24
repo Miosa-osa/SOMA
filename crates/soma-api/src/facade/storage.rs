@@ -80,6 +80,20 @@ pub trait SandboxStorage {
         Err(soma_local::CheckpointFailure::Unsupported)
     }
 
+    /// The receipt of every checkpoint a sandbox has published on this host.
+    ///
+    /// The default has no checkpoint store, so it has published none.
+    ///
+    /// # Errors
+    ///
+    /// Returns the storage failure when the store cannot be read.
+    fn checkpoints(
+        &mut self,
+        _instance: &soma::InstanceId,
+    ) -> Result<Vec<soma_local::CheckpointReceipt>, soma_local::CheckpointFailure> {
+        Ok(Vec::new())
+    }
+
     /// Discards an exact published checkpoint after its consumer is finished.
     ///
     /// # Errors
@@ -92,6 +106,20 @@ pub trait SandboxStorage {
         _state_digest: &soma::GenerationId,
     ) -> Result<(), soma_local::CheckpointFailure> {
         Err(soma_local::CheckpointFailure::Unsupported)
+    }
+
+    /// Finishes every discard of a sandbox's checkpoints that stopped before its files were gone.
+    ///
+    /// The default has no checkpoint store, so it has nothing to finish.
+    ///
+    /// # Errors
+    ///
+    /// Returns a refusal while a discarded checkpoint's files are still on the host.
+    fn finish_checkpoint_discards(
+        &mut self,
+        _instance: &soma::InstanceId,
+    ) -> Result<(), soma_local::CheckpointFailure> {
+        Ok(())
     }
 
     /// Opens a published capture for an off-host backup, for its authorized owner (ADR 0064).

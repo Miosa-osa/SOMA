@@ -7,8 +7,11 @@
 //! `docs/product/reference/api-surface.md` records the surface of every minor, and a test fails when the
 //! surface changes without it.
 
+mod executable;
+
 use std::fmt;
 
+pub use executable::running_executable_digest;
 use serde::Serialize;
 use soma_version::{Build, Protocol};
 
@@ -20,7 +23,7 @@ use crate::{
 };
 
 /// The API version this build serves.
-pub const API_VERSION: ApiVersion = ApiVersion::new(1, 15);
+pub const API_VERSION: ApiVersion = ApiVersion::new(1, 16);
 
 /// The header that carries an API version: the one a response was served under, and the one a
 /// request needs, `MAJOR` or `MAJOR.MINOR`.
@@ -157,7 +160,9 @@ pub fn handle_version(request: &Request, build: &Build) -> Response {
         source: build.source().as_str(),
         profile: build.profile(),
         target: build.target(),
+        executable_digest: running_executable_digest(),
         protocols: ProtocolMap(&protocols),
+        terminal: TerminalLimits::SERVED,
     };
     Response::new(
         200,
@@ -175,7 +180,36 @@ struct VersionBody<'a> {
     source: &'static str,
     profile: &'static str,
     target: &'static str,
+    /// `sha256:<hex>` of the executable image answering this request, or null when it cannot be
+    /// read; it is the running image, not the file now at the installed path.
+    executable_digest: Option<&'static str>,
     protocols: ProtocolMap<'a>,
+    terminal: TerminalLimits,
+}
+
+/// What the terminal routes hold a caller to, stated so a client does not have to discover it.
+///
+/// A sandbox has one terminal session, not one per caller: a second open answers the refusal
+/// `already_open`, and every reader of the session takes bytes no other reader will see. An open
+/// takes a size and nothing else, so a client that wants a working directory, an environment or a
+/// program types them, in writes of at most `max_input_bytes` each.
+#[derive(Clone, Copy, Serialize)]
+struct TerminalLimits {
+    sessions_per_sandbox: u8,
+    max_input_bytes: usize,
+    max_wait_ms: u32,
+    max_columns: u16,
+    max_rows: u16,
+}
+
+impl TerminalLimits {
+    const SERVED: Self = Self {
+        sessions_per_sandbox: 1,
+        max_input_bytes: soma::MAX_PTY_CHUNK_BYTES,
+        max_wait_ms: soma::MAX_PTY_WAIT_MILLIS,
+        max_columns: soma::MAX_PTY_COLUMNS,
+        max_rows: soma::MAX_PTY_ROWS,
+    };
 }
 
 /// The protocols, rendered as one object from name to version.

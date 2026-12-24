@@ -46,6 +46,12 @@ pub(super) fn refusal_for(code: u16) -> ApiError {
     match FailureCode::from_wire(code) {
         Some(FailureCode::VolumeMissing) => not_found(),
         Some(FailureCode::VolumeBusy) => conflict("VolumeBusy", "the volume is still in use"),
+        // A destroy that names an Instance the volume is not bound to: nothing was changed, and
+        // waiting does not help, which is what tells it from a volume that is still in use.
+        Some(FailureCode::VolumeInstanceMismatch) => conflict(
+            "VolumeInstanceMismatch",
+            "the volume is bound to another instance",
+        ),
         Some(FailureCode::Conflict) => {
             conflict("Conflict", "a replayed operation carried a changed intent")
         }

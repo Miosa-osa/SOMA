@@ -4,7 +4,6 @@
 //! module may read them, so the split costs nothing but a `use`.
 
 use super::*;
-use soma_api::volumes::{VolumeBody, VolumeFailure, VolumeOperation, VolumeReport};
 
 impl SandboxFacade for FakeFacade {
     fn hosts_addressable_sandboxes(&self) -> bool {
@@ -36,11 +35,20 @@ impl SandboxFacade for FakeFacade {
             .map_or_else(|| Ok(echo_guest(port)), Err)
     }
 
+    fn set_egress(
+        &mut self,
+        _instance_id: &soma::InstanceId,
+        request: soma_local::EgressSetRequest,
+    ) -> Result<soma_local::EgressSetOutcome, soma_local::EgressSetFailure> {
+        self.egress.set(request)
+    }
+
     fn launch(
         &mut self,
         request: LaunchMachineRequest,
     ) -> Result<LifecycleOutcome, ManagedFailure> {
         self.launched_volume = request.volume().cloned();
+        self.egress.windowed = request.windowed_egress();
         if self.swept_while_launching {
             soma_api::retention::TerminalRecords::release(self, request.instance_id())
                 .expect("the sweep reads the record");
@@ -73,6 +81,9 @@ impl SandboxFacade for FakeFacade {
         request: ExecuteMachineRequest,
     ) -> Result<CommandOutcome, ManagedFailure> {
         self.record(Call::Execute)?;
+        if let Some(failure) = self.command_failure.take() {
+            return Err(failure);
+        }
         self.last_stdin = request.command().context().stdin().to_vec();
         self.last_environment = request.command().context().environment().to_vec();
         let receipt = receipt();
@@ -98,8 +109,18 @@ impl SandboxFacade for FakeFacade {
     }
 
     fn terminal(&mut self, request: PtyMachineRequest) -> Result<TerminalOutcome, ManagedFailure> {
+        if self.terminal == TerminalMode::TurnHeld && request.turn_wait().is_some() {
+            return Err(ManagedFailure::StateStore(
+                soma::StateStoreFailureKind::Conflict,
+            ));
+        }
         self.record(Call::Terminal)?;
         let operation = request.operation().clone();
+        if let (TerminalMode::Silent, soma::PtyOperation::Read { wait_millis }) =
+            (self.terminal, &operation)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(u64::from(*wait_millis)));
+        }
         let answer = terminal::answer_for(&mut self.session, &operation);
         Ok(TerminalOutcome {
             instance_id: soma::InstanceId::new(FIXTURE_INSTANCE_ID)
@@ -138,74 +159,27 @@ impl SandboxFacade for FakeFacade {
     ) -> Result<LifecycleOutcome, ManagedFailure> {
         self.lifecycle(Call::Destroy)
     }
-}
 
-impl SandboxStorage for FakeFacade {
-    fn owners(&self) -> Option<&soma_api::owners::Owners> {
-        Some(&self.owners)
+    fn restore_owner(
+        &mut self,
+        _instance: &soma::InstanceId,
+    ) -> Result<Option<soma::MachineName>, ManagedFailure> {
+        Ok(self.checkpoints.recorded_name.clone())
     }
 
-    fn suspension_tenant(
+    fn recorded_shape(
         &mut self,
-        _suspension_id: &str,
-    ) -> Result<String, soma_local::SuspensionFailure> {
-        self.suspended_for
-            .map(str::to_owned)
-            .ok_or(soma_local::SuspensionFailure::Unknown)
+        _instance: &soma::InstanceId,
+    ) -> Result<Option<soma::MachineShape>, ManagedFailure> {
+        Ok(self.checkpoints.recorded_shape.clone())
     }
 
-    fn resume_suspension(
+    fn restore(
         &mut self,
-        request: &soma_local::ResumeRequest,
-    ) -> Result<LifecycleOutcome, soma_local::SuspensionFailure> {
-        self.suspended_for = None;
-        Ok(LifecycleOutcome {
-            instance_id: request.instance_id.clone(),
-            receipt: receipt(),
-        })
-    }
-
-    fn discard_suspension(
-        &mut self,
-        _suspension_id: &str,
-    ) -> Result<(), soma_local::SuspensionFailure> {
-        self.suspended_for = None;
-        Ok(())
-    }
-
-    fn volume_binding(
-        &mut self,
-        instance: &str,
-    ) -> Result<soma_api::volumes::VolumeBinding, soma_api::volumes::VolumeFailure> {
-        self.volume_calls.push(instance.to_owned());
-        self.binding
-            .clone()
-            .ok_or(soma_api::volumes::VolumeFailure::Refused(14))
-    }
-
-    fn volume_owned(
-        &mut self,
-        _instance: &str,
-    ) -> Result<Option<soma_api::volumes::OwnedVolume>, soma_api::volumes::VolumeFailure> {
-        Ok(self.owned.clone())
-    }
-
-    fn volume(
-        &mut self,
-        operation: VolumeOperation,
-        _body: &VolumeBody,
-    ) -> Result<VolumeReport, VolumeFailure> {
-        self.volume_operations.push(operation.name());
-        Ok(VolumeReport {
-            volume_id: self
-                .owned
-                .as_ref()
-                .map_or_else(String::new, |owned| owned.volume.clone()),
-            operation: operation.name(),
-            device: "vdc",
-            state: "detached",
-            ready: true,
-            fsck: None,
-        })
+        request: LaunchMachineRequest,
+        _checkpoint: &soma::OperationId,
+    ) -> Result<LifecycleOutcome, ManagedFailure> {
+        self.checkpoints.restored.push(request);
+        self.lifecycle(Call::Launch)
     }
 }

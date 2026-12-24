@@ -9,12 +9,15 @@ use crate::{
     runner::{
         idle::Lifetime,
         keys::Principal,
+        principal::Placement,
         public_wire::PlatformError,
         sandboxes::{Owner, Reach, Reservation, Unavailable},
     },
 };
 
-use super::{Runner, RunnerResponse, TENANT_LABEL_PREFIX, Timing, forward};
+use super::{
+    Runner, RunnerResponse, TENANT_LABEL_PREFIX, Timing, checkpoint::RetainedCheckpoint, forward,
+};
 
 impl Runner {
     pub(super) async fn restore(
@@ -55,9 +58,13 @@ impl Runner {
                 // Not held is two things: a sandbox this runner lost its record of, which the
                 // tenant label below may still vouch for, and one it records outside this key's
                 // scope, which is not there for this key and must not read as one that is.
-                if self.sandboxes.reach(&id, principal) == Reach::Outside {
+                let reach = self.sandboxes.reach(&id, principal);
+                let named = named_checkpoint(body);
+                let Ok(placed) =
+                    self.durable_project(principal, reach, &instance, named.as_deref())
+                else {
                     return not_found();
-                }
+                };
                 let probe = instance.clone();
                 match self
                     .backend
@@ -71,13 +78,7 @@ impl Runner {
                 if !principal.tenant.admit() {
                     return RunnerResponse::refusal(429, "rate_limited");
                 }
-                let owner = Owner {
-                    tenant_id: tenant.clone(),
-                    key_id: Some(principal.key.key_id.clone()),
-                    project_id: None,
-                    created: Instant::now(),
-                    slot: principal.tenant.counter(),
-                };
+                let owner = readmitted(principal, placed);
                 // The same lifetime a create that names no timeout gets: the tenant's default
                 // as a deadline, under the tenant's cap.
                 let lifetime = Lifetime::for_create(
@@ -125,6 +126,67 @@ impl Runner {
             Err(_) => RunnerResponse::runtime_busy(),
         }
     }
+}
+
+impl Runner {
+    /// Where a call is recorded (its project, and the scope entry it is confined to) when it reaches the durable state of `instance` without
+    /// holding its record, as a fork from it or a restore of it does.
+    ///
+    /// The runner's own record says so when it has one. Without one, an indexed checkpoint of
+    /// that sandbox remembers its project, and with neither the project is unknown: the tenant
+    /// label then vouches for the sandbox to an unscoped key, and a scoped key is refused.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err` when the sandbox, or the checkpoint named, is outside the key's scope.
+    pub(super) fn durable_project(
+        &self,
+        principal: &Principal,
+        reach: Reach,
+        instance: &soma::InstanceId,
+        checkpoint_id: Option<&str>,
+    ) -> Result<Placement, ()> {
+        let retained = checkpoint_id
+            .and_then(|checkpoint| self.checkpoints.get(checkpoint))
+            .filter(|entry| entry.instance_id == *instance);
+        if retained
+            .as_ref()
+            .is_some_and(|entry| !entry.answers_to(&principal.key))
+        {
+            return Err(());
+        }
+        let remembered = retained
+            .as_ref()
+            .map(RetainedCheckpoint::placement)
+            .unwrap_or_default();
+        match reach {
+            Reach::Within(recorded) if recorded.scope().is_some() => Ok(recorded),
+            Reach::Within(_) => Ok(remembered),
+            Reach::Unrecorded if retained.is_some() || principal.key.projects.reaches(None) => {
+                Ok(remembered)
+            }
+            Reach::Outside | Reach::Unrecorded => Err(()),
+        }
+    }
+}
+
+/// The owner of a sandbox that a restore or a fork records for `principal`, whose tenant slot the
+/// caller has already taken.
+pub(super) fn readmitted(principal: &Principal, placed: Placement) -> Owner {
+    Owner {
+        tenant_id: principal.key.tenant_id.clone(),
+        key_id: Some(principal.key.key_id.clone()),
+        project_id: placed.project_id,
+        scope_id: placed.scope_id,
+        created: Instant::now(),
+        slot: principal.tenant.counter(),
+    }
+}
+
+/// The `checkpoint_id` a restore body names, if it can be read at all.
+fn named_checkpoint(body: &[u8]) -> Option<String> {
+    let body: serde_json::Value = serde_json::from_slice(body).ok()?;
+    Some(body.get("checkpoint_id")?.as_str()?.to_owned())
 }
 
 fn not_found() -> RunnerResponse {

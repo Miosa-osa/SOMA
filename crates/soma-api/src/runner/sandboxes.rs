@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet, VecDeque},
     sync::{Mutex, atomic::Ordering},
     time::{Duration, Instant},
 };
@@ -27,8 +27,12 @@ pub use reservation::Reservation;
 #[derive(Debug, Default)]
 pub struct Sandboxes {
     records: Mutex<HashMap<SandboxId, Record>>,
-    /// Where each sandbox's lifetime is kept across a restart; `None` keeps nothing.
+    /// Where each sandbox's lifetime is kept across a restart; `None` keeps nothing. No file of
+    /// it is touched while `records` is locked: see [`Self::settle`].
     ledger: Option<Ledger>,
+    /// The ids the creates of this process reserved lately, oldest first, with when. A recovery
+    /// never adopts one: see [`Self::recover`].
+    minted: Mutex<VecDeque<(Instant, SandboxId)>>,
 }
 
 impl Sandboxes {
@@ -41,8 +45,8 @@ impl Sandboxes {
     #[must_use]
     pub fn persisted(ledger: Ledger) -> Self {
         Self {
-            records: Mutex::default(),
             ledger: Some(ledger),
+            ..Self::default()
         }
     }
 
@@ -53,11 +57,12 @@ impl Sandboxes {
             Clock::start(lifetime, owner.created),
             Phase::Creating,
         );
-        // The entry is written under the lock that makes the record, as every entry is: a prune
-        // then never sees one without the other, and so never removes an entry that is owed.
-        let mut records = self.lock();
-        self.remember(&id, &record);
-        records.insert(id, record);
+        self.mint(&id, Instant::now());
+        // The record is made before its entry is settled, as every record is: a prune that finds
+        // an entry with no record is then looking at one nothing owes.
+        let settled = id.clone();
+        self.lock().insert(id, record);
+        self.settle(&settled);
     }
 
     /// Reserves an existing durable identity after the authenticated owner takes a slot.
@@ -69,13 +74,15 @@ impl Sandboxes {
         lifetime: Lifetime,
     ) -> bool {
         let clock = Clock::start(lifetime, owner.created);
-        let mut records = self.lock();
-        if records.contains_key(&id) {
-            return false;
+        let settled = id.clone();
+        {
+            let mut records = self.lock();
+            if records.contains_key(&id) {
+                return false;
+            }
+            records.insert(id, Record::new(owner, clock, Phase::Creating));
         }
-        let record = Record::new(owner, clock, Phase::Creating);
-        self.remember(&id, &record);
-        records.insert(id, record);
+        self.settle(&settled);
         true
     }
 
@@ -109,23 +116,29 @@ impl Sandboxes {
     /// back as the launch is known to have failed rather than when someone reads about it. The
     /// record itself is kept as a tombstone, so the next call reads the create's own failure.
     pub fn fail_launch(&self, id: &SandboxId, failure: LaunchFailure) {
-        if let Some(record) = self.lock().get_mut(id)
-            && matches!(record.phase, Phase::Creating | Phase::Starting(_))
         {
+            let mut records = self.lock();
+            let Some(record) = records
+                .get_mut(id)
+                .filter(|record| matches!(record.phase, Phase::Creating | Phase::Starting(_)))
+            else {
+                return;
+            };
             record.phase = Phase::Failed {
                 failure,
                 at: Instant::now(),
             };
             record.owner.give_back_slot();
-            self.forget(id);
         }
+        self.settle(id);
     }
 
     /// Forgets a reservation whose create failed, giving its tenant slot back.
     pub fn abandon(&self, id: &SandboxId) {
-        if let Some(record) = self.lock().remove(id) {
+        let removed = self.lock().remove(id);
+        if let Some(record) = removed {
             record.owner.give_back_slot();
-            self.forget(id);
+            self.settle(id);
         }
     }
 
@@ -135,7 +148,9 @@ impl Sandboxes {
     ///
     /// # Errors
     ///
-    /// Returns why the sandbox cannot be addressed.
+    /// Returns why the sandbox cannot be addressed. One whose hard deadline has passed is not
+    /// there to be held, whether or not the reaper has reached it yet
+    /// ([`Unavailable::Overdue`]).
     pub fn hold<'a>(
         &self,
         id: &SandboxId,
@@ -147,9 +162,13 @@ impl Sandboxes {
             .get_mut(id)
             .filter(|record| caller.owns(&record.owner))
             .ok_or(Unavailable::NotFound)?;
+        let now = Instant::now();
         match record.phase {
+            Phase::Ready | Phase::Busy if record.clock.hard_expired(now) => {
+                Err(Unavailable::Overdue)
+            }
             Phase::Ready | Phase::Busy => {
-                record.clock.touch(Instant::now());
+                record.clock.touch(now);
                 record.in_flight += 1;
                 Ok(Held {
                     sandboxes: self,
@@ -163,13 +182,19 @@ impl Sandboxes {
             Phase::Creating | Phase::Starting(_) => Err(Unavailable::NotFound),
             Phase::Failed { failure, .. } => Err(Unavailable::LaunchFailed(failure)),
             Phase::Destroyed { at } => Err(Unavailable::Destroyed(
-                record.owner.clone(),
+                Box::new(record.owner.clone()),
                 at.saturating_duration_since(record.owner.created),
             )),
         }
     }
 
     /// Starts one command on a sandbox the caller owns.
+    ///
+    /// The reaper does not end a sandbox under a command, so a command is not started on one
+    /// whose hard deadline has passed: otherwise commands run back to back would keep a sandbox
+    /// past a deadline nothing moves once it has passed ([`Self::extend`] refuses it as well).
+    /// The last command to start before the deadline runs to its own end, and the next sweep
+    /// ends the sandbox.
     ///
     /// # Errors
     ///
@@ -179,7 +204,7 @@ impl Sandboxes {
         id: &SandboxId,
         caller: impl Into<Caller<'a>>,
     ) -> Result<Owner, Unavailable> {
-        self.begin(id, caller.into())
+        self.begin(id, caller.into(), false)
     }
 
     /// Starts the destroy of a sandbox the caller owns.
@@ -193,26 +218,36 @@ impl Sandboxes {
         id: &SandboxId,
         caller: impl Into<Caller<'a>>,
     ) -> Result<Owner, Unavailable> {
-        self.begin(id, caller.into())
+        self.begin(id, caller.into(), true)
     }
 
-    fn begin(&self, id: &SandboxId, caller: Caller<'_>) -> Result<Owner, Unavailable> {
+    fn begin(
+        &self,
+        id: &SandboxId,
+        caller: Caller<'_>,
+        ending: bool,
+    ) -> Result<Owner, Unavailable> {
         let mut records = self.lock();
         let record = records
             .get_mut(id)
             .filter(|record| caller.owns(&record.owner))
             .ok_or(Unavailable::NotFound)?;
+        let now = Instant::now();
         match record.phase {
+            // Its owner may still destroy it; nothing else starts on it.
+            Phase::Ready | Phase::Busy if !ending && record.clock.hard_expired(now) => {
+                Err(Unavailable::Overdue)
+            }
             Phase::Ready => {
                 record.phase = Phase::Busy;
-                record.clock.touch(Instant::now());
+                record.clock.touch(now);
                 Ok(record.owner.clone())
             }
             Phase::Busy => Err(Unavailable::Busy),
             Phase::Creating | Phase::Starting(_) => Err(Unavailable::NotFound),
             Phase::Failed { failure, .. } => Err(Unavailable::LaunchFailed(failure)),
             Phase::Destroyed { at } => Err(Unavailable::Destroyed(
-                record.owner.clone(),
+                Box::new(record.owner.clone()),
                 at.saturating_duration_since(record.owner.created),
             )),
         }
@@ -233,6 +268,9 @@ impl Sandboxes {
 
 mod lifetime;
 pub use lifetime::Reach;
+#[cfg(test)]
+#[path = "sandboxes_limits_tests.rs"]
+mod limits_tests;
 #[cfg(test)]
 #[path = "sandboxes_tests.rs"]
 mod tests;

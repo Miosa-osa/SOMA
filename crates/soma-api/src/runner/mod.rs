@@ -30,9 +30,12 @@ pub mod principal;
 mod public_bind;
 pub mod public_wire;
 pub mod quic;
+mod quic_frames;
+mod quic_stream;
 pub mod rate_limit;
 pub mod refusals;
 pub mod sandboxes;
+pub mod scopes;
 pub mod service;
 pub mod shipper;
 pub mod starting;
@@ -70,6 +73,18 @@ const REAP_INTERVAL: Duration = Duration::from_secs(1);
 /// Returns the first setup failure: an unreadable certificate or key, a journal that cannot be
 /// opened, or a public address that cannot be bound.
 pub fn spawn(config: RunnerConfig, opener: FacadeOpener) -> io::Result<RunnerHandle> {
+    spawn_on(config, Backend::new(opener))
+}
+
+/// Starts the runner on a backend the caller built, as [`spawn`] does on a plain opener.
+///
+/// The service uses it to hand the runner the bound on waiting terminal reads that its loopback
+/// listener counts against, so the two surfaces share one bound on the one pool they lease from.
+///
+/// # Errors
+///
+/// Returns what [`spawn`] returns.
+pub fn spawn_on(config: RunnerConfig, backend: Backend) -> io::Result<RunnerHandle> {
     let worker_threads = thread::available_parallelism().map_or(4, |count| count.get().min(16));
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(worker_threads)
@@ -77,7 +92,7 @@ pub fn spawn(config: RunnerConfig, opener: FacadeOpener) -> io::Result<RunnerHan
         .enable_all()
         .build()?;
     let config = Arc::new(config);
-    let started = runtime.block_on(start(Arc::clone(&config), opener))?;
+    let started = runtime.block_on(start(Arc::clone(&config), backend))?;
     let address = started.address;
     let thread = thread::Builder::new()
         .name("soma-runner".to_owned())
@@ -99,14 +114,13 @@ struct Started {
     config: Arc<RunnerConfig>,
 }
 
-async fn start(config: Arc<RunnerConfig>, opener: FacadeOpener) -> io::Result<Started> {
+async fn start(config: Arc<RunnerConfig>, backend: Backend) -> io::Result<Started> {
     let certificates = Arc::new(tls::CertificateStore::load(
         config.tls.certificate.clone(),
         config.tls.private_key.clone(),
     )?);
     let control_plane = Arc::new(control_plane::Client::new(&config.control_plane)?);
     let journal = Journal::open(&config.journal.directory, &config.runner)?;
-    let backend = Backend::new(opener);
     let mut runner = Runner::new(Arc::clone(&config), backend, journal);
     let private = match &config.peers {
         Some(peers) => {

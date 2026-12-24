@@ -11,11 +11,12 @@ use crate::runner::{
     principal::{Tenant, TenantPolicy},
 };
 
-fn owner(tenant: &str, created: Instant, slot: &Arc<AtomicI64>) -> Owner {
+pub(super) fn owner(tenant: &str, created: Instant, slot: &Arc<AtomicI64>) -> Owner {
     Owner {
         tenant_id: tenant.to_owned(),
         key_id: Some("k-1".to_owned()),
         project_id: None,
+        scope_id: None,
         created,
         slot: Arc::clone(slot),
     }
@@ -255,7 +256,7 @@ fn an_unrecorded_sandbox_still_owes_its_cap_after_a_second_restart() {
 
     let second = open();
     adopt(&second);
-    second.prune_ledger();
+    second.prune_ledger(&std::collections::HashSet::new());
     let later = |seconds| Instant::now() + Duration::from_secs(seconds);
     assert!(second.claim_expired(later(7_200), |_| None).is_empty());
     second.cap_unrecorded(|_| Some(Some(Duration::from_secs(3_600))));
@@ -285,7 +286,7 @@ fn a_prune_keeps_the_entry_of_every_sandbox_the_registry_holds() {
         let sandboxes = Arc::clone(&sandboxes);
         std::thread::spawn(move || {
             for _ in 0..200 {
-                sandboxes.prune_ledger();
+                sandboxes.prune_ledger(&std::collections::HashSet::new());
             }
         })
     };

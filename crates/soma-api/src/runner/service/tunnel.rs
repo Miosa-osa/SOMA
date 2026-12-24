@@ -84,7 +84,7 @@ impl Runner {
             Err(Unavailable::Busy) => {
                 return RunnerResponse::platform(&PlatformError::exec_busy());
             }
-            Err(Unavailable::NotFound | Unavailable::Destroyed(..)) => {
+            Err(Unavailable::NotFound | Unavailable::Overdue | Unavailable::Destroyed(..)) => {
                 return RunnerResponse::platform(&PlatformError::sandbox_not_found());
             }
             Err(Unavailable::LaunchFailed(failure)) => return outcome::launch_failed(failure),

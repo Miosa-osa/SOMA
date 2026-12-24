@@ -43,6 +43,9 @@ pub(crate) struct ResumeBody {
     instance_id: Option<InstanceId>,
     #[serde(default)]
     image: Option<String>,
+    /// Asks the host not to end the resumed machine for idleness (ADR 0102).
+    #[serde(default)]
+    keep_alive: bool,
 }
 
 #[derive(Serialize)]
@@ -114,7 +117,10 @@ pub(super) fn suspend<F: SandboxFacade + ?Sized>(
         if sizing.is_some() && matches!(failure, SuspensionFailure::Managed(_)) {
             crate::autosize::set(instance_id, sizing);
         }
-        refusal(&failure)
+        match &failure {
+            SuspensionFailure::Managed(managed) => super::destroy::ending_error(managed),
+            other => refusal(other),
+        }
     })?;
     Ok(success(
         200,
@@ -170,6 +176,7 @@ pub(super) fn resume<F: SandboxFacade + ?Sized>(
         instance_id,
         suspension_id: suspension_id.to_owned(),
         image: image(body.image)?,
+        keep_alive: body.keep_alive,
     };
     let _launching = launching(&request.instance_id);
     let claimed = scope::claim_launch(facade, &request.instance_id, &owner)?;

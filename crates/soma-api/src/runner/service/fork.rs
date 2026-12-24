@@ -8,8 +8,9 @@ use crate::{
         idle::Lifetime,
         ids::SandboxId,
         keys::Principal,
+        principal::Placement,
         public_wire::PlatformError,
-        sandboxes::{Held, Owner, Reach, Reservation, Unavailable},
+        sandboxes::{Held, Reach, Reservation, Unavailable},
     },
     wire::operation_id,
 };
@@ -57,11 +58,10 @@ impl Runner {
         let tenant = &principal.key.tenant_id;
         // The tenant label checked below knows nothing of projects. A source this runner records
         // outside the key's scope is not there for this key, whatever its label says.
-        let recorded = match self.sandboxes.reach(&id, principal) {
-            Reach::Outside => return not_found(),
-            Reach::Within(project) => project,
-            Reach::Unrecorded => None,
-        };
+        let reach = self.sandboxes.reach(&id, principal);
+        if reach == Reach::Outside {
+            return not_found();
+        }
         let Ok(owner) = MachineName::parse(format!("{TENANT_LABEL_PREFIX}{tenant}")) else {
             return not_found();
         };
@@ -79,24 +79,17 @@ impl Runner {
             Ok(parsed) => parsed,
             Err(response) => return *response,
         };
-        // The checkpoint remembers its sandbox's project after the sandbox's record is gone.
-        let retained = self
-            .checkpoints
-            .get(checkpoint_id.as_str())
-            .filter(|entry| entry.instance_id == source);
-        if retained
-            .as_ref()
-            .is_some_and(|entry| !entry.answers_to(&principal.key))
-        {
-            return not_found();
-        }
         // A fork holds its source's state, so it lives in its source's project.
-        let project = recorded.or_else(|| retained.and_then(|entry| entry.project_id));
+        let Ok(placed) =
+            self.durable_project(principal, reach, &source, Some(checkpoint_id.as_str()))
+        else {
+            return not_found();
+        };
         let destination = id.fork(tenant, &op_id);
         let Some(instance) = destination.instance_id() else {
             return RunnerResponse::runtime_busy();
         };
-        let (_held, reservation) = match self.reserve_fork(principal, &destination, project) {
+        let (_held, reservation) = match self.reserve_fork(principal, &destination, placed) {
             Ok(ForkDestination::Existing(held)) => (Some(held), None),
             Ok(ForkDestination::New(reservation)) => (None, Some(reservation)),
             Err(response) => return *response,
@@ -182,9 +175,8 @@ impl Runner {
         &self,
         principal: &Principal,
         destination: &SandboxId,
-        project_id: Option<String>,
+        placed: Placement,
     ) -> Result<ForkDestination<'_>, Box<RunnerResponse>> {
-        let tenant = &principal.key.tenant_id;
         match self.sandboxes.hold(destination, principal) {
             Ok(held) => return Ok(ForkDestination::Existing(held)),
             Err(Unavailable::NotFound) => {}
@@ -193,13 +185,7 @@ impl Runner {
         if !principal.tenant.admit() {
             return Err(Box::new(RunnerResponse::refusal(429, "rate_limited")));
         }
-        let owner = Owner {
-            tenant_id: tenant.clone(),
-            key_id: Some(principal.key.key_id.clone()),
-            project_id,
-            created: Instant::now(),
-            slot: principal.tenant.counter(),
-        };
+        let owner = super::restore::readmitted(principal, placed);
         let lifetime = Lifetime::for_create(
             principal
                 .tenant

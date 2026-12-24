@@ -1,9 +1,13 @@
 mod capacity;
 pub(crate) mod checkpoint;
+mod command;
 mod create;
+pub(crate) mod destroy;
+pub(crate) mod network;
 mod pause;
 pub(crate) mod prepared;
 pub(crate) mod prewarm;
+mod pty;
 pub(crate) mod scope;
 mod support;
 pub(crate) mod suspension;
@@ -23,15 +27,12 @@ use crate::{
     failure::managed_error,
     filesystem::{FilesystemBody, FilesystemReport},
     http::{request::Request, response::Response},
-    report::{
-        CommandReport, InspectionReport, OutputBytes, SandboxReport, VolumeReady, command_status,
-    },
+    report::{InspectionReport, SandboxReport, VolumeReady},
     resources::{ResourcesBody, ResourcesReport, nothing_applied, once, resize_refusal},
-    route::{FilesystemOperation, Route, TerminalOperation, resolve},
+    route::{FilesystemOperation, Route, resolve},
     tenant::{TENANT_HEADER, identify},
-    terminal::{TerminalBody, TerminalReport},
     volumes::VOLUME_DEVICE,
-    wire::{CreateSandboxBody, RunCommandBody},
+    wire::CreateSandboxBody,
 };
 
 pub use prewarm::handle_prewarm;
@@ -70,7 +71,7 @@ fn dispatch<F: SandboxFacade + ?Sized>(
             filesystem(facade, instance_id, file_operation, body)
         }
         Route::Terminal(instance_id, terminal_operation) => {
-            terminal(facade, instance_id, terminal_operation, body)
+            pty::serve(facade, instance_id, terminal_operation, body)
         }
         Route::GetSandbox(instance_id) => {
             let request = control_body(body)?.into_inspect(instance_id)?;
@@ -94,6 +95,7 @@ fn dispatch<F: SandboxFacade + ?Sized>(
             pause::serve(facade, instance_id, body, pause::Transition::Resume)
         }
         Route::CheckpointSandbox(instance_id) => checkpoint::serve(facade, &instance_id, body),
+        Route::ListCheckpoints(instance_id) => checkpoint::list(facade, &instance_id),
         Route::DiscardCheckpoint(instance_id) => checkpoint::discard(facade, &instance_id, body),
         Route::RestoreSandbox(instance_id) => checkpoint::restore(facade, instance_id, body),
         Route::ForkSandbox(source) => checkpoint::fork(facade, &source, body, tenant),
@@ -101,7 +103,10 @@ fn dispatch<F: SandboxFacade + ?Sized>(
         Route::StopSandbox(instance_id) => {
             let request = control_body(body)?.into_stop(instance_id.clone())?;
             let stop = request.operation_id().clone();
-            let outcome = facade.stop(request).map_err(|f| managed_error(&f))?;
+            let outcome = facade
+                .stop(request)
+                .map_err(|f| destroy::ending_error(&f))?;
+            crate::egress::forget(&instance_id);
             // The stop released the volume the sandbox was running with, and its answer says so:
             // the state a stopped sandbox's data is in is part of what a stop reports.
             let volume = volume::detach_for_stop(facade, &instance_id, &stop)?;
@@ -109,15 +114,15 @@ fn dispatch<F: SandboxFacade + ?Sized>(
                 200,
                 operation,
                 &SandboxReport {
-                    instance_id: outcome.instance_id,
-                    state: "stopped",
                     volume,
-                    fsck: None,
+                    ..SandboxReport::new(outcome.instance_id, "stopped")
                 },
                 Some(&outcome.receipt),
             ))
         }
-        Route::DestroySandbox(instance_id) => destroy(facade, operation, &instance_id, body),
+        Route::DestroySandbox(instance_id) => {
+            destroy::destroy(facade, operation, &instance_id, body)
+        }
         // A tunnel is a connection, not a request and a response: the server hands it to the
         // tunnel pump before a handler runs, so reaching this arm means the caller used a
         // framing that cannot carry one.
@@ -128,6 +133,7 @@ fn dispatch<F: SandboxFacade + ?Sized>(
             false,
         )),
         Route::Resources(instance_id, change) => resources(facade, &instance_id, change, body),
+        Route::Network(id, network_route) => network::serve(facade, &id, &network_route, body),
         Route::Prewarm(_) | Route::Version => Err(ApiError::not_found()),
         Route::SuspendSandbox(id) => suspension::suspend(facade, &id, tenant, body),
         Route::ResumeSuspension(id) => suspension::resume(facade, &id, body, tenant),
@@ -137,21 +143,7 @@ fn dispatch<F: SandboxFacade + ?Sized>(
         Route::PublishPrepared => prepared::publish(operation, body, tenant),
         Route::Capacity => capacity::report(facade, operation, tenant),
         Route::Autosize(id, change) => crate::autosize::serve(facade, &id, change, body),
-        Route::RunCommand(instance_id) => {
-            let request = parse::<RunCommandBody>(body)?.into_facade(instance_id)?;
-            let outcome = facade.execute(request).map_err(|f| managed_error(&f))?;
-            Ok(success(
-                200,
-                operation,
-                &CommandReport {
-                    instance_id: outcome.instance_id,
-                    execution: command_status(outcome.status)?,
-                    stdout: OutputBytes::new(&outcome.stdout),
-                    stderr: OutputBytes::new(&outcome.stderr),
-                },
-                Some(&outcome.receipt),
-            ))
-        }
+        Route::RunCommand(instance_id) => command::run(facade, operation, instance_id, body),
         Route::Volume(volume_operation, path_volume) => {
             volumes::serve(facade, volume_operation, path_volume, body, tenant)
         }
@@ -216,6 +208,10 @@ fn filesystem<F: SandboxFacade + ?Sized>(
     body: &[u8],
 ) -> Result<Response, ApiError> {
     let request = parse::<FilesystemBody>(body)?.into_facade(instance_id, file_operation)?;
+    let listed_from = match request.operation() {
+        soma::FileOperation::ReadDirectoryFrom { offset, .. } => *offset,
+        _ => 0,
+    };
     let outcome = facade.file(request).map_err(|failure| {
         if matches!(
             failure,
@@ -226,53 +222,7 @@ fn filesystem<F: SandboxFacade + ?Sized>(
             managed_error(&failure)
         }
     })?;
-    let report = FilesystemReport::new(outcome.instance_id, outcome.operation, &outcome.answer);
+    let report = FilesystemReport::new(outcome.instance_id, outcome.operation, &outcome.answer)
+        .continued_from(listed_from);
     Ok(success(200, "sandbox.filesystem", &report, None))
-}
-
-/// Serves one terminal operation, or reports the backend that cannot hold a session for it.
-///
-/// A backend answering `Unsupported` here is not failing: it has no machine a second request
-/// could address, so a session opened by the first one would not exist by the time the second
-/// arrived. That is exactly what the missing capability names.
-fn terminal<F: SandboxFacade + ?Sized>(
-    facade: &mut F,
-    instance_id: soma::InstanceId,
-    terminal_operation: TerminalOperation,
-    body: &[u8],
-) -> Result<Response, ApiError> {
-    let request =
-        optional_body::<TerminalBody>(body)?.into_facade(instance_id, terminal_operation)?;
-    let outcome = facade.terminal(request).map_err(|failure| {
-        if matches!(
-            failure,
-            soma::ManagedFailure::Backend(soma::BackendFailureKind::Unsupported)
-        ) {
-            MissingCapability::GuestTerminalSession.error()
-        } else {
-            managed_error(&failure)
-        }
-    })?;
-    let report = TerminalReport::new(outcome.instance_id, outcome.operation, &outcome.answer);
-    Ok(success(200, "sandbox.terminal", &report, None))
-}
-
-/// Destroys a sandbox, then forgets its sizing policy and detaches the volume it ran with.
-fn destroy<F: SandboxFacade + ?Sized>(
-    facade: &mut F,
-    operation: &'static str,
-    instance_id: &soma::InstanceId,
-    body: &[u8],
-) -> Result<Response, ApiError> {
-    let request = control_body(body)?.into_destroy(instance_id.clone())?;
-    let destroy = request.operation_id().clone();
-    let outcome = facade.destroy(request).map_err(|f| managed_error(&f))?;
-    crate::autosize::forget(instance_id);
-    volume::detach_for_destroy(facade, instance_id, &destroy);
-    Ok(lifecycle(
-        operation,
-        "destroyed",
-        &outcome.instance_id,
-        &outcome.receipt,
-    ))
 }

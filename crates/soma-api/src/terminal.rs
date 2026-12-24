@@ -9,6 +9,8 @@
 //! sequences, control characters and whatever the program inside wrote, none of which is required
 //! to be UTF-8.
 
+use std::time::Duration;
+
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use soma::{InstanceId, OperationId, PtyAnswer, PtyMachineRequest, PtyOperation, PtyRefusal};
@@ -33,6 +35,12 @@ pub struct TerminalBody {
     pub wait_ms: Option<u32>,
     #[serde(default)]
     pub operation_id: Option<OperationId>,
+    /// Longest the call waits for another operation to leave the sandbox, in milliseconds.
+    ///
+    /// Absent, the call waits for as long as the operation ahead of it takes. Present, a call
+    /// that could not start within it answers `429 turn_busy` having done nothing.
+    #[serde(default)]
+    pub turn_wait_ms: Option<u32>,
 }
 
 impl TerminalBody {
@@ -87,11 +95,23 @@ impl TerminalBody {
         operation
             .check()
             .map_err(|rejected| ApiError::invalid(rejected.message()))?;
-        Ok(PtyMachineRequest::new(
+        if self
+            .turn_wait_ms
+            .is_some_and(|wait| wait > soma::MAX_PTY_WAIT_MILLIS)
+        {
+            return Err(ApiError::invalid(
+                "turn_wait_ms is longer than the longest wait one terminal call may ask for",
+            ));
+        }
+        let request = PtyMachineRequest::new(
             crate::wire::operation_id(self.operation_id)?,
             instance_id,
             operation,
-        ))
+        );
+        Ok(match self.turn_wait_ms {
+            Some(wait) => request.within(Duration::from_millis(u64::from(wait))),
+            None => request,
+        })
     }
 
     fn dimensions(&self) -> Result<(u16, u16), ApiError> {

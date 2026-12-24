@@ -113,6 +113,7 @@ impl Runner {
                     self.checkpoints.insert(RetainedCheckpoint {
                         tenant_id: principal.key.tenant_id.clone(),
                         project_id: held.owner.project_id.clone(),
+                        scope_id: held.owner.scope_id.clone(),
                         sandbox_id: id.clone(),
                         instance_id,
                         checkpoint_id: receipt.checkpoint_id.clone(),
@@ -237,8 +238,13 @@ impl Runner {
         };
         // The tenant label below knows nothing of projects, so the registry is asked first: a
         // sandbox it records outside this key's scope is not there for this key.
-        if self.sandboxes.reach(&id, principal) == Reach::Outside {
-            return Err(Box::new(checkpoint_not_found()));
+        // One it holds no record of has no known project, so only an unscoped key reaches it.
+        match self.sandboxes.reach(&id, principal) {
+            Reach::Outside => return Err(Box::new(checkpoint_not_found())),
+            Reach::Unrecorded if !principal.key.projects.reaches(None) => {
+                return Err(Box::new(checkpoint_not_found()));
+            }
+            Reach::Unrecorded | Reach::Within(_) => {}
         }
         let Ok(owner) =
             MachineName::parse(format!("{TENANT_LABEL_PREFIX}{}", principal.key.tenant_id))

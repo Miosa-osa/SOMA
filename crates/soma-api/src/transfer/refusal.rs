@@ -13,7 +13,11 @@ pub fn refusal(failure: soma_local::CheckpointFailure) -> ApiError {
             "no published checkpoint matches the receipt",
             false,
         ),
-        CheckpointFailure::CaptureRefused => ApiError::new(
+        // A transfer captures nothing, so the named capture refusals are not expected here.
+        CheckpointFailure::CaptureRefused
+        | CheckpointFailure::Paused
+        | CheckpointFailure::MemoryPlugged
+        | CheckpointFailure::VolumeNotAttached => ApiError::new(
             409,
             "checkpoint_transfer_refused",
             "the owner, receipt or received artifacts do not match the checkpoint",

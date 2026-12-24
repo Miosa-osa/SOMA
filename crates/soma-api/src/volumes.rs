@@ -18,9 +18,13 @@ use soma_hostd::{
 
 pub use binding::{OwnedVolume, VolumeBinding};
 use refusal::state_name;
+pub use store::VolumeStoreReport;
+#[cfg(test)]
+use store::store_report_for;
 
 mod binding;
 mod refusal;
+mod store;
 #[cfg(test)]
 mod tests;
 
@@ -162,6 +166,20 @@ impl VolumeClient {
         let request = request_for(operation, body)?;
         let reply = exchange(socket, &request)?;
         report_for(operation, body, &reply)
+    }
+
+    /// Reads whether the host's volume store would accept a new volume.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VolumeFailure::Unconfigured`] when no socket is set, the daemon's refusal, which
+    /// is what a daemon built before this read answers, or a transport failure, which is also
+    /// what a daemon that does not answer within the read's bound becomes.
+    pub fn store_readiness(&self) -> Result<VolumeStoreReport, VolumeFailure> {
+        let Some(socket) = self.socket.as_deref() else {
+            return Err(VolumeFailure::Unconfigured);
+        };
+        store::read(socket)
     }
 }
 

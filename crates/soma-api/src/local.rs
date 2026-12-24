@@ -10,6 +10,13 @@ use crate::facade::{
 };
 use crate::{owners::Owners, volumes::VolumeClient};
 
+/// How long a stop, a destroy or a suspension waits for another operation to let go of its
+/// sandbox before it is answered `429 turn_busy`.
+///
+/// A stop waits for the command its sandbox is running, and a command may run for a day. The
+/// request holds a pooled facade for as long as it waits, so the wait has an end.
+pub const TERMINATION_TURN_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// The production facade: a durable local runtime, driven exactly as the CLI drives it.
 ///
 /// Each instance owns one open runtime. The server opens one per connection rather than sharing
@@ -24,15 +31,20 @@ pub struct LocalFacade {
 impl LocalFacade {
     /// Opens the configured local runtime.
     ///
+    /// The runtime gives up a stop, a destroy or a suspension that has waited
+    /// [`TERMINATION_TURN_WAIT`] for its sandbox, because this facade is lent from a pool.
+    ///
     /// # Errors
     ///
     /// Returns the typed local setup failure when backend selection, probing, or state-store
     /// setup cannot be completed safely.
     pub fn open(config: LocalRuntimeConfig) -> Result<Self, LocalFailure> {
         let owners = Owners::under_state_root(config.state_root());
+        let mut runtime = LocalRuntime::open(config)?;
+        runtime.bound_termination_wait(TERMINATION_TURN_WAIT);
         Ok(Self {
             owners,
-            runtime: LocalRuntime::open(config)?,
+            runtime,
             volumes: VolumeClient::from_env(),
         })
     }
@@ -65,6 +77,13 @@ impl SandboxFacade for LocalFacade {
         instance: &soma::InstanceId,
     ) -> Result<Option<soma::MachineName>, ManagedFailure> {
         self.runtime.restore_owner(instance)
+    }
+
+    fn recorded_shape(
+        &mut self,
+        instance: &soma::InstanceId,
+    ) -> Result<Option<soma::MachineShape>, ManagedFailure> {
+        self.runtime.recorded_shape(instance)
     }
 
     fn restore(

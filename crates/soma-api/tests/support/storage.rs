@@ -1,0 +1,131 @@
+//! What the route tests' facade keeps beside its sandboxes: owners, checkpoints, suspensions and
+//! volumes.
+//!
+//! It is apart from the facade's sandbox calls so each file stays inside the source budget.
+
+use super::*;
+use soma_api::volumes::{VolumeBody, VolumeFailure, VolumeOperation, VolumeReport};
+
+impl SandboxStorage for FakeFacade {
+    fn owners(&self) -> Option<&soma_api::owners::Owners> {
+        Some(&self.owners)
+    }
+
+    fn checkpoints(
+        &mut self,
+        _instance: &soma::InstanceId,
+    ) -> Result<Vec<soma_local::CheckpointReceipt>, soma_local::CheckpointFailure> {
+        Ok(self.checkpoints.published.clone())
+    }
+
+    fn discard_checkpoint(
+        &mut self,
+        _instance: &soma::InstanceId,
+        checkpoint: &soma::OperationId,
+        _state_digest: &soma::GenerationId,
+    ) -> Result<(), soma_local::CheckpointFailure> {
+        self.checkpoints
+            .published
+            .retain(|receipt| &receipt.checkpoint_id != checkpoint);
+        self.checkpoints.discarded.push(checkpoint.clone());
+        Ok(())
+    }
+
+    fn finish_checkpoint_discards(
+        &mut self,
+        _instance: &soma::InstanceId,
+    ) -> Result<(), soma_local::CheckpointFailure> {
+        if self.checkpoints.unfinished_discard {
+            return Err(soma_local::CheckpointFailure::Storage);
+        }
+        Ok(())
+    }
+
+    /// A suspension waits for its sandbox as a stop does, and gives up the same way.
+    fn suspend(
+        &mut self,
+        _request: &soma_local::SuspendRequest,
+    ) -> Result<soma_local::Suspended, soma_local::SuspensionFailure> {
+        let failure = match self.mode {
+            Mode::TurnBusy => ManagedFailure::StateStore(soma::StateStoreFailureKind::Conflict),
+            _ => ManagedFailure::Backend(BackendFailureKind::Unsupported),
+        };
+        Err(soma_local::SuspensionFailure::Managed(failure))
+    }
+
+    fn suspension_tenant(
+        &mut self,
+        _suspension_id: &str,
+    ) -> Result<String, soma_local::SuspensionFailure> {
+        self.suspended_for
+            .map(str::to_owned)
+            .ok_or(soma_local::SuspensionFailure::Unknown)
+    }
+
+    fn resume_suspension(
+        &mut self,
+        request: &soma_local::ResumeRequest,
+    ) -> Result<LifecycleOutcome, soma_local::SuspensionFailure> {
+        self.suspended_for = None;
+        Ok(LifecycleOutcome {
+            instance_id: request.instance_id.clone(),
+            receipt: receipt(),
+        })
+    }
+
+    fn discard_suspension(
+        &mut self,
+        _suspension_id: &str,
+    ) -> Result<(), soma_local::SuspensionFailure> {
+        self.suspended_for = None;
+        Ok(())
+    }
+
+    fn volume_binding(
+        &mut self,
+        instance: &str,
+    ) -> Result<soma_api::volumes::VolumeBinding, soma_api::volumes::VolumeFailure> {
+        self.volume_calls.push(instance.to_owned());
+        self.binding
+            .clone()
+            .ok_or(soma_api::volumes::VolumeFailure::Refused(14))
+    }
+
+    fn volume_owned(
+        &mut self,
+        _instance: &str,
+    ) -> Result<Option<soma_api::volumes::OwnedVolume>, soma_api::volumes::VolumeFailure> {
+        Ok(self.owned.clone())
+    }
+
+    fn volume(
+        &mut self,
+        operation: VolumeOperation,
+        body: &VolumeBody,
+    ) -> Result<VolumeReport, VolumeFailure> {
+        self.volume_operations.push(operation.name());
+        let named = (body.volume_id.clone(), body.instance_id.clone());
+        match operation {
+            VolumeOperation::Attach => self.volume_bound = Some(named),
+            VolumeOperation::Destroy => match &self.volume_bound {
+                // The daemon's `VolumeInstanceMismatch`: the volume belongs to another Instance.
+                Some(bound) if bound.0 == named.0 && bound.1 != named.1 => {
+                    return Err(VolumeFailure::Refused(20));
+                }
+                _ => self.volume_bound = None,
+            },
+            _ => {}
+        }
+        Ok(VolumeReport {
+            volume_id: self
+                .owned
+                .as_ref()
+                .map_or_else(String::new, |owned| owned.volume.clone()),
+            operation: operation.name(),
+            device: "vdc",
+            state: "detached",
+            ready: true,
+            fsck: None,
+        })
+    }
+}

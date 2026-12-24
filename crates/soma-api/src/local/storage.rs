@@ -49,6 +49,13 @@ impl SandboxStorage for LocalFacade {
         self.runtime.checkpoint_machine(instance, operation)
     }
 
+    fn checkpoints(
+        &mut self,
+        instance: &soma::InstanceId,
+    ) -> Result<Vec<soma_local::CheckpointReceipt>, soma_local::CheckpointFailure> {
+        self.runtime.published_checkpoints(instance)
+    }
+
     fn discard_checkpoint(
         &mut self,
         instance: &soma::InstanceId,
@@ -57,6 +64,13 @@ impl SandboxStorage for LocalFacade {
     ) -> Result<(), soma_local::CheckpointFailure> {
         self.runtime
             .discard_checkpoint(instance, checkpoint, state_digest)
+    }
+
+    fn finish_checkpoint_discards(
+        &mut self,
+        instance: &soma::InstanceId,
+    ) -> Result<(), soma_local::CheckpointFailure> {
+        self.runtime.finish_checkpoint_discards(instance)
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

@@ -23,7 +23,8 @@ pub(super) fn answer_for(
                     }
                 })
         }
-        FileOperation::Write { path, bytes } => {
+        // The double has one flat store, so a replacement ends as a plain write does.
+        FileOperation::Write { path, bytes } | FileOperation::Replace { path, bytes } => {
             if path.starts_with(b"/readonly/") {
                 return FileAnswer::Refused(FileRefusal::Denied);
             }
@@ -33,33 +34,17 @@ pub(super) fn answer_for(
             }
         }
         FileOperation::MakeDirectory { .. } => FileAnswer::Done,
-        FileOperation::ReadDirectory { path } => {
-            let mut prefix = path.clone();
-            if prefix.last() != Some(&b'/') {
-                prefix.push(b'/');
+        // The double has no directories, so it answers what a guest would for a missing parent.
+        FileOperation::MakeDirectoryWith { parents, .. } => {
+            if *parents {
+                FileAnswer::Done
+            } else {
+                FileAnswer::Refused(FileRefusal::NotFound)
             }
-            FileAnswer::Listed {
-                // A directory under /legacy/ plays a level 1 guest: names and kinds, no metadata.
-                entries: files
-                    .iter()
-                    .filter_map(|(stored, bytes)| {
-                        stored
-                            .strip_prefix(prefix.as_slice())
-                            .map(|name| (name, bytes))
-                    })
-                    .filter(|(name, _)| !name.is_empty() && !name.contains(&b'/'))
-                    .map(|(name, bytes)| FileEntry {
-                        name: name.to_vec(),
-                        kind: FileKind::File,
-                        metadata: (!prefix.starts_with(b"/legacy/")).then_some(FileMetadata {
-                            size: bytes.len() as u64,
-                            mode: 0o644,
-                            modified: 1_760_000_000,
-                        }),
-                    })
-                    .collect(),
-                more: false,
-            }
+        }
+        FileOperation::ReadDirectory { path } => listing(files, path, 0),
+        FileOperation::ReadDirectoryFrom { path, offset } => {
+            listing(files, path, usize::try_from(*offset).unwrap_or(usize::MAX))
         }
         FileOperation::Exists { path } => FileAnswer::Status {
             kind: files.contains_key(path).then_some(FileKind::File),
@@ -77,6 +62,43 @@ pub(super) fn answer_for(
         | FileOperation::ReadRange { .. }
         | FileOperation::WriteRange { .. } => level_two_answer(files, operation),
     }
+}
+
+/// One listing from `offset`; a directory under /paged/ carries two entries a listing, as a
+/// guest carries a bounded number.
+fn listing(files: &BTreeMap<Vec<u8>, Vec<u8>>, path: &[u8], offset: usize) -> FileAnswer {
+    let mut prefix = path.to_vec();
+    if prefix.last() != Some(&b'/') {
+        prefix.push(b'/');
+    }
+    // A directory under /legacy/ plays a level 1 guest: names and kinds, no metadata.
+    let mut entries: Vec<FileEntry> = files
+        .iter()
+        .filter_map(|(stored, bytes)| {
+            stored
+                .strip_prefix(prefix.as_slice())
+                .map(|name| (name, bytes))
+        })
+        .filter(|(name, _)| !name.is_empty() && !name.contains(&b'/'))
+        .skip(offset)
+        .map(|(name, bytes)| FileEntry {
+            name: name.to_vec(),
+            kind: FileKind::File,
+            metadata: (!prefix.starts_with(b"/legacy/")).then_some(FileMetadata {
+                size: bytes.len() as u64,
+                mode: 0o644,
+                modified: 1_760_000_000,
+            }),
+        })
+        .collect();
+    let page = if prefix.starts_with(b"/paged/") {
+        2
+    } else {
+        usize::MAX
+    };
+    let more = entries.len() > page;
+    entries.truncate(page);
+    FileAnswer::Listed { entries, more }
 }
 
 /// The in-memory answer to the guest API level 2 operations.

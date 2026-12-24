@@ -66,6 +66,7 @@ mod timing;
 mod transfer_tests;
 mod tunnel;
 mod upload;
+mod waiting_read;
 
 use std::{sync::Arc, time::Instant};
 
@@ -235,6 +236,9 @@ impl Runner {
             .unwrap_or(self.config.rate_per_second);
         if !self.limiter.allow(&principal.key.key_id, limit, started) {
             return RunnerResponse::refusal(429, "rate_limited").header("retry-after", "1".into());
+        }
+        if let Err(refused) = self.route_scoped(&principal, route) {
+            return *refused;
         }
         timing.auth = started.elapsed();
         if let Some(forwarded) = self.forward_to_owner(route, request).await {

@@ -56,6 +56,16 @@ pub trait SandboxFacade: SandboxStorage {
         Ok(None)
     }
 
+    /// The shape a sandbox was launched with, for a restore or fork that does not restate it.
+    /// # Errors
+    /// Returns a storage failure if the record could not be read.
+    fn recorded_shape(
+        &mut self,
+        _instance: &soma::InstanceId,
+    ) -> Result<Option<soma::MachineShape>, ManagedFailure> {
+        Ok(None)
+    }
+
     /// Restores a stopped sandbox from its own published checkpoint.
     /// # Errors
     /// Returns the managed restore refusal or launch failure.

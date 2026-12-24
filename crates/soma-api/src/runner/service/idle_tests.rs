@@ -7,6 +7,11 @@ use std::{
 
 use super::flow_tests::{Engine, call, reap_until_destroyed, runner};
 
+#[path = "held_destroy_tests.rs"]
+mod held_destroy;
+#[path = "overdue_tests.rs"]
+mod overdue;
+
 fn id_of(response: &super::RunnerResponse) -> String {
     let body: serde_json::Value = serde_json::from_slice(&response.body).expect("JSON");
     body["id"].as_str().expect("id").to_owned()

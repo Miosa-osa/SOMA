@@ -1,4 +1,4 @@
-use super::{Resume, Source, next_batch, resume};
+use super::{Resume, Source, next_batch, resume, stalled};
 use crate::runner::{
     journal::{
         Journal,
@@ -33,6 +33,22 @@ fn an_acknowledgement_outside_the_batch_rescans() {
     assert_eq!(resume(&batch(5..=9), 2), Resume::Rescan);
     assert_eq!(resume(&batch(5..=9), 12), Resume::Rescan);
     assert_eq!(resume(&[], 3), Resume::Rescan);
+}
+
+/// A skipped line leaves a gap in the offsets, and the control plane acknowledges only what is
+/// contiguous: the batch that holds the gap moves on once, and every batch after it is one the
+/// shipper backs off on instead of posting again at once.
+#[test]
+fn batches_past_a_gap_in_the_offsets_are_stalled_ones() {
+    let mut holed = batch(5..=7);
+    holed.remove(1);
+    assert_eq!(resume(&holed, 5), Resume::Rescan);
+    assert!(
+        !stalled(&holed, 5),
+        "offset 5 was stored, so this is progress"
+    );
+    assert!(stalled(&batch(7..=9), 5), "nothing past the gap can be");
+    assert!(!stalled(&batch(7..=9), 7));
 }
 
 #[test]

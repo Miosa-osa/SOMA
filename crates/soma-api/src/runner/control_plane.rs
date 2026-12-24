@@ -17,7 +17,11 @@ use crate::runner::config::{ControlPlaneConfig, control_plane_authority};
 /// knows which runner it is serving before it answers. The control plane may be newer than a
 /// runner and must keep serving every version still installed on a host; a runner skips and logs
 /// a feed event it does not know, so new event kinds are additive.
-pub const RUNNER_PROTOCOL_VERSION: u16 = 1;
+///
+/// Version 2 is the first that reads `scopes` on `key_upsert` and enforces them on every route,
+/// and that confines a project-scoped key to its projects (ADRs 0088 and 0089). A control plane
+/// that sees version 1 is serving a runner on which every fed key can use every route.
+pub const RUNNER_PROTOCOL_VERSION: u16 = 2;
 
 /// The request header that carries [`RUNNER_PROTOCOL_VERSION`].
 pub const RUNNER_PROTOCOL_HEADER: &str = "soma-runner-protocol";

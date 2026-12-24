@@ -1,6 +1,6 @@
 //! The filesystem routes' request body and answer document.
 //!
-//! One body serves all six operations, because they differ only in which fields they need and a
+//! One body serves every operation, because they differ only in which fields they need and a
 //! separate document per operation would repeat the instance, the path, and the operation
 //! identity six times. A field the named operation does not use is refused rather than ignored,
 //! so a caller that sent `content` to a directory listing learns it did.
@@ -36,13 +36,13 @@ pub struct FilesystemBody {
     /// The destination of a rename.
     #[serde(default)]
     pub to: Option<String>,
-    /// Where a ranged read or write starts.
+    /// Where a ranged read or write starts, or how many entries a listing skips.
     #[serde(default)]
     pub offset: Option<u64>,
     /// How many bytes a ranged read asks for.
     #[serde(default)]
     pub length: Option<u32>,
-    /// The permission bits a chmod applies.
+    /// The permission bits a chmod applies, or a mkdir gives the directory it creates.
     #[serde(default)]
     pub mode: Option<u32>,
     /// Whether a ranged write creates a missing file.
@@ -51,6 +51,12 @@ pub struct FilesystemBody {
     /// Whether a ranged write ends the file where it ends.
     #[serde(default)]
     pub shorten: Option<bool>,
+    /// Whether a mkdir makes missing parents and accepts a directory already there.
+    #[serde(default)]
+    pub parents: Option<bool>,
+    /// Whether a write replaces the file in one step instead of writing into it.
+    #[serde(default)]
+    pub atomic: Option<bool>,
     #[serde(default)]
     pub operation_id: Option<OperationId>,
 }
@@ -83,9 +89,13 @@ impl FilesystemBody {
                     .content
                     .ok_or_else(|| ApiError::invalid("a write must carry the content to write"))?;
                 refuse_recursive(self.recursive.is_some())?;
-                FileOperation::Write {
-                    path,
-                    bytes: decode(&encoded)?,
+                let bytes = decode(&encoded)?;
+                // The older operation is kept for a plain write, so a worker built before the
+                // replacement still serves every request that does not ask for it.
+                if self.atomic.unwrap_or(false) {
+                    FileOperation::Replace { path, bytes }
+                } else {
+                    FileOperation::Write { path, bytes }
                 }
             }
             FilesystemOperation::Remove => {
@@ -100,8 +110,8 @@ impl FilesystemBody {
                 refuse_recursive(self.recursive.is_some())?;
                 match other {
                     FilesystemOperation::Read => FileOperation::Read { path },
-                    FilesystemOperation::List => FileOperation::ReadDirectory { path },
-                    FilesystemOperation::MakeDirectory => FileOperation::MakeDirectory { path },
+                    FilesystemOperation::List => self.listing(path)?,
+                    FilesystemOperation::MakeDirectory => self.directory(path)?,
                     FilesystemOperation::Exists => FileOperation::Exists { path },
                     _ => unreachable!("all are decided above"),
                 }
@@ -175,15 +185,44 @@ impl FilesystemBody {
         })
     }
 
+    /// A listing from the stated offset, or from the start when none is stated.
+    fn listing(&self, path: Vec<u8>) -> Result<FileOperation, ApiError> {
+        match self.offset {
+            None | Some(0) => Ok(FileOperation::ReadDirectory { path }),
+            Some(offset) => u32::try_from(offset)
+                .map(|offset| FileOperation::ReadDirectoryFrom { path, offset })
+                .map_err(|_| ApiError::invalid("the offset exceeds what a listing can skip")),
+        }
+    }
+
+    /// A mkdir, which keeps the older operation unless it states a mode or forbids parents.
+    fn directory(&self, path: Vec<u8>) -> Result<FileOperation, ApiError> {
+        if self.mode.is_some_and(|mode| mode > 0o777) {
+            return Err(ApiError::invalid("the mode must be within 0o777"));
+        }
+        let parents = self.parents.unwrap_or(true);
+        Ok(if parents && self.mode.is_none() {
+            FileOperation::MakeDirectory { path }
+        } else {
+            FileOperation::MakeDirectoryWith {
+                path,
+                parents,
+                mode: self.mode,
+            }
+        })
+    }
+
     /// Refuses a field the named operation does not use, so a mistyped call is told so.
     fn refuse_unused_fields(&self, operation: FilesystemOperation) -> Result<(), ApiError> {
         use FilesystemOperation as Op;
         let allowed = |field: &str| match field {
             "to" => operation == Op::Rename,
-            "offset" => matches!(operation, Op::ReadRange | Op::WriteRange),
+            "offset" => matches!(operation, Op::ReadRange | Op::WriteRange | Op::List),
             "length" => operation == Op::ReadRange,
-            "mode" => operation == Op::Chmod,
+            "mode" => matches!(operation, Op::Chmod | Op::MakeDirectory),
             "create" | "shorten" => operation == Op::WriteRange,
+            "parents" => operation == Op::MakeDirectory,
+            "atomic" => operation == Op::Write,
             _ => false,
         };
         let present = [
@@ -193,6 +232,8 @@ impl FilesystemBody {
             ("mode", self.mode.is_some()),
             ("create", self.create.is_some()),
             ("shorten", self.shorten.is_some()),
+            ("parents", self.parents.is_some()),
+            ("atomic", self.atomic.is_some()),
         ];
         if present.iter().any(|(field, set)| *set && !allowed(field)) {
             return Err(ApiError::invalid(

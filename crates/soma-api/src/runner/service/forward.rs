@@ -5,7 +5,6 @@ use std::collections::HashSet;
 
 use crate::{
     envelope::{Envelope, render},
-    handler::handle,
     http::request::Request,
     report::SandboxListReport,
     runner::{ids::SandboxId, keys::Principal, public_wire::PlatformError, sandboxes::Unavailable},
@@ -60,11 +59,7 @@ impl Runner {
             vec![(TENANT_HEADER.to_owned(), PLATFORM_TENANT.to_owned())],
             body.to_vec(),
         );
-        match self
-            .backend
-            .call(move |facade| handle(facade, &request))
-            .await
-        {
+        match self.served(request).await {
             Ok((response, call)) => {
                 timing.call = call;
                 RunnerResponse::new(response.status, response.body)
@@ -121,7 +116,7 @@ impl Runner {
 pub(super) fn unavailable(refused: &Unavailable) -> RunnerResponse {
     match refused {
         Unavailable::Busy => RunnerResponse::platform(&PlatformError::exec_busy()),
-        Unavailable::NotFound | Unavailable::Destroyed(..) => {
+        Unavailable::NotFound | Unavailable::Overdue | Unavailable::Destroyed(..) => {
             RunnerResponse::platform(&PlatformError::sandbox_not_found())
         }
         // A launch that failed after its create had answered: the call is answered as the

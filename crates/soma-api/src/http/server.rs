@@ -7,18 +7,20 @@ use std::{
     time::Duration,
 };
 
+mod admit;
 mod tunnelled;
+mod waiting_read;
 
+use admit::admit;
 use tunnelled::serve_tunnel;
 
 use crate::{
-    admission::{CreateAdmission, CreatePermit, TurnPermit},
+    admission::CreateAdmission,
     envelope::{ApiError, failure_body},
     facade::SandboxFacade,
-    handler::{handle, handle_prewarm},
+    handler::handle_prewarm,
     http::{incoming::Incoming, request::Request, response::Response},
     route::{Route, TransferRoute, resolve},
-    tenant::{TENANT_HEADER, identify},
     tunnel::{TunnelPolicy, TunnelTable},
     version,
 };
@@ -223,10 +225,9 @@ fn serve_connection<M, F>(
             version::handle_version(&request, build)
         } else {
             match admit(&request, admission) {
-                Ok(_permit) => match open_facade() {
-                    Ok(mut facade) => handle(&mut facade, &request),
-                    Err(error) => Response::new(error.status(), failure_body("request", error)),
-                },
+                Ok(_permit) => {
+                    waiting_read::serve(open_facade, &request, admission.terminal_waits())
+                }
                 Err(busy) => busy,
             }
         };
@@ -238,56 +239,5 @@ fn serve_connection<M, F>(
         if written.is_err() || !keep_alive {
             return;
         }
-    }
-}
-
-/// The places one request holds for as long as it is served.
-#[derive(Default)]
-struct Permits {
-    _create: Option<CreatePermit>,
-    _turn: Option<TurnPermit>,
-}
-
-/// Holds the places a request needs for as long as it is served, or refuses it at once.
-///
-/// Every route that starts a machine takes a create's place, and every route that waits for a
-/// sandbox's turn takes one of that sandbox's. Only an identified request is counted. Anything
-/// else, including a create the handler is about to refuse as unidentified, passes with no permit,
-/// so a caller learns it is unidentified before it learns anything about this runner's load.
-fn admit(request: &Request, admission: &CreateAdmission) -> Result<Permits, Response> {
-    let (Ok(tenant), Ok(route)) = (identify(request.header(TENANT_HEADER)), resolve(request))
-    else {
-        return Ok(Permits::default());
-    };
-    let operation = route.operation();
-    match &route {
-        Route::CreateSandbox
-        | Route::ForkSandbox(_)
-        | Route::RestoreSandbox(_)
-        | Route::ResumeSuspension(_) => {
-            let create = admission.try_admit().ok_or_else(|| {
-                let busy = CreateAdmission::busy();
-                // Zero, because the refusal says nothing about when this runner frees up: the
-                // caller should go to another runner now rather than wait for this one.
-                Response::new(busy.status(), failure_body(operation, busy)).with_retry_after(0)
-            })?;
-            Ok(Permits {
-                _create: Some(create),
-                _turn: None,
-            })
-        }
-        Route::RunCommand(instance)
-        | Route::Filesystem(instance, _)
-        | Route::Terminal(instance, _) => {
-            let turn = admission
-                .turns()
-                .try_admit(&tenant, instance)
-                .map_err(|busy| Response::new(busy.status(), failure_body(operation, busy)))?;
-            Ok(Permits {
-                _create: None,
-                _turn: Some(turn),
-            })
-        }
-        _ => Ok(Permits::default()),
     }
 }

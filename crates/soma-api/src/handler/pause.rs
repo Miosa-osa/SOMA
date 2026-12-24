@@ -44,12 +44,7 @@ pub(super) fn serve<F: SandboxFacade + ?Sized>(
     Ok(super::success(
         200,
         operation,
-        &SandboxReport {
-            instance_id,
-            state,
-            volume: None,
-            fsck: None,
-        },
+        &SandboxReport::new(instance_id, state),
         None,
     ))
 }

@@ -17,8 +17,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use soma_api::{ApiError, CreateAdmission, serve};
-use support::{FIXTURE_INSTANCE_ID, FakeFacade, Mode, anonymous, identified};
+use soma_api::{
+    ApiError, CreateAdmission,
+    owners::{launching, releasing},
+    serve,
+};
+use support::{FIXTURE_INSTANCE_ID, FakeFacade, Mode, anonymous, as_tenant, call, identified};
 
 /// The pool size the service shares out, and what one sandbox may have in flight in it.
 const WORKERS: usize = 8;
@@ -123,28 +127,37 @@ fn a_create_over_the_limit_is_refused_at_once_and_other_routes_still_serve() {
     assert_eq!(status(&next), 201, "{next}");
 }
 
-#[test]
-fn a_sandbox_with_its_share_of_requests_waiting_refuses_the_next_but_can_still_be_stopped() {
-    let (release, held) = channel();
-    let address = service_with_one_create_place(SANDBOX_SHARE, held);
-    let path = format!("/v1/sandboxes/{FIXTURE_INSTANCE_ID}");
-    let command = identified(
-        "POST",
-        &format!("{path}/commands"),
-        r#"{"executable":"/bin/true"}"#,
-    );
-
-    let waiting: Vec<_> = (0..SANDBOX_SHARE)
+/// Sends `request` on `count` connections at once, each of which then waits inside the service.
+fn in_flight(address: &str, request: &str, count: usize) -> Vec<thread::JoinHandle<String>> {
+    let waiting = (0..count)
         .map(|_| {
-            let (address, command) = (address.clone(), command.clone());
-            thread::spawn(move || exchange(&address, &command))
+            let (address, request) = (address.to_owned(), request.to_owned());
+            thread::spawn(move || exchange(&address, &request))
         })
         .collect();
     thread::sleep(Duration::from_millis(100));
+    waiting
+}
+
+fn command_at(tenant: &str, instance: &str) -> String {
+    let path = format!("/v1/sandboxes/{instance}/commands");
+    as_tenant(tenant, "POST", &path, r#"{"executable":"/bin/true"}"#)
+}
+
+#[test]
+fn a_sandbox_with_its_share_of_requests_waiting_refuses_the_next_but_can_still_be_ended() {
+    let (release, held) = channel();
+    let address = service_with_one_create_place(SANDBOX_SHARE, held);
+    let path = format!("/v1/sandboxes/{FIXTURE_INSTANCE_ID}");
+    let command = command_at("soma-platform", FIXTURE_INSTANCE_ID);
+
+    let waiting = in_flight(&address, &command, SANDBOX_SHARE);
 
     let refused = exchange(&address, &command);
     assert_eq!(status(&refused), 429, "{refused}");
     assert!(refused.contains(r#""code":"sandbox_busy""#), "{refused}");
+    let stopped = exchange(&address, &identified("POST", &format!("{path}/stop"), ""));
+    assert_eq!(status(&stopped), 200, "{stopped}");
     let destroyed = exchange(&address, &identified("DELETE", &path, ""));
     assert_eq!(status(&destroyed), 200, "{destroyed}");
 
@@ -157,4 +170,111 @@ fn a_sandbox_with_its_share_of_requests_waiting_refuses_the_next_but_can_still_b
     }
     let next = exchange(&address, &command);
     assert_eq!(status(&next), 200, "the place was given back: {next}");
+}
+
+/// A stop waits for the command its sandbox runs, on a pooled facade. Sent often enough to one
+/// busy sandbox, stops alone would hold the pool, so only two may wait at a sandbox. They are
+/// counted apart from a destroy, which is what ends a sandbox whose stops are still waiting.
+#[test]
+fn a_sandbox_with_stops_waiting_refuses_the_next_stop_and_can_still_be_destroyed() {
+    let (release, held) = channel();
+    let address = service_with_one_create_place(2, held);
+    let path = format!("/v1/sandboxes/{FIXTURE_INSTANCE_ID}");
+    let stop = identified("POST", &format!("{path}/stop"), "");
+
+    let waiting = in_flight(&address, &stop, 2);
+
+    let refused = exchange(&address, &stop);
+    assert_eq!(status(&refused), 429, "{refused}");
+    assert!(refused.contains(r#""code":"sandbox_busy""#), "{refused}");
+    assert!(refused.contains("sandbox.stop"), "{refused}");
+    let suspend = identified("POST", &format!("{path}/suspend"), "");
+    let refused = exchange(&address, &suspend);
+    assert_eq!(
+        status(&refused),
+        429,
+        "a suspension waits as a stop: {refused}"
+    );
+    let destroyed = exchange(&address, &identified("DELETE", &path, ""));
+    assert_eq!(status(&destroyed), 200, "{destroyed}");
+
+    for _ in 0..2 {
+        release.send(()).expect("release one waiting stop");
+    }
+    for stop in waiting {
+        let served = stop.join().expect("a waiting stop completed");
+        assert_eq!(status(&served), 200, "{served}");
+    }
+    assert_eq!(status(&exchange(&address, &stop)), 200);
+}
+
+/// One sandbox may hold four of the eight workers and one tenant six, so a tenant reaches its own
+/// bound across two sandboxes with neither of them full. The refusal is the tenant's alone.
+#[test]
+fn a_tenant_with_its_share_of_requests_waiting_is_refused_and_another_tenant_is_served() {
+    const OTHER_INSTANCE: &str = "0123456789abcdef0123456789abcdef";
+    const TENANT_SHARE: usize = 6;
+    let (release, held) = channel();
+    let address = service_with_one_create_place(TENANT_SHARE, held);
+
+    let mut waiting = in_flight(&address, &command_at("acme", FIXTURE_INSTANCE_ID), 4);
+    waiting.extend(in_flight(&address, &command_at("acme", OTHER_INSTANCE), 2));
+
+    let refused = exchange(&address, &command_at("acme", OTHER_INSTANCE));
+    assert_eq!(status(&refused), 503, "{refused}");
+    assert!(refused.contains(r#""code":"runtime_busy""#), "{refused}");
+    assert!(refused.contains(r#""retryable":true"#), "{refused}");
+    // Neither tenant owns a sandbox of the fake facade, so one that is admitted reads it as absent.
+    let other = exchange(&address, &command_at("globex", OTHER_INSTANCE));
+    assert_eq!(status(&other), 404, "{other}");
+
+    for _ in 0..TENANT_SHARE {
+        release.send(()).expect("release one waiting command");
+    }
+    for command in waiting {
+        let served = command.join().expect("a waiting command completed");
+        assert_eq!(status(&served), 404, "a share is not refused: {served}");
+    }
+    let next = exchange(&address, &command_at("acme", OTHER_INSTANCE));
+    assert_eq!(status(&next), 404, "the place was given back: {next}");
+}
+
+/// The facade gives up a stop, a suspension or a destroy whose sandbox another operation still
+/// holds. The caller is told that, as a refusal it may repeat, not that the state store failed.
+#[test]
+fn an_ending_the_facade_gave_up_waiting_for_is_answered_turn_busy() {
+    let path = format!("/v1/sandboxes/{FIXTURE_INSTANCE_ID}");
+    let routes = ["stop", "suspend"].map(|verb| ("POST", format!("{path}/{verb}")));
+    for (method, route) in routes.into_iter().chain([("DELETE", path.clone())]) {
+        let mut facade = FakeFacade::new(Mode::TurnBusy);
+        let (status, body) = call(&mut facade, &identified(method, &route, ""));
+        assert_eq!(status, 429, "{route}: {body}");
+        assert_eq!(body["error"]["code"], "turn_busy", "{route}: {body}");
+        assert_eq!(body["error"]["retryable"], true, "{route}: {body}");
+    }
+}
+
+/// The record sweep forgets the owner of an identity it releases, and a launch relies on the
+/// owner it has just claimed. The sweep leaves an identity that is launching alone, and a launch
+/// waits for a release of the same identity to finish.
+#[test]
+fn a_release_skips_an_identity_that_is_launching_and_a_launch_waits_for_a_release() {
+    let identity = soma::InstanceId::new("5eed5eed5eed5eed5eed5eed5eed5eed").expect("identity");
+    let launch = launching(&identity);
+    assert!(
+        releasing(&identity).is_none(),
+        "a launch holds the identity"
+    );
+    drop(launch);
+
+    let release = releasing(&identity).expect("nothing holds the identity");
+    let waiting = {
+        let identity = identity.clone();
+        thread::spawn(move || drop(launching(&identity)))
+    };
+    thread::sleep(Duration::from_millis(100));
+    assert!(!waiting.is_finished(), "the launch overtook the release");
+    drop(release);
+    waiting.join().expect("the launch went ahead");
+    assert!(releasing(&identity).is_some(), "the launch gave it back");
 }

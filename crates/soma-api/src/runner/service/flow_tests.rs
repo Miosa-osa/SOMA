@@ -18,6 +18,7 @@ use soma::{
 
 use super::{Runner, RunnerRequest, RunnerResponse};
 use crate::{
+    envelope::ApiError,
     facade::{
         CommandOutcome, FileOutcome, LifecycleOutcome, SandboxFacade, SandboxSnapshot,
         SandboxStorage, TerminalOutcome,
@@ -46,6 +47,8 @@ pub(super) struct Engine {
     /// How many launches reached the facade.
     pub(super) launches: AtomicUsize,
     pub(super) destroys: AtomicUsize,
+    /// How many destroys still give up waiting for the sandbox before one goes through.
+    pub(super) destroys_held: AtomicUsize,
     /// How many commands reached the facade. A refused command must leave this where it was.
     pub(super) execs: AtomicUsize,
     /// A refusal the next command gets instead of running, so a test can drive the failure paths
@@ -57,6 +60,9 @@ pub(super) struct Engine {
     pub(super) exec_delay: Mutex<Duration>,
     /// How long each terminal call takes, as a long `read` with `wait_ms` would.
     pub(super) terminal_delay: Mutex<Duration>,
+    /// Makes every terminal open and silent: a read waits as long as it asked to, as it would
+    /// inside the guest, and then answers that nothing was written.
+    pub(super) terminal_silent: std::sync::atomic::AtomicBool,
     /// Output a streaming command delivers one chunk at a time, with the command held open
     /// after the first chunk until the gate is released. Taken by the next streaming command.
     pub(super) stream_script: Mutex<Option<StreamScript>>,
@@ -96,12 +102,32 @@ struct Fake(Arc<Engine>);
 
 /// A runner whose table holds `TOKEN` for `TENANT` with the given scope and cap.
 pub(super) fn runner(engine: &Arc<Engine>, projects: &str, max_concurrent: &str) -> Runner {
-    let config =
-        RunnerConfig::parse(&serde_json::to_vec(&document()).expect("encode")).expect("config");
     let opener_engine = Arc::clone(engine);
     let backend = Backend::new(Arc::new(move || {
         Ok(Box::new(Fake(Arc::clone(&opener_engine))) as Box<dyn SandboxFacade>)
     }));
+    runner_on(backend, projects, max_concurrent)
+}
+
+/// A runner leasing from a real pool of `workers` facades, with the bound on waiting terminal
+/// reads the service gives a pool that size, as the service starts its own runner.
+pub(super) fn pooled_runner(engine: &Arc<Engine>, workers: usize) -> Runner {
+    let pool = crate::pool::FacadePool::open(workers, || Ok::<_, ()>(Fake(Arc::clone(engine))))
+        .expect("open the pool");
+    let opener = move || {
+        let lease = pool.acquire_timeout(Duration::from_millis(200));
+        lease
+            .map(|lease| Box::new(lease) as Box<dyn SandboxFacade>)
+            .ok_or_else(|| ApiError::new(503, "runtime_busy", "no facade is free", true))
+    };
+    let waits = crate::admission::TerminalWaits::for_workers(workers);
+    let backend = Backend::new(Arc::new(opener)).with_terminal_waits(waits);
+    runner_on(backend, r#""*""#, "null")
+}
+
+fn runner_on(backend: Backend, projects: &str, max_concurrent: &str) -> Runner {
+    let config =
+        RunnerConfig::parse(&serde_json::to_vec(&document()).expect("encode")).expect("config");
     let journal = Journal::open(&scratch("flow"), "miosa-host-03").expect("journal");
     let runner = Runner::new(Arc::new(config), backend, journal);
     let now = Instant::now();
@@ -236,13 +262,13 @@ async fn an_expired_sandbox_is_destroyed_by_the_reaper() {
 #[tokio::test]
 async fn tenant_cap_and_project_scope_are_enforced_before_the_facade() {
     let engine = Arc::new(Engine::default());
-    let runner = runner(&engine, r#"["p-1"]"#, "1");
+    let runner = runner(&engine, r#"["11111111-1111-4111-8111-111111111111"]"#, "1");
 
     let other_project = call(
         &runner,
         http::Method::POST,
         "/api/v1/sandboxes",
-        r#"{"project_id":"p-2"}"#,
+        r#"{"project_id":"22222222-2222-4222-8222-222222222222"}"#,
     )
     .await;
     assert_eq!(other_project.status, 403);
@@ -252,7 +278,7 @@ async fn tenant_cap_and_project_scope_are_enforced_before_the_facade() {
         &runner,
         http::Method::POST,
         "/api/v1/sandboxes",
-        r#"{"project_id":"p-1"}"#,
+        r#"{"project_id":"11111111-1111-4111-8111-111111111111"}"#,
     )
     .await;
     assert_eq!(first.status, 201);

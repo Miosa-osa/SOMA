@@ -5,7 +5,11 @@ use std::{collections::HashMap, sync::Mutex};
 use soma::{GenerationId, InstanceId, MachineShape, OciImage, OperationId};
 use soma_local::CheckpointFailure;
 
-use crate::runner::{ids::SandboxId, principal::KeyRecord, public_wire::PlatformError};
+use crate::runner::{
+    ids::SandboxId,
+    principal::{KeyRecord, Placement},
+    public_wire::PlatformError,
+};
 
 use super::super::RunnerResponse;
 
@@ -16,6 +20,8 @@ pub(in crate::runner::service) struct RetainedCheckpoint {
     pub(in crate::runner::service) tenant_id: String,
     /// The project of the sandbox it was captured from, which outlives that sandbox's record.
     pub(in crate::runner::service) project_id: Option<String>,
+    /// The scope entry that sandbox was placed in when its create named no project.
+    pub(in crate::runner::service) scope_id: Option<String>,
     pub(in crate::runner::service) sandbox_id: SandboxId,
     pub(in crate::runner::service) instance_id: InstanceId,
     pub(in crate::runner::service) checkpoint_id: OperationId,
@@ -30,9 +36,17 @@ pub(in crate::runner::service) struct CheckpointIndex {
 }
 
 impl RetainedCheckpoint {
-    /// Whether the key may use this checkpoint: its own tenant's, from a project in its scope.
+    /// Whether the key may use this checkpoint: its own tenant's, from an entry of its scope.
     pub(in crate::runner::service) fn answers_to(&self, key: &KeyRecord) -> bool {
-        self.tenant_id == key.tenant_id && key.projects.allows(self.project_id.as_deref())
+        self.tenant_id == key.tenant_id && key.projects.reaches(self.placement().scope())
+    }
+
+    /// Where the sandbox it was captured from was recorded.
+    pub(in crate::runner::service) fn placement(&self) -> Placement {
+        Placement {
+            project_id: self.project_id.clone(),
+            scope_id: self.scope_id.clone(),
+        }
     }
 }
 
@@ -85,6 +99,22 @@ pub(super) fn checkpoint_error(failure: CheckpointFailure) -> RunnerResponse {
             409,
             "checkpoint_refused",
             "the sandbox did not meet checkpoint capture requirements",
+            false,
+        ),
+        // The named causes keep the status the collapsed refusal had (ADR 0093).
+        CheckpointFailure::Paused => {
+            PlatformError::new(409, "sandbox_paused", "the sandbox is paused", false)
+        }
+        CheckpointFailure::MemoryPlugged => PlatformError::new(
+            409,
+            "memory_plugged",
+            "the guest kept memory added after boot",
+            false,
+        ),
+        CheckpointFailure::VolumeNotAttached => PlatformError::new(
+            409,
+            "volume_not_attached",
+            "the sandbox's durable volume is not attached",
             false,
         ),
         CheckpointFailure::Storage => PlatformError::new(

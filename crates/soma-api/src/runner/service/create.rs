@@ -22,7 +22,8 @@ use crate::{
     wire::operation_id,
 };
 
-use crate::runner::sandboxes::Reservation;
+use super::routing::scope::EXEC_SCOPE;
+use crate::runner::{principal::Misplaced, sandboxes::Reservation};
 
 use super::{
     Runner, RunnerResponse, TENANT_LABEL_PREFIX, Timing, command, entry, failure_code, millis,
@@ -75,8 +76,8 @@ impl Runner {
         // Every segment is additive to the header, so the runner's own work is
         // timed here rather than inferred from the client's view of the request.
         let prep_started = Instant::now();
-        let params = match self.create_params(principal, body) {
-            Ok(params) => params,
+        let (params, scope_id) = match self.create_params(principal, body) {
+            Ok(placed) => placed,
             Err(response) => {
                 let status = response.status;
                 return with_journal(*response, journal(status, None, None));
@@ -107,6 +108,7 @@ impl Runner {
             tenant_id: principal.key.tenant_id.clone(),
             key_id: Some(principal.key.key_id.clone()),
             project_id: project.clone(),
+            scope_id,
             created: Instant::now(),
             slot: principal.tenant.counter(),
         };

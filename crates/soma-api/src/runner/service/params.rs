@@ -140,12 +140,30 @@ fn parse_project_id(value: Option<&Value>) -> Result<Option<String>, PlatformErr
     match value {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(project)) if project.is_empty() => Ok(None),
-        Some(Value::String(project)) => Ok(Some(project.clone())),
+        // The control plane stores a project as a UUID and the journal carries this value to
+        // it, so anything else is refused here instead of being journaled where it cannot be
+        // stored. The canonical lower-case form is what the key feed's project scope lists.
+        Some(Value::String(project)) => project_uuid(project)
+            .map(Some)
+            .ok_or_else(|| PlatformError::invalid_param("project_id", "project_id must be a UUID")),
         Some(_) => Err(PlatformError::invalid_param(
             "project_id",
-            "project_id must be a string",
+            "project_id must be a UUID string",
         )),
     }
+}
+
+/// The canonical form of a hyphenated UUID, or `None` for anything else.
+fn project_uuid(text: &str) -> Option<String> {
+    let hyphenated = text.len() == 36
+        && text.bytes().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        });
+    hyphenated.then(|| text.to_ascii_lowercase())
 }
 
 fn parse_timeout(

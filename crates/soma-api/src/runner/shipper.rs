@@ -52,6 +52,22 @@ pub fn resume(batch: &[ShippedLine], acked: u64) -> Resume {
         .map_or(Resume::Rescan, |line| Resume::SeekTo(line.position))
 }
 
+/// Whether an acknowledgement shows that the control plane stored none of `batch`.
+///
+/// A `200` that stores nothing is not progress: the same lines are due again at once, and a
+/// control plane that keeps answering so (one that drops the lines, for instance because they
+/// name a runner its certificate check does not expect) would otherwise be posted the same batch
+/// in a loop with no pause. The shipper treats it as a failed delivery and backs off.
+///
+/// The same holds after a journal line that carried an offset was skipped as unreadable: the
+/// control plane acknowledges the offset before the gap, every batch from then on starts past
+/// it, and each is a stalled one. Those lines stay unshipped, with the shipper backing off and
+/// saying so, until the gap is dealt with by hand; the protocol has no way to declare one.
+#[must_use]
+pub fn stalled(batch: &[ShippedLine], acked: u64) -> bool {
+    batch.first().is_some_and(|first| acked < first.offset)
+}
+
 /// Ships the journal to the control plane for the life of the process.
 ///
 /// Boot epochs ship oldest first. Each batch holds lines of one epoch and is posted as NDJSON;
@@ -200,6 +216,19 @@ impl Shipper {
             target.acks.store(stored)?;
             target.acked = stored;
         }
+        if stalled(&batch, stored) {
+            let first = batch.first().map_or(0, |line| line.offset);
+            return Err(io::Error::other(format!(
+                "the control plane acknowledged {stored} for a batch of {} lines from offset \
+                 {first} of epoch {}: it stored none of them; check that the journal's runner \
+                 name `{}` is the one the control plane expects for this host's certificate, \
+                 and whether an unreadable line was skipped before offset {first}, which leaves \
+                 a gap the control plane waits on",
+                batch.len(),
+                target.epoch,
+                self.journal.runner(),
+            )));
+        }
         Ok(true)
     }
 
@@ -227,8 +256,14 @@ impl Shipper {
         .await?
         .to_bytes();
         if status != http::StatusCode::OK {
+            // The answer's own words, so a refusal that names what it expected reaches the log.
+            let said: String = String::from_utf8_lossy(&bytes)
+                .chars()
+                .filter(|character| character.is_ascii_graphic() || *character == ' ')
+                .take(200)
+                .collect();
             return Err(io::Error::other(format!(
-                "the control plane answered {status}"
+                "the control plane answered {status}: {said}"
             )));
         }
         let ack: Ack = serde_json::from_slice(&bytes)

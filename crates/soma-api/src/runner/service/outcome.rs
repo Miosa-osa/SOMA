@@ -174,7 +174,10 @@ fn backend_failure_error(kind: BackendFailureKind) -> PlatformError {
             "the sandbox runtime does not serve this request",
             false,
         ),
-        BackendFailureKind::Unavailable
+        // The runner's create never requires a prepared machine, so this is unreachable there.
+        BackendFailureKind::PreparedPoolShort
+        | BackendFailureKind::PreparedNotOffered
+        | BackendFailureKind::Unavailable
         | BackendFailureKind::IsolationFailure
         | BackendFailureKind::GuestFailure
         | BackendFailureKind::Timeout
@@ -186,7 +189,9 @@ fn backend_failure_error(kind: BackendFailureKind) -> PlatformError {
 /// The answer for a command that cannot start on the sandbox it named.
 pub(super) fn command_refusal(unavailable: &Unavailable) -> RunnerResponse {
     match unavailable {
-        Unavailable::NotFound => RunnerResponse::platform(&PlatformError::sandbox_not_found()),
+        Unavailable::NotFound | Unavailable::Overdue => {
+            RunnerResponse::platform(&PlatformError::sandbox_not_found())
+        }
         Unavailable::Busy => RunnerResponse::platform(&PlatformError::exec_busy()),
         Unavailable::Destroyed(..) => {
             RunnerResponse::platform(&PlatformError::sandbox_not_running())

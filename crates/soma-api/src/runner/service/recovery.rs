@@ -46,6 +46,9 @@ impl Runner {
     /// ([`crate::runner::ledger`]); a sandbox the ledger does not know gets this runner's default
     /// idle timeout from now, and its tenant's lifetime cap once the feed has published it.
     pub async fn recover_sandboxes(&self) -> bool {
+        // Sandboxes the store holds and this pass does not adopt: their ledger entries are owed
+        // to the start that can.
+        let mut owed = std::collections::HashSet::new();
         let entries = match self.backend.call(|facade| facade.list()).await {
             Ok((Ok(listing), _)) => {
                 if !listing.unreadable().is_empty() {
@@ -55,6 +58,12 @@ impl Runner {
                         super::unreadable_ids(listing.unreadable())
                     );
                 }
+                owed.extend(
+                    listing
+                        .unreadable()
+                        .iter()
+                        .filter_map(|record| SandboxId::from_instance_id(record.instance_id())),
+                );
                 listing.into_parts().0
             }
             Ok((Err(failure), _)) => {
@@ -77,6 +86,7 @@ impl Runner {
             // is what rolls it back. A release in flight is the engine's own to finish: a second
             // destroy under a new operation conflicts with it, so it is left alone.
             if matches!(entry.phase(), SandboxPhase::Terminating) {
+                owed.extend(SandboxId::from_instance_id(entry.instance_id()));
                 continue;
             }
             let (Some(id), Some(tenant)) = (
@@ -94,13 +104,14 @@ impl Runner {
                 tenant_id: tenant.to_owned(),
                 key_id: None,
                 project_id: None,
+                scope_id: None,
                 created: Instant::now(),
                 slot: self.keys.counter(tenant),
             };
             self.sandboxes.recover(id.clone(), owner, lifetime);
             adopted.push(id);
         }
-        self.sandboxes.prune_ledger();
+        self.sandboxes.prune_ledger(&owed);
         // A restart loses every window's timer, so each adopted sandbox is told to deny: a window
         // that was open is closed, and one that holds none answers that it has nothing to change.
         self.close_recovered_windows(&adopted).await;

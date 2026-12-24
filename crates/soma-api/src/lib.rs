@@ -4,6 +4,7 @@
 pub mod admission;
 pub mod autosize;
 pub mod capability;
+pub mod egress;
 pub mod envelope;
 pub mod facade;
 pub mod failure;

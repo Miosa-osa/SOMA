@@ -181,6 +181,10 @@ impl MemoryGuest {
             },
             FileOperation::Remove { recursive, .. } => self.remove(&path, *recursive),
             FileOperation::Rename { to, .. } => self.rename(&path, &text(to)),
+            // The runner's own file routes never send the ADR 0087 operations.
+            FileOperation::ReadDirectoryFrom { .. }
+            | FileOperation::MakeDirectoryWith { .. }
+            | FileOperation::Replace { .. } => Err(FileRefusal::Unsupported),
         }
     }
 

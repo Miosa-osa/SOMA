@@ -6,6 +6,11 @@
 //! idle timeout the caller had turned off. Each sandbox therefore has one small file here,
 //! written when its record is made or its timeout changes and removed when it ends.
 //!
+//! A file is written from what the registry holds at the moment of the write, never from an
+//! earlier copy, and one write runs at a time ([`Ledger::settle`]). The registry's own lock is
+//! therefore not held across any file operation, and two changes to one sandbox cannot leave
+//! the older one on disk.
+//!
 //! Deadlines are kept as wall-clock times, because a monotonic instant means nothing to the next
 //! process. A file is not synced to disk: a restart of this process keeps the page cache, and a
 //! host that loses power loses the sandboxes the files describe. A file that is missing or does
@@ -15,6 +20,7 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -24,13 +30,17 @@ use crate::runner::{idle::Clock, ids::SandboxId, owner::Owner};
 
 /// The directory, inside the journal's, that holds one file per sandbox.
 const DIRECTORY: &str = "lifetimes";
-/// No entry is anywhere near this long; a longer file is not one this runner wrote.
+/// No entry is anywhere near this long; a longer file is not one this runner wrote, and this
+/// runner does not write one.
 const MAX_ENTRY_BYTES: u64 = 4_096;
 
 /// Where the lifetimes are kept.
 #[derive(Debug)]
 pub struct Ledger {
     directory: PathBuf,
+    /// Held across every write, removal and prune, so each sees the files as the last one left
+    /// them.
+    writing: Mutex<()>,
 }
 
 /// One sandbox's entry.
@@ -39,6 +49,10 @@ pub struct Saved {
     pub tenant_id: String,
     pub key_id: Option<String>,
     pub project_id: Option<String>,
+    /// The scope entry a create that named no project was placed in. An entry written before
+    /// this field existed has none.
+    #[serde(default)]
+    pub scope_id: Option<String>,
     created_unix_ms: u64,
     idle_s: Option<u64>,
     hard_deadline_unix_ms: Option<u64>,
@@ -100,6 +114,7 @@ impl Saved {
             tenant_id: owner.tenant_id.clone(),
             key_id: owner.key_id.clone(),
             project_id: owner.project_id.clone(),
+            scope_id: owner.scope_id.clone(),
             created_unix_ms: now.unix_ms(owner.created),
             idle_s: idle.map(|idle| idle.as_secs()),
             hard_deadline_unix_ms: hard.map(|deadline| now.unix_ms(deadline)),
@@ -130,26 +145,61 @@ impl Ledger {
     pub fn open(journal_directory: &Path) -> io::Result<Self> {
         let directory = journal_directory.join(DIRECTORY);
         fs::create_dir_all(&directory)?;
-        Ok(Self { directory })
+        Ok(Self {
+            directory,
+            writing: Mutex::default(),
+        })
     }
 
     fn path(&self, id: &SandboxId) -> PathBuf {
         self.directory.join(format!("{}.json", id.as_str()))
     }
 
+    /// Brings one sandbox's file in line with `current`: its entry as it stands now, or `None`
+    /// for a sandbox that is owed none.
+    ///
+    /// `current` is asked once this ledger's writers are excluded, so of two calls for one
+    /// sandbox the later write holds the later state, whichever order they were made in. It may
+    /// take the registry's lock; the caller must not hold that lock.
+    pub fn settle(&self, id: &SandboxId, current: impl FnOnce() -> Option<Saved>) {
+        let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        match current() {
+            Some(saved) => self.save(id, &saved),
+            None => {
+                let _gone = fs::remove_file(self.path(id));
+            }
+        }
+    }
+
     /// Writes one sandbox's entry, replacing the one it had.
     ///
     /// A failure is logged and otherwise ignored: the sandbox is served either way, and one
-    /// whose entry is missing is recovered as an unrecorded one.
-    pub fn save(&self, id: &SandboxId, saved: &Saved) {
+    /// whose entry is missing is recovered as an unrecorded one. An entry too long to be read
+    /// back is such a failure: it is refused here, loudly, instead of being written and then
+    /// silently counted as no entry by [`Self::load`]. The entry the sandbox had is removed on
+    /// any failure, because it describes an earlier state: left in place it would be recovered
+    /// as the truth, with the key, project, scope and deadline the change replaced.
+    fn save(&self, id: &SandboxId, saved: &Saved) {
         let path = self.path(id);
         let staged = path.with_extension("tmp");
         let written = serde_json::to_vec(saved)
             .map_err(io::Error::other)
-            .and_then(|bytes| fs::write(&staged, bytes))
+            .and_then(|bytes| {
+                if u64::try_from(bytes.len()).map_or(true, |len| len > MAX_ENTRY_BYTES) {
+                    return Err(io::Error::other("the entry is longer than one can be"));
+                }
+                fs::write(&staged, bytes)
+            })
             .and_then(|()| fs::rename(&staged, &path));
         if let Err(error) = written {
             eprintln!("soma-api: runner could not record the lifetime of {id}: {error}");
+            for stale in [&staged, &path] {
+                if let Err(error) = fs::remove_file(stale)
+                    && error.kind() != io::ErrorKind::NotFound
+                {
+                    eprintln!("soma-api: runner could not remove the stale entry of {id}: {error}");
+                }
+            }
         }
     }
 
@@ -163,13 +213,14 @@ impl Ledger {
         serde_json::from_slice(&fs::read(path).ok()?).ok()
     }
 
-    pub fn forget(&self, id: &SandboxId) {
-        let _gone = fs::remove_file(self.path(id));
-    }
-
     /// Removes every entry whose sandbox `known` does not name, so entries of sandboxes that
     /// ended while this runner was not running do not accumulate.
+    ///
+    /// `known` is asked per entry with this ledger's writers excluded, and may take the
+    /// registry's lock. A record is always made before its entry is settled, so an entry this
+    /// finds unknown is owed by nothing that already exists.
     pub fn prune(&self, known: impl Fn(&SandboxId) -> bool) {
+        let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
         let Ok(entries) = fs::read_dir(&self.directory) else {
             return;
         };

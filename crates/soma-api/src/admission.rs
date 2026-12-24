@@ -22,8 +22,12 @@ use std::{
 
 use crate::envelope::ApiError;
 
+mod polled_read;
+mod terminal_waits;
 mod turns;
-pub use turns::{TurnAdmission, TurnPermit};
+pub use polled_read::PolledRead;
+pub use terminal_waits::{TerminalWaits, WaitingRead};
+pub use turns::{TurnAdmission, TurnPermit, TurnUse};
 
 /// The environment variable that sets the bound.
 ///
@@ -42,6 +46,7 @@ const FALLBACK_LIMIT: NonZeroUsize = NonZeroUsize::new(128).expect("a positive c
 pub struct CreateAdmission {
     inner: Arc<Inner>,
     turns: TurnAdmission,
+    terminal_waits: TerminalWaits,
 }
 
 #[derive(Debug)]
@@ -65,6 +70,7 @@ impl CreateAdmission {
                 in_flight: AtomicUsize::new(0),
             }),
             turns: TurnAdmission::default(),
+            terminal_waits: TerminalWaits::default(),
         }
     }
 
@@ -72,6 +78,7 @@ impl CreateAdmission {
     #[must_use]
     pub fn with_workers(mut self, workers: usize) -> Self {
         self.turns = TurnAdmission::for_workers(workers);
+        self.terminal_waits = TerminalWaits::for_workers(workers);
         self
     }
 
@@ -79,6 +86,12 @@ impl CreateAdmission {
     #[must_use]
     pub const fn turns(&self) -> &TurnAdmission {
         &self.turns
+    }
+
+    /// The bound on terminal reads that wait inside a guest while holding a facade.
+    #[must_use]
+    pub const fn terminal_waits(&self) -> &TerminalWaits {
+        &self.terminal_waits
     }
 
     /// The bound named by `configured`, the value of [`CREATE_ADMISSION_ENV`] if it is set.

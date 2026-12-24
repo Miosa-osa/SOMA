@@ -24,6 +24,16 @@ pub struct SandboxReport {
     /// The field stays present and null for a sandbox without one, because an absent member and
     /// a member that says the repair did not run are different statements.
     pub fsck: Option<FsckReport>,
+    /// The CPU tier a create named in its `cpu_tier` field, stated back once the launch was
+    /// admitted with it.
+    ///
+    /// It shows the service read the field. It is not a reading of the machine's cgroup: a host
+    /// with no leaf for the machine writes no weight and the tier is stated all the same.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_tier: Option<&'static str>,
+    /// The network a create named in its `network` field, stated back once the launch proved it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network: Option<crate::wire::NetworkEcho>,
 }
 
 impl SandboxReport {
@@ -36,6 +46,8 @@ impl SandboxReport {
             state,
             volume: None,
             fsck: None,
+            cpu_tier: None,
+            network: None,
         }
     }
 }

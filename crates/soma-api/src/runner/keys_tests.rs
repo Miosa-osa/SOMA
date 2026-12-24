@@ -221,9 +221,18 @@ fn project_scope_is_enforced_only_for_a_named_project() {
         .admit(Some(&format!("Bearer {TOKEN}")))
         .expect("admitted");
 
-    assert!(principal.key.projects.allows(Some("p-1")));
-    assert!(!principal.key.projects.allows(Some("p-2")));
-    assert!(principal.key.projects.allows(None));
+    assert!(principal.key.projects.reaches(Some("p-1")));
+    assert!(!principal.key.projects.reaches(Some("p-2")));
+    assert!(
+        !principal.key.projects.reaches(None),
+        "a sandbox in no project is outside a scoped key"
+    );
+    let placed = principal.key.projects.place(None).expect("placed");
+    assert_eq!(
+        (placed.project_id.as_deref(), placed.scope()),
+        (None, Some("p-1")),
+        "a create naming no project is confined to the key's only entry and names no project"
+    );
     assert_eq!(principal.key.rate_per_second, Some(5));
     assert_eq!(principal.tenant.policy.max_concurrent_share, Some(3));
 }

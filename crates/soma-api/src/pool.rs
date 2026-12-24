@@ -143,6 +143,13 @@ impl<F: SandboxFacade> SandboxFacade for FacadeLease<F> {
         self.deref_mut().restore_owner(instance)
     }
 
+    fn recorded_shape(
+        &mut self,
+        instance: &soma::InstanceId,
+    ) -> Result<Option<soma::MachineShape>, ManagedFailure> {
+        self.deref_mut().recorded_shape(instance)
+    }
+
     fn restore(
         &mut self,
         request: LaunchMachineRequest,

@@ -1,6 +1,6 @@
 use serde::Deserialize;
 
-use crate::runner::keys::Projects;
+use crate::runner::keys::{Projects, Scopes};
 
 /// One line of the control-plane key and policy feed (contract C3).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -15,6 +15,8 @@ pub enum FeedEvent {
         tenant_id: String,
         user_id: Option<String>,
         projects: ProjectScope,
+        /// The key's scope list; [`Scopes::Unstated`] when the line carries none.
+        scopes: Scopes,
         rate_per_s: Option<u32>,
     },
     KeyRevoke {
@@ -81,6 +83,8 @@ enum Known {
         tenant_id: String,
         user_id: Option<String>,
         projects: ProjectScope,
+        #[serde(default, deserialize_with = "crate::runner::scopes::stated")]
+        scopes: Scopes,
         #[serde(default, deserialize_with = "lenient_rate")]
         rate_per_s: Option<u32>,
     },
@@ -248,6 +252,7 @@ impl From<Known> for FeedEvent {
                 tenant_id,
                 user_id,
                 projects,
+                scopes,
                 rate_per_s,
             } => Self::KeyUpsert {
                 seq,
@@ -256,6 +261,7 @@ impl From<Known> for FeedEvent {
                 tenant_id,
                 user_id,
                 projects,
+                scopes,
                 rate_per_s,
             },
             Known::KeyRevoke { seq, key_hash } => Self::KeyRevoke { seq, key_hash },

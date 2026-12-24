@@ -2,6 +2,9 @@
 
 use crate::{http::request::Method, runner::files::FileCall};
 
+#[path = "scope.rs"]
+pub(super) mod scope;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Route<'a> {
     Health,

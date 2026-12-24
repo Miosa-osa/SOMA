@@ -13,6 +13,7 @@ fn summary() -> PreparedSummary {
         disk_mib: Some(10240),
         volume_class_gib: None,
         compiler_policy: Some(3),
+        oci_manifest_digest: Some(format!("sha256:{}", "b".repeat(64))),
         refusal: None,
     }
 }

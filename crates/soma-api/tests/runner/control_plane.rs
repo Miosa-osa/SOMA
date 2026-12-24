@@ -7,7 +7,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     task::{Context, Poll},
 };
@@ -44,6 +44,9 @@ pub(crate) struct ControlPlaneState {
     pub(crate) afters: Mutex<Vec<u64>>,
     pub(crate) journal: Mutex<BTreeMap<u64, serde_json::Value>>,
     pub(crate) posts: AtomicUsize,
+    /// While set, a journal post is answered `200 {"acked":0}` and none of it is stored, as a
+    /// control plane that drops every line of a runner it does not expect answers.
+    pub(crate) dropping: AtomicBool,
 }
 
 impl ControlPlaneState {
@@ -110,6 +113,11 @@ pub(crate) async fn control_plane_answer(
     };
     let body = body.to_bytes();
     state.posts.fetch_add(1, Ordering::SeqCst);
+    if state.dropping.load(Ordering::SeqCst) {
+        return http::Response::new(http_body_util::Either::Right(Full::new(
+            Bytes::from_static(b"{\"acked\":0}"),
+        )));
+    }
     let mut journal = state.journal.lock().expect("journal lock");
     for line in body
         .split(|byte| *byte == b'\n')

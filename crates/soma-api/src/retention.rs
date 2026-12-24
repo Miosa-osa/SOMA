@@ -75,6 +75,7 @@ impl<F: SandboxFacade + ?Sized> TerminalRecords for F {
                     owners.forget(crate::owners::Resource::Sandbox, instance_id.as_str());
             }
             crate::autosize::forget(instance_id);
+            crate::egress::forget(instance_id);
         }
         Ok(released)
     }

@@ -30,6 +30,21 @@ pub(super) fn autosize(request: &Request, instance: &str) -> Result<Route, ApiEr
     }
 }
 
+/// Resolves what follows `/v1/sandboxes/{instance}/checkpoints`: capture, list and discard.
+pub(super) fn checkpoints(
+    request: &Request,
+    instance: InstanceId,
+    rest: &[&str],
+) -> Result<Route, ApiError> {
+    match (rest, request.method) {
+        ([], Method::Post) => Ok(Route::CheckpointSandbox(instance)),
+        ([], Method::Get) => Ok(Route::ListCheckpoints(instance)),
+        (["discard"], Method::Post) => Ok(Route::DiscardCheckpoint(instance)),
+        ([] | ["discard"], _) => Err(ApiError::method_not_allowed()),
+        _ => Err(ApiError::not_found()),
+    }
+}
+
 pub(super) fn prepared(request: &Request, rest: &[&str]) -> Result<Route, ApiError> {
     match rest {
         [] => get_only(request, Route::ListPrepared),

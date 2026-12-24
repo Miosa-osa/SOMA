@@ -46,6 +46,13 @@ impl<F: SandboxFacade> SandboxStorage for FacadeLease<F> {
         self.deref_mut().checkpoint(instance, operation)
     }
 
+    fn checkpoints(
+        &mut self,
+        instance: &soma::InstanceId,
+    ) -> Result<Vec<soma_local::CheckpointReceipt>, soma_local::CheckpointFailure> {
+        self.deref_mut().checkpoints(instance)
+    }
+
     fn discard_checkpoint(
         &mut self,
         instance: &soma::InstanceId,
@@ -54,6 +61,13 @@ impl<F: SandboxFacade> SandboxStorage for FacadeLease<F> {
     ) -> Result<(), soma_local::CheckpointFailure> {
         self.deref_mut()
             .discard_checkpoint(instance, checkpoint, state_digest)
+    }
+
+    fn finish_checkpoint_discards(
+        &mut self,
+        instance: &soma::InstanceId,
+    ) -> Result<(), soma_local::CheckpointFailure> {
+        self.deref_mut().finish_checkpoint_discards(instance)
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

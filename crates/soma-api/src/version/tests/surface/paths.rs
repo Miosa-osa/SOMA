@@ -1,7 +1,7 @@
 //! The path template a route serves and one concrete path for it.
 
 use super::{IMPORT, INSTANCE, Route, SUSPENSION, VOLUME, VolumeOperation};
-use crate::route::TransferRoute;
+use crate::route::{NetworkRoute, TransferRoute};
 
 /// The path template of a route, with `{instance}`, `{port}`, `{volume}`, `{suspension}`, and
 /// `{import}` for its values.
@@ -18,7 +18,9 @@ pub(super) fn template(route: &Route) -> String {
         Route::GetSandbox(_) | Route::DestroySandbox(_) => "/v1/sandboxes/{instance}".to_owned(),
         Route::PauseSandbox(_) => "/v1/sandboxes/{instance}/pause".to_owned(),
         Route::ResumeSandbox(_) => "/v1/sandboxes/{instance}/resume".to_owned(),
-        Route::CheckpointSandbox(_) => "/v1/sandboxes/{instance}/checkpoints".to_owned(),
+        Route::CheckpointSandbox(_) | Route::ListCheckpoints(_) => {
+            "/v1/sandboxes/{instance}/checkpoints".to_owned()
+        }
         Route::DiscardCheckpoint(_) => "/v1/sandboxes/{instance}/checkpoints/discard".to_owned(),
         Route::RestoreSandbox(_) => "/v1/sandboxes/{instance}/restore".to_owned(),
         Route::ForkSandbox(_) => "/v1/sandboxes/{instance}/fork".to_owned(),
@@ -35,6 +37,13 @@ pub(super) fn template(route: &Route) -> String {
         }
         Route::Tunnel(_, _) => "/v1/sandboxes/{instance}/tunnel/{port}".to_owned(),
         Route::Resources(_, _) => "/v1/sandboxes/{instance}/resources".to_owned(),
+        Route::Network(_, NetworkRoute::Read) => "/v1/sandboxes/{instance}/network".to_owned(),
+        Route::Network(_, NetworkRoute::Open) => {
+            "/v1/sandboxes/{instance}/network/egress".to_owned()
+        }
+        Route::Network(_, NetworkRoute::Close(_)) => {
+            "/v1/sandboxes/{instance}/network/egress/{window}".to_owned()
+        }
         Route::Volume(VolumeOperation::Read, _) => "/v1/volumes/{volume}".to_owned(),
         Route::Volume(operation, _) => format!(
             "/v1/volumes/{}",
@@ -53,10 +62,21 @@ pub(super) fn template(route: &Route) -> String {
     }
 }
 
+/// One value of every network route of one sandbox.
+pub(super) fn network_routes(instance: &soma::InstanceId) -> [Route; 3] {
+    [
+        NetworkRoute::Read,
+        NetworkRoute::Open,
+        NetworkRoute::Close("window-1".to_owned()),
+    ]
+    .map(|network| Route::Network(instance.clone(), network))
+}
+
 pub(super) fn concrete(template: &str) -> String {
     template
         .replace("{instance}", INSTANCE)
         .replace("{port}", "8080")
+        .replace("{window}", "window-1")
         .replace("{volume}", VOLUME)
         .replace("{suspension}", SUSPENSION)
         .replace("{import}", IMPORT)

@@ -107,6 +107,16 @@ fn every_stable_daemon_code_maps_to_the_status_the_interface_fixes() {
     assert_eq!(refusal_for(9999).status(), 500);
 }
 
+/// SOMA#268: a destroy naming an Instance the volume is not bound to is a typed conflict.
+#[test]
+fn a_destroy_for_the_wrong_instance_is_a_typed_conflict_and_not_a_busy_volume() {
+    let refused = Reply::Failed(failure_code_of(FailureCode::VolumeInstanceMismatch));
+    let failure = report_for(VolumeOperation::Destroy, &body(), &refused).unwrap_err();
+    let refusal = failure.refusal();
+    assert_eq!(refusal.status(), 409);
+    assert_eq!(refusal.body().code, "VolumeInstanceMismatch");
+}
+
 #[test]
 fn a_reply_renders_the_report_the_control_plane_reads() {
     let body = body();
@@ -128,5 +138,49 @@ fn a_reply_renders_the_report_the_control_plane_reads() {
     assert_eq!(
         report_for(VolumeOperation::Detach, &body, &refused).unwrap_err(),
         VolumeFailure::Refused(15)
+    );
+}
+
+#[test]
+fn the_store_readiness_reply_is_reported_as_the_daemon_decided_it() {
+    const GIB: u64 = 1 << 30;
+    let report = |encrypted, free_bytes, reserve_bytes| {
+        store_report_for(&Reply::VolumeStore {
+            encrypted,
+            free_bytes,
+            reserve_bytes,
+        })
+        .expect("a readiness reply")
+    };
+    let roomy = report(true, Some(60 * GIB), GIB);
+    assert_eq!(
+        (roomy.available_mib, roomy.reserve_mib),
+        (Some(61_440), 1024)
+    );
+    assert!(roomy.accepts_new_volumes);
+    assert!(!report(false, Some(60 * GIB), GIB).accepts_new_volumes);
+    assert!(!report(true, Some(GIB - 1), GIB).accepts_new_volumes);
+    // The daemon admits a create on a root it could not measure, and the report says the same.
+    let unmeasured = report(true, None, GIB);
+    assert_eq!(unmeasured.available_mib, None);
+    assert!(unmeasured.accepts_new_volumes);
+    assert_eq!(
+        serde_json::to_value(roomy).expect("json"),
+        serde_json::json!({
+            "encrypted": true,
+            "available_mib": 61_440,
+            "reserve_mib": 1024,
+            "accepts_new_volumes": true
+        })
+    );
+    // A daemon built before the read answers the frame as malformed, which is a refusal here and
+    // a null `volume_store` in the capacity report.
+    assert_eq!(
+        store_report_for(&Reply::Failed(1)).unwrap_err(),
+        VolumeFailure::Refused(1)
+    );
+    assert_eq!(
+        VolumeClient::at(None).store_readiness().unwrap_err(),
+        VolumeFailure::Unconfigured
     );
 }

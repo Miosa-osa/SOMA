@@ -4,7 +4,7 @@
 use std::sync::{Arc, atomic::Ordering};
 
 use crate::{
-    clients::{create_when_ready, h2},
+    clients::{create_when_ready, h2, h3_frames},
     control_plane::start_control_plane,
     facade::{Engine, opener},
     support::{TOKEN, config, eventually, scratch, snapshot, start_runner},
@@ -58,7 +58,7 @@ async fn a_create_names_an_unknown_field_instead_of_ignoring_it() {
         "POST",
         "/api/v1/sandboxes",
         Some(TOKEN),
-        r#"{"size":"xs","wait":true,"response_format":"compact","persistent":false,"runtime_profile":"soma","project_id":"p-1","region":"us","tags":{},"metadata":{"a":"b"},"disk_size_mb":4096,"idle_timeout_sec":0,"agent_runtime_profile_id":null,"revision":null}"#,
+        r#"{"size":"xs","wait":true,"response_format":"compact","persistent":false,"runtime_profile":"soma","project_id":"11111111-1111-4111-8111-111111111111","region":"us","tags":{},"metadata":{"a":"b"},"disk_size_mb":4096,"idle_timeout_sec":0,"agent_runtime_profile_id":null,"revision":null}"#,
     )
     .await;
     assert_eq!(allowed.status, 201, "{}", allowed.text);
@@ -101,5 +101,38 @@ async fn the_owner_label_comes_from_the_authenticated_tenant_never_from_the_requ
         engine.launches.load(Ordering::SeqCst),
         1,
         "a refused create never launches"
+    );
+}
+
+/// An HTTP/3 DATA frame with no payload is not the end of a body (SOMA#211): the runner used to
+/// answer on it, so a create went ahead on an empty body while the client was still sending.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_empty_http3_data_frame_does_not_end_the_body() {
+    let (control_plane, state) = start_control_plane().await;
+    let engine = Arc::new(Engine::default());
+    let journal = scratch("contract-h3-frames");
+    let handle = start_runner(config(control_plane, &journal, 900), opener(&engine)).await;
+    let address = handle.address;
+    eventually("the feed connection", || !state.connections().is_empty()).await;
+    snapshot(&state, 1);
+    let created = create_when_ready(address, "").await;
+    assert_eq!(created.status, 201, "{}", created.text);
+    assert_eq!(engine.launches.load(Ordering::SeqCst), 1);
+
+    // The body that follows the empty frame is the one the runner judges: a misspelled field,
+    // which an empty body would not have had.
+    let typo = h3_frames(
+        address,
+        ("POST", "/api/v1/sandboxes"),
+        TOKEN,
+        &["", r#"{"size":"xs","runtime_profil":"soma"}"#],
+    )
+    .await;
+    assert_eq!(typo.status, 400, "{}", typo.text);
+    assert!(typo.text.contains("runtime_profil"), "{}", typo.text);
+    assert_eq!(
+        engine.launches.load(Ordering::SeqCst),
+        1,
+        "nothing was launched from the body's first frame"
     );
 }

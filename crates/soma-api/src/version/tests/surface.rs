@@ -10,6 +10,7 @@ use serde::de::DeserializeOwned;
 use crate::{
     envelope::{ApiError, ENVELOPE_SCHEMA, failure_body},
     filesystem::FilesystemBody,
+    handler::network::OpenEgressBody,
     handler::prewarm::PrewarmSetBody,
     handler::suspension::{ResumeBody, SuspendBody},
     http::request::{Method, Request},
@@ -70,6 +71,7 @@ fn every_route() -> Vec<Route> {
         Route::Tunnel(instance(), 8080),
         Route::Volume(VolumeOperation::Read, Some(VOLUME.to_owned())),
     ];
+    routes.extend(paths::network_routes(&instance()));
     routes.extend(
         [
             FilesystemOperation::Read,
@@ -134,6 +136,7 @@ fn fields<T: DeserializeOwned>() -> String {
         .expect("serde names the fields it expected");
     listed
         .trim_start_matches("one of ")
+        .replace("` or `", "`, `") // serde joins exactly two fields with "or"
         .split(", ")
         .map(|field| field.trim_matches('`'))
         .collect::<Vec<_>>()
@@ -206,10 +209,16 @@ fn surface() -> String {
         ("ControlBody", fields::<ControlBody>()),
         ("CreateSandboxBody", fields::<CreateSandboxBody>()),
         (
+            "DestroyBody",
+            fields::<crate::handler::destroy::DestroyBody>(),
+        ),
+        (
             "DiscardBody",
             "checkpoint_id(required) state_digest(required)".to_owned(),
         ),
         ("FilesystemBody", fields::<FilesystemBody>()),
+        ("NetworkBody", fields::<crate::wire::NetworkBody>()),
+        ("OpenEgressBody", fields::<OpenEgressBody>()),
         ("ForkBody", fields::<crate::handler::checkpoint::ForkBody>()),
         ("PrewarmSetBody", fields::<PrewarmSetBody>()),
         ("PrewarmTarget", fields::<soma_local::PrewarmTarget>()),

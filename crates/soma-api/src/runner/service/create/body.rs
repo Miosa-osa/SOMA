@@ -109,11 +109,14 @@ fn error_object(error: &PlatformError) -> serde_json::Value {
 
 impl Runner {
     /// The checks a create passes before it may take an admission slot.
+    ///
+    /// Returns the parameters, whose `project_id` is the one the caller named, and the entry of
+    /// the key's scope the create was placed in when it named none.
     pub(super) fn create_params(
         &self,
         principal: &Principal,
         body: &[u8],
-    ) -> Result<CreateParams, Box<RunnerResponse>> {
+    ) -> Result<(CreateParams, Option<String>), Box<RunnerResponse>> {
         if !self.keys.has_received()
             || self.keys.resync_required()
             || self.keys.feed_age(Instant::now()) > self.config.feed_stale_after()
@@ -126,17 +129,37 @@ impl Runner {
             .policy
             .default_timeout_seconds
             .unwrap_or(self.config.launch.default_timeout_seconds);
-        let params = CreateParams::parse(
+        let mut params = CreateParams::parse(
             body,
             default_timeout,
             &self.config.launch,
             self.config.shell_free_exec,
         )
         .map_err(|error| Box::new(RunnerResponse::platform(&error)))?;
-        if !principal.key.projects.allows(params.project_id.as_deref()) {
-            return Err(Box::new(RunnerResponse::refusal(403, "forbidden")));
+        // A create that runs a command is an exec as well, as it is on the control plane.
+        if params.run.is_some() {
+            self.scoped(principal, EXEC_SCOPE)?;
         }
-        Ok(params)
+        // A scoped key's sandbox is confined to one entry of the key's scope, named or not, so it
+        // stays inside the scope of the key that made it. Only a project the caller named is
+        // journaled: the entry a create is placed in need not be a project at all.
+        let placed = match principal.key.projects.place(params.project_id.take()) {
+            Ok(placed) => placed,
+            // Also a key scoped to nothing: no project it could name would be accepted.
+            Err(Misplaced::Outside) => {
+                return Err(Box::new(RunnerResponse::refusal(403, "forbidden")));
+            }
+            Err(Misplaced::Unnamed) => {
+                return Err(Box::new(RunnerResponse::platform(
+                    &PlatformError::invalid_param(
+                        "project_id",
+                        "this key is scoped to several projects; name one of them in project_id",
+                    ),
+                )));
+            }
+        };
+        params.project_id = placed.project_id;
+        Ok((params, placed.scope_id))
     }
 }
 

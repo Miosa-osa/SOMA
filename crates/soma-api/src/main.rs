@@ -15,6 +15,8 @@ mod options;
 use options::Options;
 
 const POOL_WAIT_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long the start waits for every sandbox to confirm its egress denied.
+const EGRESS_RECOVERY_PATIENCE: Duration = Duration::from_secs(30);
 
 /// The argument the runtime re-enters this executable with to hold one machine.
 ///
@@ -30,6 +32,8 @@ fn main() {
         );
         return;
     }
+    // Every process of this binary, the machine host included, holds workers of this build only.
+    soma_local::declare_build(&soma_version::build!());
     process::exit(run());
 }
 
@@ -37,7 +41,11 @@ fn main() {
 ///
 /// A runner whose machines would need a network this host cannot give is refused first, by the
 /// key that asked for it, so the configuration fails here rather than every create (SOMA#56).
-fn start_runner(config: RunnerConfig, pool: &FacadePool<LocalFacade>) -> Result<(), i32> {
+fn start_runner(
+    config: RunnerConfig,
+    pool: &FacadePool<LocalFacade>,
+    terminal_waits: soma_api::admission::TerminalWaits,
+) -> Result<(), i32> {
     let Some(lease) = pool.acquire_timeout(POOL_WAIT_TIMEOUT) else {
         eprintln!("soma-api: the local sandbox runtime could not be opened");
         return Err(69);
@@ -60,10 +68,15 @@ fn start_runner(config: RunnerConfig, pool: &FacadePool<LocalFacade>) -> Result<
             .map(|lease| Box::new(lease) as Box<dyn SandboxFacade>)
             .ok_or_else(runtime_busy)
     });
-    runner::spawn(config, opener).map(drop).map_err(|error| {
-        eprintln!("soma-api: the public runner could not start: {error}");
-        74
-    })
+    // One bound for both surfaces: they lease from the same pool, so a read waiting in a guest
+    // counts the same whichever listener it arrived on.
+    let backend = runner::Backend::new(opener).with_terminal_waits(terminal_waits);
+    runner::spawn_on(config, backend)
+        .map(drop)
+        .map_err(|error| {
+            eprintln!("soma-api: the public runner could not start: {error}");
+            74
+        })
 }
 
 fn run() -> i32 {
@@ -142,8 +155,11 @@ fn run() -> i32 {
         eprintln!("soma-api: the local sandbox runtime could not be opened");
         return 69;
     };
+    // Before either listener accepts a request, so that no window this process opens is taken
+    // for one a previous process left open.
+    let egress_sweep = recover_egress(pool.clone());
     if let Some(config) = runner_config
-        && let Err(code) = start_runner(config, &pool)
+        && let Err(code) = start_runner(config, &pool, admission.terminal_waits().clone())
     {
         return code;
     }
@@ -154,7 +170,7 @@ fn run() -> i32 {
         eprintln!("soma-api: automatic sizing restored for {restored} sandbox(es)");
     }
     start_autosize(pool.clone());
-    if !start_record_sweep(pool.clone()) {
+    if !start_record_sweep(pool.clone()) || !start_egress_sweep(egress_sweep) {
         return 71;
     }
     report_ownerless(&pool);
@@ -168,6 +184,8 @@ fn run() -> i32 {
             .ok_or_else(runtime_busy)
     };
     let build = soma_version::build!();
+    // Read once here so the first `GET /v1/version` does not wait for the hash.
+    let _ = soma_api::version::running_executable_digest();
     if serve_with_tunnels(&listener, open_facade, &admission, &tunnels, build).is_err() {
         eprintln!("soma-api: the listener stopped accepting connections");
         return 74;
@@ -217,6 +235,34 @@ fn start_record_sweep(pool: FacadePool<LocalFacade>) -> bool {
     });
     if started.is_err() {
         eprintln!("soma-api: the terminal record sweep could not start");
+    }
+    started.is_ok()
+}
+
+/// Asks every sandbox on the host to deny its egress, which closes the windows a previous
+/// process left open, and waits for the answers before anything is served.
+fn recover_egress(pool: FacadePool<LocalFacade>) -> soma_api::egress::Sweep {
+    let sweep = soma_api::egress::Sweep::new(move || {
+        pool.acquire_timeout(POOL_WAIT_TIMEOUT)
+            .map(|lease| Box::new(lease) as Box<dyn SandboxFacade>)
+    });
+    if !sweep.recover(EGRESS_RECOVERY_PATIENCE) {
+        eprintln!(
+            "soma-api: WARNING: not every sandbox confirmed its egress denied at start; the \
+             rest are possibly open and are asked again while requests are served"
+        );
+    }
+    sweep
+}
+
+/// Starts the sweep that closes each egress window as it runs out.
+///
+/// A window nothing would close is an open network, so a service that cannot start the sweep
+/// does not start.
+fn start_egress_sweep(sweep: soma_api::egress::Sweep) -> bool {
+    let started = sweep.spawn();
+    if started.is_err() {
+        eprintln!("soma-api: the egress window sweep could not start");
     }
     started.is_ok()
 }

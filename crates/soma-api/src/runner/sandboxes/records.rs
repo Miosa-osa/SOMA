@@ -104,16 +104,21 @@ impl Sandboxes {
     /// A failed launch has already given the slot back, so its tombstone is only re-dated here:
     /// the slot is returned once per sandbox however many of these run.
     pub fn destroyed(&self, id: &SandboxId, at: Instant) {
-        if let Some(record) = self.lock().get_mut(id)
-            && !matches!(record.phase, Phase::Destroyed { .. })
         {
+            let mut records = self.lock();
+            let Some(record) = records
+                .get_mut(id)
+                .filter(|record| !matches!(record.phase, Phase::Destroyed { .. }))
+            else {
+                return;
+            };
             let failed = matches!(record.phase, Phase::Failed { .. });
             record.phase = Phase::Destroyed { at };
-            self.forget(id);
             if !failed {
                 record.owner.give_back_slot();
             }
         }
+        self.settle(id);
     }
 
     /// Claims every ready sandbox whose tenant `reap_reason` names, or whose lifetime has run
@@ -123,6 +128,11 @@ impl Sandboxes {
     /// tenant that may no longer hold sandboxes, and a deadline no activity can move, end it
     /// under whatever is still reading from it. Otherwise a reader that stopped reading without
     /// closing its connection would keep a sandbox past every limit its tenant has.
+    ///
+    /// A command is not such a call. It has the sandbox's one lifecycle slot, a destroy cannot
+    /// run beside it, and so a sandbox under a command is not claimed here whatever its
+    /// deadline: it is claimed by the first sweep after the command ends, and no further command
+    /// starts on it in between ([`Sandboxes::begin_command`]).
     pub fn claim_expired(
         &self,
         now: Instant,

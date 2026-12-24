@@ -54,6 +54,13 @@ pub struct RunnerConfig {
     /// one-field rollback for the exec path: flipping it needs no code change and no reinstall.
     #[serde(default = "default_shell_free_exec")]
     pub shell_free_exec: bool,
+    /// Refuse every call of a key whose feed record states no `scopes`.
+    ///
+    /// Default off, so a control plane that does not send scopes yet keeps the keys it feeds
+    /// working. Turn it on once the control plane sends them: an unstated key then grants
+    /// nothing instead of everything.
+    #[serde(default)]
+    pub require_key_scopes: bool,
     /// The per-key budget for keys whose feed record carries none.
     #[serde(default = "default_rate")]
     pub rate_per_second: u32,

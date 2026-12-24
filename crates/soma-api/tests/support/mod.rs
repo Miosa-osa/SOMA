@@ -11,6 +11,8 @@ use soma_api::{
     SandboxStorage, TerminalOutcome, TunnelFailure, handle,
 };
 
+pub mod checkpoints;
+pub mod egress;
 mod filesystem;
 mod terminal;
 
@@ -38,6 +40,8 @@ pub enum Mode {
     Succeed,
     NotFound,
     Conflict,
+    /// Another operation still held the sandbox when the facade stopped waiting for it.
+    TurnBusy,
     /// The backend holds no machine a later call could address, which is what a macOS host does.
     Unsupported,
     /// The machine's worker died: an inspection reads it as stopped.
@@ -94,6 +98,8 @@ pub struct FakeFacade {
     pub owned: Option<soma_api::volumes::OwnedVolume>,
     /// Every volume operation the routes asked for, by name.
     pub volume_operations: Vec<&'static str>,
+    /// The volume an attach bound and the Instance it named, as the host daemon records it.
+    pub volume_bound: Option<(String, String)>,
     /// Whether the sandbox has no running machine to resize.
     pub stopped: bool,
     /// The tenant of the one suspension this facade holds.
@@ -102,6 +108,25 @@ pub struct FakeFacade {
     pub swept_while_launching: bool,
     /// Which tenant owns each sandbox and volume, as the routes recorded it.
     pub owners: soma_api::owners::Owners,
+    pub checkpoints: checkpoints::CheckpointFake,
+    pub egress: egress::EgressFake,
+    /// The failure the next command answers with, as an engine reported it.
+    pub command_failure: Option<ManagedFailure>,
+    /// How the sandbox behind the terminal routes is occupied.
+    pub terminal: TerminalMode,
+}
+
+/// What a terminal call meets at the sandbox.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TerminalMode {
+    /// The call is answered at once.
+    #[default]
+    Prompt,
+    /// Another operation holds the sandbox, so a call that bounds its wait for the turn gives up
+    /// as the engine does.
+    TurnHeld,
+    /// A read waits out its `wait_ms`, as a guest with nothing to say does.
+    Silent,
 }
 
 impl FakeFacade {
@@ -124,10 +149,15 @@ impl FakeFacade {
             launched_volume: None,
             owned: None,
             volume_operations: Vec::new(),
+            volume_bound: None,
             stopped: false,
             suspended_for: None,
             swept_while_launching: false,
             owners: soma_api::owners::Owners::in_memory(),
+            checkpoints: checkpoints::CheckpointFake::default(),
+            egress: egress::EgressFake::default(),
+            command_failure: None,
+            terminal: TerminalMode::default(),
         }
     }
 
@@ -194,6 +224,9 @@ impl FakeFacade {
             Mode::Succeed | Mode::Lost | Mode::ShutDownByGuest => Ok(()),
             Mode::NotFound => Err(ManagedFailure::State(ManagedStateError::MachineNotFound)),
             Mode::Conflict => Err(ManagedFailure::State(ManagedStateError::OperationConflict)),
+            Mode::TurnBusy => Err(ManagedFailure::StateStore(
+                soma::StateStoreFailureKind::Conflict,
+            )),
             Mode::Unsupported => Err(ManagedFailure::Backend(BackendFailureKind::Unsupported)),
         }
     }
@@ -283,3 +316,4 @@ pub fn echo_guest(port: u16) -> std::os::unix::net::UnixStream {
 }
 
 mod impls;
+mod storage;

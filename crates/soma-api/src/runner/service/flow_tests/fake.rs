@@ -172,7 +172,20 @@ impl SandboxFacade for Fake {
         })
     }
 
-    fn terminal(&mut self, _: PtyMachineRequest) -> Result<TerminalOutcome, ManagedFailure> {
+    fn terminal(&mut self, request: PtyMachineRequest) -> Result<TerminalOutcome, ManagedFailure> {
+        if self.0.terminal_silent.load(Ordering::SeqCst) {
+            if let soma::PtyOperation::Read { wait_millis } = request.operation() {
+                std::thread::sleep(Duration::from_millis(u64::from(*wait_millis)));
+            }
+            return Ok(TerminalOutcome {
+                instance_id: lifecycle().instance_id,
+                operation: "read",
+                answer: soma::PtyAnswer::Output {
+                    bytes: Vec::new(),
+                    end: false,
+                },
+            });
+        }
         std::thread::sleep(*self.0.terminal_delay.lock().expect("delay"));
         Ok(TerminalOutcome {
             instance_id: lifecycle().instance_id,
@@ -206,6 +219,15 @@ impl SandboxFacade for Fake {
     }
 
     fn destroy(&mut self, _: DestroyMachineRequest) -> Result<LifecycleOutcome, ManagedFailure> {
+        let held = &self.0.destroys_held;
+        if held
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Err(ManagedFailure::StateStore(
+                soma::StateStoreFailureKind::Conflict,
+            ));
+        }
         self.0.destroys.fetch_add(1, Ordering::SeqCst);
         Ok(lifecycle())
     }

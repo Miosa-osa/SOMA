@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{envelope::ApiError, facade::SandboxFacade};
+use crate::{admission::TerminalWaits, envelope::ApiError, facade::SandboxFacade};
 
 /// Opens one facade for one request: in production a lease from the preopened pool the loopback
 /// service also draws from, in tests a fake.
@@ -30,12 +30,33 @@ pub struct CallTiming {
 #[derive(Clone)]
 pub struct Backend {
     opener: FacadeOpener,
+    terminal_waits: TerminalWaits,
 }
 
 impl Backend {
     #[must_use]
     pub fn new(opener: FacadeOpener) -> Self {
-        Self { opener }
+        Self {
+            opener,
+            terminal_waits: TerminalWaits::default(),
+        }
+    }
+
+    /// Counts this backend's waiting terminal reads against `waits`.
+    ///
+    /// The service hands over the bound its loopback listener uses, because both surfaces lease
+    /// from one pool and the bound is on that pool. A backend left with its own bound allows what
+    /// a pool of the default size does.
+    #[must_use]
+    pub fn with_terminal_waits(mut self, waits: TerminalWaits) -> Self {
+        self.terminal_waits = waits;
+        self
+    }
+
+    /// The bound on terminal reads that wait inside a guest while holding a facade.
+    #[must_use]
+    pub const fn terminal_waits(&self) -> &TerminalWaits {
+        &self.terminal_waits
     }
 
     /// Leases a facade, runs `call` on it, and reports where the time went.

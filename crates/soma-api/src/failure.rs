@@ -164,6 +164,22 @@ fn backend_error(kind: BackendFailureKind) -> ApiError {
             "this host has no room for the sandbox now",
             true,
         ),
+        // A conflict with the host's state and not a fault of the request: nothing was built,
+        // and the pool refills on its own, so it is retryable here later or elsewhere now.
+        BackendFailureKind::PreparedPoolShort => ApiError::new(
+            409,
+            "prepared_pool_short",
+            "no prepared machine is ready for this shape, and the create required one",
+            true,
+        ),
+        // Not retryable, for the reason `Unavailable` is not: no pool was consulted, so nothing
+        // a refill changes would let this host serve the same request (ADR 0102).
+        BackendFailureKind::PreparedNotOffered => ApiError::new(
+            422,
+            "prepared_not_offered",
+            "this host always builds this request on demand, and the create required a              prepared machine",
+            false,
+        ),
         BackendFailureKind::GuestAgentOutdated => ApiError::new(
             422,
             "guest_agent_outdated",
@@ -208,10 +224,20 @@ fn state_error(kind: ManagedStateError) -> ApiError {
             "sandbox instance was not found",
             false,
         ),
+        // The record is between two states: a launch, a command or a teardown holds it, or one
+        // was left unfinished. That is neither absence nor a settled refusal, so it has its own
+        // code and is retryable; a caller that reads it as final would release a sandbox that
+        // is about to exist. A destroy is what ends a launch nothing will finish (ADR 0091).
+        ManagedStateError::RecoveryRequired => ApiError::new(
+            409,
+            "operation_in_progress",
+            "the sandbox is between states: a launch, a command or a teardown has not finished; \
+             ask again, or destroy the sandbox to abandon it",
+            true,
+        ),
         ManagedStateError::MachineAlreadyExists
         | ManagedStateError::MachineStopped
         | ManagedStateError::OperationConflict
-        | ManagedStateError::RecoveryRequired
         | ManagedStateError::ReplayCapacityReached => ApiError::new(
             409,
             "state_conflict",
@@ -222,60 +248,4 @@ fn state_error(kind: ManagedStateError) -> ApiError {
 }
 
 #[cfg(test)]
-mod logging_tests {
-    use super::*;
-
-    #[test]
-    fn a_server_failure_names_its_cause_on_the_log() {
-        let failure = ManagedFailure::StateStore(StateStoreFailureKind::Corrupt);
-        let line = refusal_line(&failure, managed_error(&failure)).expect("a 5xx is logged");
-        assert!(line.contains("500 state_store_failure"), "{line}");
-        assert!(line.contains("state store Corrupt"), "{line}");
-    }
-
-    /// A full host is retryable elsewhere, and a request no host would run stays a 400.
-    #[test]
-    fn a_full_host_is_a_retryable_capacity_refusal() {
-        let full = managed_error(&ManagedFailure::Backend(
-            soma::BackendFailureKind::CapacityExhausted,
-        ));
-        assert_eq!(
-            (full.status(), full.body().code, full.body().retryable),
-            (503, "capacity_exhausted", true)
-        );
-        let rejected = managed_error(&ManagedFailure::Backend(
-            soma::BackendFailureKind::WorkloadRejected,
-        ));
-        assert_eq!(
-            (rejected.status(), rejected.body().code),
-            (400, "workload_rejected")
-        );
-    }
-
-    /// A placer must tell a size it should not have offered from any other refused request.
-    #[test]
-    fn a_shape_the_generation_cannot_give_has_its_own_code() {
-        let misfit = managed_error(&ManagedFailure::Backend(
-            soma::BackendFailureKind::ShapeMisfit,
-        ));
-        assert_eq!(
-            (misfit.status(), misfit.body().code, misfit.body().retryable),
-            (422, "generation_does_not_fit", false)
-        );
-    }
-
-    #[test]
-    fn a_refusal_of_the_callers_request_names_its_cause_on_the_log() {
-        let failure = ManagedFailure::Backend(soma::BackendFailureKind::WorkloadRejected);
-        let line = refusal_line(&failure, managed_error(&failure)).expect("a 4xx is logged");
-        assert!(line.contains("400 workload_rejected"), "{line}");
-        assert!(line.contains("backend WorkloadRejected"), "{line}");
-    }
-
-    #[test]
-    fn an_absent_resource_is_not_logged() {
-        let failure = ManagedFailure::State(ManagedStateError::MachineNotFound);
-        assert_eq!(managed_error(&failure).status(), 404);
-        assert_eq!(refusal_line(&failure, managed_error(&failure)), None);
-    }
-}
+mod logging_tests;

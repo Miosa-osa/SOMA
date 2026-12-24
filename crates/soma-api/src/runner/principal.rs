@@ -1,3 +1,4 @@
+pub use crate::runner::scopes::Scopes;
 use std::{
     collections::HashSet,
     sync::{
@@ -13,26 +14,96 @@ pub struct KeyRecord {
     pub tenant_id: String,
     pub user_id: Option<String>,
     pub projects: Projects,
+    pub scopes: Scopes,
     pub rate_per_second: Option<u32>,
 }
 
-/// The projects a key may create sandboxes in.
+/// The projects a key may act in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Projects {
     All,
     Only(HashSet<String>),
 }
 
-impl Projects {
-    /// Whether a create naming `project` is inside this key's scope.
-    ///
-    /// A create that names no project is allowed, as it is on the standard path, where
-    /// `authorize_project/2` passes a request without a `project_id`.
+/// Why a scoped key's create could not be placed in a project.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Misplaced {
+    /// No project of the key's can hold the create: it named one outside the key's scope, or the
+    /// scope is empty, so nothing it could name would be inside.
+    Outside,
+    /// The create named no project and the key's scope holds several, so naming one would work.
+    Unnamed,
+}
+
+/// Where a create is recorded: what it is journaled under, and what confines it.
+///
+/// The two are kept apart because a scope entry is not always a project. The control plane feeds
+/// a workspace-pinned key as a key scoped to its workspace, so the entry such a key's sandbox is
+/// confined to is a workspace identifier, which must not be written where a project is read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Placement {
+    /// The project the caller named, which is all the journal and the usage it feeds carry.
+    pub project_id: Option<String>,
+    /// The entry of the creating key's scope that a create naming no project was placed in.
+    pub scope_id: Option<String>,
+}
+
+impl Placement {
+    /// The scope entry the sandbox is in: the project it named, else the entry it was placed in.
     #[must_use]
-    pub fn allows(&self, project: Option<&str>) -> bool {
+    pub fn scope(&self) -> Option<&str> {
+        self.project_id.as_deref().or(self.scope_id.as_deref())
+    }
+}
+
+impl Projects {
+    /// Whether a sandbox recorded in `project` is inside this scope.
+    ///
+    /// A sandbox with no project is inside only an unscoped key: a scoped key is confined to its
+    /// projects, and a sandbox that names none is in none of them.
+    #[must_use]
+    pub fn reaches(&self, project: Option<&str>) -> bool {
         match (self, project) {
-            (Self::All, _) | (_, None) => true,
+            (Self::All, _) => true,
+            (Self::Only(_), None) => false,
             (Self::Only(projects), Some(project)) => projects.contains(project),
+        }
+    }
+
+    /// Where a create is recorded.
+    ///
+    /// An unscoped key's create is recorded where it says, or nowhere. A scoped key's create is
+    /// always confined to one entry of its scope: the project it names, or the key's only entry
+    /// when it names none, so that the sandbox stays inside the scope of the key that made it.
+    /// Only a project the caller named is a `project_id`; the entry a create was placed in is its
+    /// `scope_id`, and is never journaled.
+    ///
+    /// # Errors
+    ///
+    /// Returns why a scoped key's create has no entry of the key's scope to be recorded in.
+    pub fn place(&self, requested: Option<String>) -> Result<Placement, Misplaced> {
+        let named = |project_id| Placement {
+            project_id,
+            scope_id: None,
+        };
+        match (self, requested) {
+            (Self::All, requested) => Ok(named(requested)),
+            (Self::Only(projects), Some(project)) if projects.contains(&project) => {
+                Ok(named(Some(project)))
+            }
+            (Self::Only(_), Some(_)) => Err(Misplaced::Outside),
+            (Self::Only(projects), None) => {
+                let mut all = projects.iter();
+                match (all.next(), all.next()) {
+                    (Some(only), None) => Ok(Placement {
+                        project_id: None,
+                        scope_id: Some(only.clone()),
+                    }),
+                    // A key scoped to nothing has no project it could name instead.
+                    (None, _) => Err(Misplaced::Outside),
+                    (Some(_), Some(_)) => Err(Misplaced::Unnamed),
+                }
+            }
         }
     }
 }

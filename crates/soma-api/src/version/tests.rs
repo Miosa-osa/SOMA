@@ -144,6 +144,10 @@ fn the_version_route_reports_the_api_the_build_and_every_protocol() {
     assert_eq!(result["source"], "clean");
     assert_eq!(result["profile"], soma_version::PROFILE);
     assert_eq!(result["target"], soma_version::TARGET);
+    // A client learns the terminal's limits here instead of by meeting each refusal.
+    assert_eq!(result["terminal"]["sessions_per_sandbox"], 1);
+    assert_eq!(result["terminal"]["max_input_bytes"], 4096);
+    assert_eq!(result["terminal"]["max_wait_ms"], 60_000);
     let reported = result["protocols"].as_object().expect("an object");
     assert_eq!(reported.len(), protocols().len());
     for protocol in protocols() {
@@ -154,4 +158,29 @@ fn the_version_route_reports_the_api_the_build_and_every_protocol() {
         );
     }
     assert_eq!(reported["runner"], 1);
+}
+
+/// A control plane compares this with the digest of the release it installed, so it must be the
+/// image this process runs and in the form that digest is written in.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_version_route_names_the_digest_of_the_running_executable() {
+    use sha2::{Digest as _, Sha256};
+
+    let response = handle_version(
+        &request("/v1/version", &[(TENANT_HEADER, "ops")]),
+        &soma_version::Build::unknown(),
+    );
+
+    let image = std::fs::read(std::env::current_exe().expect("this test's own path"))
+        .expect("this test's own image");
+    let expected = Sha256::digest(&image)
+        .iter()
+        .fold(String::from("sha256:"), |text, byte| {
+            format!("{text}{byte:02x}")
+        });
+    assert_eq!(
+        json(&response.body)["result"]["executable_digest"],
+        expected
+    );
 }

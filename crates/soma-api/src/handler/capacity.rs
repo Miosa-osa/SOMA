@@ -24,6 +24,9 @@ struct CapacityReport {
     /// Sandboxes not ending that no owner record names: every tenant reads them as absent until
     /// the platform records their owner, so a host roll refuses while this is not empty.
     ownerless_sandboxes: Vec<soma::InstanceId>,
+    /// What the host daemon's volume store says about accepting a new volume, or null when no
+    /// daemon is configured, it could not be reached, or it was built before it could say.
+    volume_store: Option<crate::volumes::VolumeStoreReport>,
 }
 
 #[derive(Serialize)]
@@ -69,6 +72,9 @@ pub(super) fn report<F: SandboxFacade + ?Sized>(
             running_sandboxes,
             fits,
             ownerless_sandboxes,
+            volume_store: crate::volumes::VolumeClient::from_env()
+                .store_readiness()
+                .ok(),
         },
         None,
     ))

@@ -223,3 +223,33 @@ async fn restore_verifies_the_durable_tenant_after_losing_its_registry() {
         &[Some(MachineName::parse(format!("t-{TENANT}")).unwrap())]
     );
 }
+
+/// A release still in flight is not adopted, and the sandbox it may yet leave behind keeps the
+/// lifetime, key and project its entry holds for the start that can adopt it.
+#[tokio::test]
+async fn a_recovery_keeps_the_ledger_entry_of_a_sandbox_it_could_not_adopt() {
+    let engine = Arc::new(Engine::default());
+    let releasing = SandboxId::mint('3');
+    engine
+        .listed
+        .lock()
+        .expect("listed")
+        .push(SandboxEntry::new(
+            releasing.instance_id().expect("instance"),
+            SandboxPhase::Terminating,
+            BackendKind::LinuxKvm,
+            Some(MachineName::parse(format!("t-{TENANT}")).expect("label")),
+            SandboxLiveness::Live,
+        ));
+    let runner = runner(&engine, r#""*""#, "null");
+    let lifetimes = runner.journal().directory().join("lifetimes");
+    let kept = lifetimes.join(format!("{releasing}.json"));
+    let ended = lifetimes.join(format!("{}.json", SandboxId::mint('3')));
+    for path in [&kept, &ended] {
+        std::fs::write(path, b"{}").expect("an entry of the earlier run");
+    }
+
+    assert!(runner.recover_sandboxes().await);
+    assert!(kept.exists(), "the store still holds this sandbox");
+    assert!(!ended.exists(), "and no longer holds this one");
+}

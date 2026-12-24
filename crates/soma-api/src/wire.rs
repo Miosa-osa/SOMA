@@ -3,12 +3,19 @@ use std::collections::BTreeMap;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use soma::{
-    DestroyMachineRequest, DirectCommand, ExecuteMachineRequest, ExecutionLimits,
-    InspectMachineRequest, InstanceId, LaunchMachineRequest, MachineName, MachineShape, OciImage,
-    OperationId, StopMachineRequest,
+    DirectCommand, ExecuteMachineRequest, ExecutionLimits, InstanceId, LaunchMachineRequest,
+    MachineName, MachineShape, OciImage, OperationId,
 };
 
 use crate::envelope::ApiError;
+
+mod control;
+mod cpu_tier;
+mod network;
+
+pub use control::ControlBody;
+pub use cpu_tier::CpuTier;
+pub use network::{Egress, NetworkBody, NetworkEcho};
 
 /// The body of a create-sandbox request.
 ///
@@ -18,6 +25,10 @@ use crate::envelope::ApiError;
 /// the parser is still what accepts or rejects it.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent optional create flags"
+)]
 pub struct CreateSandboxBody {
     pub image: String,
     /// The durable volume this start must bind, when the caller knows it.
@@ -42,9 +53,20 @@ pub struct CreateSandboxBody {
     /// Opt-in transparent hugepages (`MADV_HUGEPAGE`) for guest RAM on dedicated compute VMs.
     #[serde(default)]
     pub huge_pages: bool,
-    /// Optional CPU tier (`"shared"` or `"dedicated"`); `"dedicated"` disables CPU bursting.
+    /// Asks the host not to end the machine because nobody addressed it (ADR 0090).
+    #[serde(default)]
+    pub keep_alive: bool,
+    /// Refuses with `409 prepared_pool_short`, or `422 prepared_not_offered` on a host that never
+    /// serves the request from its pool, unless a prepared machine serves it (ADR 0090, 0102).
+    #[serde(default)]
+    pub require_prepared: bool,
+    /// Optional CPU tier: `"shared"`, `"dedicated"` (no CPU bursting) or `"eco"` (half the fair
+    /// share under contention).
     #[serde(default)]
     pub cpu_tier: Option<String>,
+    /// The egress by name; it replaces the network of `shape.capabilities` (ADR 0096).
+    #[serde(default)]
+    pub network: Option<NetworkBody>,
 }
 
 /// The body of a run-command request.
@@ -72,14 +94,6 @@ pub struct RunCommandBody {
     pub operation_id: Option<OperationId>,
 }
 
-/// The body accepted by the lifecycle control routes that need no other input.
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ControlBody {
-    #[serde(default)]
-    pub operation_id: Option<OperationId>,
-}
-
 impl CreateSandboxBody {
     /// Converts the parsed body into the facade's launch request.
     ///
@@ -96,22 +110,21 @@ impl CreateSandboxBody {
         };
         let operation_id = operation_id(self.operation_id)?;
         let shape = self.shape.unwrap_or_else(default_shape);
-        let dedicated_cpu = match self.cpu_tier.as_deref() {
-            None | Some("shared") => false,
-            Some("dedicated") => true,
-            Some(_) => {
-                return Err(ApiError::invalid(
-                    "cpu_tier must be \"shared\" or \"dedicated\"",
-                ));
-            }
-        };
+        let shape = NetworkBody::shaped(self.network, shape)?;
+        let tier = CpuTier::parse(self.cpu_tier.as_deref())?;
         let mut request =
             LaunchMachineRequest::new(operation_id, instance_id.clone(), image, shape)
                 .with_ephemeral_writeback(self.ephemeral_writeback)
                 .with_huge_pages(self.huge_pages)
-                .with_dedicated_cpu(dedicated_cpu);
+                .with_keep_alive(self.keep_alive)
+                .with_require_prepared(self.require_prepared)
+                .with_dedicated_cpu(tier == Some(CpuTier::Dedicated))
+                .with_eco_cpu(tier == Some(CpuTier::Eco));
         if let Some(name) = self.name {
             request = request.with_name(name);
+        }
+        if self.network.is_some_and(|named| named.windowed) {
+            request = request.with_windowed_egress();
         }
         Ok((instance_id, request))
     }
@@ -183,44 +196,6 @@ fn too_large(executable: &str, arguments: &[String]) -> bool {
             .iter()
             .any(|argument| argument.len() > DirectCommand::MAX_ARGUMENT_BYTES)
         || total > DirectCommand::MAX_AGGREGATE_BYTES
-}
-
-impl ControlBody {
-    /// Builds an inspect request for one instance.
-    ///
-    /// # Errors
-    ///
-    /// Returns a 500 refusal only if a generated operation identity is rejected by the facade.
-    pub fn into_inspect(self, instance_id: InstanceId) -> Result<InspectMachineRequest, ApiError> {
-        Ok(InspectMachineRequest::new(
-            operation_id(self.operation_id)?,
-            instance_id,
-        ))
-    }
-
-    /// Builds a stop request for one instance.
-    ///
-    /// # Errors
-    ///
-    /// Returns a 500 refusal only if a generated operation identity is rejected by the facade.
-    pub fn into_stop(self, instance_id: InstanceId) -> Result<StopMachineRequest, ApiError> {
-        Ok(StopMachineRequest::new(
-            operation_id(self.operation_id)?,
-            instance_id,
-        ))
-    }
-
-    /// Builds a destroy request for one instance.
-    ///
-    /// # Errors
-    ///
-    /// Returns a 500 refusal only if a generated operation identity is rejected by the facade.
-    pub fn into_destroy(self, instance_id: InstanceId) -> Result<DestroyMachineRequest, ApiError> {
-        Ok(DestroyMachineRequest::new(
-            operation_id(self.operation_id)?,
-            instance_id,
-        ))
-    }
 }
 
 /// Parses an instance id taken from a request path.

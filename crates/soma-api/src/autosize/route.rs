@@ -31,49 +31,40 @@ pub struct AutosizeBody {
 /// # Errors
 ///
 /// Returns a `400` for a range that is empty or names zero, a `404` for a sandbox this host does
-/// not hold, a retryable `503` for one that could not be reached, and a `501` for a range on one
-/// whose backend cannot resize it.
+/// not hold, a retryable `503` for one that could not be reached, a `501` for a range on one
+/// whose backend cannot resize it, and a `409` for a range on one that is stopped.
+///
+/// A stopped sandbox keeps its range for its next start ([`super::tick`]), so the range can
+/// still be read and turned off while it is stopped. Only setting a range needs the machine,
+/// because a range is checked and defaulted against what that machine can do.
 pub fn serve<F: SandboxFacade + ?Sized>(
     facade: &mut F,
     instance: &InstanceId,
     change: bool,
     body: &[u8],
 ) -> Result<Response, ApiError> {
-    let current = facade
-        .resize(instance, soma_local::ResizeRequest::default())
-        .map_err(resize_refusal)?;
+    let current = match facade.resize(instance, soma_local::ResizeRequest::default()) {
+        Ok(current) => Some(current),
+        // No machine, but the host still holds the sandbox: stopped, not gone.
+        Err(soma_local::ResizeFailure::NotFound) if matches!(facade.holds(instance), Ok(true)) => {
+            None
+        }
+        Err(failure) => return Err(resize_refusal(failure)),
+    };
     if change {
         let body: AutosizeBody = serde_json::from_slice(body)
             .map_err(|_| ApiError::invalid("the request body is not a valid autosize document"))?;
         if body.enabled == Some(false) {
             set(instance, None);
-        } else if current.cpu.reason.is_some() && current.memory.reason.is_some() {
-            // Nothing was asked of either dimension, so a reason on both is a machine that can
-            // never be resized, and a range for it would be accepted and then never applied.
+        } else if let Some(current) = current {
+            range(instance, &body, &current)?;
+        } else {
             return Err(ApiError::new(
-                501,
-                "unsupported_backend",
-                "this sandbox's size cannot change while it runs",
+                409,
+                "sandbox_not_running",
+                "a range is set against the running machine; start the sandbox first, or send `enabled` as false to stop sizing it",
                 false,
             ));
-        } else {
-            // A range left out defaults to the whole of what the machine can do: from what it
-            // booted with (memory) or one processor, up to its ceiling and its booted processors.
-            let policy = Policy {
-                min_cpu: body.min_cpu.unwrap_or(1),
-                max_cpu: body.max_cpu.unwrap_or(current.cpu.booted),
-                min_memory_mb: body.min_memory_mb.unwrap_or(current.memory.booted_mb),
-                max_memory_mb: body.max_memory_mb.unwrap_or(current.memory.ceiling_mb),
-            };
-            if policy.min_cpu == 0
-                || policy.min_cpu > policy.max_cpu
-                || policy.min_memory_mb > policy.max_memory_mb
-            {
-                return Err(ApiError::invalid(
-                    "the range is empty: each minimum must be at least 1 and at most its maximum",
-                ));
-            }
-            set(instance, Some(policy));
         }
     }
     Ok(Response::new(
@@ -84,4 +75,40 @@ pub fn serve<F: SandboxFacade + ?Sized>(
             None,
         )),
     ))
+}
+
+/// Sets the range `body` names for a running machine whose size is `current`.
+fn range(
+    instance: &InstanceId,
+    body: &AutosizeBody,
+    current: &soma_local::ResizeOutcome,
+) -> Result<(), ApiError> {
+    if current.cpu.reason.is_some() && current.memory.reason.is_some() {
+        // Nothing was asked of either dimension, so a reason on both is a machine that can
+        // never be resized, and a range for it would be accepted and then never applied.
+        return Err(ApiError::new(
+            501,
+            "unsupported_backend",
+            "this sandbox's size cannot change while it runs",
+            false,
+        ));
+    }
+    // A range left out defaults to the whole of what the machine can do: from what it booted
+    // with (memory) or one processor, up to its ceiling and its booted processors.
+    let policy = Policy {
+        min_cpu: body.min_cpu.unwrap_or(1),
+        max_cpu: body.max_cpu.unwrap_or(current.cpu.booted),
+        min_memory_mb: body.min_memory_mb.unwrap_or(current.memory.booted_mb),
+        max_memory_mb: body.max_memory_mb.unwrap_or(current.memory.ceiling_mb),
+    };
+    if policy.min_cpu == 0
+        || policy.min_cpu > policy.max_cpu
+        || policy.min_memory_mb > policy.max_memory_mb
+    {
+        return Err(ApiError::invalid(
+            "the range is empty: each minimum must be at least 1 and at most its maximum",
+        ));
+    }
+    set(instance, Some(policy));
+    Ok(())
 }

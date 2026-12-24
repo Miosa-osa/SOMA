@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::{SandboxId, Sandboxes, records::Phase};
+use super::{Instant, SandboxId, Sandboxes, records::Phase, records::TOMBSTONE_RETENTION};
 
 /// The sandbox one create reserved, held until the request that reserved it is done with it.
 ///
@@ -66,7 +66,9 @@ impl Sandboxes {
         if !reserved {
             return;
         }
-        if let Some(record) = records.remove(id) {
+        let removed = records.remove(id);
+        drop(records);
+        if let Some(record) = removed {
             // An admitted create that never settled leaves no other trace: the journal is written
             // with the response, and this request never got one. Say what it reached and how long
             // it had run, so the next incident is traceable rather than invisible.
@@ -77,7 +79,34 @@ impl Sandboxes {
                 record.owner.created.elapsed().as_millis(),
             );
             record.owner.give_back_slot();
-            self.forget(id);
+            self.settle(id);
         }
+    }
+
+    /// Notes an id a create of this process has just reserved.
+    ///
+    /// A note is kept for as long as a tombstone is. That is far longer than the machine of a
+    /// create that failed can stay in the state store after its record is gone, which is the
+    /// only time the note is read.
+    pub(super) fn mint(&self, id: &SandboxId, now: Instant) {
+        let mut minted = self.minted();
+        while minted
+            .front()
+            .is_some_and(|(at, _)| now.saturating_duration_since(*at) >= TOMBSTONE_RETENTION)
+        {
+            minted.pop_front();
+        }
+        minted.push_back((now, id.clone()));
+    }
+
+    /// Whether a create of this process reserved `id` lately.
+    pub(super) fn minted_here(&self, id: &SandboxId) -> bool {
+        self.minted().iter().any(|(_, minted)| minted == id)
+    }
+
+    fn minted(&self) -> std::sync::MutexGuard<'_, super::VecDeque<(Instant, SandboxId)>> {
+        self.minted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
