@@ -28,6 +28,18 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         intent: LaunchIntent,
         cleaned: bool,
     ) -> Result<crate::ExecutionReceipt, ManagedFailure> {
+        // The rollback of a record left launching asks the backend to release what the launch
+        // built, so only the backend the launch was sent to may answer it. Another backend owns
+        // nothing of the Instance and says so, which read as a finished rollback and recorded a
+        // machine that still ran as destroyed. A launch that failed already released its host
+        // and nothing is asked of any backend for it; that record is refused to another backend
+        // all the same, as a deliberate fail-closed choice: an engine never ends a record of a
+        // backend it is not. Either record is left as it was for the backend it names.
+        if intent.backend != self.backend.kind() {
+            return Err(ManagedFailure::StateStore(
+                crate::StateStoreFailureKind::Corrupt,
+            ));
+        }
         let mode = TerminationMode::Forced;
         let mut milestones = vec![Milestone::new(MilestoneKind::Accepted, 0)];
         let (complete, evidence, failure_kind) = if cleaned {
@@ -77,8 +89,10 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         }
         let mut terminal = DurableMachine::launching(instance_id.clone(), intent.clone());
         terminal.phase = DurablePhase::Terminal {
+            // A destroy never says the launch did not run, with the mark or without it.
             basis: Box::new(TerminalBasis::Launch {
                 intent: Box::new(intent),
+                relaunched: false,
             }),
             operation: OperationKind::Destroy,
             operation_id,

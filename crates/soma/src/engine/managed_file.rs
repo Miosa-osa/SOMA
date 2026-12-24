@@ -33,7 +33,11 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         &mut self,
         request: FileMachineRequest,
     ) -> Result<MachineFile, ManagedFailure> {
-        let _turn = self.take_turn(&request.instance_id)?;
+        let _turn =
+            self.operation_turn(&request.instance_id, None)?
+                .ok_or(ManagedFailure::StateStore(
+                    crate::StateStoreFailureKind::Conflict,
+                ))?;
         self.admit_operation(&request.instance_id)?;
         let observation = self
             .backend

@@ -40,14 +40,9 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         &mut self,
         request: PtyMachineRequest,
     ) -> Result<MachinePty, ManagedFailure> {
-        let _turn = match request.turn_wait {
-            None => self.take_turn(&request.instance_id)?,
-            Some(wait) => self
-                .state
-                .turn_within(&request.instance_id, wait)
-                .map_err(super::managed_state::store_failure)?
-                .ok_or(ManagedFailure::StateStore(StateStoreFailureKind::Conflict))?,
-        };
+        let _turn = self
+            .operation_turn(&request.instance_id, request.turn_wait)?
+            .ok_or(ManagedFailure::StateStore(StateStoreFailureKind::Conflict))?;
         self.admit_operation(&request.instance_id)?;
         let observation = self
             .backend

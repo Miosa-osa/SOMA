@@ -26,6 +26,7 @@ pub struct TestBackend {
     mode: Mode,
     calls: Arc<Mutex<Vec<&'static str>>>,
     execute_gate: Option<CallGate>,
+    launch_gate: Option<CallGate>,
     cleanup_gate: Option<CallGate>,
     /// A flat in-memory filesystem, so the engine's filesystem path can be exercised without KVM.
     files: SharedFiles,
@@ -122,6 +123,7 @@ impl Backend for TestBackend {
         request: soma::LaunchRequest<'_, Self::PreparedWorkload>,
     ) -> Result<LaunchObservation, BackendFailure> {
         self.record("launch");
+        self.launch_gate.iter().for_each(CallGate::block_backend);
         if matches!(self.mode, Mode::LaunchFailure | Mode::RollbackIncomplete) {
             return Err(BackendFailure::new(
                 BackendFailureKind::IsolationFailure,
@@ -160,9 +162,7 @@ impl Backend for TestBackend {
         request: soma::ExecutionRequest<'_>,
     ) -> Result<CommandObservation, BackendFailure> {
         self.record("execute");
-        if let Some(gate) = &self.execute_gate {
-            gate.block_backend();
-        }
+        self.execute_gate.iter().for_each(CallGate::block_backend);
         let first = self.executions.fetch_add(1, Ordering::SeqCst) == 0;
         let mode = if first { self.mode } else { Mode::Happy };
         if matches!(mode, Mode::CommandFailure | Mode::FailureTimeRegression) {

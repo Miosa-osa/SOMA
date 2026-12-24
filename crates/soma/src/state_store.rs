@@ -201,9 +201,10 @@ pub trait StateStore: Send {
     /// Waits for, then holds, the one turn at addressing `instance_id`'s machine.
     ///
     /// The turn is exclusive across every process sharing the store, and it ends when the
-    /// returned value is dropped or its holder dies. The engine holds it for a whole command,
-    /// filesystem or terminal operation, so an Executing record it reads while holding the turn
-    /// was left by a holder that is gone, never by one still running (SOMA#243).
+    /// returned value is dropped or its holder dies. The engine holds it for a whole launch,
+    /// command, filesystem or terminal operation, so a Launching or Executing record it reads
+    /// while holding the turn was left by a holder that is gone, never by one still running
+    /// (SOMA#243).
     ///
     /// # Errors
     ///

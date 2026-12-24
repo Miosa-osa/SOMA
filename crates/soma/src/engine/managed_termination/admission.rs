@@ -60,6 +60,9 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 if expected != request_fingerprint {
                     return Err(ManagedFailure::State(ManagedStateError::OperationConflict));
                 }
+                // The repeat asks the backend to release the machine, so it is the backend that
+                // launched it or none.
+                ensure_backend(&active, self.backend.kind())?;
                 Ok(TerminationAdmission::Proceed(TerminationContext {
                     revision,
                     active: *active,
@@ -132,14 +135,14 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 Err(ManagedFailure::State(ManagedStateError::MachineStopped))
             }
             // This caller holds the Instance turn, so the termination that wrote this record died
-            // before it finished. Its cleanup is run again under the new operation; refusing it
-            // left the Instance unreachable to every caller without the original identity.
+            // before it finished. Its cleanup is run again under this operation; refusing it left
+            // the Instance unreachable to every caller without the original identity.
             DurablePhase::Terminating {
                 active,
                 operation,
-                operation_id: existing_operation,
+                operation_id: existing,
                 ..
-            } if existing_operation != *operation_id && mode.may_finish(operation) => {
+            } if mode.may_finish(operation, existing == *operation_id) => {
                 self.begin_termination(revision, operation_id, instance_id, mode, active)
             }
             DurablePhase::Terminating { .. } => {
@@ -226,7 +229,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             TerminalBasis::Launch { .. } if !matches!(mode, TerminationMode::Forced) => {
                 return Err(ManagedFailure::State(ManagedStateError::MachineStopped));
             }
-            TerminalBasis::Launch { intent } => {
+            TerminalBasis::Launch { intent, .. } => {
                 return Ok(TerminationAdmission::NeverLaunched {
                     revision,
                     intent,

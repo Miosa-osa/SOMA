@@ -17,6 +17,7 @@ impl TestBackend {
                 mode,
                 calls: Arc::clone(&calls),
                 execute_gate: None,
+                launch_gate: None,
                 cleanup_gate: None,
                 files: Arc::new(Mutex::new(BTreeMap::new())),
                 terminal: Arc::new(Mutex::new(None)),
@@ -29,6 +30,13 @@ impl TestBackend {
     pub fn with_execute_gate(mut self) -> (Self, CallGate) {
         let gate = CallGate::new();
         self.execute_gate = Some(gate.clone());
+        (self, gate)
+    }
+
+    /// Holds every launch inside the backend, after the engine recorded its intent.
+    pub fn with_launch_gate(mut self) -> (Self, CallGate) {
+        let gate = CallGate::new();
+        self.launch_gate = Some(gate.clone());
         (self, gate)
     }
 

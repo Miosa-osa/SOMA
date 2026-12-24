@@ -10,10 +10,14 @@ use crate::engine::{
     managed_state::is_store_conflict,
 };
 
-use super::receipt::launch_receipt;
+use super::{receipt::launch_receipt, settled::leaves_launch_unknown};
 
 pub(super) enum LaunchAdmission {
-    Proceed(crate::StateRevision, Option<Box<DurableMachine>>),
+    /// The launch goes on against the record at this revision, over the stopped record it
+    /// restores if there is one. The last field says the record it was admitted over already
+    /// told of the same launch operation without saying it never ran; see
+    /// [`leaves_launch_unknown`].
+    Proceed(crate::StateRevision, Option<Box<DurableMachine>>, bool),
     Replay(Box<crate::ExecutionReceipt>),
 }
 
@@ -100,6 +104,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 return Ok(LaunchAdmission::Proceed(
                     stored.revision,
                     Some(stopped.clone()),
+                    true,
                 ));
             }
             _ => {}
@@ -127,6 +132,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         Ok(LaunchAdmission::Proceed(
             revision,
             Some(Box::new(stored.machine)),
+            false,
         ))
     }
 
@@ -139,7 +145,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
     ) -> Result<LaunchAdmission, ManagedFailure> {
         let pending = DurableMachine::launching(request.instance_id.clone(), intent.clone());
         match self.create_machine(&pending) {
-            Ok(revision) => return Ok(LaunchAdmission::Proceed(revision, None)),
+            Ok(revision) => return Ok(LaunchAdmission::Proceed(revision, None, false)),
             Err(failure) if is_store_conflict(&failure) => {}
             Err(failure) => return Err(failure),
         }
@@ -148,6 +154,9 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             .ok_or(ManagedFailure::StateStore(
                 crate::StateStoreFailureKind::Conflict,
             ))?;
+        // Whatever this launch replaces or rolls back below may be a machine an earlier attempt
+        // of the same operation ran, so its own failure must not read as "never ran".
+        let relaunched = leaves_launch_unknown(&stored.machine, &request.operation_id);
         match &stored.machine.phase {
             DurablePhase::Launching {
                 intent: existing,
@@ -185,7 +194,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                     Milestone::new(MilestoneKind::Accepted, 0),
                     Milestone::new(MilestoneKind::WorkloadResolved, resolved_at),
                 ];
-                Ok(LaunchAdmission::Proceed(revision, None))
+                Ok(LaunchAdmission::Proceed(revision, None, relaunched))
             }
             DurablePhase::Active { active }
                 if active.launch_receipt.operation_id() == &request.operation_id
@@ -204,7 +213,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 receipt,
             } if matches!(
                 basis.as_ref(),
-                TerminalBasis::Launch { intent: existing } if existing.as_ref() == intent
+                TerminalBasis::Launch { intent: existing, .. } if existing.as_ref() == intent
             ) && operation_id == &request.operation_id
                 && request_fingerprint == &intent.request_fingerprint =>
             {
@@ -224,7 +233,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                     Milestone::new(MilestoneKind::Accepted, 0),
                     Milestone::new(MilestoneKind::WorkloadResolved, resolved_at),
                 ];
-                self.replace_pending(stored.revision, &pending)
+                self.replace_pending(stored.revision, &pending, relaunched)
             }
             DurablePhase::Active { .. } => Err(ManagedFailure::State(
                 ManagedStateError::MachineAlreadyExists,
@@ -237,7 +246,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 if operation_id != &request.operation_id
                     && self.owes_nothing(&stored.machine)? =>
             {
-                self.replace_pending(stored.revision, &pending)
+                self.replace_pending(stored.revision, &pending, relaunched)
             }
             _ => Err(ManagedFailure::State(ManagedStateError::OperationConflict)),
         }
@@ -273,9 +282,10 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         &mut self,
         revision: crate::StateRevision,
         pending: &DurableMachine,
+        relaunched: bool,
     ) -> Result<LaunchAdmission, ManagedFailure> {
         self.replace_machine(revision, pending)
-            .map(|revision| LaunchAdmission::Proceed(revision, None))
+            .map(|revision| LaunchAdmission::Proceed(revision, None, relaunched))
             .map_err(|failure| {
                 if is_store_conflict(&failure) {
                     ManagedFailure::State(ManagedStateError::OperationConflict)

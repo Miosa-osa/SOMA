@@ -112,29 +112,45 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             backend: self.backend.kind(),
             request_fingerprint: fingerprint.clone(),
         };
-        let admission = match &locked {
+        // Held to the answer, so a destroy never reads a record this launch is still serving.
+        let restores = matches!(
+            &locked,
             Some(LockedLaunch::Checkpoint {
-                checkpoint,
                 fork_source: None,
                 ..
-            }) => self.admit_restore(
-                request,
-                &intent,
-                Some(checkpoint),
-                resolved_at,
-                &mut milestones,
-            )?,
-            Some(LockedLaunch::Workspace(_)) => self.admit_workspace_start(
-                request,
-                &intent,
-                [&allocation, &unbound_fingerprint],
-                resolved_at,
-                &mut milestones,
-            )?,
-            _ => self.admit_launch(request, &intent, resolved_at, &mut milestones)?,
+            })
+        );
+        let (_turn, admission) = match self.launch_turn(request, &intent, restores)? {
+            Err(answer) => (None, answer),
+            Ok(turn) => {
+                let admission = match &locked {
+                    Some(LockedLaunch::Checkpoint {
+                        checkpoint,
+                        fork_source: None,
+                        ..
+                    }) => self.admit_restore(
+                        request,
+                        &intent,
+                        Some(checkpoint),
+                        resolved_at,
+                        &mut milestones,
+                    )?,
+                    Some(LockedLaunch::Workspace(_)) => self.admit_workspace_start(
+                        request,
+                        &intent,
+                        [&allocation, &unbound_fingerprint],
+                        resolved_at,
+                        &mut milestones,
+                    )?,
+                    _ => self.admit_launch(request, &intent, resolved_at, &mut milestones)?,
+                };
+                (Some(turn), admission)
+            }
         };
-        let (revision, prior_stop) = match admission {
-            LaunchAdmission::Proceed(revision, prior_stop) => (revision, prior_stop),
+        let (revision, prior_stop, relaunched) = match admission {
+            LaunchAdmission::Proceed(revision, prior_stop, relaunched) => {
+                (revision, prior_stop, relaunched)
+            }
             // A repeat that now requires a prepared machine is not answered with a machine that
             // was restored on demand: the launch that ran is not the launch this request asks for.
             LaunchAdmission::Replay(receipt)
@@ -215,6 +231,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                     workload,
                     milestones,
                     kind,
+                    relaunched,
                 ));
             }
         };
@@ -229,6 +246,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 workload,
                 milestones,
                 RunFailureKind::ObservationMismatch,
+                relaunched,
             ));
         };
         append_launch(&mut milestones, launch.times);

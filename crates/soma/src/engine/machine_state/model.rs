@@ -52,8 +52,17 @@ pub(in crate::engine) enum DurablePhase {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "basis", rename_all = "snake_case", deny_unknown_fields)]
 pub(in crate::engine) enum TerminalBasis {
-    Launch { intent: Box<LaunchIntent> },
-    Active { active: Box<ActiveMachine> },
+    Launch {
+        intent: Box<LaunchIntent>,
+        /// The launch that ended here was admitted over a record that already told of the same
+        /// launch operation without saying it never ran: an attempt left launching, a machine
+        /// it had run, or a destroy of either. Its failure says nothing of that earlier attempt.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        relaunched: bool,
+    },
+    Active {
+        active: Box<ActiveMachine>,
+    },
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

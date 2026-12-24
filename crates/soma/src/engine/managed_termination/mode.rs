@@ -22,11 +22,18 @@ impl TerminationMode {
     /// A destroy finishes any of them. A stop finishes a stop or a suspension, but never a destroy:
     /// that would record a sandbox its caller gave up as one that can be started again. A
     /// suspension finishes none, because the machine it would read may already be gone.
-    pub(super) const fn may_finish(self, interrupted: OperationKind) -> bool {
+    ///
+    /// `same_identity` says the unfinished one was recorded under this request's own operation
+    /// identity, as another kind of operation. Only a destroy adopts that. A host that keeps an
+    /// Instance's checkpoints sends its destroy as a stop under the destroy's identity (ADR
+    /// 0104), and when that stop died part way the destroy sent again met its own identity on
+    /// the record and conflicted with it for good. Any other reuse of an identity conflicts.
+    pub(super) const fn may_finish(self, interrupted: OperationKind, same_identity: bool) -> bool {
         match self {
             Self::Forced => true,
             Self::Graceful => {
-                matches!(interrupted, OperationKind::Stop | OperationKind::Suspend)
+                !same_identity
+                    && matches!(interrupted, OperationKind::Stop | OperationKind::Suspend)
             }
             Self::Suspend => false,
         }

@@ -101,8 +101,9 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         if ends_commands {
             self.claim_without_the_turn(&operation_id, instance_id, mode)?;
         }
-        // Held to the end, like a command holds it. A live command or termination finishes before
-        // this one reads the record, so a record found mid-operation was left by a dead process.
+        // Held to the end, like a command holds it. A live command, launch or termination finishes
+        // before this one reads the record, so a record found mid-operation was left by a dead
+        // process.
         let _turn = self.termination_turn(instance_id)?;
         let admission = match self.admit_termination(&operation_id, instance_id, mode)? {
             TerminationAdmission::Proceed(admission) => admission,

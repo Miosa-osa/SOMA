@@ -57,6 +57,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         workload: crate::WorkloadIdentity,
         mut milestones: Vec<Milestone>,
         kind: RunFailureKind,
+        relaunched: bool,
     ) -> ManagedFailure {
         let cleanup = self.perform_cleanup(
             &request.operation_id,
@@ -78,7 +79,12 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         if cleanup.complete && prior_stop.is_none() && built_nothing(kind) {
             // Nothing was built and nothing is left, so no record is kept for the refusal: the
             // same operation is admitted again, with the requirement or without it (ADR 0102).
-            if let Err(failure) = self.state.release(&request.instance_id, revision) {
+            // A launch admitted over an earlier attempt of itself keeps its record launching
+            // instead: released, the record would read as a launch that never began, and the
+            // attempt this one rolled back may have run. The same operation is still admitted
+            // again, and it or a destroy moves the record on (ADR 0105).
+            if !relaunched && let Err(failure) = self.state.release(&request.instance_id, revision)
+            {
                 return store_operation_failure(&store_failure(failure), receipt);
             }
         } else if cleanup.complete && self.reconcile_checkpoint_launch(&intent, request, checkpoint)
@@ -90,6 +96,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                     terminal.phase = DurablePhase::Terminal {
                         basis: Box::new(TerminalBasis::Launch {
                             intent: Box::new(intent),
+                            relaunched,
                         }),
                         operation: OperationKind::Launch,
                         operation_id: request.operation_id.clone(),

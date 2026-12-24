@@ -10,6 +10,10 @@ mod ending;
 mod fixtures;
 #[path = "durable_lifecycle/fork.rs"]
 mod fork;
+#[path = "durable_lifecycle/launch_turn.rs"]
+mod launch_turn;
+#[path = "durable_lifecycle/launching.rs"]
+mod launching;
 #[path = "durable_lifecycle/listing.rs"]
 mod listing;
 #[path = "durable_lifecycle/persistence.rs"]
