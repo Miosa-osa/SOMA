@@ -53,10 +53,26 @@ One bad line for one tenant therefore stops creates for all tenants until the co
   A body is charged as its bytes arrive, and a request that finds no room is answered `429 runtime_busy` with `Retry-After: 0` at once.
 - The QUIC listener answers a first packet from an address it has not validated with a retry, and counts a connection against the connection limits only when the client comes back from that address.
 
+### What a forwarded call that was never answered is told
+
+A runner asked about another runner's sandbox passes the call to its owner over a peer link.
+As built before, every failure of that forward was answered `421 misdirected` with the owner's address, which tells the caller to send the same request to the owner.
+A command names no operation of its own on the runner, so a caller that followed a `421` for a command the owner had already started ran it twice.
+`Peers::forward` in `crates/soma-api/src/runner/peers.rs` now says which of three things happened.
+
+- The request was not sent, because no peer is configured, the link could not be opened or the request could not be built: `421` as before.
+- The request was handed to a live link and never answered, and its method is one that may be sent again (`GET`, `HEAD`, `PUT`, `DELETE`, `OPTIONS`, `TRACE`): `421` as before.
+- The request was handed to a live link and never answered, and its method is any other, which is every `POST` and `PATCH`: `502` with the platform error code `FORWARD_OUTCOME_UNKNOWN`, `retryable` false, and the owner's address in `details.runner_url` and in the `soma-runner-url` header.
+
+`FORWARD_OUTCOME_UNKNOWN` is a new runner error code.
+The runner cannot tell a request the owner received from one that never left: a link that died while idle is found dead only when the next request is written to it, so a `POST` that never reached the owner is answered `502` too.
+`docs/product/reference/api-surface.md` states the rule for callers.
+
 ## Consequences
 
 - A client of `exec/stream` must treat `STREAM_OUTPUT_DROPPED` as a command that ran, with the exit code given, and whose output is incomplete.
   A client that waited only for `exit` must also end on `error`.
+- A caller that receives `502 FORWARD_OUTCOME_UNKNOWN` reads the sandbox's state at the owner before it sends the request again; a caller that treated every forward failure as `421` must add that case.
 - Usage read from the journal is short by the dropped entries after a full disk, and the only trace is the writer's count on standard error.
 - A control plane that sends a revoke the runner cannot read stops creates on that runner until its next snapshot; it does not stop commands on sandboxes that already run.
 - A tenant that sends many large bodies at once receives `429 runtime_busy` while other tenants are served.
@@ -77,6 +93,7 @@ The authors of the changes reported these tests as passing against a fake facade
 - `batches_past_a_gap_in_the_offsets_are_stalled_ones` covers the shipper.
 - `an_unappliable_revoke_forces_a_full_resync` covers the feed.
 - `one_tenant_cannot_take_the_budget_from_the_others` and `the_whole_budget_binds_whatever_the_shares_say` cover the body budget.
+- `a_command_the_owner_took_and_never_answered_is_not_sent_to_the_owner_again` in `crates/soma-api/tests/runner/forward_unanswered.rs` covers the forward, against an owner on mTLS and HTTP/2 that counts the request and resets its stream.
 
 The `error` event reaching a reader that starts reading again within the stall limit is not covered, and no test was found for the QUIC retry.
 The author of this record did not rerun the tests.

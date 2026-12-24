@@ -43,6 +43,10 @@ Each is a new operation and not a new field on an old one.
 ADR 0051 records why: a worker built before the operation fails to decode it and the call fails, where a field it did not know would be ignored and the call would answer the wrong thing.
 A request that states none of the new fields is carried as the operation every worker already serves.
 
+The three operations are three more file requests in the `vmm-control` packet protocol between the jail supervisor and the worker, so `CONTROL_PROTOCOL_VERSION` in `crates/soma-vmm/src/control/mod.rs` is 4.
+As first built they were added under version 3, and a review found the number unchanged over a changed packet set.
+`soma-vmm --version` and the worker's identity line state 4, and a supervisor and a worker of which one states 3 refuse each other when the worker starts (ADR 0099).
+
 A stated mode and a replacement need guest API level 2, and are answered `unsupported` by an older guest before any part of them is sent.
 A listing offset needs no level, because both listing requests have always carried one.
 
@@ -62,6 +66,7 @@ The API version becomes 1.16.
   Nothing removes that sibling later.
 - A replacement costs three more guest requests than a plain write, and a mode on a directory two more.
 - A worker that is older than this change refuses the three operations with a backend failure, and a sandbox it holds serves them only after it is started again by a newer one.
+  That is the case of a machine host that was started before the upgrade and keeps its worker; a worker started after it is paired by number, and an unpaired one is refused before it is asked anything.
 - The runner's own `fs/` and `files/` routes are unchanged: they already stage and rename every write, and their listing still reads one answer.
 
 ## Not decided here
@@ -74,4 +79,5 @@ That is recorded in `README-pending-decisions.md`.
 
 Unit tests drive the host side of the replacement and the directory sequence against a scripted guest: the target is only ever inspected, the sibling is created at the old mode, a failed write or a failed creation removes it, and a mode is not applied to a directory already there, to a link to one, or to one another process made first.
 Integration tests of the loopback routes show the fields reaching the engine as the new operations and a listing followed to its end by `next_offset`.
+`a_worker_from_another_commit_release_or_protocol_is_refused` in `crates/soma-vmm/src/control/pairing.rs` asserts that a worker stating protocol 3 is refused.
 Nothing was run against a real guest agent or on KVM.

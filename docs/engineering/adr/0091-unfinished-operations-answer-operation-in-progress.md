@@ -9,6 +9,22 @@ It is `Launching` from the moment a create is admitted until the machine is read
 An operation that cannot proceed against such a record returns `ManagedStateError::RecoveryRequired`.
 An inspection and a command return it for `Launching` and `Terminating`, a graceful stop returns it for `Launching`, and a filesystem or terminal call returns it for all three.
 A create returns it when the cleanup of an earlier interrupted launch of the same Instance could not be completed.
+A create also returns it when a launch of the same Instance under the same request is still in flight in another caller: the launch holds the Instance's turn from its admission to its answer, and a repeat that cannot take the turn rolls nothing back.
+A create or a restore returns it as well when the turn is held and the store has no record of the Instance, because a launch takes the turn before it writes its record.
+A command, a filesystem call and a terminal call wait for the turn behind a running command and never behind a launch: they read the record before they ask for the turn and again every 100 milliseconds while they wait, and return it as soon as the record says `Launching`.
+That holds for a bounded terminal call too, which is answered this way during a launch and not with the store's `Conflict`.
+A call that arrived before the launch wrote its record is answered at the next read, about 100 milliseconds later at worst.
+On a store that keeps the default `StateStore::turn_within` only the first read applies, and such a call then waits for the launch.
+A graceful stop returns it for a record a dead process left `Launching`; behind a launch that is still running it waits for the turn as a destroy does.
+
+A create or a restore that finds the turn held by a command, a filesystem call, a terminal call or a termination is answered from the record and without the turn (`launch_turn` in `crates/soma/src/engine/managed_launch/turn.rs`).
+It writes nothing and releases nothing.
+An exact repeat of the launch that produced the active machine is replayed.
+A create of an identity whose machine is active answers `MachineAlreadyExists`, and a restore over one answers `OperationConflict`.
+Neither looks for a lost machine there, so a machine whose host is gone is reclaimed only by a create that gets the turn.
+A same-request create that arrives after a launch recorded its failure and before it let go of the turn answers `ReplayUnavailable` with the recorded receipt.
+Every other record answers `OperationConflict`, which includes a record that is terminal while a termination that is finishing still holds the turn; before a launch took the turn such a record could be replaced at once.
+A restore of an Instance the store has no record of answers `MachineNotFound` only when it got the turn.
 
 `soma-api` reported `RecoveryRequired` as `409 state_conflict` with `retryable` false, which is also what it reports for a sandbox that is stopped, already exists, or was asked for an operation its state forbids.
 A caller could not tell a sandbox that is still being launched from one whose state is settled.
@@ -20,13 +36,16 @@ The result was a running machine that nothing tracked, on a volume the control p
 
 ## Decision
 
-`soma-api` reports `ManagedStateError::RecoveryRequired` as `409 operation_in_progress` with `retryable` true, on every loopback `/v1` route that can return it.
-The other state refusals keep `409 state_conflict` with `retryable` false.
+`soma-api` reports `ManagedStateError::RecoveryRequired` as `409 operation_in_progress` with `retryable` true, on every loopback `/v1` route that can return it, to a request that states `soma-api-version` 1.16 or later.
+A request that states an earlier version, or no version, is answered `409 state_conflict` with `retryable` false, as before this decision.
+The other state refusals keep `409 state_conflict` with `retryable` false for every caller.
 
 The code states that the record is between two states.
 It does not state that a process is still working on it.
 A record left `Launching` or `Terminating` by a process that died answers the same code, and an inspection never repairs it.
 A destroy recovers such a record: it waits for the Instance's turn, rolls back a launch that never finished, and finishes a teardown that was interrupted.
+A launch that is still running holds that turn, so a destroy sent during it waits, or gives up with the store's `Conflict` where the engine bounds the wait, and is sent again.
+It never rolls back a machine the backend has not finished building.
 A caller therefore asks again until its own deadline, and at that deadline destroys the sandbox instead of treating it as absent.
 
 No type in the `soma` crate changes.
@@ -34,19 +53,35 @@ The CLI and the MCP server keep `state_conflict` for this condition, because nei
 
 ## Compatibility
 
-The status stays 409, so a caller that matches on the status is not affected.
-A caller that matches on the code `state_conflict` no longer matches an unfinished operation.
-The control plane at the time of this decision then treats the answer as an unexpected response and does not release anything, which is the safe direction.
-`retryable` changes from false to true for this condition only.
-The compatibility rule in `docs/product/reference/api-surface.md` counts a new error code as an addition, so it arrives with the next API minor.
+The status stays 409 for every caller.
+A caller that matches on the code `state_conflict` keeps matching an unfinished operation, because it does not state 1.16: the code and `retryable` change only for a request that states 1.16 or later.
+An earlier revision of this decision sent the new code to every caller and filed it as an addition.
+It was not one: it took an existing condition away from a code that existing callers match on.
+
+`crate::handle` reads the stated version from the request it is serving and holds it for that request on the thread that serves it (`failure::Answering`), and the translation of a failure reads it there.
+A failure translated outside a request, as for the runner's log lines and the details of its destroy answer, keeps `state_conflict`.
+The public runner forwards its `filesystem` and `terminal` calls to `crate::handle` with no stated version, so the runner's own callers keep `409 state_conflict` too.
+The runner's surface is versioned by the runner protocol and not by `soma-api-version`, so its callers have no way to say that they know the new code.
+
+The cost is that the caller this decision was made for is protected only once it states 1.16.
+A control plane that sends no `soma-api-version`, or an earlier one, still reads `409 state_conflict` on an inspection of a launching sandbox, and still cannot tell it from a launch that ended.
 
 ## Consequences
 
+- A caller that reconciles a launch must state `soma-api-version: 1.16` or later on the requests it reconciles with.
 - A caller must treat `operation_in_progress` as "ask again", and only `404 machine_not_found` as absence.
 - A caller that gives up on a launch must send `DELETE /v1/sandboxes/{instance}` before it releases anything the launch may hold.
+  While the launch is still running that `DELETE` waits, and on `soma-api` is answered `429 turn_busy` after 30 seconds, so the caller sends it again until it is answered as a destroy or as `404 machine_not_found`.
+- A create repeated while its own launch is still running no longer replaces that launch: it is answered as in progress and the caller asks again.
+- A create over a terminal record is refused as a conflict for as long as the termination that wrote the record still holds the turn.
 - The limitation recorded in `README-pending-decisions.md` under "Tell a running command from an abandoned one" applies here too: the code cannot say whether the operation is alive.
 
 ## Evidence
 
-`an_unfinished_operation_is_a_retryable_conflict_with_its_own_code` in `crates/soma-api/src/failure/logging_tests.rs` pins both codes.
+`an_unfinished_operation_has_its_own_retryable_code_from_the_version_that_added_it` in `crates/soma-api/src/failure/logging_tests.rs` pins both codes and which stated version reads which.
+`a_sandbox_between_two_states_is_named_as_the_callers_api_version_names_it` in `crates/soma-api/tests/between_states.rs` drives an inspection through `handle` with no version, with 1.15 and with 1.16.
+`a_destroy_during_a_launch_waits_for_it_and_releases_the_machine_it_built` in `crates/soma/tests/durable_lifecycle/launching.rs` holds a launch at a gate in the test backend and sends the destroy beside it.
+`a_command_a_file_call_and_a_terminal_call_do_not_wait_behind_a_launch` and `a_create_of_an_identity_whose_turn_is_held_with_no_record_is_asked_again` in `crates/soma/tests/durable_lifecycle/launch_turn.rs` pin the answers given without the turn.
+They use the in-memory store and a test backend.
+The `soma-api` and `soma-local` suites were not run against the launch that holds the turn by the author of that change, who checked by reading that no caller outside the engine takes the turn.
 Nothing was run on KVM.

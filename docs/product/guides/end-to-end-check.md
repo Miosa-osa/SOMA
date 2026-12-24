@@ -45,9 +45,16 @@ recorded separately in `cleanup-checks.tsv` as `clean`, `leaked`, or `unverified
   this run's head directory or its arguments name one of this run's state roots.
   Matching on those rather than on the word `soma` keeps another agent's concurrent run on the same
   host from reading as this run's orphan.
+  A process that started during the runs and whose environment this user cannot open may be a machine host, so the check is recorded `unverified` rather than `clean` while one is alive.
+  The settling wait is extended for such a process as it is for a visible one, and the processes that could not be opened are listed in `hidden.before` and `hidden.after` in the work directory.
+  It is also recorded `unverified` when a live process has a `stat` that cannot be read, when `/proc` is mounted with `hidepid` and the check is not run as root, and when `/proc` lists no process.
+  The reason text in `cleanup-checks.tsv` names which of these it was.
+  A visible process of this run is still recorded `leaked`, whatever else could not be read.
+  On a host where a jailed worker's environment is never readable to the user running the check, `processes` reads `unverified` on every run.
 - **`netns`**: the set of network namespaces must be the same before and after.
-- **`nftables`**: the set of nftables tables must be the same before and after. This one is
-  recorded `unverified` rather than passed when `nft` cannot be read.
+  It is recorded `unverified` when `ip netns list` fails on either side.
+- **`nftables`**: the set of nftables tables must be the same before and after.
+  It is recorded `unverified` when `nft` cannot be read on either side.
 - **`state_root`**: the state root's byte count and its entry count must both be identical across
   the second run. Bytes alone are not enough, because an added empty file or directory does not
   move them.
@@ -55,18 +62,22 @@ recorded separately in `cleanup-checks.tsv` as `clean`, `leaked`, or `unverified
 - **`runner_state`**: the runner's own state root keeps its records and journal, but must hold no
   machine socket and must not change once the `runner_files` stage has ended.
 
-The stage fails only when a check observed a difference. An `unverified` check is printed in the
-summary and carried into the results file rather than being counted as a pass.
+The stage fails only when a check observed a difference.
+An `unverified` check is printed in the summary and in `cleanup-checks.tsv` rather than being counted as a pass.
+With any check unverified the closing line reads "Every stage passed. Not verified, so nothing is claimed about:" followed by the checks, and not that the sandbox left nothing behind.
+The exit status is the same either way.
 
 ## What it does not prove
 
 - **It is one host, one image, one shape, one command, one moment.** It is not a benchmark. The
   millisecond figures in the run detail come from the receipt and are single samples on whatever
   else that host was doing; do not quote them.
-- **It launches an uncertified Candidate.** Certification does not exist, so the run stage sets
-  `SOMA_ALLOW_UNCERTIFIED_GENERATION=1`, exactly as the development path documented in
-  [the server setup guide](../operations/server-setup.md) does. It proves nothing about a
-  certified Generation, and nothing about promotion.
+- **It certifies only its own entry.**
+  The `capture_snapshot` stage captures, certifies and promotes the Candidate the `prepare_generation` stage compiled, and the run stage launches that Generation.
+  No stage sets `SOMA_ALLOW_UNCERTIFIED_GENERATION`, which no code reads; the prepare stage sets `SOMA_ALLOW_COLD_BOOT_ENTRY=1` because its entry has no snapshot until the next stage.
+  That is one entry certified on this host, and it proves nothing about a certified host profile or about admission to production.
+- **The `processes` check reads `/proc` as the user who runs it.**
+  The unreadable cases above were tested against a built process tree and not on a host with `hidepid` or as a user who cannot read a worker's environment.
 - **It does not prove the jail.** The virtual machine runs inside the command line process; the
   real `soma-vmm` under `soma-jail` is not on this path.
 - **It does not prove the network.** The one guest device is link down, egress is denied, and the

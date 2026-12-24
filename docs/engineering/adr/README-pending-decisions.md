@@ -255,3 +255,12 @@ These were found while the records above were written and are not yet fixed.
 - No test was found for the two `409` answers of a resize (ADR 0111).
 - The directory trees in `docs/engineering/architecture/module-map.md` still list seven files that no longer exist under those names: `request.rs` and `platform.rs` of `soma-vmm`, `x86_64/cmdline.rs`, `x86_64/cpuid.rs` and `virtio/devices/block/backend.rs` of `soma-kvm`, and `generation/process/capture.rs` and `generation/process/supervise.rs` of `soma-generation`.
 - The seven Docker lifecycle tests in `crates/soma-local/tests/docker_lifecycle.rs` are ignored without a Docker daemon and no gate runs them.
+- A launch the backend answered and the engine refused as not matching what was asked is recorded as a failed launch and settles as `NeverRan`, although a guest may have run; the record has no field that tells the two apart (ADR 0105).
+- No test launches a machine from a Suspension, so the order in which a resume notes its mark as `unsure` and launches is read from the code and not run (ADR 0105).
+- At the runner's recovery, a sandbox whose deny the host answers while still open is logged and never asked again, because the runner records a deny as owed only for a failed open (ADR 0096).
+- An automatic host port of a network assignment written before ports were recorded is unknown to the ledger, so a later claim can still be given it; closing that needs the port read back from the kernel's translation table (ADR 0083).
+- A jail leaves no record beside a socket when its host is killed between building it and writing the record, when it is prewarmed for no Instance, and when the process holds its own machine (ADR 0098).
+- The line of `LocalRuntime::destroy_machine` that refuses a destroy whose checkpoint listing failed has no test, because a runtime with hosted machines cannot be opened without KVM (ADR 0104).
+- `crates/soma-local/src/backend/kvm/jailed/primed/tests/pairing.rs` builds its unpaired worker with control protocol 3 written as a literal, so since the protocol became 4 that worker is refused for its protocol as well as for the release the test names (ADR 0087).
+- A restore and a fork on the public runner are bounded by the create limit and by no tenant's share of the workers (ADR 0079).
+- A Docker container created for the `eco` tier was never started, so the weight the kernel gives it was not observed (ADR 0092).

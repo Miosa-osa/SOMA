@@ -68,6 +68,9 @@ A runner that enforces them names protocol 2 in the `soma-runner-protocol` heade
 
 A `key_upsert` feed event may carry `scopes`, a list of scope strings.
 An absent or null `scopes` leaves the key unrestricted unless the runner's configuration sets `require_key_scopes` to `true`, in which case the key is refused on every route.
+That holds only for a key the feed has never stated scopes for: once it has, an upsert that leaves `scopes` out keeps the last scopes stated, so an omission does not widen a key the runner still remembers.
+The runner forgets a key's stated scopes when it restarts, and when a completed snapshot no longer lists the key.
+Between snapshots it keeps the stated scopes of the last 1024 revoked keys only, so a key revoked longer ago than that and published again without `scopes` is treated as one the feed never stated scopes for.
 A key whose scopes do not grant a route receives `403` with the platform error code `FORBIDDEN` and `details.required_scope`.
 Create requires `sandboxes:create`, and also `sandboxes:exec` when it carries a `run` block.
 Exec, exec stream, tunnel, every file call that is not a read, and the forwarded `filesystem` and `terminal` calls require `sandboxes:exec`.
@@ -82,6 +85,27 @@ A key scoped to no project receives `403 {"error":"forbidden"}` on every create.
 A sandbox with no project and no placed entry answers to the unscoped keys of its tenant and to the key that created it, and to no other scoped key.
 
 The journal shipper treats a `200` acknowledgement below the first offset of the batch it answers as a failed delivery and backs off before it posts again.
+
+## A runner call about another runner's sandbox
+
+A sandbox id carries the tag of the runner that holds it, and every call about a sandbox belongs to that runner.
+A runner asked about another runner's sandbox passes the call to its owner over the peer link and relays the owner's answer.
+A relayed answer carries the header `soma-runner-url`, the owner's address as `https://<tag>.<public domain>`, so the caller can send its next call there directly.
+
+A call the runner did not pass on is answered `421` with the body `{"error":"misdirected","runner_url":"<owner>"}`.
+That is the answer when no peer is configured for the tag, when the link to the owner cannot be opened, when the request asks for a tunnel upgrade, and when its body is a streamed upload.
+The owner has not seen such a request, so the caller sends the same request to `runner_url`.
+
+A call that was handed to the owner's link and never answered is treated by its method.
+`GET`, `HEAD`, `PUT`, `DELETE`, `OPTIONS` and `TRACE` are answered `421` as above, because sending one again does nothing the first did not.
+Any other method, which is every `POST` and `PATCH`, is answered `502` with the platform error code `FORWARD_OUTCOME_UNKNOWN`.
+That error is not retryable, and it carries the owner's address both in `details.runner_url` and in the `soma-runner-url` header.
+It means the owner may have acted on the request: a command names no operation of its own, so one sent again after the owner started it would run twice.
+A caller that receives it reads the sandbox's state from the owner at `soma-runner-url` and decides from that state whether to send the request again.
+
+This is a known limit of the code: the runner cannot tell a request the owner received from one that never left.
+A peer link that died while idle is found dead only when the next request is written to it, so a `POST` that never reached the owner is also answered `502 FORWARD_OUTCOME_UNKNOWN`.
+The link is dropped on that failure, and the next call opens a new one.
 
 ## Versions
 
@@ -253,11 +277,13 @@ From 1.16 the answer carries `retained_checkpoints`, a list of `checkpoint_id` a
 The `state` is `destroyed` in both cases.
 Such a destroy does not wait for a running command: it releases the machine under the command, the command fails, and the stop is still recorded with the checkpoints kept ([ADR 0105](../../engineering/adr/0105-bounded-termination-waits-and-launch-settlement.md)).
 On the KVM host it meets the limit described under [Limits a caller can meet](#limits-a-caller-can-meet).
+A host that cannot list the sandbox's checkpoints before the destroy stops and destroys nothing and answers a retryable `500 state_store_failure`: a listing that failed is never read as a sandbox with no checkpoints.
 The member is absent when the host could not read its checkpoint store, or while files of a checkpoint whose discard began earlier are still on the host; an absent member never means nothing was kept.
 With `discard_checkpoints` true the host discards every published checkpoint of the sandbox, finishes any discard of its checkpoints that an earlier request left part way, and then destroys it.
 A discard that is not confirmed answers `503 checkpoint_discard_unconfirmed` and the sandbox is not destroyed; repeat the request.
 The discards and the destroy are not one transaction: a destroy refused after the discards leaves the sandbox as it was, without its checkpoints, and repeating the request finishes it.
 A destroy that kept checkpoints may be repeated with the same `operation_id` and `discard_checkpoints` true, and a new `operation_id` is accepted as well (ADR 0104).
+A kept destroy whose stop was interrupted part way is finished by the same destroy sent again, where it used to be refused with `409 state_conflict` every time.
 
 ## Discard a consumed checkpoint
 
@@ -288,14 +314,21 @@ Retry with the same values to recover the original receipt.
 
 ## A sandbox between two states
 
-A sandbox whose record is between two states answers `409 operation_in_progress`, which is retryable ([ADR 0091](../../engineering/adr/0091-unfinished-operations-answer-operation-in-progress.md)).
+A sandbox whose record is between two states answers `409 operation_in_progress`, which is retryable, to a request that states `soma-api-version` 1.16 or later ([ADR 0091](../../engineering/adr/0091-unfinished-operations-answer-operation-in-progress.md)).
+A request that states an earlier version, or no version, is answered as those versions answered the condition: `409 state_conflict` with `retryable` false.
+Such a caller cannot tell an unfinished operation from a settled refusal, so a caller that reconciles a create must state 1.16.
 The record is in that condition while a create is launching the machine, while a stop or a destroy is tearing it down, and, for filesystem and terminal calls only, while a command runs.
 `GET /v1/sandboxes/{instance}`, the command route, the filesystem and terminal routes and `POST /v1/sandboxes/{instance}/stop` can answer it, and so can a create whose earlier interrupted launch could not be cleaned up.
-Before this code existed the same condition answered `409 state_conflict` with `retryable` false.
+A create repeated with the same request while its first launch is still running answers it too, and rolls nothing back; the same create sent again after the launch answered is replayed.
+A create or a restore of an identity that another operation holds while the service has no record of it answers it as well.
+A command, a filesystem call and a terminal call sent during a launch are answered this way at once and do not wait for the launch.
 The code does not say that a process is still working: a record a dead process left behind answers the same way.
 Only `404 machine_not_found` means that the sandbox is absent.
 A caller that gives up on a launch sends `DELETE /v1/sandboxes/{instance}`, which rolls back a launch that never finished and answers `404 machine_not_found` when there is nothing to destroy.
-`409 state_conflict` keeps its meaning for a sandbox whose state is settled and forbids the operation.
+A `DELETE`, a stop or a suspension sent while the launch is still running waits for it, and is answered `429 turn_busy` when the launch has not answered within the 30 seconds a termination waits.
+It never rolls back a machine the host is still building: the same `DELETE` sent again after the launch answered destroys the machine the launch built.
+For a request that states 1.16 or later, `409 state_conflict` means only a sandbox whose state is settled and forbids the operation.
+The public runner's callers state no `soma-api-version`, so the `filesystem` and `terminal` calls it forwards are answered `409 state_conflict` for this condition.
 
 ## CPU tier
 
@@ -365,6 +398,7 @@ A host that cannot serve the network refuses the launch, so the member is never 
 `POST /v1/sandboxes/{instance}/network/egress` opens a window with `egress` set to `internet`, `ttl_ms` from 1 to 900000, a `window_id` of 1 to 64 letters, digits, `-`, `_` or `.`, and an optional `dns` that defaults to `true`.
 It answers `200` only after the host has put the rules in force, with `instance_id`, `window_id`, `egress`, `dns`, `changed` and `expires_at`.
 The same `window_id` asked again is the same window: it answers `200` with `changed` set to `false` and extends nothing.
+A window whose `ttl_ms` has run out is not answered as open, even before the service has closed it: an open asked then has the host deny first, and opens a new window only once the host has confirmed the deny.
 A failed open closes the sandbox again before it answers.
 
 `DELETE /v1/sandboxes/{instance}/network/egress/{window}` closes the window and answers `instance_id`, `window_id`, `egress` set to `denied`, `closed` set to `true`, and `changed`.
@@ -454,11 +488,17 @@ A request that states none of these fields is served exactly as before 1.16.
 A request whose head or body takes longer than 60 seconds in all to arrive receives `408 request_timeout`, and its connection is closed.
 A restore and a resume from a suspension count toward the concurrent create limit, and receive the same `503 runtime_busy` with `Retry-After: 0`.
 Commands, filesystem calls and terminal calls wait for one turn at their sandbox.
+A read of one sandbox, a pause, a resume, a checkpoint, an egress open or close and the dial of a tunnel take no turn, but each asks the sandbox's machine host, which answers one request at a time, so behind a running command each waits on a worker as those calls do and is counted with them.
+A tunnel is counted only while its guest port is being dialled, not for as long as it stays open.
 One sandbox may have an eighth of the service's workers in flight, or four when that is more, and never the whole pool unless it is one worker; beyond that it answers `429 sandbox_busy`.
 One tenant may hold three quarters of the workers across its sandboxes, beyond which it receives `503 runtime_busy`.
 A stop, a suspension and a destroy are counted apart from those, so each reaches a sandbox that has its share of them waiting.
 Two stops or suspensions may wait at one sandbox, and two destroys beside them; one tenant may have a sixteenth of the workers, and at least one, waiting on stops and suspensions, and as much again on destroys.
 Beyond those they answer `429 sandbox_busy` and `503 runtime_busy` as the other routes do.
+The public runner leases from the same workers, so its commands, its `fs` and `files` calls, its read of one sandbox, its pause, resume and checkpoint, its egress open and close, the dial of its tunnels, and the `filesystem`, `terminal` and `stop` calls it forwards are counted against the same shares, by the tenant of the key that made them.
+A runner egress close that is refused for want of a place or a worker leaves the window it names due at once, so the runner's sweep closes it whether or not the caller asks again.
+A runner call beyond its sandbox's share is answered `429 SANDBOX_BUSY` and one beyond its tenant's share `429 TENANT_BUSY`, before any worker is taken; both are retryable and carry `retry_after_ms`.
+A place on the runner is held until the call it was taken for has ended, whether or not its caller is still connected.
 A stop, a suspension or a destroy waits at most 30 seconds for another operation, most often a running command, to let go of its sandbox, and then receives `429 turn_busy`.
 A stop or a suspension so refused changed nothing; a destroy so refused has already closed the sandbox to new commands, and the same destroy sent again finishes it.
 A destroy does not wait for a running command to end by itself: it asks the backend to release the machine under it.

@@ -99,7 +99,7 @@ The new field is written only when a live subtree is configured and is read with
 
 The runner re-adopts a sandbox because its machine name is `t-<tenant>`.
 The name is set in exactly one place, the runner's create path, from the authenticated tenant. The runner refuses a create body that carries `name` (`RUNNER_UNSUPPORTED_REQUEST`, 400, before the facade is reached), and a runner test (`the_owner_label_comes_from_the_authenticated_tenant_never_from_the_request`) pins that the launch carries the authenticated tenant's label.
-The direct soma-api listens on loopback only, and the control plane's SOMA host commands (`wire_request.ex`) carry no machine name at all.
+The direct soma-api listens on loopback only, and the control plane's SOMA host commands carry no machine name at all.
 So the label cannot be chosen by a tenant.
 A machine launched directly with a `t-` name (as the proof does, on loopback) is recovered as that tenant's; that path is operator-only.
 

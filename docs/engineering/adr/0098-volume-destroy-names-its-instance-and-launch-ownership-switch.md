@@ -76,7 +76,37 @@ That adds a field to the durable ledger record and changes what the Host trusts,
 Nothing in this change releases an Instance early.
 When a cleanup cannot prove the jail was killed, reaped and removed, the backend answers a cleanup failure and the Host keeps its record of the Instance, its worker and its capacity.
 The worker, its memory and its volume lock may still exist then, so giving the slot to another launch would over-admit the host.
-A repeated destroy, which finds no machine in the process, is what ends that ownership today, and the reclamation above would replace it.
+The backend keeps the Instance and what names its jail, and the machine answers no other request.
+A repeated destroy tries the teardown again, and ends that ownership only once the jail's leaf has drained and its leaf and root are removed.
+As first built, the first failed attempt spent the handle to the jail and kept nothing of it, so the repeat found no machine, released the Host's ownership and answered a complete cleanup in which nothing was owned; a comment in the code said the Host kept its record, and it did not.
+While the jail is unproven the backend refuses another launch in the same process with a resource conflict, and the release of the network lease is tried again with the teardown.
+The repeat that succeeds reports its dispositions as complete, with the method forced, or graceful then forced when the guest had been asked to leave, where it used to report that nothing was owned.
+A cleanup of an Instance this backend holds no machine for now fails as a cleanup failure when the Host Runtime answers that its release of the ownership is incomplete; that answer used to be ignored.
+The repeat cannot reap the dead worker, because no handle to it outlives the first attempt, so a zombie can remain until the process that launched it exits.
+
+A machine host does not live for as long as its Instance can be asked about.
+It leaves by itself when its guest powers off or its worker dies, when nobody has used a machine without `keep_alive` for 30 minutes, when its listener fails, and when the client of its launch is gone before the answer, and it can be killed.
+As first built, a host that left with its jail unproven left nothing that said so: the next destroy found no host, looked only at the host's own live cgroup leaf, and answered a complete cleanup of an Instance nobody held.
+A host now writes the name of its jail's cgroup leaf beside its socket once the machine is launched, in `crates/soma-local/src/backend/kvm/host/jail_record.rs`, and removes it only when a release of its own proved the jail gone.
+A cleanup that finds no host reads that record, kills what the leaf still holds, removes the leaf and the jail root, and answers a cleanup failure, every time it is asked, until nothing is left.
+It does so on a graceful cleanup as on a forced one, and once the jail is proven gone it removes the dead socket name the host left (ADR 0108).
+The next host of the same Instance does the same before it builds anything, and refuses the launch with a resource conflict over a jail that will not go.
+The record holds the leaf's name and nothing else.
+The cgroup root and the jail root parent come from the reader's own configuration, so a reader that was not configured to build jails, and a record that is not one whole leaf name, both answer a cleanup failure until an operator removes the record.
+
+A guest restart follows from the same rule.
+A machine host whose guest restarted releases the old machine and launches it again in place.
+When that release cannot prove the jail gone, the host no longer launches again over it: the relaunch is refused, the host leaves, and the Instance reads as lost until it is destroyed.
+
+Limits of the record, stated and not fixed:
+
+- It is written after the launch built the jail, so a host killed between the two leaves a jail with no record.
+- A host that cannot write the record refuses the launch and releases the machine, and a release that fails at that moment leaves a jail with no record.
+- A prewarmed jail that no Instance was assigned to has no socket and no record.
+- A process that holds its own machine, as `soma run` does, has no socket and writes no record.
+- The record is not synced, because no jail outlives a restart of the host machine.
+
+The reclamation above would replace all of this.
 
 ## Evidence
 
@@ -84,6 +114,11 @@ A repeated destroy, which finds no machine in the process, is what ends that own
 `a_destroy_for_the_wrong_instance_is_a_typed_conflict_and_not_a_busy_volume` in `crates/soma-api/src/volumes/tests.rs` checks the status and the code.
 `a_destroy_for_another_instance_is_a_conflict_that_keeps_the_volume_claimed` in `crates/soma-api/tests/volume_destroy.rs` drives both destroys through the route handler against a test facade that refuses as the daemon does.
 It checks that the refused destroy answers `409 VolumeInstanceMismatch` and leaves the volume's tenant claim, and that the bound Instance's destroy answers 200 and ends the claim.
+`a_destroy_sent_again_tries_the_teardown_again_and_releases_only_what_it_proved` in the same file as the next test starts from a jail recorded as unproven, through the function the release itself calls, because the first failed attempt needs a real jail handle and so root.
+What it leaves in the way is a file in the jail root, since a plain directory cannot stand in for a cgroup leaf that has not drained.
+`a_destroy_that_finds_no_host_reclaims_the_jail_the_host_left_unproven` in `crates/soma-local/src/backend/kvm/lifecycle/resident/unproven_tests.rs` plays a host that recorded its jail, failed its own release and left, then drives the cleanup of an Instance no host answers for: it fails while the jail root cannot be removed and with no jail configuration, and completes once the root is empty.
+`a_record_that_is_not_whole_proves_nothing` covers a damaged record.
+Both run without root, so the jail is a directory with a file in it and its cgroup leaf is one that is already gone: no worker was killed and no real leaf drained in either.
 `the_ownership_switch_opens_a_backend_on_a_socket_nothing_serves` in `crates/soma-local/src/backend/kvm/opening_tests.rs` opens a backend with a socket that nothing serves: the opening is refused without the switch and succeeds with it off.
 `only_the_off_words_of_the_ownership_switch_drop_the_socket` in `crates/soma-local/src/backend/kvm/runtime_tests.rs` checks which values count as off.
 

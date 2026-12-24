@@ -64,6 +64,8 @@ Hostd protocol 5 adds verified import into a detached workspace for a cold recov
 Hostd protocol 4 adds reconciliation of an exact unfinished workspace restore after worker teardown.
 The broker and host daemon must both support those requests for same-instance recovery of a mounted workspace.
 Worker control protocol 3 carries the certified volume capacity on the same-instance recovery request.
+Worker control protocol 4 adds three file requests: a directory listing from a cursor, a directory made with a mode, and a whole-file replacement whose bytes travel raw after the request header.
+A supervisor and a worker that state different numbers refuse each other, so the pair is installed together as before.
 Runner protocol 2 reads the optional `scopes` of a `key_upsert` feed event and enforces them on every runner route, and confines a project-scoped key to its projects.
 A control plane that reads runner protocol 1 is serving a runner on which every key it feeds can use every route.
 
@@ -149,6 +151,10 @@ Anyone can verify a downloaded release with the same verifier the workflow uses,
 ```sh
 scripts/verify-release-artifacts.sh release DOWNLOAD_DIR v1.0.0-alpha.2
 ```
+
+The verifier refuses a release whose host archive has no `soma-vmm` record in the manifest, or whose `soma-vmm` is not statically linked, and it needs the `file` command when the release holds a host bundle.
+Its `bundle` mode refuses a host bundle that does not name `soma-vmm` with "the host bundle holds no soma-vmm".
+Before, a host bundle without the worker passed with no static check at all.
 
 ## Release manifest
 

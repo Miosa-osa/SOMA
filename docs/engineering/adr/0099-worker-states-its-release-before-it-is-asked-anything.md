@@ -40,8 +40,9 @@ A worker that fails the check is refused with the backend failure `Unavailable`,
 The reason is written to the jailed worker log as `worker refused: not the worker this release installed (<reason>)`, where the reason is `unstated`, `malformed`, `control-protocol`, `release` or `build`.
 An attestation that does not describe a jail is still refused as an isolation failure, as before.
 
-`CONTROL_PROTOCOL_VERSION` stays 3.
-No request or reply packet changed, and a pair from one release exchanges the same packets after the first.
+This decision did not change `CONTROL_PROTOCOL_VERSION`, which was 3 when it was made.
+No request or reply packet changed with it, and a pair from one release exchanges the same packets after the first.
+The file requests added later on the same branch did change the packet set, and the number is 4 for them; `docs/product/reference/versioning.md` lists what each number carries.
 
 ## Consequences
 

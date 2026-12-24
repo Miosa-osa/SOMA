@@ -44,10 +44,44 @@ The broker raises its descriptor limit before that rebind; as first built it rai
 - While any unreleased assignment is starved, or the start could not read the ledger at all, a claim that publishes a port is refused with `InvalidState("published endpoints unowned")`, protocol code 16, before it takes a bundle.
   Each such claim first tries the starved binds again, so the refusal ends when sockets are available or those bundles are released.
 - A claim that publishes nothing, and the replay of a claim already assigned, are not refused.
-- An endpoint whose port another process holds is reported as a warning and left without an owner until its bundle is released, at the start and at a later retry alike.
-  It is not starved and refuses no claim, because no later claim can reserve that port either.
+- An endpoint whose port was refused, because something else holds it, is contested.
+  It refuses no claim by itself, but the holder can let go at any time, and the port is then free behind a live translation.
+  So a claim's reservation is refused with `PortUnavailable` when another unreleased assignment holds the same port for the same protocol on an address that meets the claim's, even though the bind succeeded: `Ledger::translates` answers that from the ports the ledger knows, kept in memory after one read of the directory.
+  Two host addresses meet when they are equal or either is the wildcard, which is when a translation for one matches traffic addressed to the other.
+  An IPv6 bind that is not IPv6-only is taken to meet every IPv4 address.
+  A port published on `127.0.0.1` is therefore not refused to a publication on `127.0.0.2`.
+  An earlier version of this record compared the port and the protocol only, and so refused that second publication although no translation of the first could deliver its traffic.
+- The ports the ledger knows are those in a `.ports` file and, for an unreleased assignment a previous process wrote without one, each port a publication of it named.
+  An assignment this process wrote that has no `.ports` file has reserved nothing yet, or failed before it could, and is not counted.
+  That a claim binding the freed port would in fact have received traffic through the old translation depends on the order of the rules in the kernel's table, which was read and not run; the refusal does not depend on it.
+- Every starved and contested endpoint is bound again before each publishing claim and on every prune pass, and is judged anew each time.
+  An earlier version of this record said a port another process holds could be left alone because no later claim could reserve it; that held only while the holder lived.
 - The broker gives up the endpoints it bound again on every release it answers complete: one that wrote the release record, the replay of one whose record was written but not made durable, and one for a bundle the ledger no longer names.
   The prune pass, at start and every five minutes, also gives up the endpoints of a bundle whose record is released or pruned, so a release answered incomplete and never replayed does not keep its host port bound until the broker restarts.
+
+### What a start could not settle
+
+`crates/soma-netd/src/daemon/startup.rs` reports a failure to settle what a previous process left and serves anyway.
+Two of those failures used to leave the broker serving in a state it took for settled.
+
+- A start that cannot read the ledger reserves no live lease index or conntrack zone.
+  `Broker::prepare` now reads the ledger again before it hands out the first addresses, and refuses every bundle until that read succeeds, so no claim is taken and the pool stays empty for as long as the ledger is unreadable.
+- A bundle claimed with no egress whose base ruleset could not be rendered again, and whose forwarding could not be switched off either, keeps any window the previous process opened.
+  So does every such bundle when the start cannot read the ledger.
+  The prune thread tries those again every five seconds until each is closed or released.
+  Only bundles a previous process assigned are tried: this process cannot change the egress of one it did not assign, so no window of its own is closed by the retry.
+  The start's restore ran before the control socket was bound; the retry runs beside requests.
+  It therefore takes the bundle's slot before it touches the bundle, as a release does, and never waits for one: a bundle a request is working on is left for the next pass.
+  Once it holds the slot it asks the ledger again, and does not touch a bundle released since it listed it, whose conntrack zone may be another bundle's by then.
+  A release that arrives while the retry holds the slot waits for it, up to its ten seconds, and is refused as in flight after that.
+  As first built the retry took no slot, and could flush a zone a completed release had already given to a new bundle.
+- The broker's log says each of these: a `WARN` line names the bundles that keep a window and are tried again, a `retry restored` line names those a later pass closed, and the `WARN` lines for bundles that could not be reserved and for published ports that could not be bound at the start now say what the broker does about them.
+  A reader that matched the earlier wording of those two lines no longer matches.
+
+The retry was tested with a stand-in for the kernel's answer, in `a_bundle_the_start_could_not_close_is_tried_again_until_it_is_closed`; rendering a ruleset needs network administration rights and was not run.
+`the_retry_works_on_a_bundle_only_while_it_holds_its_slot` and `the_retry_never_closes_a_bundle_this_process_assigned` drive the daemon's own retry step with the same stand-in, beside a held slot and after a recorded release.
+They show which bundles the retry touches and when, not what the kernel does.
+`no_bundle_is_given_addresses_until_the_assigned_ones_are_reserved` covers the lease reservation over a real ledger.
 
 ### The wildcard address
 
@@ -77,11 +111,16 @@ A file that anything else places in the ledger directory after the first lookup 
 - A caller may now see an incomplete release when only the ledger write failed, and must retry it as before.
 - The assignment format and the protocol version are unchanged.
   An assignment written before this change has no `.ports` file; it is recovered when every publication named its port, and is otherwise reported as a warning at start and left without an owner until it is released.
+  Every port such an assignment named is known to the ledger, whether or not the assignment could be recovered, so the refusal above covers it.
+  A port it left to the kernel is not known, so the refusal cannot cover that one: a later claim can still be given that port.
+  Closing that needs the port read back from the kernel's translation table, which is not done.
+- The first publishing claim after a start reads every unreleased assignment that has no `.ports` file, once, and is refused if one of them cannot be read.
 - If a release record is linked but its directory sync fails, the replay finds it already present and recycles nothing.
   The lease index then stays reserved until the next broker restart.
 - Reconciliation still does not report a missing or extra publication table, because that needs a new drift code in the protocol.
 - A caller that publishes ports must treat protocol code 16 with the reason `published endpoints unowned` as a refusal to retry, and may still claim without publications.
 - A host that restarts its broker while it is short of descriptors serves no new publication until the shortage ends.
+- A claim can be refused `PortUnavailable` for a port nothing holds at that moment, when an unreleased assignment still translates it on an address that meets the claim's.
 
 ## Upgrade and rollback
 
@@ -99,7 +138,11 @@ The author of the change reported that five ledger tests and one release test pa
 The authors of the later changes reported these tests as passing without privilege, over a real ledger and real loopback sockets.
 
 - `a_start_binds_published_ports_again_and_every_complete_release_gives_them_up` covers the rebind of a recorded automatic port and the release that gives it up.
-- `no_port_is_published_while_a_live_translation_has_no_owner` covers the refusal, with a stand-in for the kernel's refusal of a socket, the retry, and a starved endpoint that another holder took.
+- `no_port_is_published_while_a_live_translation_has_no_owner` covers the refusal, with a stand-in for the kernel's refusal of a socket, and the retry.
+- `a_port_held_elsewhere_at_the_start_is_never_given_to_another_claim` covers a contested endpoint: the holder lets go, a second claim's reservation of that port is refused, and the next admission binds it for its owner.
+  It calls the reservation step of an assignment directly, because a whole claim needs network administration rights.
+- `a_port_named_before_ports_were_recorded_is_never_given_to_another_claim` covers the same for an assignment with no `.ports` file, written through a second ledger handle as a previous process would have, and shows the same port on another address being given.
+- `an_assignment_with_no_port_record_is_answered_from_the_ports_it_named` covers the ledger's answer by address, protocol and port, an assignment that named one port and left another to the kernel, and an assignment of this process that has not reserved.
 - `a_release_never_replayed_does_not_keep_its_host_port_for_the_life_of_the_broker` covers the prune pass.
 - `one_request_at_a_time_holds_a_slot_and_a_refused_peer_holds_nothing` covers slot custody.
 - `a_wildcard_publication_translates_only_what_is_addressed_to_the_host` reads the generated rules; it does not show what the kernel does with them.

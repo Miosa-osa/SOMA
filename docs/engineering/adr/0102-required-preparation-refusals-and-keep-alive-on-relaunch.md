@@ -31,6 +31,8 @@ Nothing in the reference said so.
 When a launch is refused with `PreparedPoolShort` or `PreparedNotOffered`, nothing was built.
 The engine releases the launching record it wrote for the launch instead of replacing it with a terminal one, once the rollback is confirmed complete.
 The identity then reads as absent, so the same operation is admitted again, with the requirement or without it, and a different operation is admitted as before.
+A launch that was admitted over an earlier attempt of the same operation is the exception: its record stays launching, because released it would read as a launch that never began while the earlier attempt may have run (ADR 0105).
+The same operation is admitted again there too, and a different operation is refused until the record is destroyed.
 A start of a stopped sandbox that is refused the same way puts the stopped record back, as every failed start does.
 
 ### A host that never serves the request from a pool says so

@@ -49,8 +49,13 @@ A sync that fails fails the checkpoint.
 
 ### A cleanup claims only what it saw
 
-- A machine host's socket is unlinked only when its listener is proven dead.
-  A connect that fails for another reason keeps the socket and claims no absence.
+- A lookup never unlinks a machine host's socket.
+  A connect the kernel refuses answers that nothing serves the Instance and leaves the name, and a connect that fails for another reason claims no absence.
+  The name of a dead host is replaced by the next host that binds it, which looks and unlinks under a lock on the socket directory, so a host that looked before another bound cannot unlink the socket that one bound.
+  The release of an Instance that finds no host removes the dead name the same way, under the same lock and after looking again, so a destroyed Instance whose host was killed leaves no name behind.
+  A killed host's name otherwise stays until one of the two happens: an Instance that is never launched again and never destroyed keeps its dead name in the socket directory.
+  A host that stops removes its name only while the name is still the socket it bound.
+  As first written, this record said a socket was unlinked only when its listener was proven dead; a lookup and a bind both unlinked by name after a refused connect, with no lock, so a caller that had seen a dead name could unlink the socket a new host had just bound, and a host that kept its machine alive was then unreachable.
 - When the live cgroup root cannot be opened or locked, the cleanup of an Instance nobody serves fails with a cleanup failure unless its leaf is provably absent.
   Before, it reported the leaf vacated and the cleanup complete, and the engine released an identity nobody had looked at.
 
@@ -93,6 +98,9 @@ The authors of the changes reported these tests as passing.
 
 - `one_resume_at_a_time_holds_a_suspension_and_an_interrupted_one_is_remembered` and `a_sweep_removes_what_nobody_holds_and_leaves_what_is_in_use` cover custody and the sweep within one process.
 - `a_connect_that_fails_for_another_reason_keeps_the_socket_and_claims_no_absence` covers the socket.
+- `a_release_removes_a_dead_name_and_never_a_name_a_host_answers_on` in `crates/soma-local/src/backend/kvm/host/tests/naming.rs` covers the name a release removes.
+- `a_lookup_never_removes_a_name_and_the_next_host_to_bind_it_replaces_it`, `a_host_that_saw_a_dead_name_looks_again_under_the_lock_before_it_replaces_it` and `a_host_that_stops_leaves_a_name_another_host_took` in the same file cover the lookup, the bind under the lock and the stop.
+  They use real sockets in a temporary directory and no machine.
 - `a_root_that_cannot_be_opened_does_not_vouch_for_its_leaves` covers the cgroup root, over ordinary directories.
 
 The tests in `crates/soma-local/tests/docker_lifecycle.rs` need a Docker daemon and are ignored without one; no gate runs them and no run of them is retained.

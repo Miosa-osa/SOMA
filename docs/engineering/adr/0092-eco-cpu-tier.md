@@ -44,6 +44,7 @@ The launch message between `soma-api` and a machine host gains an `eco_cpu` memb
   A machine that is not jailed has its weight written only when a cgroup root is configured, and a failure to write it there is discarded.
   A prepared jailed worker with no cgroup handle has nothing written.
   The macOS development backend and a kernel without `cpu.weight` accept the tier and apply nothing.
+  The Docker backend creates an eco container with `--cpu-shares 512`, half of Docker's default, which is half the share of any other container whatever its CPU count and is not the per-vCPU weight a jailed machine gets.
   In each of these cases the create still answers `eco`, as it answers for `dedicated`, and the machine runs at the weight it had.
   Stating the applied weight needs a fact carried back from the machine host, which is listed in `README-pending-decisions.md`.
 - A create replayed under its operation identity with `eco` added or removed is refused with `409 state_conflict`, by [ADR 0101](0101-eco-tier-is-part-of-the-launch-request.md).
@@ -55,7 +56,11 @@ The launch message between `soma-api` and a machine host gains an `eco_cpu` memb
 ## Evidence
 
 `an_eco_plan_halves_the_weight_and_keeps_the_quota` in `crates/soma-jail/src/burst.rs` pins the plan.
-`creating_an_eco_sandbox_launches_it_and_states_the_tier_back` in `crates/soma-api/tests/cpu_tier.rs` pins the wire.
+`creating_an_eco_sandbox_asks_the_engine_for_the_eco_tier` in `crates/soma-api/tests/cpu_tier.rs` pins the wire: its stand-in for the host records the tier of every launch it is asked for, and the test asserts the engine was asked for eco only when the create named `eco`.
+It replaces a test that asserted the word the request itself had sent.
+`a_tier_this_service_does_not_know_launches_nothing` in the same file pins the refusal of an unknown word.
 `an_eco_launch_crosses_with_its_tier_and_a_host_that_predates_it_refuses` in `crates/soma-local/src/backend/kvm/host/tests/tuning.rs` pins the launch message.
+`each_tuning_option_reaches_the_host_by_itself_and_a_host_that_predates_it_refuses` in the same file sets each of the five tuning options alone and sends it through the functions the client and the host use to fill and read the message; the bytes of the message did not change with them.
 `an_eco_launch_is_jailed_at_half_the_weight_with_the_shared_quota` in `crates/soma-local/src/backend/kvm/lifecycle/extras.rs` pins the plan both jailed launch paths take from the tier.
-No machine was launched on KVM, so the weight a kernel reports for an eco machine was not observed.
+`an_eco_container_is_created_with_half_the_default_cpu_shares_and_no_other_is_changed` in `crates/soma-local/src/backend/docker/launch.rs` pins the arguments of the Docker create.
+No machine was launched on KVM and no container was created, so the weight a kernel reports for an eco machine or container was not observed.

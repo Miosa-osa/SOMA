@@ -15,16 +15,24 @@ A control session that reconnected left the terminal of the previous caller open
 
 ## Decision
 
-The rules are in `crates/soma-guest-agent/src/executor.rs`, its submodules `pipes`, `lapse`, `writers` and `wait`, and in `crates/soma-guest-agent/src/survivors.rs`.
+The rules are in `crates/soma-guest-agent/src/executor.rs`, its submodules `pipes`, `source`, `lapse`, `writers` and `wait`, and in `crates/soma-guest-agent/src/survivors.rs`.
 
 ### When a command is over
 
 - A command is over when its own process has exited and no live member of its process group holds its standard output or standard error pipe.
 - Output written by such a member after the command's own process exited is delivered.
   The command ends when the last holder closes the pipe or exits, and reports the status of its own process.
+- Output a member left in a pipe before it let go is delivered too, however slowly the caller takes it.
+  When the agent first finds that no member holds a pipe, it counts the bytes in each pipe once more and reads that many before the command ends.
+  Bytes of that count still unread at the command's deadline make the command a timeout.
+  As first built, the bytes owed were counted once, when the command's own process exited, and a wait that lapsed with no holder ended the command with no last read: what a member wrote after that count and left behind, up to a pipe-full for each stream, was dropped with the status of a clean exit.
 - A member that still holds a pipe at the command's deadline makes the command a timeout.
   Before, the command reported its own process's status, the output was cut and the member was killed.
 - A process outside the group that holds a pipe is waited for at most 100 milliseconds after the exit, as before.
+  What it left in a pipe by the end of that wait is no longer dropped.
+  The count taken when the group is found to hold no pipe is of the whole pipe, and a pipe does not say who wrote a byte.
+  Up to one pipe capacity of such a process's output, 64 KiB by default and more if a holder enlarged the pipe, is therefore delivered after the wait, charged to the output allowance and bounded by the deadline.
+  Limiting the count to commands that had another group member was rejected: a member that wrote and exited before the first reading leaves nothing to tell that it existed.
 - A group member that holds neither pipe is not waited for.
 - Every member left in the group is killed when the command ends, as before.
 
@@ -32,6 +40,10 @@ The agent finds a holder by reading the guest's process table, at most once in 1
 It compares the link text of each descriptor under `/proc/<pid>/fd` with the name of its own pipes, and calls `stat` on nothing a guest process opened.
 A process whose first thread has exited is judged by the descriptors of its other threads.
 A reading during which a member disappeared is not believed: the table is read again, up to eight times, and a group that never settles counts as still holding.
+A reading has the limit of every drain, 100 milliseconds past the command's deadline.
+The limit is checked before every entry of the process table, of a member's thread list and of a descriptor list, including the second listing that confirms a pass.
+A reading that reaches the limit starts no further read and counts as still holding, which ends the command as a timeout.
+Only the single read already under way can finish after the limit.
 
 ### What a timeout is, and what it kills
 
@@ -60,6 +72,10 @@ The gate now fails when that process is not running before the stop, and an adap
 - A group that keeps starting short-lived processes after the command's own process exited is treated as still holding the output and runs to its deadline, even when that loop redirected its output.
 - A command can end up to 100 milliseconds later than before when a group member exits during a check, and on a guest with heavy unrelated process churn occasionally another 100 milliseconds later.
 - A process that forks a holder and closes its own copy twice within one reading of the table can still be missed; `writers::held` states this.
+- A command whose detached process keeps writing to an inherited pipe, such as `sh -c 'setsid logger-daemon & exit 0'`, can report the output limit or `TimedOut` where it reported its exit status.
+  That happens when the pipe-full counted after the wait does not fit the remaining output allowance, or the caller does not take it before the deadline.
+  Either status runs the sweep, which kills the detached process unless `/run/soma/survivors` names it.
+  A detached process that keeps the command's pipes takes that risk; one that also redirects its standard output and standard error does not.
 - A caller that matched on `Signaled(9)` to detect a command that ran over must match on `TimedOut`.
 - A caller whose terminal survives a reconnect of the control session must open a new one.
 
@@ -76,6 +92,9 @@ The authors of the changes reported these tests as passing.
 They run the executor on the host, not in a guest.
 
 - `output_written_in_the_group_after_the_command_exited_is_delivered`, `a_group_member_that_gave_the_pipes_up_is_not_waited_for` and `a_group_member_that_holds_the_pipes_past_the_deadline_makes_the_command_a_timeout` cover the completion rule.
+- `output_a_group_member_left_in_the_pipe_before_it_went_is_delivered_to_a_slow_sink`, `output_left_in_the_pipe_at_the_deadline_makes_the_command_a_timeout` and `a_group_that_let_go_is_done_only_after_what_it_left_was_counted_and_read` cover the count taken when the group lets go.
+- `a_pass_whose_time_runs_out_reads_no_further_member_and_answers_as_held` and `the_shipped_reading_of_a_member_answers_as_held_wherever_its_time_runs_out` cover the time bound on a reading, the first with a scripted table and both with a clock the test steps.
+  Neither measures how long one read of a large `/proc` takes.
 - `a_process_that_left_the_group_and_gave_the_pipes_up_outlives_a_command_that_ends_at_once` runs the gate's command shape.
 - `a_pipe_is_told_by_its_link_text_and_a_file_named_like_one_is_not_a_pipe`, `a_process_whose_first_thread_has_exited_still_holds_what_its_other_threads_do` and `a_pass_in_which_a_member_went_is_not_believed_and_the_next_one_finds_its_child` cover the holder check.
 - `terminal_precedence_is_limit_then_deadline_then_ending` covers the status.

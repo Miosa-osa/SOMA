@@ -8,7 +8,8 @@ They do not substitute for real KVM execution, production admission, or performa
 
 | Change or event | Workflow | Purpose |
 | --- | --- | --- |
-| Rust, benchmark, or script change on a pull request or `main` | CI | Full Ubuntu 24.04 correctness plus Linux ARM64 compile-check |
+| Rust, benchmark, kernel, or script change on a pull request or `main` | CI | Full Ubuntu 24.04 correctness plus Linux ARM64 compile-check |
+| FrozenLake workload change on a pull request or `main`, or a change to `scripts/end-to-end-check.sh`, `scripts/end-to-end-record.sh` or `scripts/end-to-end/**` on `main` | RL workload | Build and verify the FrozenLake image, and on a push to `main` run the end-to-end check on the KVM runner |
 | Markdown or claim-ledger change on a pull request or `main` | Documentation policy | Fast architecture, forbidden-dash, and claim-ledger validation |
 | Rust, benchmark, or script change on a pull request or `main` | Portability | macOS ARM64 portable profile, Intel macOS compile-check, Windows x86_64 portable client with lint, tests, and rustdoc, Windows ARM64 compile-check, native Linux ARM64 lint and tests, and the Ubuntu 26.04 Linux profile |
 | Weekly schedule or manual request | Portability | Detect runner image and upstream drift on the same matrix even without repository changes |
@@ -17,10 +18,17 @@ They do not substitute for real KVM execution, production admission, or performa
 | Version tag or manual request | KVM smoke | Exercise the real KVM path on the isolated self-hosted runner |
 | Version tag or manual request | Release bundle | Validate and package source and native client artifacts |
 
+The `kernel/**` path was added to the CI triggers after a review found that the kernel gates in `scripts/check.sh` did not run on the change that would break them.
+The end-to-end paths start the RL workload workflow on a push to `main` only, because its KVM job is the only run of the end-to-end check on real KVM and it runs there alone; they are not pull request triggers, where only the image job runs and would prove nothing about the scripts.
+A push to `main` that touches those scripts therefore also rebuilds and publishes the FrozenLake image and the prerelease for that commit, which the KVM job needs.
+The other scripts the KVM job runs, `scripts/prepare-generation.sh`, `scripts/build-soma.sh` and `scripts/build-fs-tools.sh`, do not start it.
+`scripts/check-workflows.sh` fails when `kernel/**` is missing from the `paths` of either CI trigger or an end-to-end path is missing from the `paths` of the RL workload push trigger, and `scripts/tests/check-workflows-contract.sh`, which `scripts/check.sh` runs, holds that check to the trigger a path is listed under.
+No workflow was run for this change; the triggers were read and checked by that script.
+
 ## Cost controls
 
 Every platform the README claims is checked on every change that can break it, because a matrix that runs only weekly let macOS and Windows stay red for months unseen.
-The CI and Portability workflows run only when Rust, benchmark, script, or their own workflow inputs change, so a documentation-only change starts no macOS or Windows runner.
+The CI workflow runs only when Rust, benchmark, kernel, script, or its own workflow inputs change, and the Portability workflow only when Rust, benchmark, script, or its own workflow inputs change, so a documentation-only change starts no macOS or Windows runner.
 Security tool installation runs only when relevant policy or dependency inputs change, plus the weekly drift scan.
 The self-hosted KVM runner does not queue work for every commit.
 Release packaging does not run outside tag or manual validation events.

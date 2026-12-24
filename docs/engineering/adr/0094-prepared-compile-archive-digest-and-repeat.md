@@ -57,6 +57,11 @@ An entry records the digest of the manifest it was compiled from, as `source.oci
 The service therefore derives the manifest digest of the request's source and compares the two.
 For an archive that is one pass over its bytes, and a second over a compressed one, with no layout written: seconds against the minutes of a compile.
 `soma_generation::prepared::rootfs_tar_digests` reports the archive digest and the generated manifest digest from the same code that writes the layout.
+Both it and the layout writer open the archive path once, without following a symbolic link at its last component, check on the open file that it is a regular file within the size bound, and hash both digests from that one handle.
+As first built, the path was checked with `lstat` and then opened, twice for a compressed archive, so a path replaced between the steps could give the digests of two different files.
+A symbolic link is refused by the open itself, with the same `VerificationFailed` text as before.
+A path that exists and cannot be opened now answers `CompileFailed` "failed to open rootfs tar", and a FIFO at the path no longer holds the open.
+On a platform that is not unix the link check and the open are still two steps.
 An archive that is not the one `rootfs_tar_sha256` states is refused with `422 verification_failed` here as in a compile, so no path answers for an archive the caller did not hash.
 A source that differs from the entry's, or that cannot be read, is not answered from the entry, and the request is compiled.
 
@@ -93,10 +98,11 @@ The lookup, the preload, the catalog, the publisher's search for an existing cla
 
 ## Evidence
 
-`a_rootfs_archive_is_held_to_its_stated_digest_and_a_pin_to_the_generated_manifest` in `crates/soma-generation/tests/prepared_compile_pins.rs` passed on a Linux x86_64 host.
+`a_rootfs_archive_is_held_to_its_stated_digest_and_a_pin_to_the_generated_manifest` in `crates/soma-generation/tests/prepared_compile_pins.rs` passed on a Linux x86_64 host with no `/dev/kvm`.
 It covers the two refusals and shows both precede the build.
 `rootfs_tar_digests` is held to the layout writer in the same test, for a plain and a compressed archive.
-In `crates/soma-local/src/backend/kvm/prepared/publish/tests/repeat.rs`, `a_repeated_compile_is_answered_from_the_installed_entry_only_when_it_matches` and `a_compile_that_loses_the_commit_is_answered_by_the_winner_only_when_it_matches` passed on the same host.
+In `crates/soma-local/src/backend/kvm/prepared/publish/tests/repeat.rs`, `a_repeated_compile_is_answered_from_the_installed_entry_only_when_it_matches` and `a_compile_that_loses_the_commit_is_answered_by_the_winner_only_when_it_matches` passed on the same host, which has no `/dev/kvm`; neither test starts a machine.
+`a_replaced_archive_path_never_mixes_the_digests_of_two_files` in `prepared_compile_pins.rs` renames two archives over the path while it is read 100 times, and asserts that a symbolic link is refused by the open.
 The first shows a rebuilt archive under a reused tag is not answered from the entry and that a wrong stated digest is refused.
 The second supplies the compile step, and shows a conflict becomes `200` only for a pinned, named or `reuse_existing` request whose shape and source match, and stays `409` otherwise.
 

@@ -29,6 +29,10 @@ The service refuses work it cannot admit instead of letting it hold the pool:
 
 - One sandbox may have an eighth of the workers in flight on commands, files and terminals, or four when that is more, and always leaves one worker to the others unless the pool has only one.
   The next request receives `429 sandbox_busy`.
+  A read of one sandbox, a pause, a resume, a checkpoint, an egress open or close and the dial of a tunnel are counted with them.
+  None of those takes the sandbox's turn, but each asks the machine host, which answers one request at a time, so behind a running command each holds a worker for as long as a file call does.
+  As first written, this decision counted none of them, on the listener or on the runner, so one long command and enough pauses behind it held every worker.
+  That the machine host makes them wait was read from the code and is not backed by a `/dev/kvm` run.
 - One tenant may have three quarters of the workers in flight on those routes, beyond which it receives `503 runtime_busy`.
   The platform acts for every tenant, so only the per-sandbox bound applies to it.
 - A stop, a suspension and a destroy are not counted with the commands, files and terminals they end, so each reaches a sandbox that has its share of those waiting.
@@ -45,6 +49,17 @@ The service refuses work it cannot admit instead of letting it hold the pool:
   The sandbox stays recorded and is still counted as live, because it still holds its machine.
   The engine has recorded that it is ending, so a command sent to it is refused until a destroy sent again, or a later sweep of the reaper, ends it.
   As first built, the runner answered `503 SANDBOX_DESTROY_OUTCOME_UNKNOWN` with the reason `state_store_failure`.
+- The public runner counts its own calls against the same shares, because it leases from the same workers.
+  Its commands and command streams, every `fs` and `files` call, its read of one sandbox, its pause, resume and checkpoint, its egress open and close, the dial of its tunnels, and the `filesystem`, `terminal` and `stop` calls it forwards each take a place before any worker is leased.
+  A tenant on the runner is the tenant of the key that made the call.
+  A call beyond its sandbox's share is answered `429 SANDBOX_BUSY` with `retry_after_ms` 200, and one beyond its tenant's share `429 TENANT_BUSY` with `retry_after_ms` 1000.
+  `TENANT_BUSY` is a new runner error code.
+  It is not `runtime_busy`, which tells a client to try another runner at once, because the sandbox lives on this one.
+  A place is held by the call on the worker and not by the request, so it stays taken until the call has ended even when its caller has gone.
+  The runner's reaper and its egress sweep take no place: they are the runner's own work and hold one worker at a time.
+  A restore and a fork on the runner are bounded by the create limit and by no tenant's share.
+  As first written, this decision bounded none of the runner's calls: a tenant with one long command and enough file reads behind it held every worker, and the reaper and the egress sweep were refused with the other tenants.
+  The service hands the runner its listener's bounds through `Backend::sharing(&CreateAdmission)`, which replaces `Backend::with_terminal_waits` in the library; a runner built with `Backend::new` alone keeps bounds of its own, sized for the default pool.
 - A restore and a resume from a suspension start a machine, so they count toward the concurrent create limit.
 - A connection beyond the connection limit receives `503 connection_limit`.
 - A request whose head or body takes longer than 60 seconds in all to arrive receives `408 request_timeout`.
@@ -88,6 +103,8 @@ A client that sends more concurrent requests to one sandbox than its share must 
 A two-worker service lets one sandbox have one such request in flight, so a service meant for concurrent use of one sandbox needs at least five workers to reach the floor of four.
 A stop of a sandbox whose command runs longer than 30 seconds is answered `429 turn_busy` and must be sent again, or replaced by a destroy; before, it waited for the command.
 A stop that waits does not queue ahead of commands already waiting for the same sandbox, so a caller that keeps sending commands can keep a stop waiting, and a destroy is what ends such a sandbox.
+A runner client must handle `429 SANDBOX_BUSY` and `429 TENANT_BUSY` on its commands, file calls, read of one sandbox, pause, resume, checkpoint, egress and tunnel routes by waiting `retry_after_ms` and sending the call again; before, those calls waited on a worker, and one tenant could hold all of them.
+One tenant can hold at most three quarters of the workers through the runner.
 A runner destroy of a sandbox that something else holds for longer than 30 seconds, such as a long file transfer or another process on the same state root, is answered `409 SANDBOX_BUSY` and must be sent again; before, it waited.
 Between that answer and the destroy that finishes it, the runner lists the sandbox as live while its commands are refused.
 An expired sandbox whose reaper destroy gave up is tried again by each later sweep and writes no `expire` line until one succeeds.
@@ -105,6 +122,7 @@ The authors of the later bounds reported these tests as passing, against a route
 - `an_ending_the_facade_gave_up_waiting_for_is_answered_turn_busy` covers the stop, suspension and destroy routes.
 - `a_bounded_stop_gives_up_while_a_command_runs_and_succeeds_once_it_has_ended` covers the engine's bounded wait.
 - `a_destroy_that_gave_up_waiting_is_answered_busy_and_finished_by_its_repeat` and `an_expired_sandbox_whose_destroy_gave_up_is_ended_by_a_later_sweep` cover the runner.
+- `file_calls_at_one_sandbox_are_held_to_its_share_of_the_pool`, `a_caller_that_goes_away_keeps_its_place_until_its_call_ends`, `commands_and_forwarded_calls_are_held_to_the_tenants_share_of_the_pool` and `calls_that_wait_for_the_machines_host_are_held_to_the_sandboxes_share` in `crates/soma-api/src/runner/service/turn_tests.rs` cover the runner, on a real pool of facades wired through `Backend::sharing` and a fake host.
 
 No test covers the bound for one tenant on stops or on destroys, and none shows a stop being starved by commands.
 The author of this record did not rerun them.

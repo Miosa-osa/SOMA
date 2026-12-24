@@ -40,6 +40,9 @@ The record holds the resolved workload identity and not the reference that was r
 The answer of `DELETE /v1/sandboxes/{instance}` gains `retained_checkpoints`, a list of `checkpoint_id` and `state_digest`.
 A non-empty list means the host stopped the sandbox and kept its record and those checkpoints.
 The member is absent only when the host could not read its checkpoint store after the destroy.
+A host that cannot list the sandbox's checkpoints before the destroy refuses it as a state store that is unavailable, which a caller may send again, and stops nothing: a listing that failed is never read as a sandbox with no checkpoints.
+An entry in the checkpoint root that is not filed under the sandbox does not fail its listing.
+An entry filed under the sandbox that cannot be read still fails it, and so does any foreign entry for the listing of every sandbox's Generation holds that a prune of prepared Generations reads, which is not filtered by sandbox and refuses the prune.
 `state` is still `destroyed`, because callers require that word today and changing it is the decision this record does not make.
 
 The request gains `discard_checkpoints`, false when left out.

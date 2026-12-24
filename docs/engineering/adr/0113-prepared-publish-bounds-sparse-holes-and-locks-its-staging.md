@@ -25,7 +25,14 @@ A directory a publisher left when it died was never removed, and nothing told it
   For a directory, the holes of a file are its length minus its allocated blocks, so on a file system that compresses, compressed data counts as holes.
 - An entry on a path the ingest does not take, which is anything under `snapshot/`, the store ledger and the staging names, is stepped over and never expanded, sparse or not.
   Only its stored bytes count toward the 256 GiB bound on a bundle, and its holes count toward nothing.
-- A sparse entry within the bound is accepted as before.
+- A sparse entry that follows a PAX extended header is refused with "bundle archive sparse entry carries extended headers".
+  The tar reader takes the stored size of an entry from a PAX `size` record when there is one, so a record of zero in front of a sparse header made the header's size field a claim about bytes that were not in the archive.
+  That claim widened the metadata allowance of the next entry and kept the entry's holes out of the 64 GiB bound.
+  With no extended header the size field is the count the reader itself steps over, and the reader refuses an entry whose data blocks do not add up to it.
+  As first written, this record gave the 64 GiB bound and the metadata allowance as holding for every archive; with such a record in front of a sparse entry neither did, and a review read a 48 MiB entry name whole into memory through the publish path to show it.
+  After each ingested entry the ingest also checks that the bytes it read are the stored size the hole charge was computed from, and refuses the entry otherwise.
+  That second check cannot be reached with the tar reader at the version this repository pins, and has no test of its own.
+- Any other sparse entry within the bound is accepted as before.
 
 The 64 GiB figure was chosen and not measured against real bundles.
 
@@ -43,6 +50,8 @@ The 64 GiB figure was chosen and not measured against real bundles.
 - A bundle whose ingested files hold more than 64 GiB of holes is refused, as an archive and as a directory; a directory source used to publish up to the 256 GiB total.
 - A bundle staged on a compressing file system can be refused for holes it does not have.
 - The most a hostile archive can make the host hash without storing it is 64 GiB of zeros.
+- An archive whose sparse entry follows a PAX extended header is refused.
+  The sparse entries this code reads are those of GNU tar's `gnu` and `oldgnu` formats, which carry no extended headers; that was read from the format's documentation, and no archive written by GNU tar was run through the refusal.
 - The refusal text for an archive changed from "bundle archive declares more sparse holes than allowed" to the sentence above.
 - A publisher that dies leaves a staging directory that the next publish removes.
 
@@ -58,6 +67,8 @@ The 64 GiB figure was chosen and not measured against real bundles.
 
 The authors of the changes reported these tests as passing.
 
+- `a_size_record_cannot_understate_what_an_entry_stores` covers a PAX `size` record of zero in front of a skipped sparse entry, an ingested sparse entry and an ordinary entry; it was run on a Linux x86_64 host and fails on its first case without the refusal.
+  Its second case, a 65 GiB hollow entry behind such a record, was not run against the code before the refusal, because that would hash the entry.
 - `holes_are_bounded_across_the_archive` and `a_sparse_entry_on_a_skipped_path_is_stepped_over_without_being_expanded` cover an archive.
 - `a_directory_bundle_is_held_to_the_hole_bound_an_archive_is` covers a directory with a 65 GiB sparse file; it was not run against the code before the fix, because that would hash the file.
 - `claimed_stages_are_removed_without_holding_the_incoming_lock` covers the reclaim.

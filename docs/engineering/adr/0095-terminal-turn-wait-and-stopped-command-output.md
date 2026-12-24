@@ -35,6 +35,7 @@ An operation that gives up fails with the durable store's `Conflict`, having add
 
 The terminal routes accept an optional `turn_wait_ms`, from 0 to 60000.
 A call that could not start within it is answered `429 turn_busy`, which is retryable, and nothing was typed, read, resized, opened or closed.
+A call sent while the sandbox is being launched is not answered `turn_busy`: a launch holds the turn, and the engine answers a terminal call behind one as an unfinished operation, with or without a bound, which the route reports as ADR 0091 describes.
 A call without the field waits as before.
 
 ### Waiting terminal reads may hold half of the pool
@@ -50,7 +51,8 @@ A forwarded read that waits takes a place in the same count, and holds it until 
 A forwarded read beyond the bound is served by the runner the way the loopback listener serves one, with its task sleeping between reads that do not wait.
 `Server-Timing` on such an answer sums the `pool` and `exec` of its reads, and leaves the sleeps between them out of both.
 
-The service gives its runner the loopback listener's count through `Backend::with_terminal_waits` and `runner::spawn_on`, which are additions to the library.
+The service gives its runner the loopback listener's count through `Backend::sharing(&CreateAdmission)` and `runner::spawn_on`, which are additions to the library.
+`Backend::sharing` hands over the listener's bounds on turn-taking calls with the count of waiting reads (ADR 0079); it replaces `Backend::with_terminal_waits`, which this decision first added and no release carried.
 `runner::spawn` and `Backend::new` are unchanged, and a runner started with them counts its reads against a bound of its own, sized for the default pool of 512 workers.
 `admission::PolledRead` is the part both surfaces share: which request is a waiting read, the read each poll sends, and whether an answer ends the wait.
 

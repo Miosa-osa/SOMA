@@ -54,6 +54,16 @@ A ledger entry written without `scope_id` reads as having none.
 
 The exception for the creating key exists for sandboxes made before this decision, whose scoped creator would otherwise lose them at the upgrade.
 
+### The checkpoint index is kept by tenant
+
+A checkpoint id is the caller's own `operation_id`, so two tenants can choose the same one, and one tenant can give it to checkpoints of two of its sandboxes.
+The index is the source the rules above read a checkpoint's scope from, and as first built it was keyed by that id alone.
+A second tenant's capture under the same id replaced the first tenant's entry: the first tenant's `DELETE /api/v1/checkpoints/{id}` was then answered `404`, and its scoped keys lost fork and restore from that checkpoint.
+No tenant read another's checkpoint through it.
+`CheckpointIndex` in `crates/soma-api/src/runner/service/checkpoint/index.rs` now keeps its entries by tenant and id, with one entry for each sandbox the tenant captured under that id.
+A lookup names the caller's tenant and, where the route names one, the sandbox, so another tenant's entry is not found and the delete goes on to the path that reads the request body.
+An id one tenant used on two sandboxes names neither by itself: the by-name delete is answered `404` until the sandbox-scoped route or a body names the sandbox.
+
 ### What a project identifier is
 
 A create's `project_id` must be a hyphenated UUID of 36 characters, in either case.
@@ -67,6 +77,18 @@ An empty string is still read as no project.
 An acknowledgement below the first offset of the batch it answers is treated as a failed delivery: the shipper logs the acknowledgement, the batch's first offset, the epoch and the journal's runner name, and backs off from 250 milliseconds to 10 seconds before it posts again.
 An answer that is not `200` is logged with up to 200 printable characters of its body, so a refusal that names the runner it expected reaches the operator.
 
+## Upgrade and rollback
+
+- A lifetime ledger entry gains `scope_id`, and an entry without it reads as having none, so this build reads every entry an earlier build wrote.
+- A runner built from `main` has no ledger, and the rule for a rollback to it is in ADR 0080: the ledger is cleared before this build starts again.
+  The sandboxes then recovered have no project and no placed entry, so each answers only to the unscoped keys of its tenant until it ends.
+- A runner built with the ledger of ADR 0080 and without this decision exists only as an intermediate build of the same round, and it is the hazard this section records.
+  It reads an entry that carries `scope_id` and ignores the member, because the entry does not refuse unknown members.
+  It writes a sandbox's entry again when it settles the sandbox's record, and the entry it writes has no `scope_id`.
+  After a rollback to such a build and a later upgrade, a sandbox whose entry was rewritten has lost its placed entry: it answers to the unscoped keys of its tenant and to the scoped key that created it, and to no other key of the scope it was placed in.
+- Nothing restores a dropped `scope_id`; the journal never carried it.
+- The checkpoint index is memory in both builds, so its change of key needs no migration.
+
 ## Consequences
 
 - A scoped key no longer reaches a sandbox with no project unless it created it, and receives `404`.
@@ -79,6 +101,7 @@ An answer that is not `200` is logged with up to 200 printable characters of its
 - A sandbox recovered with no ledger entry has no project and no creating key, so it answers only to unscoped keys of its tenant until it ends.
 - A key that was re-scoped to another project keeps reaching the sandboxes it created with no project before this decision.
 - The control plane is told nothing new on the wire by the shipper; a control plane that answers `409` for lines naming the wrong runner is handled by the existing backoff.
+- A tenant that gave one checkpoint id to checkpoints of two sandboxes must name the sandbox to delete either.
 - Sandbox visibility on the platform, where a private sandbox answers only to its creator and the organization's administrators, is not known to the runner and is not enforced by it.
 
 ## Evidence
@@ -91,6 +114,8 @@ The author of the change reported these runs, on a Linux container with no `/dev
 - `a_key_scoped_to_nothing_is_forbidden_to_create_rather_than_asked_for_a_project` and `a_key_with_several_projects_is_asked_to_name_one` passed.
 - `an_acknowledgement_that_stores_nothing_is_backed_off_and_then_resent` in `crates/soma-api/tests/runner/stall.rs` passed against a fake control plane on mTLS that answers `200 {"acked":0}`: at most 6 posts left in 1.5 seconds, and the first line arrived once the control plane stored lines.
   With the stall check removed from `ship_batch` the same test fails on the post count.
+- `tenants_that_name_a_checkpoint_alike_each_keep_their_own` and `a_name_one_tenant_used_twice_needs_its_sandbox` in `crates/soma-api/src/runner/service/checkpoint/tenants_tests.rs` drive the index through the runner's handler.
 
 Nothing was run on KVM, no restart of a runner holding real machines was exercised, and the shipper was not run against a real control plane that drops lines.
 The control plane's side of the workspace-pinned feed was read and not run.
+The rollback rule above was read from the code and not exercised.

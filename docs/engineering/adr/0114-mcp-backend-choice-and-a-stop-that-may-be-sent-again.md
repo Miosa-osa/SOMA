@@ -6,7 +6,8 @@ Status: Proposed
 
 `soma` and `soma-mcp` share a state root on a developer's machine, and a sandbox is served only by the backend that launched it.
 
-Since commit `6d4c045` the MCP server no longer hands an open backend choice to the local runtime's automatic selection.
+The MCP server no longer hands an open backend choice to the local runtime's automatic selection.
+The change is part of the same branch as this record, so this record names it by its rule and not by a commit.
 Before it, a tool call that left the backend as `auto` or `local` got that selection, which on Apple Silicon macOS picks Docker when its daemon answers, and a call could also name Docker.
 The change alters a trust assumption, what kernel isolation a tool call may accept, and no decision recorded it.
 
@@ -40,12 +41,14 @@ Over the shared state root, while Docker's daemon answers, neither surface reach
 - A sandbox `soma` launched on Docker through `--backend auto` is refused by an open call to `soma-mcp`, and is reached by starting `soma-mcp --backend docker`.
 - A sandbox an open call to `soma-mcp` launched is an Apple virtual machine, which `soma` with `--backend auto` refuses, and is reached with `soma --backend macos`.
 - That refusal comes from the engine's check of the record's backend and surfaces as a state-store failure of kind `Corrupt`, which reads as a permanent fault of the store and not as a backend mismatch.
+  The check covers a command, a stop and a destroy of a machine that ran, and since the round that followed a review also a destroy of a record whose launch was left unfinished or failed, and a termination sent again against a record left `Terminating` (ADR 0105).
+  As first written, this record said the check refused every such request, while a destroy of a record left launching went ahead through the other backend and recorded as destroyed a machine that still ran.
   Naming it for what it is needs a change in the engine and is not decided here.
 - The help text of both `--backend` options, the description of the `backend` input of the MCP tools, `docs/product/integrations/agents.md` and `docs/engineering/architecture/how-it-works.md` state the difference.
 
 ## Upgrade and rollback
 
-- A sandbox that a `soma-mcp` from before commit `6d4c045` launched on Docker through an open call is, after the upgrade, refused by an open call and needs `soma-mcp --backend docker`.
+- A sandbox that a `soma-mcp` built before the rule in `crates/soma-mcp/src/local/backend.rs` launched on Docker through an open call is, after the upgrade, refused by an open call and needs `soma-mcp --backend docker`.
 - After a rollback to such a build, an Apple virtual machine launched by an open call of this build is refused by an open call while Docker's daemon answers, by the same check.
 - No record changes format, so nothing is migrated; a sandbox is reached again by naming its backend.
 
@@ -54,9 +57,12 @@ Over the shared state root, while Docker's daemon answers, neither surface reach
 The authors of the changes reported these tests as passing.
 
 - `an_open_call_on_macos_is_an_apple_machine_unless_the_operator_chose_docker` covers the rule as a pure function, on Linux.
-- `a_stop_that_found_an_interrupted_command_may_be_sent_again` and `only_a_stop_may_resend_after_an_interrupted_command` cover the two mappings.
+- `a_stop_told_to_send_again_is_recorded_when_it_is_sent_again` in `crates/soma-cli/src/app/failure_tests.rs` and `a_stop_told_it_may_be_sent_again_is_recorded_when_it_is` in `crates/soma-mcp/src/local/failure_tests.rs` take the failure from a real engine over a test backend: a first engine dies inside a command, a second engine over the same store sends the stop, and the failure goes through `stop_failure` and `map_stop_failure`, the functions the two surfaces call.
+  Each asserts that the answer is retryable and carries the receipt, and that the identical stop is then recorded.
+- `a_command_that_finds_itself_abandoned_is_not_told_to_ask_again` in both files shows the same condition reported by the command itself is not retryable.
 - `a_stop_that_finds_an_interrupted_command_succeeds_when_sent_again` covers the engine behavior the mappings rest on, with a test backend.
 
-No test would fail if the mapping were no longer wired into the stop of either surface.
+These replace two tests that read the mapping tables back and could not fail for what they named.
+The CLI's mapping is private to `stop_failure`, so the stop path no longer compiles if it is routed around it; nothing equivalent holds the MCP server's call of `map_stop_failure` in place.
 Nothing was run on macOS, and nothing was run on KVM.
 The author of this record did not rerun the tests.
