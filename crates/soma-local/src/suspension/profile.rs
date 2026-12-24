@@ -7,6 +7,10 @@ use soma_hostd::HostProfileDigest;
 
 /// The processor this host restores on: a Suspension's vCPU state is only valid on the same one.
 ///
+/// It is the processor as the kernel reports it, features included. A kernel or microcode update
+/// can change that on the same processor, and the state may then rely on a feature that is gone,
+/// so what was suspended before such an update is refused like that of another processor.
+///
 /// # Errors
 ///
 /// Returns the failure to read it. A digest of nothing, sealed into a header, would refuse every

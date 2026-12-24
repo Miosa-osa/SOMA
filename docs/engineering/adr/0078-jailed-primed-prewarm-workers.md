@@ -30,4 +30,7 @@ Primed prewarm workers run inside their own full sterile jail before entering th
 
 - Jailed production hosts keep attested, identity-free, paused microVMs prewarmed per Generation without relaxing namespace, empty-root, cgroup v2, descriptor-table, or steady-state seccomp isolation.
 - Launches that exceed the primed pool depth, restore checkpoints, resume suspensions, or request transparent hugepages fall back cleanly to cold on-demand jailed launches and report `on_demand`.
-- Shrinking targets, rejecting late builds, or shutting down `soma-api` closes the handoff pipe and reconciles every unclaimed jail leaf and empty root with zero leaks.
+- Shrinking targets, rejecting late builds, or shutting down `soma-api` closes the handoff pipe, on which each unclaimed host reconciles its own jail leaf and empty root.
+- That is not proof against leaks, as this record first said.
+  A host that is killed before it has reconciled, by the `SIGKILL` above or by anything else, leaves its `soma-prewarm-<random>` leaf and jail root, and so does one whose teardown fails.
+  No Instance was assigned to them, so no record names them and nothing reclaims them ([ADR 0085](0085-jail-leaf-ownership-lock.md), [ADR 0098](0098-volume-destroy-names-its-instance-and-launch-ownership-switch.md)); an operator removes the directories.

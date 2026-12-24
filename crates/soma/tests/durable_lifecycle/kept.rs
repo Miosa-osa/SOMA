@@ -79,10 +79,12 @@ fn an_interrupted_destroy_is_finished_when_a_checkpoint_was_published_since() {
             engine.destroy_machine_unless_kept(destroy('2'), || Ok(true))
         }
         .expect_err("the destroy is left unfinished");
+        assert_eq!(engine.termination_interrupted(&instance()), Ok(true));
 
         let kept = engine
             .destroy_machine_unless_kept(destroy(digit), || Ok(true))
             .expect("a destroy finishes it");
+        assert_eq!(engine.termination_interrupted(&instance()), Ok(false));
         assert_eq!(kept.receipt().terminal_status(), &TerminalStatus::Stopped);
         engine
             .stop_machine(StopMachineRequest::new(operation('4'), instance()))
@@ -216,4 +218,31 @@ fn a_kept_instance_left_launching_over_an_imported_recovery_can_be_destroyed() {
     engine
         .restore_machine(request('8'), &operation('a'))
         .expect("the kept checkpoint is restored by another");
+}
+
+/// A create that takes the identity of an ended machine and dies has no earlier record to put
+/// back, and its destroy forgot the checkpoints that machine had published.
+#[test]
+fn a_kept_instance_left_launching_by_a_create_can_be_destroyed_and_created_again() {
+    let store = FailingCasStore::new([1]);
+    let (backend, calls) = TestBackend::new(Mode::Happy);
+    let mut engine = Engine::with_state_store(backend, store);
+    engine
+        .launch_machine(launch_request(operation('1'), instance()))
+        .expect_err("the create is left unfinished");
+
+    for digit in ['5', '5', '6'] {
+        let kept = engine
+            .destroy_machine_unless_kept(destroy(digit), || Ok(true))
+            .expect("what the create built is released");
+        assert_eq!(kept.receipt().terminal_status(), &TerminalStatus::Stopped);
+        assert_eq!(kept.receipt().operation_id(), &operation(digit));
+    }
+    assert_eq!(cleanups(&calls), 1, "a machine is released once");
+    engine
+        .launch_machine(launch_request(operation('1'), instance()))
+        .expect_err("the create sent again brings no machine back under the destroy");
+    engine
+        .launch_machine(launch_request(operation('7'), instance()))
+        .expect("another create takes the identity");
 }

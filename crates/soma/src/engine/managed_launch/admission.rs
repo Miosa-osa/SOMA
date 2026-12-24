@@ -4,21 +4,15 @@ use crate::{
 
 use crate::engine::{
     Engine, LaunchMachineRequest, ManagedFailure, ManagedStateError,
-    machine_state::{DurableMachine, DurablePhase, LaunchIntent, TerminalBasis},
+    machine_state::{DurableMachine, DurablePhase, LaunchIntent, TerminalBasis, VersionedMachine},
     managed::ReplayEvidence,
     managed_state::is_store_conflict,
 };
 
-use super::settled::{leaves_launch_unknown, published};
-
-pub(super) enum LaunchAdmission {
-    /// The launch goes on against the record at this revision, over the stopped record it
-    /// restores if there is one. The last field says the record it was admitted over already
-    /// told of the same launch operation without saying it never ran; see
-    /// [`leaves_launch_unknown`].
-    Proceed(crate::StateRevision, Option<Box<DurableMachine>>, bool),
-    Replay(Box<crate::ExecutionReceipt>),
-}
+use super::{
+    admitted::{Admitted, LaunchAdmission},
+    settled::{leaves_launch_unknown, published},
+};
 
 impl<B: Backend, S: StateStore> Engine<B, S> {
     pub(super) fn admit_workspace_start(
@@ -107,11 +101,10 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                     Milestone::new(MilestoneKind::Accepted, 0),
                     Milestone::new(MilestoneKind::WorkloadResolved, resolved_at),
                 ];
-                return Ok(LaunchAdmission::Proceed(
-                    stored.revision,
-                    Some(stopped.clone()),
-                    true,
-                ));
+                return Ok(LaunchAdmission::Proceed(Admitted {
+                    prior_stop: Some(stopped.clone()),
+                    ..Admitted::fresh(stored.revision, true)
+                }));
             }
             _ => {}
         }
@@ -135,11 +128,10 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                     failure
                 }
             })?;
-        Ok(LaunchAdmission::Proceed(
-            revision,
-            Some(Box::new(stored.machine)),
-            false,
-        ))
+        Ok(LaunchAdmission::Proceed(Admitted {
+            prior_stop: Some(Box::new(stored.machine)),
+            ..Admitted::fresh(revision, false)
+        }))
     }
 
     pub(super) fn admit_launch(
@@ -151,7 +143,9 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
     ) -> Result<LaunchAdmission, ManagedFailure> {
         let pending = DurableMachine::launching(request.instance_id.clone(), intent.clone());
         match self.create_machine(&pending) {
-            Ok(revision) => return Ok(LaunchAdmission::Proceed(revision, None, false)),
+            Ok(revision) => {
+                return Ok(LaunchAdmission::Proceed(Admitted::fresh(revision, false)));
+            }
             Err(failure) if is_store_conflict(&failure) => {}
             Err(failure) => return Err(failure),
         }
@@ -223,7 +217,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                     Milestone::new(MilestoneKind::Accepted, 0),
                     Milestone::new(MilestoneKind::WorkloadResolved, resolved_at),
                 ];
-                self.replace_pending(stored.revision, &pending, relaunched)
+                self.replace_pending(stored, &pending, relaunched)
             }
             DurablePhase::Active { .. } => Err(ManagedFailure::State(
                 ManagedStateError::MachineAlreadyExists,
@@ -238,7 +232,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                     && (failed_before || operation_id != &request.operation_id)
                     && self.owes_nothing(&stored.machine)? =>
             {
-                self.replace_pending(stored.revision, &pending, relaunched)
+                self.replace_pending(stored, &pending, relaunched)
             }
             _ => Err(ManagedFailure::State(ManagedStateError::OperationConflict)),
         }
@@ -248,12 +242,17 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
     /// record that moved meanwhile is kept.
     fn replace_pending(
         &mut self,
-        revision: crate::StateRevision,
+        stored: VersionedMachine,
         pending: &DurableMachine,
         relaunched: bool,
     ) -> Result<LaunchAdmission, ManagedFailure> {
-        self.replace_machine(revision, pending)
-            .map(|revision| LaunchAdmission::Proceed(revision, None, relaunched))
+        self.replace_machine(stored.revision, pending)
+            .map(|revision| {
+                LaunchAdmission::Proceed(Admitted {
+                    replaced: Some(Box::new(stored.machine)),
+                    ..Admitted::fresh(revision, relaunched)
+                })
+            })
             .map_err(|failure| {
                 if is_store_conflict(&failure) {
                     ManagedFailure::State(ManagedStateError::OperationConflict)

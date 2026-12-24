@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 use crate::{Backend, InstanceId, InstanceTurn, OperationId, StateStore, StateStoreFailureKind};
 
 use super::{claim::CLAIM_CHECK, mode::TerminationMode};
-use crate::engine::{Engine, ManagedFailure, managed_state::store_failure};
+use crate::engine::{
+    Engine, ManagedFailure, machine_state::DurablePhase, managed_state::store_failure,
+};
 
 impl<B, S: StateStore> Engine<B, S> {
     /// Makes every stop, destroy and suspension of this engine give up when another operation
@@ -46,6 +48,33 @@ impl<B, S: StateStore> Engine<B, S> {
 }
 
 impl<B: Backend, S: StateStore> Engine<B, S> {
+    /// Whether the record says a stop, a destroy or a suspension is ending the Instance and
+    /// nobody is: whoever began it holds the Instance turn until it has recorded the end, so an
+    /// Instance that is ending while its turn is free was left by a process that died, or by a
+    /// termination that gave up waiting.
+    ///
+    /// A termination that claims writes its record a moment before it asks for the turn, and reads
+    /// as interrupted in that moment. This waits for nobody, as far as the store's
+    /// [`StateStore::turn_within`] is bounded.
+    ///
+    /// # Errors
+    ///
+    /// Returns the durable-store failure if the turn or the record cannot be read.
+    pub fn termination_interrupted(
+        &mut self,
+        instance_id: &InstanceId,
+    ) -> Result<bool, ManagedFailure> {
+        let turn = self
+            .state
+            .turn_within(instance_id, Duration::ZERO)
+            .map_err(store_failure)?;
+        // Read under the turn, so an end recorded since the caller looked is seen.
+        Ok(turn.is_some()
+            && self.load_machine(instance_id)?.is_some_and(|stored| {
+                matches!(stored.machine.phase, DurablePhase::Terminating { .. })
+            }))
+    }
+
     /// Takes the turn a termination holds to its end, within the engine's bound if it has one.
     /// `None` says a termination that claims stopped waiting and is answered without the turn.
     ///

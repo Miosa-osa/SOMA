@@ -4,6 +4,8 @@
 
 #[path = "managed_suspend/owed.rs"]
 mod owed;
+#[path = "managed_suspend/replaced.rs"]
+mod replaced;
 mod support;
 
 use std::{
@@ -96,11 +98,7 @@ impl Backend for Capturing {
             Some(Release::Dies) => panic!("the process asking for the release died"),
         }
     }
-    fn retains_stopped_checkpoint(
-        &self,
-        _instance: &InstanceId,
-        _generation: &soma::GenerationId,
-    ) -> Result<bool, BackendFailure> {
+    fn retains_stopped_checkpoint(&self, _instance: &InstanceId) -> Result<bool, BackendFailure> {
         Ok(self.checkpoints.load(Ordering::SeqCst))
     }
     fn suspend(

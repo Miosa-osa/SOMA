@@ -26,6 +26,8 @@ mod ready;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod resume;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod seal;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod store;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod sweep;
@@ -92,15 +94,16 @@ pub enum SuspensionFailure {
     Unknown,
     /// The Suspension expired and has been destroyed.
     Expired,
-    /// The Suspension was taken on a host with another processor profile.
+    /// The Suspension was taken under another processor profile: on another processor, or on this
+    /// one before a kernel or microcode update changed what it reports.
     OtherHost,
     /// Neither the request nor the Suspension names an image to resume from.
     NoImage,
     /// The read started and failed: the Instance has ended, and its receipt says Failed.
     Lost(Box<ExecutionReceipt>),
-    /// The Instance was suspended and has ended, but the store refused the members, or the state
-    /// store refused to record the end. The members are gone, unless only their name could not be
-    /// synced: the same suspension sent again is then answered.
+    /// The Instance was suspended and has ended, but the store went on refusing the members, or
+    /// the state store refused to record the end. The members are gone, unless only their name
+    /// could not be synced: the same suspension sent again is then answered.
     Unsealed(String),
     /// The suspension store could not be read or written, or has no room for another Suspension.
     Store(String),

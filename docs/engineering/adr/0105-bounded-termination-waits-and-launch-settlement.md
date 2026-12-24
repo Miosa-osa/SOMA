@@ -112,7 +112,9 @@ And a destroy that was interrupted before its end was recorded left a record a s
 - Over the record of an Instance that has ended it is asked at once, and a kept Instance is answered as a stop answers it.
   Over a launch left launching it is asked after the rollback, as above.
 - A listing that fails after the release records the Instance as stopped and fails the destroy with the store's `Unavailable`, so the destroy sent again asks once more.
-- An Instance that a destroy or a failed launch had ended is destroyed whatever is published, because nothing can be restored from such a record.
+- An Instance whose launch never published a machine is asked about the same way, because an earlier machine of the identity may have published checkpoints.
+  A kept one is answered as `stopped` and its record is that of the failed launch: nothing is restored from it, another create may replace it, and the destroy sent again once the checkpoints are discarded ends it.
+  As first built such an Instance was destroyed whatever was published, and the owner was forgotten with the record while the checkpoints stayed.
 
 `LocalRuntime::destroy_machine` no longer deletes any published checkpoint.
 It only finishes discards that somebody asked for earlier ([ADR 0104](0104-a-kept-destroy-is-finished-by-its-repeat-and-by-its-retired-checkpoints.md)).
@@ -120,6 +122,7 @@ It only finishes discards that somebody asked for earlier ([ADR 0104](0104-a-kep
 
 The record therefore says that the Instance is being destroyed until its end is recorded, and after an interrupted destroy until the next one.
 A fork, `Engine::restore_owner` and `Engine::recorded_shape` read such a record as they read that of a running or a stopping machine (`DurableMachine::checkpoint_source` in `crates/soma/src/engine/machine_state/durable.rs`), because a destroy discards no published checkpoint.
+They read the record of an Instance whose command took its machine down the same way, because that record is kept for its checkpoints too ([ADR 0055](0055-release-terminal-machine-records.md)); a restore is refused over it until a stop or a destroy has been recorded.
 A fork still fails when the checkpoint it names is not published.
 As first built they read it as no source, so a fork from a kept checkpoint, or its removal, was answered that it did not exist for as long as the destroy took.
 
@@ -128,7 +131,7 @@ It was not chosen because a capture would have to take the Instance turn, which 
 
 The limits:
 
-- An import of a checkpoint is not a capture and needs no machine, so one that was authorized before the destroy can install after that answer.
+- An import of a checkpoint is not a capture and needs no machine, so one that was authorized before the destroy, or while it is under way, can install after that answer.
   Its files then stay under an Instance that is recorded as destroyed: it can be listed and discarded, and not restored.
 - A capture of a machine whose create never published its record keeps its files the same way.
   A start over a stopped record is not such a create: the Instance is kept, as above.

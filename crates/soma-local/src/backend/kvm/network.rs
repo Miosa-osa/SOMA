@@ -72,7 +72,8 @@ impl Egress {
             // public internet, so a sandbox can install packages and reach an API without the
             // caller asking. Nothing was promised, so a host that cannot serve it degrades to
             // the placeholder, and the effective network says so: the guest is reported
-            // detached, never connected.
+            // detached, never connected. Nobody is told of a restart the guest asked for, so the
+            // failure is said here.
             EgressPolicy::Unspecified => {
                 let (Some(configuration), true) = (configuration, has_device) else {
                     return Ok(Self::Declined);
@@ -80,7 +81,14 @@ impl Egress {
                 let Some(defaulted) = default_policy(policy) else {
                     return Ok(Self::Declined);
                 };
-                Ok(Self::lease(configuration, &defaulted, identity).unwrap_or(Self::Declined))
+                Ok(
+                    Self::lease(configuration, &defaulted, identity).unwrap_or_else(|kind| {
+                        eprintln!(
+                            "soma: a machine that stated no egress starts without a network, the broker gave none: {kind:?}"
+                        );
+                        Self::Declined
+                    }),
+                )
             }
             // Saying so is the whole point of a fail-closed network: a host with no broker
             // cannot serve egress that was asked for, and reporting otherwise would describe a
@@ -230,10 +238,11 @@ const fn kind_for(error: ClientError) -> BackendFailureKind {
     match error {
         // No broker is the same condition as no broker configured: an operator fact.
         ClientError::Unreachable => BackendFailureKind::Unsupported,
-        // The exchange did not complete, or the broker failed at its own work: a missing privilege
-        // (5), the kernel (6), a tool (7), the ledger (8, 10), the transfer (13), or a state that
-        // has to settle first (16). Another request would have met the same.
-        ClientError::Protocol | ClientError::Refused(5..=8 | 10 | 13 | 16) => {
+        // The exchange did not complete, or the broker failed at its own work: a profile that is
+        // not the one this host names (2), a missing privilege (5), the kernel (6), a tool (7),
+        // the ledger (8, 10), the transfer (13), or a state that has to settle first (16). Another
+        // request would have met the same.
+        ClientError::Protocol | ClientError::Refused(2 | 5..=8 | 10 | 13 | 16) => {
             BackendFailureKind::Unavailable
         }
         // Every lease of the host is taken, so another host may serve the same request.

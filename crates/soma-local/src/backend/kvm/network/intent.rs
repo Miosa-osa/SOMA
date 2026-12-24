@@ -1,13 +1,14 @@
 //! The broker this host is configured to reach, and the intent one request is admitted to.
 //!
 //! Admission is the caller's own act: the launcher states what the request asked for, against
-//! the profile the operator says this broker serves, and the broker records the digest of what
-//! it was handed. So an operator who points the launcher at a broker serving a different profile
-//! gets a recorded mismatch rather than a silently different network.
+//! the profile the operator says this broker serves. The broker compares that profile's digest
+//! with its own and refuses the claim when they differ, so an operator who points the launcher at
+//! a broker serving a different profile gets no egress rather than a silently different network.
 
 use std::{
     net::{IpAddr, Ipv4Addr},
     path::PathBuf,
+    str::FromStr,
 };
 
 use soma::{EgressPolicy, NetworkPolicy};
@@ -49,11 +50,8 @@ impl BrokerConfiguration {
             InterfaceName::new(&uplink).ok()?,
             SubnetPlan::new(LEASES.0, LEASES.1).ok()?,
             SubnetPlan::new(TRANSIT.0, TRANSIT.1).ok()?,
-            addresses(RESOLVERS).into_iter().collect(),
-            &addresses(HOST_ADDRESSES)
-                .into_iter()
-                .map(IpAddr::V4)
-                .collect::<Vec<_>>(),
+            addresses::<Ipv4Addr>(RESOLVERS),
+            &addresses::<IpAddr>(HOST_ADDRESSES),
             &[],
         )
         .ok()?;
@@ -78,20 +76,20 @@ pub(crate) fn serves(configuration: Option<&BrokerConfiguration>, policy: &Netwo
     }
 }
 
-/// Reads one comma-separated list of IPv4 addresses, dropping nothing silently.
+/// Reads one comma-separated list of addresses, dropping nothing silently.
 ///
 /// An unparseable entry yields an empty list rather than a shorter one: a resolver list the
 /// operator half-wrote would otherwise become a profile digest nothing else agrees with.
-fn addresses(variable: &str) -> Vec<Ipv4Addr> {
+fn addresses<A: FromStr>(variable: &str) -> Vec<A> {
     std::env::var(variable).map_or_else(|_| Vec::new(), |value| parse_addresses(&value))
 }
 
 /// Parses one comma-separated list, or nothing at all when any entry is not an address.
-fn parse_addresses(value: &str) -> Vec<Ipv4Addr> {
+fn parse_addresses<A: FromStr>(value: &str) -> Vec<A> {
     value
         .split(',')
         .filter(|entry| !entry.trim().is_empty())
-        .map(|entry| entry.trim().parse::<Ipv4Addr>())
+        .map(|entry| entry.trim().parse::<A>())
         .collect::<Result<Vec<_>, _>>()
         .unwrap_or_default()
 }
@@ -178,11 +176,19 @@ mod tests {
 
     #[test]
     fn a_half_written_address_list_yields_no_addresses_at_all() {
-        assert!(parse_addresses("10.0.0.1,not-an-address").is_empty());
+        assert!(parse_addresses::<IpAddr>("10.0.0.1,not-an-address").is_empty());
         assert_eq!(
-            parse_addresses("10.0.0.1, 10.0.0.2"),
+            parse_addresses::<Ipv4Addr>("10.0.0.1, 10.0.0.2"),
             [Ipv4Addr::new(10, 0, 0, 1), Ipv4Addr::new(10, 0, 0, 2)]
         );
-        assert!(parse_addresses("").is_empty());
+        assert!(parse_addresses::<IpAddr>("").is_empty());
+        // The broker takes a host address of either family, and its digest covers it.
+        assert_eq!(
+            parse_addresses::<IpAddr>("10.0.0.1,2001:db8::1"),
+            [
+                IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)),
+                "2001:db8::1".parse::<IpAddr>().expect("literal")
+            ]
+        );
     }
 }

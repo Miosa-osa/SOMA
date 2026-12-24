@@ -1,4 +1,6 @@
-use crate::{Backend, InstanceId, OperationId, StateStore, TerminalStatus, WorkloadIdentity};
+use crate::{
+    Backend, InstanceId, OperationId, OperationKind, StateStore, TerminalStatus, WorkloadIdentity,
+};
 
 use super::{Engine, LaunchMachineRequest, MachineLaunch, ManagedFailure, ManagedStateError};
 use crate::engine::machine_state::DurablePhase;
@@ -36,8 +38,13 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             .ok_or(ManagedFailure::State(ManagedStateError::MachineNotFound))?;
         // A published checkpoint is immutable on disk and a fork only reads the source record
         // while locking and writing the destination Instance, so a source that a stop or a
-        // destroy is ending is a valid fork basis until the end is recorded.
-        if let DurablePhase::Terminal { receipt, .. } = &stored.machine.phase
+        // destroy is ending is a valid fork basis until the end is recorded, and so is one whose
+        // command took its machine down.
+        if let DurablePhase::Terminal {
+            operation: OperationKind::Stop,
+            receipt,
+            ..
+        } = &stored.machine.phase
             && receipt.terminal_status() != &TerminalStatus::Stopped
         {
             return Err(missing);

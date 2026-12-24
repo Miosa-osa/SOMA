@@ -250,6 +250,12 @@ Where this cut differs from the decision and the gates below, stated so nobody r
 - A jailed machine refuses.
 - A seal that fails after the Instance has ended is `SuspensionFailure::Unsealed`, and `SuspensionFailure::Store` now means only that the store could not be read or written.
   Both were `Store`, so the service could not tell a sandbox that runs on from one that has ended; it still answers both `500 suspension_store_failed`.
+  The seal is tried again first, because the staged members are all that is left of the sandbox.
+  New attempts begin after growing pauses, the last one five seconds after the first failure, whatever the failure was, and the request waits for them.
+  One whose failure came after the Suspension had its name is not sealed again: the next attempt syncs the names and is answered.
+  A disk that stays full, or any failure that lasts longer, still costs the sandbox.
+  As first built it was tried once, so one descriptor the process could not get threw the sandbox away.
+  `a_seal_the_store_refuses_for_four_seconds_does_not_cost_the_sandbox`, `a_seal_whose_names_were_not_synced_is_settled_by_its_next_attempt` and `a_seal_begins_again_over_what_an_unfinished_one_left` cover this over ordinary directories; none was run on KVM.
 - Only an expiry, a member that does not verify or is not there, a resume that ran or an explicit discard destroys a Suspension.
   Every other failure to open one, such as a full disk under the plaintext or a Host key that cannot be read, leaves it to be resumed again.
   That includes one whose header does not decode or whose own sealed key is damaged, which no resume can open: it is kept and every resume fails.
@@ -280,12 +286,16 @@ Where this cut differs from the decision and the gates below, stated so nobody r
   The room is not reserved, so a disk that other writers fill meanwhile still loses the sandbox.
 - The processor profile is read with the Host key, and a Host that cannot read it refuses.
   As first built a failed read was sealed as the profile of no processor, and the Suspension could never be resumed; during a resume it was answered as another Host.
+  The profile is a digest of the vendor, family, model, model name and whole `flags` line of the first processor in `/proc/cpuinfo`.
+  A kernel or microcode update that changes that line therefore makes the Suspensions taken before it answer `409 suspension_other_host` on the same machine, because the state may rely on a feature the kernel no longer offers.
+  They are kept until they expire, and resume again under the earlier kernel and microcode.
+  The answer's message now names that cause; it named only another processor.
 - A Suspension is published with its header in it and its key recorded, so one without either is what an interrupted destruction left, and the sweep finishes it.
   As first built such a directory stayed with its key, its owner was told that it was gone, and it kept every Generation of the Host from being pruned.
 - A discard of an identity that is still being sealed is refused as in use; before, it removed the key of the Suspension being made.
 - A mark that could not be made durable is taken back, so the resume it was written for can be followed by any other.
   As first built it stayed readable, and every other resume was answered as in use.
-- When every member was sealed and only the sync of the names failed, the suspension is still `Unsealed`, but the Suspension is kept, and the same suspension sent again syncs the names and is answered.
+- When every member was sealed and only the sync of the names went on failing, the suspension is still `Unsealed`, but the Suspension is kept, and the same suspension sent again syncs the names and is answered.
 - Destroying a Suspension removes the directory of its key as well; the empty ones an earlier build left stay.
 - The Host key lies outside the store.
   It is `suspensions.key` in the state root, beside the store, unless `SOMA_SUSPENSION_KEY_FILE` names another absolute path outside the store; a path that is relative, holds a `..` or leads into the store refuses every suspension, and the sandbox runs on.
@@ -293,6 +303,10 @@ Where this cut differs from the decision and the gates below, stated so nobody r
   The variable is read by every process that opens the state root, so the service and the command line need the same value.
   As first built the key was `master.key` in the store itself, which broke the rule above: a copy of the store held the sealed members, the sealed keys and the key that opens them.
   A copy of the whole state root still holds all three unless the variable names a path outside it.
+- The key file has to belong to root or to the user of the process that seals, with no permission for its group or for others, or every suspension is refused and the sandbox runs on.
+  Only a suspension asks this: a resume still opens what such a key sealed, because refusing it there would strand those Suspensions.
+  As first built a file named by the variable was used whatever its owner and mode.
+  Who may write the directory of the file is not checked.
 - What was sealed under an earlier key is still opened with it: a resume tries the key in use, then `suspensions.key` when the variable names another file, then `master.key` in the store.
   Nothing is sealed under an earlier key, and none is moved or removed, so an older build finds its own after a rollback.
   A `master.key` in the store opens nothing any more once every Suspension that was sealed before the upgrade is gone, which is after 30 days at most; an operator who will not roll back can remove it then.

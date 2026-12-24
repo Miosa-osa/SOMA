@@ -122,14 +122,10 @@ pub trait Backend: Send {
         Ok(())
     }
 
-    /// Whether published checkpoints still depend on this stopped Instance record.
+    /// Whether checkpoints this ended Instance published, of whatever Generation, are still held.
     /// # Errors
     /// Backends with checkpoint storage report a typed failure when they cannot inspect it.
-    fn retains_stopped_checkpoint(
-        &self,
-        _instance: &InstanceId,
-        _generation: &crate::GenerationId,
-    ) -> Result<bool, BackendFailure> {
+    fn retains_stopped_checkpoint(&self, _instance: &InstanceId) -> Result<bool, BackendFailure> {
         Ok(false)
     }
 

@@ -70,7 +70,9 @@ impl Store {
     /// Returns the first failure, and leaves the staged plaintext for the caller to discard. The
     /// partial directory and the data key are removed, unless every member was sealed and only
     /// the sync of its name failed: that Suspension stays, and [`Self::sync_names`] settles it.
-    /// An identity that is already sealed here is refused with nothing changed.
+    /// An identity that is already sealed here is refused with nothing changed. The caller sees to
+    /// it that one identity is sealed by one caller at a time: what is left of an unfinished seal
+    /// of it is removed first.
     pub fn seal(&self, staged: &Path, mut header: Header) -> Result<Header, StoreError> {
         header.validate().map_err(StoreError::Header)?;
         let id = header.id;
@@ -81,7 +83,11 @@ impl Store {
             return Err(StoreError::Io(ErrorKind::AlreadyExists.into()));
         }
         let partial = self.root.join(format!("{}.partial", id.hex()));
-        fs::create_dir(&partial)?;
+        // An earlier attempt that failed for want of a descriptor may not have removed it either.
+        match fs::remove_dir_all(&partial) {
+            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
+            _ => fs::create_dir(&partial)?,
+        }
         let published = self
             .seal_into(staged, &partial, &mut header)
             .and_then(|()| Ok(fs::rename(&partial, &directory)?));

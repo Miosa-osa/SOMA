@@ -24,14 +24,15 @@ use super::{
     admission::{NeverLaunched, TerminationAdmission},
     kept::Keeps,
     mode::TerminationMode,
+    receipt::failed_launch,
 };
 
 impl<B: Backend, S: StateStore> Engine<B, S> {
     /// Rolls the launch back if it was left launching, and records the destroy.
     ///
-    /// A launch over a record that can be restored from leaves the Instance kept when `keeps`
-    /// says so. The machine host of such a launch may have been alive and published a capture
-    /// until the rollback, so it is asked after it.
+    /// The Instance is kept when `keeps` says so: its record is what names what an earlier
+    /// machine, or this launch's own, published. The machine host of the launch may have been
+    /// alive and published a capture until the rollback, so it is asked after it.
     pub(super) fn destroy_never_launched(
         &mut self,
         operation_id: crate::OperationId,
@@ -71,23 +72,28 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             );
             (cleanup.complete, cleanup.evidence, cleanup.failure_kind)
         };
-        if complete
-            && let Some(prior) = prior
-            && keeps()?
-        {
-            // Marked, so the same start sent again puts the earlier record back and launches
-            // nothing under this answer. This caller holds the turn, so nothing else runs it.
-            let mut marked =
-                DurableMachine::restoring(instance_id.clone(), (*intent).clone(), (*prior).clone());
-            if let DurablePhase::Launching { ending, .. } = &mut marked.phase {
-                *ending = true;
-            }
-            self.replace_machine(revision, &marked)?;
+        if complete && keeps()? {
+            let kept = if let Some(prior) = &prior {
+                // Marked, so the same start sent again puts the earlier record back and launches
+                // nothing under this answer. This caller holds the turn, so nothing else runs it.
+                let mut marked = DurableMachine::restoring(
+                    instance_id.clone(),
+                    (*intent).clone(),
+                    (**prior).clone(),
+                );
+                if let DurablePhase::Launching { ending, .. } = &mut marked.phase {
+                    *ending = true;
+                }
+                marked
+            } else {
+                failed_launch(instance_id, &intent, &milestones, &evidence)
+            };
+            self.replace_machine(revision, &kept)?;
             return Ok(kept_receipt(
                 &operation_id,
                 instance_id,
                 &intent,
-                *prior,
+                prior.map(|prior| prior.phase),
                 milestones,
                 evidence,
             ));
@@ -189,7 +195,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             operation_id,
             instance_id,
             &intent,
-            *prior,
+            Some(prior.phase),
             milestones,
             cleanup.evidence,
         )))
@@ -198,20 +204,21 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
 
 /// What a termination answers over a rolled back launch that leaves its Instance kept.
 ///
-/// The record stays launching. Only the launch that staged a checkpoint restore can reconcile its
-/// storage, under the lease a termination does not hold, so the same start sent again puts the
-/// earlier record back. A machine that was stopped before the launch is what the earlier stop
-/// answers. An imported recovery had no machine and no receipt, so its answer is made here.
+/// The record of a launch over an earlier one stays launching. Only the launch that staged a
+/// checkpoint restore can reconcile its storage, under the lease a termination does not hold, so
+/// the same start sent again puts the earlier record back. A machine that was stopped before the
+/// launch is what the earlier stop answers. An imported recovery, and a launch over nothing it
+/// could restore, had no machine and no receipt, so their answer is made here.
 fn kept_receipt(
     operation_id: &crate::OperationId,
     instance_id: &crate::InstanceId,
     intent: &LaunchIntent,
-    prior: DurableMachine,
+    prior: Option<DurablePhase>,
     milestones: Vec<Milestone>,
     evidence: CleanupEvidence,
 ) -> crate::ExecutionReceipt {
-    match prior.phase {
-        DurablePhase::Terminal { receipt, .. } => *receipt,
+    match prior {
+        Some(DurablePhase::Terminal { receipt, .. }) => *receipt,
         _ => never_launched_receipt(
             TerminationMode::Graceful,
             operation_id,

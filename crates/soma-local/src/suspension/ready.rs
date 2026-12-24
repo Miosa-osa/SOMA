@@ -20,6 +20,7 @@ impl Suspensions {
         self.store()
             .ready()
             .map_err(|error| SuspensionFailure::Store(describe(&error)))?;
+        self.check_key_is_private()?;
         host_profile().map_err(|error| SuspensionFailure::Store(error.to_string()))
     }
 }

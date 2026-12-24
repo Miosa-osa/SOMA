@@ -55,8 +55,9 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
     /// never publish: the same launch sent again puts the earlier record back. The receipt's terminal status says which of the two was
     /// recorded.
     ///
-    /// An Instance that a destroy or a failed launch had ended has nothing to be restored, and is
-    /// destroyed whatever `keeps` says.
+    /// An Instance whose launch never published a machine is kept as well, for what an earlier
+    /// machine of the same identity published. Its record is then that of the failed launch, the
+    /// receipt says stopped, and once nothing is kept the destroy sent again ends it.
     ///
     /// # Errors
     ///

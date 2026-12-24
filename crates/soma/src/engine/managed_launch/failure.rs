@@ -10,7 +10,10 @@ use crate::engine::{
     managed_state::{is_store_conflict, store_failure},
 };
 
-use super::receipt::{launch_receipt, store_operation_failure};
+use super::{
+    admitted::Admitted,
+    receipt::{launch_receipt, store_operation_failure},
+};
 
 /// Whether a launch was refused for want of a prepared machine, before a machine was built.
 const fn built_nothing(kind: RunFailureKind) -> bool {
@@ -44,8 +47,8 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
 
     /// Rolls a failed launch back and records its end.
     ///
-    /// `relaunched` says the launch, or an attempt of it this one was admitted over, may have run
-    /// a guest, so the record it leaves must not settle it as one that never ran.
+    /// `admitted.relaunched` says the launch, or an attempt of it this one was admitted over, may
+    /// have run a guest, so the record it leaves must not settle it as one that never ran.
     #[allow(
         clippy::too_many_arguments,
         reason = "failed launch preserves its complete transaction context"
@@ -54,15 +57,19 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         &mut self,
         request: &LaunchMachineRequest,
         intent: &LaunchIntent,
-        revision: crate::StateRevision,
-        prior_stop: Option<Box<DurableMachine>>,
+        admitted: Admitted,
         checkpoint: Option<&crate::OperationId>,
         fingerprint: crate::RequestFingerprint,
         workload: crate::WorkloadIdentity,
         mut milestones: Vec<Milestone>,
         kind: RunFailureKind,
-        relaunched: bool,
     ) -> ManagedFailure {
+        let Admitted {
+            revision,
+            prior_stop,
+            replaced,
+            relaunched,
+        } = admitted;
         let cleanup = self.perform_cleanup(
             &request.operation_id,
             &request.instance_id,
@@ -80,16 +87,16 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             cleanup.evidence,
             TerminalStatus::Failed,
         );
-        // `None` releases the record: nothing was built and nothing is left, so none is kept for
-        // the refusal and the same operation is admitted again, with the requirement or without
-        // it (ADR 0102). A launch admitted over an earlier attempt of itself keeps its record
+        // Nothing was built and nothing is left, so none is kept for the refusal: the record this
+        // launch replaced goes back, or `None` releases the launch's own, and the same operation
+        // is admitted again, with the requirement or without it (ADR 0102). A launch admitted over an earlier attempt of itself keeps its record
         // launching instead: released, the record would read as a launch that never began, and
         // the attempt this one rolled back may have run. The same operation is still admitted
         // again, and it or a destroy moves the record on (ADR 0105). Once a termination marked
         // it nothing is admitted over it, so there it ends as any other failed launch does.
         let unbuilt = cleanup.complete && prior_stop.is_none() && built_nothing(kind);
         let end = if unbuilt && !relaunched {
-            Some(None)
+            Some(replaced.map(|record| *record))
         } else if unbuilt
             && self
                 .claimed_revision(&request.instance_id, intent)

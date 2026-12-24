@@ -3,17 +3,23 @@
 use crate::{Observation, PreparationClass};
 
 use super::{
-    Backend, CleanupEvidence, DurableMachine, DurablePhase, Engine, FailurePhase, LaunchAdmission,
-    LaunchIntent, LaunchMachineRequest, LockedLaunch, MachineLaunch, ManagedFailure, ManagedLaunch,
-    ManagedStateError, Milestone, MilestoneKind, RunFailureKind, StateStore, TerminalStatus,
-    WorkloadEvidence, append_failure, append_launch, append_milestone, launch_receipt,
-    named::LaunchFingerprints, operation_failure, store_operation_failure, validate_launch,
+    Admitted, Backend, CleanupEvidence, DurableMachine, DurablePhase, Engine, FailurePhase,
+    LaunchAdmission, LaunchIntent, LaunchMachineRequest, LockedLaunch, MachineLaunch,
+    ManagedFailure, ManagedLaunch, ManagedStateError, Milestone, MilestoneKind, RunFailureKind,
+    StateStore, TerminalStatus, WorkloadEvidence, append_failure, append_launch, append_milestone,
+    launch_receipt, named::LaunchFingerprints, operation_failure, store_operation_failure,
+    validate_launch,
 };
 use crate::engine::managed_state::is_store_conflict;
 
 /// What a launch whose backend answered with a machine records of itself when it then fails: the
 /// guest had started, so the failure must not settle as a launch that never ran.
-const MAY_HAVE_RUN: bool = true;
+fn may_have_run(admitted: Admitted) -> Admitted {
+    Admitted {
+        relaunched: true,
+        ..admitted
+    }
+}
 
 impl<B: Backend, S: StateStore> Engine<B, S> {
     #[allow(
@@ -117,10 +123,8 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 (Some(turn), admission)
             }
         };
-        let (revision, prior_stop, relaunched) = match admission {
-            LaunchAdmission::Proceed(revision, prior_stop, relaunched) => {
-                (revision, prior_stop, relaunched)
-            }
+        let admitted = match admission {
+            LaunchAdmission::Proceed(admitted) => admitted,
             // A repeat that now requires a prepared machine is not answered with a machine that
             // was restored on demand: the launch that ran is not the launch this request asks for.
             LaunchAdmission::Replay(receipt)
@@ -193,14 +197,12 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 return Err(self.fail_launch(
                     request,
                     &intent,
-                    revision,
-                    prior_stop,
+                    admitted,
                     recovery_checkpoint,
                     fingerprint,
                     workload,
                     milestones,
                     kind,
-                    relaunched,
                 ));
             }
         };
@@ -208,14 +210,12 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             return Err(self.fail_launch(
                 request,
                 &intent,
-                revision,
-                prior_stop,
+                may_have_run(admitted),
                 recovery_checkpoint,
                 fingerprint,
                 workload,
                 milestones,
                 RunFailureKind::ObservationMismatch,
-                MAY_HAVE_RUN,
             ));
         };
         // What a launch that cannot publish its machine rolls it back with.
@@ -232,14 +232,15 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             TerminalStatus::Ready,
         );
         let mut active = DurableMachine::active(request.instance_id.clone(), receipt.clone());
-        if let (Some(previous), DurablePhase::Active { active }) = (&prior_stop, &mut active.phase)
+        if let (Some(previous), DurablePhase::Active { active }) =
+            (&admitted.prior_stop, &mut active.phase)
             && let Some(previous_active) = previous.stopped_source(&intent)
         {
             active
                 .completed_executions
                 .clone_from(&previous_active.completed_executions);
         }
-        if let Err(failure) = self.replace_machine(revision, &active) {
+        if let Err(failure) = self.replace_machine(admitted.revision, &active) {
             if !is_store_conflict(&failure) {
                 return Err(store_operation_failure(&failure, receipt));
             }
@@ -250,14 +251,12 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             return Err(self.fail_launch(
                 request,
                 &intent,
-                revision,
-                prior_stop,
+                may_have_run(admitted),
                 recovery_checkpoint,
                 fingerprint,
                 workload,
                 milestones,
                 RunFailureKind::LaunchClaimed,
-                MAY_HAVE_RUN,
             ));
         }
         Ok(MachineLaunch { receipt })

@@ -30,8 +30,12 @@ The loopback service accepts a caller's operation and Instance identities, so a 
    The record of a suspension whose release did not complete still owes the host that release ([ADR 0105](0105-bounded-termination-waits-and-launch-settlement.md)), so `Engine::release_machine` asks the backend for it again and keeps the record until the backend confirms or answers that it holds nothing of the Instance.
    The sweep asks only once the record is due, and the machine host that can name what is owed leaves by itself after ten minutes, so the sweep's first request usually finds no host, which reads as nothing held ([ADR 0096](0096-egress-windows-on-the-loopback-listener.md)).
    Asking earlier needs a request apart from the release of the record, which the engine does not offer.
-   The record of a suspended Instance is kept while the Instance has published checkpoints, as a stopped one's is, because the service forgets the owner with the record and no tenant could then name the checkpoints to discard them.
-   A create over that record is not refused for them.
+   The record of an Instance that a stop, a suspension or a failed command ended is kept while the Instance has published checkpoints, because the service forgets the owner with the record and no tenant could then name the checkpoints to discard them.
+   A create over the record a suspension or a command left is not refused for them.
+   If it then fails, the record of that failed launch is kept for them in turn, and one refused before anything was built puts the record it replaced back ([ADR 0102](0102-required-preparation-refusals-and-keep-alive-on-relaunch.md)).
+   The backend is asked by the Instance alone (`Backend::retains_stopped_checkpoint`), because the failed launch may name another Generation than the checkpoints do; the method took the Generation before, and an implementation outside this repository has to drop the parameter.
+   Only the record of a destroy is not asked about, because a destroy records itself once nothing is held.
+   As first built the record a command left was released all the same: the checkpoints stayed on the host with nobody to name them, and kept their Generation from being pruned.
    It does not wait for the Instance turn, and keeps a record another operation holds.
    The sweep holds its leased facade for as long as the backend takes to answer.
 3. The retention rule: a terminal record is released once it has been terminal for ten minutes, counted from the first sweep that saw it terminal.
@@ -92,6 +96,8 @@ The loopback service accepts a caller's operation and Instance identities, so a 
 ## Verification
 
 - `soma` `durable_lifecycle::release`: only a terminal record is released, a live one is kept unchanged, a destroy replays until its record is released, a failed launch's record is released, an undecodable record is counted and kept, and a thousand create and destroy cycles with release leave the store empty.
+- `soma` `managed_suspend::owed` and `durable_lifecycle::fork`: the record a command left is kept while a checkpoint is, a create replaces it, and its checkpoints can be forked.
+- `soma` `managed_suspend::replaced` and `durable_lifecycle::kept`: a create that fails over such a record, is refused for want of a prepared machine, or is left launching, does not lose it.
 - `soma-local` `file_store::tests::release`: a release removes every revision and the directory, refuses a stale revision or an absent record, removes a superseded revision a crash left, never removes a record it cannot read, works after a restart, removes an empty leftover directory on first read, and ten thousand cycles from eight stores on one tmpfs root leave only the shard locks.
 - `soma-local` `tests/file_store_full.rs`: on a store where no byte can be written, a create fails and leaves nothing behind, and a release still frees a record.
 - `soma-api` `retention::tests`: a record is released only after a whole window, records an earlier process left wait one window, a failed release is retried, an identity that ends again starts a new window, a backlog is released in bounded leases, and a busy pool skips the sweep.

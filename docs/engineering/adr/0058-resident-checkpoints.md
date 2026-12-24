@@ -141,7 +141,8 @@ An older host rejects the unfamiliar fork field instead of treating it as a same
 A primed host cannot accept either checkpoint operation because the handoff for a primed host carries no recovery lease.
 
 The managed engine validates the source's durable owner, workload identity, Generation, and shape before admitting the destination.
-It accepts an active source or a source with a confirmed Stop receipt.
+It accepts a source that runs, one that a stop or a destroy is ending, one with a confirmed Stop receipt, and one whose command took its machine down.
+As first written, this record named only an active and a stopped source; [ADR 0105](0105-bounded-termination-waits-and-launch-settlement.md) records the others.
 The destination lease covers its own write-ahead record and hosted launch; the source remains untouched.
 A fork request fingerprint binds the ordinary destination launch to the source and checkpoint.
 

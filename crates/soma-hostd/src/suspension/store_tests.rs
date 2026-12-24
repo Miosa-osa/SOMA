@@ -191,6 +191,18 @@ fn sealing_an_identity_again_leaves_the_first_suspension_and_its_key() {
     f.store.open(sealed.id, 1_500, &f.resumed).expect("open");
 }
 
+/// A failed seal that could not remove what it had made stood in the way of every later one.
+#[test]
+fn a_seal_begins_again_over_what_an_unfinished_one_left() {
+    let f = fixture();
+    stage(&f.staged, true);
+    let partial = f.root.join(format!("{}.partial", header(1).id.hex()));
+    fs::create_dir_all(&partial).expect("left");
+    fs::write(partial.join("memory.sealed"), b"cut short").expect("left");
+    let sealed = f.store.seal(&f.staged, header(1)).expect("seal");
+    f.store.open(sealed.id, 1_500, &f.resumed).expect("open");
+}
+
 /// A host that keeps its key elsewhere now still opens what it sealed before.
 #[test]
 fn a_suspension_opens_under_the_key_it_was_sealed_with() {

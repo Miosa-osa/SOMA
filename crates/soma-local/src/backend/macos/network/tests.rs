@@ -1,12 +1,12 @@
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, TcpListener};
 
 use soma::{
-    BackendFailureKind, DnsPolicy, EgressPolicy, GuestAddressIntent, Ipv4AddressIntent,
-    Ipv6AddressIntent, NetworkPolicy, NetworkProfileId, NetworkProfileSelector, ProfileRevision,
-    ProxyPolicy, ProxyProfileSelector,
+    BackendFailureKind, DnsPolicy, EgressPolicy, GuestAddressIntent, HostBind, HostPort,
+    Ipv4AddressIntent, Ipv6AddressIntent, NetworkPolicy, NetworkProfileId, NetworkProfileSelector,
+    PortPublication, ProfileRevision, ProxyPolicy, ProxyProfileSelector, TransportProtocol,
 };
 
-use super::prepare;
+use super::{effective_publications, prepare};
 
 #[test]
 fn secure_and_runtime_defaults_are_supported() {
@@ -67,6 +67,38 @@ fn required_proxy_fails_closed() {
         prepare(&policy).err(),
         Some(BackendFailureKind::Unsupported)
     );
+}
+
+/// A launch whose automatic host ports were not given out in the order the policy lists them was
+/// refused as one that publishes other ports than it asked for.
+#[test]
+fn the_expected_publications_are_in_the_order_an_inspection_lists_them() {
+    // The policy lists an automatic port first, and it is given one above this one.
+    let fixed = (20_000..30_000)
+        .find(|port| TcpListener::bind((Ipv4Addr::LOCALHOST, *port)).is_ok())
+        .expect("a free port below the automatic ones");
+    let publish = |port, guest_port| {
+        PortPublication::new(
+            HostBind::loopback_v4(),
+            HostPort::from_u16(port),
+            guest_port,
+            TransportProtocol::Tcp,
+        )
+        .expect("publication")
+    };
+    let policy = NetworkPolicy::new(
+        EgressPolicy::Unrestricted,
+        DnsPolicy::custom(vec![IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1))]).expect("DNS"),
+        vec![publish(0, 3_000), publish(fixed, 3_001)],
+    )
+    .expect("policy");
+
+    let prepared = prepare(&policy).expect("prepared");
+    let inspected = effective_publications(prepared.configuration().published_ports());
+
+    let expected = prepared.begin_activation();
+    assert_eq!(expected.publications()[0].host_port().get(), fixed);
+    assert_eq!(Ok(expected.publications().to_vec()), inspected);
 }
 
 fn explicit_policy(

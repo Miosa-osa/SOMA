@@ -1,5 +1,4 @@
-//! Suspending and resuming through the functions the runtime uses, over a real suspension store,
-//! with an in-memory state store and the engine's test backend: none is built, and all are small.
+//! Suspending and resuming as the runtime does: a real suspension store, the rest test doubles.
 
 use std::{fs, thread, time::Duration};
 
@@ -20,6 +19,7 @@ use crate::{
 
 mod incomplete;
 mod lost;
+mod sealing;
 #[allow(
     dead_code,
     unused_imports,

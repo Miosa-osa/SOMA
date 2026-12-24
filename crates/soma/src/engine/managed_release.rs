@@ -136,12 +136,9 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         let Some(stored) = stored else {
             return Ok(MachineRelease::Absent);
         };
-        // A suspended Instance keeps its record, and with it its owner, while it has published
-        // checkpoints: once both are gone nobody can name them to discard them. A create over the
-        // record is not refused for them, as a resume may take the identity again.
-        if !self.owes_nothing(&stored.machine)?
-            || self.keeps_checkpoints(&stored.machine, OperationKind::Suspend)?
-        {
+        // However the Instance ended, its record and with it its owner are kept while it has
+        // published checkpoints: once both are gone nobody can name them to discard them.
+        if !ended_and_released(&stored.machine) || self.keeps_checkpoints(&stored.machine)? {
             return Ok(MachineRelease::Kept);
         }
         self.state
@@ -150,42 +147,52 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         Ok(MachineRelease::Released)
     }
 
-    /// Whether a record is terminal and holds nothing the Instance could still need: the rule a
-    /// release applies, and the one that lets a new create replace the record at once.
+    /// Whether a new create may replace the record at once: it is terminal, and no stop kept it
+    /// for the checkpoints of its Instance.
+    ///
+    /// Checkpoints keep the record of an Instance that a suspension or a command ended only from
+    /// being released. A create over it is not refused for them, because a resume may take the
+    /// identity again and a lost sandbox is booted again under its own. If that create fails, the
+    /// record it leaves keeps the owner in turn.
     pub(super) fn owes_nothing(
         &mut self,
         machine: &DurableMachine,
     ) -> Result<bool, ManagedFailure> {
-        if owes_release(&machine.phase) {
-            return Ok(false);
-        }
-        if !matches!(machine.phase, DurablePhase::Terminal { .. }) {
-            return Ok(false);
-        }
-        Ok(!self.keeps_checkpoints(machine, OperationKind::Stop)?)
+        let stopped = matches!(
+            machine.phase,
+            DurablePhase::Terminal {
+                operation: OperationKind::Stop,
+                ..
+            }
+        );
+        Ok(ended_and_released(machine) && !(stopped && self.keeps_checkpoints(machine)?))
     }
 
-    /// Whether `ended` is what ended the Instance and checkpoints it published are still held.
-    fn keeps_checkpoints(
-        &mut self,
-        machine: &DurableMachine,
-        ended: OperationKind,
-    ) -> Result<bool, ManagedFailure> {
-        if let DurablePhase::Terminal {
+    /// Whether checkpoints the ended Instance published are still held.
+    ///
+    /// A launch that failed over the record of an earlier machine left its own in the place of
+    /// that one, so it is asked about as well. A destroy records itself only once none is held.
+    fn keeps_checkpoints(&mut self, machine: &DurableMachine) -> Result<bool, ManagedFailure> {
+        let DurablePhase::Terminal {
             operation, basis, ..
         } = &machine.phase
-            && *operation == ended
-            && let TerminalBasis::Active { active } = basis.as_ref()
-            && let Some(generation) = active
-                .workload()
-                .and_then(crate::WorkloadIdentity::generation_id)
-            && active.backend() == self.backend.kind()
-        {
-            return self
-                .backend
-                .retains_stopped_checkpoint(&machine.instance_id, generation)
-                .map_err(|failure| ManagedFailure::Backend(failure.kind()));
+        else {
+            return Ok(false);
+        };
+        let backend = match basis.as_ref() {
+            TerminalBasis::Active { active } => active.backend(),
+            TerminalBasis::Launch { intent, .. } => intent.backend,
+        };
+        if *operation == OperationKind::Destroy || backend != self.backend.kind() {
+            return Ok(false);
         }
-        Ok(false)
+        self.backend
+            .retains_stopped_checkpoint(&machine.instance_id)
+            .map_err(|failure| ManagedFailure::Backend(failure.kind()))
     }
+}
+
+/// Whether the Instance has ended and the host is owed nothing of its machine.
+fn ended_and_released(machine: &DurableMachine) -> bool {
+    matches!(machine.phase, DurablePhase::Terminal { .. }) && !owes_release(&machine.phase)
 }

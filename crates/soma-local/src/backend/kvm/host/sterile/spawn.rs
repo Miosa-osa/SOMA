@@ -183,14 +183,14 @@ mod tests {
 
     use super::{spawn_explained, terminate};
 
-    /// The name of the copy, so that nothing but the copy ever replaces its own file.
+    /// The second name of this binary, so that nothing but its process ever replaces that name.
     const COPY: &str = "soma-copy";
 
-    /// Does something only in the copy of the test binary the next test starts.
+    /// Does something only in the process the next test starts under that name.
     #[test]
-    #[ignore = "started by the next test, from a copy of this binary"]
+    #[ignore = "started by the next test, under another name of this binary"]
     fn spawns_after_its_own_file_was_replaced() {
-        let own = std::env::current_exe().expect("this copy");
+        let own = std::env::current_exe().expect("this name");
         if own.file_name() != Some(COPY.as_ref()) {
             return;
         }
@@ -206,13 +206,17 @@ mod tests {
     /// starting machine hosts, and they are of its own build.
     #[test]
     fn a_machine_host_starts_after_the_binary_was_renamed_over() {
-        let directory = tempfile::tempdir().expect("a directory");
+        // A link and not a copy: the kernel does not start a file that is open for writing, and a
+        // child another test forks meanwhile holds the descriptor a copy is written through.
+        let binary = std::env::current_exe().expect("this binary");
+        let beside = binary.parent().expect("its directory");
+        let directory = tempfile::tempdir_in(beside).expect("a directory");
         let copy = directory.path().join(COPY);
-        std::fs::copy(std::env::current_exe().expect("this binary"), &copy).expect("copied");
+        std::fs::hard_link(&binary, &copy).expect("a second name");
         let ran = Command::new(&copy)
             .args(["--ignored", "spawns_after_its_own_file_was_replaced"])
             .output()
-            .expect("the copy runs");
+            .expect("it runs under that name");
         let said = String::from_utf8_lossy(&ran.stdout);
         assert!(ran.status.success() && said.contains("1 passed"), "{said}");
     }

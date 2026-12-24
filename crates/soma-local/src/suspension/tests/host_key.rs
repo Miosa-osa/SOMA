@@ -35,6 +35,38 @@ fn the_host_key_lies_outside_the_store_and_one_that_lay_inside_still_opens_its_o
     opens(&suspensions, after).expect("sealed under the key beside it");
 }
 
+/// Any user of the host could read the key that opens every tenant's Suspensions.
+#[test]
+fn a_key_others_may_read_seals_nothing_and_still_opens_what_it_sealed() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = tempfile::tempdir().expect("root");
+    let named = root.path().join("host.key");
+    for key_file in [None, Some(named.clone())] {
+        let key = key_file
+            .clone()
+            .unwrap_or_else(|| root.path().join("suspensions.key"));
+        let stated = Stated {
+            key_file,
+            ..Stated::default()
+        };
+        let suspensions = Suspensions::stated(root.path(), stated);
+        suspensions.ready().expect("a key made here is private");
+        for mode in [0o640, 0o604, 0o620] {
+            fs::set_permissions(&key, fs::Permissions::from_mode(mode)).expect("mode");
+            let refused = suspensions.ready();
+            assert!(
+                matches!(refused, Err(SuspensionFailure::Store(_))),
+                "{mode:o}"
+            );
+        }
+    }
+
+    // The default key is still open to others.
+    let id = sealed(root.path(), 1, now_unix() + 600);
+    opens(&Suspensions::stated(root.path(), Stated::default()), id).expect("a resume");
+}
+
 #[test]
 fn a_key_file_inside_the_store_is_refused_before_a_machine_is_ended() {
     let root = tempfile::tempdir().expect("root");

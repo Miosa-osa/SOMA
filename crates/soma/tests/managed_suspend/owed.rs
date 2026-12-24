@@ -9,8 +9,9 @@ use std::{
 };
 
 use soma::{
-    DestroyMachineRequest, Engine, LaunchMachineRequest, MachineRelease, MachineShape,
-    ManagedFailure, ManagedStateError, OciImage, StopMachineRequest, TerminalStatus,
+    DestroyMachineRequest, DirectCommand, Engine, ExecuteMachineRequest, ExecutionLimits,
+    LaunchMachineRequest, MachineRelease, MachineShape, ManagedFailure, ManagedStateError,
+    OciImage, StopMachineRequest, TerminalStatus,
 };
 
 use super::{
@@ -90,6 +91,39 @@ fn a_suspended_instance_keeps_its_record_until_its_checkpoints_are_discarded() {
         engine.release_machine(&instance),
         Ok(MachineRelease::Released)
     );
+}
+
+/// The same loss, of a sandbox whose command took its machine down. A create of its identity still
+/// replaces the record, checkpoints or not.
+#[test]
+fn an_instance_a_command_ended_keeps_its_record_until_its_checkpoints_are_discarded() {
+    let (inner, _) = TestBackend::new(Mode::CommandFailure);
+    let checkpoints = Arc::new(AtomicBool::new(true));
+    let mut engine = Engine::new(Capturing {
+        inner,
+        fails: None,
+        checkpoints: Arc::clone(&checkpoints),
+        releases: std::collections::VecDeque::new(),
+    });
+    let instance = launch(&mut engine);
+    engine
+        .execute_machine(ExecuteMachineRequest::new(
+            operation('6'),
+            instance.clone(),
+            DirectCommand::new("/usr/local/bin/node", ["--version"]).expect("command"),
+            ExecutionLimits::new(30_000, 16 * 1024 * 1024).expect("limits"),
+        ))
+        .expect_err("the command took the machine down");
+    assert_eq!(engine.release_machine(&instance), Ok(MachineRelease::Kept));
+
+    engine
+        .launch_machine(LaunchMachineRequest::new(
+            operation('8'),
+            instance,
+            OciImage::parse("node:22").expect("image"),
+            MachineShape::new(1, 1_024, 8_192).expect("shape"),
+        ))
+        .expect("the identity is taken again");
 }
 
 /// The stop a host sends for the destroy of an Instance whose checkpoints it keeps. It must not

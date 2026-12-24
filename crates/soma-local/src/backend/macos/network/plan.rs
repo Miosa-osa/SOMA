@@ -7,7 +7,7 @@ use soma_macos::{
     PublishedPort as MacPublishedPort, TransportProtocol as MacProtocol,
 };
 
-use super::reservation::PortReservation;
+use super::{reservation::PortReservation, verification::effective_publications};
 
 pub(in crate::backend::macos) struct PreparedNetwork {
     configuration: NetworkConfiguration,
@@ -65,7 +65,6 @@ pub(in crate::backend::macos) fn prepare(
     let (attachment, dns) = attachment_and_dns(policy)?;
     let mut reservations = Vec::with_capacity(policy.published_ports().len());
     let mut mac_publications = Vec::with_capacity(policy.published_ports().len());
-    let mut effective = Vec::with_capacity(policy.published_ports().len());
     for publication in policy.published_ports() {
         let HostBind::Ipv4 { address } = publication.bind() else {
             return Err(BackendFailureKind::Unsupported);
@@ -91,23 +90,19 @@ pub(in crate::backend::macos) fn prepare(
             mac_protocol,
         )
         .map_err(|_| BackendFailureKind::Unsupported)?;
-        let effective_publication = EffectivePortPublication::new(
-            publication.bind(),
-            host_port,
-            publication.guest_port().get(),
-            publication.protocol(),
-        )
-        .map_err(|_| BackendFailureKind::IsolationFailure)?;
         reservations.push(reservation);
         mac_publications.push(mac_publication);
-        effective.push(effective_publication);
     }
     let configuration = NetworkConfiguration::new(attachment, dns, mac_publications)
         .map_err(|_| BackendFailureKind::IsolationFailure)?;
+    // Read back from the configuration, which is sorted by the ports the reservations were given
+    // as an inspection is. The policy is sorted by what was asked for, where every automatic port
+    // is alike.
+    let publications = effective_publications(configuration.published_ports())?;
     Ok(PreparedNetwork {
         configuration,
         reservations,
-        publications: effective,
+        publications,
     })
 }
 

@@ -47,6 +47,7 @@ fn only_a_refusal_of_the_request_itself_is_a_rejected_workload() {
     let errno = 17;
     let step = Step::AddRoute;
     for broken in [
+        Error::InvalidProfile("another than this broker serves"),
         Error::Kernel { step, errno },
         Error::LedgerCorrupt,
         Error::InvalidState("published endpoints unowned"),

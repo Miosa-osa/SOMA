@@ -1,11 +1,11 @@
 use crate::{
-    CleanupEvidence, Milestone, Observation, ObservationUnavailable, OperationKind, StateStore,
-    TerminalStatus, WorkloadEvidence,
+    CleanupEvidence, MeasurementClass, Milestone, MilestoneKind, Observation,
+    ObservationUnavailable, OperationKind, StateStore, TerminalStatus, WorkloadEvidence,
 };
 
 use crate::engine::{
     Engine, ManagedFailure, RunFailureKind,
-    machine_state::{ActiveMachine, DurableMachine, DurablePhase, TerminalBasis},
+    machine_state::{ActiveMachine, DurableMachine, DurablePhase, LaunchIntent, TerminalBasis},
     managed_receipt::{ManagedLaunch, ManagedReceipt, managed_receipt, operation_failure},
 };
 
@@ -117,4 +117,48 @@ pub(super) fn ensure_backend(
             crate::StateStoreFailureKind::Corrupt,
         ))
     }
+}
+
+/// The record of a launch that was rolled back, for an Instance that is kept: the launch's own
+/// failure, which a new create may replace and which is released once nothing keeps it. It does not
+/// say that no guest ran.
+pub(super) fn failed_launch(
+    instance_id: &crate::InstanceId,
+    intent: &LaunchIntent,
+    milestones: &[Milestone],
+    evidence: &CleanupEvidence,
+) -> DurableMachine {
+    // Its intent was recorded, so its workload had been resolved; when is not kept.
+    let mut milestones = milestones.to_vec();
+    milestones.insert(1, Milestone::new(MilestoneKind::WorkloadResolved, 0));
+    let receipt = managed_receipt(ManagedReceipt {
+        operation: OperationKind::Launch,
+        operation_id: intent.operation_id.clone(),
+        instance_id: instance_id.clone(),
+        machine_name: intent.machine_name.clone(),
+        fingerprint: intent.request_fingerprint.clone(),
+        workload: WorkloadEvidence::Resolved {
+            identity: intent.workload.clone(),
+        },
+        backend: intent.backend,
+        launch: ManagedLaunch::NotReached,
+        shape: intent.requested_shape.clone(),
+        milestones,
+        terminal: TerminalStatus::Failed,
+        output: Observation::Unavailable(ObservationUnavailable::NotReached),
+        cleanup: evidence.clone(),
+        measurement: MeasurementClass::FacadeManagedLaunch,
+    });
+    let mut failed = DurableMachine::launching(instance_id.clone(), intent.clone());
+    failed.phase = DurablePhase::Terminal {
+        basis: Box::new(TerminalBasis::Launch {
+            intent: Box::new(intent.clone()),
+            relaunched: true,
+        }),
+        operation: OperationKind::Launch,
+        operation_id: intent.operation_id.clone(),
+        request_fingerprint: intent.request_fingerprint.clone(),
+        receipt: Box::new(receipt),
+    };
+    failed
 }

@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use crate::{Backend, InstanceTurn, OperationKind, StateStore};
 
-use super::admission::LaunchAdmission;
+use super::admitted::LaunchAdmission;
 use crate::engine::{
     Engine, LaunchMachineRequest, ManagedFailure, ManagedStateError,
     machine_state::{DurablePhase, LaunchIntent, TerminalBasis},

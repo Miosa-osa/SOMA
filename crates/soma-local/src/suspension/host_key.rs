@@ -4,6 +4,7 @@
 //! built it lay in the store; what was sealed under it there is still opened with it.
 
 use std::io::ErrorKind;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
 
 use soma_hostd::{suspension::store::Store, volume::placement::root_is_encrypted};
@@ -50,18 +51,38 @@ impl Suspensions {
         }
     }
 
+    /// The key file in use.
+    fn key(&self) -> &Path {
+        self.stated.key_file.as_ref().unwrap_or(&self.default_key)
+    }
+
     /// The store, sealing under the key of this host and opening also what an earlier one sealed.
     pub(super) fn store(&self) -> Store {
         // Where the key was before this host named a file, and where it was as first built.
         let mut earlier = vec![self.root.join("master.key")];
-        let key = match &self.stated.key_file {
-            Some(stated) => {
-                earlier.insert(0, self.default_key.clone());
-                stated
-            }
-            None => &self.default_key,
-        };
-        Store::new(&self.root, key).reading_also(earlier)
+        if self.stated.key_file.is_some() {
+            earlier.insert(0, self.default_key.clone());
+        }
+        Store::new(&self.root, self.key()).reading_also(earlier)
+    }
+
+    /// Refuses a key file that another identity of this host may read or replace the content of.
+    ///
+    /// Asked before something is sealed under it, and never by a resume: refusing the key there
+    /// would strand what it already sealed. The file has to exist.
+    pub(super) fn check_key_is_private(&self) -> Result<(), SuspensionFailure> {
+        let key = std::fs::metadata(self.key())
+            .map_err(|error| SuspensionFailure::Store(format!("the host key: {error}")))?;
+        let owned = [0, rustix::process::geteuid().as_raw()].contains(&key.uid());
+        let shared = key.mode() & 0o077 != 0;
+        if owned && !shared {
+            return Ok(());
+        }
+        Err(SuspensionFailure::Store(
+            "the host key file has to belong to root or to the service's own user, with no \
+             permission for its group or for others (mode 0600)"
+                .to_owned(),
+        ))
     }
 
     /// Refuses a key file that would not lie outside the store, which has to exist.

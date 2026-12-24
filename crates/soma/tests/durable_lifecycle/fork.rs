@@ -248,3 +248,22 @@ fn restore_owner_and_fork_succeed_while_the_source_is_executing() {
         1,
     );
 }
+
+/// The record is kept for its checkpoints, so whoever owned the Instance has to be able to name it.
+#[test]
+fn a_source_whose_command_took_its_machine_down_still_vouches_for_its_checkpoints() {
+    let (backend, _) = TestBackend::new(Mode::CommandFailure);
+    let mut engine = Engine::with_state_store(backend, MemoryStateStore::new());
+    let owner = MachineName::parse("tenant-a").expect("owner");
+    let launch = networked(operation('1'), instance()).with_name(owner.clone());
+    engine.launch_machine(launch).expect("launch source");
+    engine
+        .execute_machine(execute_request(operation('4'), instance()))
+        .expect_err("the command took the machine down");
+
+    assert_eq!(engine.restore_owner(&instance()), Ok(Some(owner.clone())));
+    let fork = networked(operation('2'), child()).with_name(owner);
+    engine
+        .fork_machine(fork, &instance(), &operation('a'))
+        .expect("a published checkpoint forks from the record that is left");
+}

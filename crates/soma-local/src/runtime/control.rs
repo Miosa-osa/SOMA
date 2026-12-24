@@ -176,6 +176,18 @@ impl LocalRuntime {
         Ok(destroyed)
     }
 
+    /// Whether the end of one Machine was begun and nobody is finishing it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the facade's typed managed failure when the store cannot be read.
+    pub fn termination_interrupted(
+        &mut self,
+        instance: &soma::InstanceId,
+    ) -> Result<bool, ManagedFailure> {
+        self.engine.termination_interrupted(instance)
+    }
+
     /// Whether the store has any record of one Machine, whatever its phase.
     ///
     /// # Errors

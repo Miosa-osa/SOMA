@@ -107,7 +107,7 @@ impl DurableMachine {
     }
 
     /// The machine whose published checkpoints this record vouches for: one that runs, one that a
-    /// stop or a destroy is ending, or one that was stopped.
+    /// stop or a destroy is ending, or one that a stop or a command ended.
     ///
     /// Nothing that ends a machine discards a published checkpoint, so whoever asks for one is
     /// answered by the checkpoint itself and not by how far the end has come (ADR 0105).
@@ -121,7 +121,7 @@ impl DurableMachine {
                 ..
             } => Some(active),
             DurablePhase::Terminal {
-                operation: OperationKind::Stop,
+                operation: OperationKind::Stop | OperationKind::Execute,
                 basis,
                 ..
             } => match basis.as_ref() {

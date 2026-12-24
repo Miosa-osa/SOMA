@@ -8,18 +8,6 @@ use crate::CheckpointFailure;
 
 use super::{RECEIPT, configured_root, read_bounded, read_published};
 
-pub(in crate::backend) fn retains_stopped_checkpoint(
-    instance: &InstanceId,
-    generation: &GenerationId,
-) -> Result<bool, CheckpointFailure> {
-    let mut retained = false;
-    visit(Some(instance), |path, instance, operation| {
-        retained = read_published(path, instance, generation, operation)?.is_some();
-        Ok(!retained)
-    })?;
-    Ok(retained)
-}
-
 pub(in crate::backend::kvm) fn generation_holds()
 -> Result<Vec<(InstanceId, GenerationId)>, CheckpointFailure> {
     let mut holds = Vec::new();
@@ -53,7 +41,7 @@ pub(crate) fn published_receipts(
     }
 }
 
-/// Whether `instance` has a published checkpoint, for a destroy that must keep its record if so.
+/// Whether `instance` has a published checkpoint, for a destroy or a release that must keep its record if so.
 ///
 /// An unreadable store, or an entry of this Instance that cannot be read, is a failure and never
 /// "none": the caller is about to destroy what the checkpoints are restored from.

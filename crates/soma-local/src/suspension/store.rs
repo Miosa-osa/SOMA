@@ -1,4 +1,4 @@
-//! The host's Suspension store, on the KVM host: sealing and destroying (ADR 0034).
+//! The host's Suspension store, on the KVM host: finding, answering and destroying (ADR 0034).
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
@@ -7,14 +7,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use soma::{BackendFailureKind, ExecutionReceipt, MachineShape, ManagedFailure, WorkloadEvidence};
+use soma::{BackendFailureKind, ExecutionReceipt, MachineShape, ManagedFailure};
 use soma_hostd::suspension::store::StoreError;
-use soma_hostd::suspension::{Header, MAX_RETENTION_SECS, MemberRecord, Shape};
-use soma_hostd::{GenerationId, HostProfileDigest, SuspensionId};
+use soma_hostd::{SuspensionId, suspension::Header};
 
 use super::{
     SuspendRequest, Suspended, SuspensionFailure,
-    custody::{Claim, Plaintext, sync_directory, write_durably},
+    custody::{Claim, Plaintext},
     host_key::Stated,
 };
 
@@ -107,65 +106,6 @@ impl Suspensions {
         Ok(answer(&header, receipt))
     }
 
-    /// Seals the members staged for `id` from what the suspended Instance's receipt states, on the
-    /// processor [`Self::ready`] read.
-    pub(crate) fn seal(
-        &self,
-        id: SuspensionId,
-        staging: &Plaintext,
-        request: &SuspendRequest,
-        (receipt, host_profile): (&ExecutionReceipt, HostProfileDigest),
-    ) -> Result<Suspended, SuspensionFailure> {
-        let store_failure = |what: &str| SuspensionFailure::Unsealed(what.to_owned());
-        let generation = receipt_generation(receipt).ok_or_else(|| store_failure("generation"))?;
-        let shape = receipt.requested_shape();
-        let created = now_unix();
-        let retention = request.retention_secs.clamp(1, MAX_RETENTION_SECS);
-        let header = Header {
-            id,
-            generation,
-            host_profile,
-            tenant: request.tenant.clone(),
-            shape: Shape {
-                vcpus: shape.vcpu_count(),
-                memory_mib: u32::try_from(shape.memory_mib())
-                    .map_err(|_| store_failure("shape"))?,
-                storage_mib: u32::try_from(shape.storage_mib())
-                    .map_err(|_| store_failure("shape"))?,
-            },
-            created_unix: created,
-            expires_unix: created + retention,
-            members: [MemberRecord {
-                bytes: 0,
-                sha256: [0; 32],
-            }; 3],
-        };
-        let kept = Kept {
-            image: request
-                .image
-                .as_ref()
-                .map(|image| image.as_str().to_owned()),
-            shape: shape.clone(),
-        };
-        let kept_path = self.kept_path(id);
-        create_private(kept_path.parent().unwrap_or(&self.root))
-            .map_err(|error| store_failure(&error.to_string()))?;
-        // Durable before the seal is, so a Suspension that survives a crash has its sidecar.
-        serde_json::to_vec(&kept)
-            .map_err(std::io::Error::from)
-            .and_then(|kept| write_durably(&kept_path, &kept))
-            .and_then(|()| sync_directory(&self.root))
-            .map_err(|error| store_failure(&error.to_string()))?;
-        let sealed = self.store().seal(staging.path(), header).map_err(|error| {
-            // One whose sealing got as far as its name is still resumed with its sidecar.
-            if matches!(self.holds(id), Ok(false)) {
-                let _ignored = fs::remove_file(&kept_path);
-            }
-            store_failure(&describe(&error))
-        })?;
-        Ok(answer(&sealed, receipt))
-    }
-
     /// Reads the header a Suspension was sealed under, which names its tenant.
     pub(crate) fn header(&self, id: &str) -> Result<(SuspensionId, Header), SuspensionFailure> {
         let id = parse_id(id).ok_or(SuspensionFailure::Unknown)?;
@@ -235,7 +175,7 @@ pub(crate) fn suspension_id(request: &SuspendRequest) -> SuspensionId {
         .unwrap_or_else(|_| unreachable!("a nonzero identity is valid"))
 }
 
-fn answer(header: &Header, receipt: &ExecutionReceipt) -> Suspended {
+pub(super) fn answer(header: &Header, receipt: &ExecutionReceipt) -> Suspended {
     Suspended {
         suspension_id: header.id.hex(),
         expires_unix: header.expires_unix,
@@ -244,19 +184,11 @@ fn answer(header: &Header, receipt: &ExecutionReceipt) -> Suspended {
     }
 }
 
-fn receipt_generation(receipt: &ExecutionReceipt) -> Option<GenerationId> {
-    let WorkloadEvidence::Resolved { identity } = receipt.workload() else {
-        return None;
-    };
-    let hex = identity.generation_id()?.as_str().strip_prefix("sha256:")?;
-    GenerationId::new(hex_bytes(hex)?).ok()
-}
-
 pub(super) fn parse_id(text: &str) -> Option<SuspensionId> {
     SuspensionId::new(hex_bytes(text)?).ok()
 }
 
-fn hex_bytes<const N: usize>(text: &str) -> Option<[u8; N]> {
+pub(super) fn hex_bytes<const N: usize>(text: &str) -> Option<[u8; N]> {
     if text.len() != N * 2 {
         return None;
     }

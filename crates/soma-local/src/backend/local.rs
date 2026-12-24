@@ -149,17 +149,13 @@ impl Backend for LocalBackend {
         Ok(())
     }
 
-    fn retains_stopped_checkpoint(
-        &self,
-        instance: &InstanceId,
-        generation: &soma::GenerationId,
-    ) -> Result<bool, BackendFailure> {
+    fn retains_stopped_checkpoint(&self, instance: &InstanceId) -> Result<bool, BackendFailure> {
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         if matches!(self, Self::Kvm(_)) {
-            return kvm::retains_stopped_checkpoint(instance, generation)
+            return kvm::has_published(instance)
                 .map_err(|_| BackendFailure::new(BackendFailureKind::Unavailable, 0));
         }
-        let _ = (instance, generation);
+        let _ = instance;
         Ok(false)
     }
 

@@ -1,4 +1,5 @@
 mod admission;
+mod admitted;
 mod failure;
 mod fork;
 mod managed;
@@ -26,7 +27,7 @@ use super::{
 };
 
 use self::{
-    admission::LaunchAdmission,
+    admitted::{Admitted, LaunchAdmission},
     receipt::{launch_receipt, store_operation_failure},
 };
 
