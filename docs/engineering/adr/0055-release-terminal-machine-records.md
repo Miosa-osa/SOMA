@@ -48,6 +48,17 @@ The loopback service accepts a caller's operation and Instance identities, so a 
    Each sweep looks at owners for one second, plus at most one more for the last read, and the next sweep goes on where it stopped; one unanswered read of the host daemon ends the looking for that sweep.
    The sweep looks at the owners before it releases records, so the owner of a released record goes about a minute after it, or later on a host whose owners take more than one sweep to look at.
    A record is released without asking the host daemon, so records no longer pile up while it is down; the owners of ended sandboxes then stay until it answers.
+   A request holds the identity from before it records the owner until it is answered, and the sweep passes over an identity that is held.
+   The hold is kept in the memory of the service and, because a second service may run on the same state root, also as a shared advisory lock on a file in `api/owners/locks` under the state root.
+   Sandbox identities that begin with the same two hexadecimal digits share one of 256 such files, as their records share a lock in the state store.
+   A sweep, and the release of a record, take that lock alone or leave the identity to a later sweep, and the kernel gives a lock back when the process that holds it dies.
+   The service makes the 256 files when it starts and nothing removes them, so a sweep needs no free inode to give an owner back or to release a record.
+   A lock that cannot be taken is logged with the identity whose owner or record is kept for it, and the next sweep tries again.
+   The sweep asks whether a record is there before it takes the lock, and once more under it, so a sandbox that keeps its record costs no lock.
+   An attach and a destroy of one volume exclude each other between two services with a file named for that volume alone, because an attach holds it for as long as the host daemon takes.
+   The holder removes that file, so only a service that is killed leaves one, which is empty and goes with the next hold of that volume.
+   A request that cannot take its lock is refused with `503 ownership_unavailable`, as one whose owner cannot be recorded is.
+   As first built the hold was in memory alone, so the sweep of a second service could forget the owner of a launch the first had not recorded yet, and the tenant was then shut out of its own running sandbox.
    As first built the owner was decided on when the record was released and when the volume it was kept for was destroyed, and what the destroy could not decide was kept in a list in memory.
    An owner whose volume had moved to another sandbox, one whose attach was never answered, and one that a restart took off the list then stayed for good.
 4. A create that fails before it publishes a revision removes its temporary file and its Instance directory.
@@ -63,6 +74,19 @@ The loopback service accepts a caller's operation and Instance identities, so a 
   Its identity is refused to another tenant for up to about another minute, until the owner is given back.
 - The window is a constant in `soma-api`, not configuration.
 - Another process sharing the state root, such as a `soma` command-line run, does not sweep it; only `soma-api` does.
+- Nothing stops two `soma-api` services on one state root: each binds its own addresses, and the second fails to start only when it is given one of the first.
+  Both sweep, and the locks above keep either from forgetting an owner the other relies on.
+  Only the owners were looked at here; what else each service keeps in its own memory was not.
+- A build from before the locks takes and heeds none.
+  While one runs on the state root, its sweep can forget the owner of a launch of this build, and the sweep of this build that of a launch in flight there.
+  So stop the older service, and wait for its requests to end, before this build starts on its state root, and the other way round for a rollback.
+- A launch, a resume, a fork, a restore, an attach and an import each open and lock one file that is already there, and so does a sweep for each record it releases and for each recorded owner that has no record.
+  An attach and a destroy of a volume also make, lock and remove one small file, and a volume's destroy locks one of the 256 when the sandbox it names has no record.
+  What that costs was not measured.
+- A launch waits while the owner or the record of another identity with the same first two digits is given back, which includes one read of the host daemon or one request to the backend.
+  In turn the sweep leaves an identity to a later sweep while a launch with the same first two digits is in flight.
+- On a state root that had no inode left before a service of this build first started on it, the 256 files cannot all be made.
+  The records and owners whose file is missing are then kept, with a line in the log for each, until an inode is free.
 - The first sweep after a fix reaches a store with a backlog reads every record once, and releases the backlog ten minutes later in batches.
 
 ## Verification
@@ -71,5 +95,8 @@ The loopback service accepts a caller's operation and Instance identities, so a 
 - `soma-local` `file_store::tests::release`: a release removes every revision and the directory, refuses a stale revision or an absent record, removes a superseded revision a crash left, never removes a record it cannot read, works after a restart, removes an empty leftover directory on first read, and ten thousand cycles from eight stores on one tmpfs root leave only the shard locks.
 - `soma-local` `tests/file_store_full.rs`: on a store where no byte can be written, a create fails and leaves nothing behind, and a release still frees a record.
 - `soma-api` `retention::tests`: a record is released only after a whole window, records an earlier process left wait one window, a failed release is retried, an identity that ends again starts a new window, a backlog is released in bounded leases, and a busy pool skips the sweep.
-- `soma-api` `tests/retention_owners.rs`: an owner stays while a volume of its tenant is bound and while the sandbox's record is there; one that a volume's destroy could not give back, one whose volume moved to another sandbox, and one an unanswered attach left to a later process each go with a sweep; and a socket that takes the connection and never answers costs a sweep one read, about another owner each time, and holds back no record.
-  No sweep was run on KVM or against a real `soma-hostd`.
+- `soma-api` `tests/retention_owners.rs` and `tests/retention_owners/lock_files.rs`: an owner stays while a volume of its tenant is bound and while the sandbox's record is there; one that a volume's destroy could not give back, one whose volume moved to another sandbox, and one an unanswered attach left to a later process each go with a sweep; and a socket that takes the connection and never answers costs a sweep one read, about another owner each time, and holds back no record.
+  A sweep releases a record and its owner without making a file, and takes no lock for a sandbox that keeps its record.
+  No sweep was run on a state root that has no inode left.
+  A second process is held in the middle of an attach on the same state root: a sweep leaves the owner it recorded alone, and gives it back once that process is killed.
+  No sweep was run on KVM or against a real `soma-hostd`, and none beside a service of another build.

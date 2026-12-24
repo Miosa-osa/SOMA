@@ -100,7 +100,7 @@ fn owned_by<F: SandboxFacade + ?Sized>(
     let Some(tenant) = tenant else {
         return import(facade).map_err(refusal);
     };
-    let held = crate::owners::launching(instance);
+    let held = scope::launching(facade, instance)?;
     let unowned = scope::unowned_here(facade, instance, tenant)?;
     let claim = |facade: &F| scope::claim(facade, Resource::Sandbox, instance.as_str(), tenant);
     let claimed = !unowned && claim(facade)?;

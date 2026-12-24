@@ -102,7 +102,7 @@ fn try_restore<F: SandboxFacade + ?Sized>(
     if body.keep_alive && owner.is_some() {
         return Err(ApiError::invalid("`keep_alive` is not accepted here"));
     }
-    let _launching = crate::owners::launching(&instance);
+    let _launching = super::scope::launching(facade, &instance)?;
     let image = soma::OciImage::parse(image(body.image))
         .map_err(|_| ApiError::invalid("the image reference is not a valid OCI reference"))?;
     let shape = launched::shape(facade, &instance, body.shape)?;
@@ -164,7 +164,7 @@ pub(super) fn fork<F: SandboxFacade + ?Sized>(
         ApiError::invalid("the source was created without a name; state `name` for the fork")
     })?;
     let destination = body.instance_id.clone();
-    let held = crate::owners::launching(&destination);
+    let held = super::scope::launching(facade, &destination)?;
     let claimed = super::scope::claim_launch(facade, &destination, tenant)?;
     let request =
         soma::LaunchMachineRequest::new(body.operation_id, body.instance_id, image, shape)

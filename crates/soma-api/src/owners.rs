@@ -25,6 +25,7 @@ use std::{
 };
 
 mod exclusion;
+mod lock;
 pub(crate) use exclusion::volume;
 pub use exclusion::{Identity, launching, releasing};
 

@@ -13,7 +13,7 @@ use crate::{
     facade::SandboxFacade,
     failure::managed_error,
     http::response::Response,
-    owners::{Access, Claim, Resource},
+    owners::{self, Access, Claim, Resource},
     report::SandboxListReport,
     route::Route,
     tenant::TenantId,
@@ -85,6 +85,15 @@ pub(super) fn owns<F: SandboxFacade + ?Sized>(
         Access::Owner => true,
         Access::Other | Access::Unclaimed => tenant.is_platform(),
     })
+}
+
+/// Holds `identity` for a launch, so that no sweep of this service or of another one on the same
+/// state root forgets its owner before the launch is answered.
+pub(super) fn launching<F: SandboxFacade + ?Sized>(
+    facade: &F,
+    identity: &InstanceId,
+) -> Result<owners::Identity, ApiError> {
+    owners::launching(facade.owners(), identity).map_err(|_| unavailable())
 }
 
 /// Takes a sandbox identity for `tenant` ahead of the create that names it, as the attach of its

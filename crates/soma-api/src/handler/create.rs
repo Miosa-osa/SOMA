@@ -1,6 +1,6 @@
 //! Create a sandbox and answer a lifecycle change.
 
-use crate::owners::{Resource, launching};
+use crate::owners::Resource;
 
 use super::{
     ApiError, CreateSandboxBody, Envelope, ExecutionReceipt, MissingCapability, Response,
@@ -25,7 +25,7 @@ pub(super) fn create<F: SandboxFacade + ?Sized>(
     let cpu_tier = named_tier.then(|| request.cpu_tier().as_str());
     // The identity is the caller's before anything is built on it, and a create that fails
     // gives a newly taken identity back.
-    let held = launching(&instance_id);
+    let held = super::scope::launching(facade, &instance_id)?;
     let claimed = super::scope::claim_launch(facade, &instance_id, tenant)?;
     let created = launch(
         facade,

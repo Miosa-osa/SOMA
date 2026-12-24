@@ -109,3 +109,60 @@ fn an_identity_that_is_not_hexadecimal_never_becomes_a_path() {
         "nothing was written"
     );
 }
+
+const LONG: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Each lock here has its own open file, as the locks of two services do.
+#[test]
+fn a_volumes_lock_file_goes_with_its_holder_and_the_wait_for_it_has_an_end() {
+    use super::lock::Lock;
+    let directory = Scratch::new();
+    let path = directory.path().join("locks").join(ID);
+    let first = Lock::alone(&path, LONG).unwrap().expect("nobody holds it");
+    let short = std::time::Duration::from_millis(50);
+    assert!(Lock::alone(&path, short).unwrap().is_none(), "it is held");
+    let waiting = std::thread::spawn({
+        let path = path.clone();
+        move || Lock::alone(&path, LONG).unwrap().is_some()
+    });
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(!waiting.is_finished(), "it overtook the first");
+    drop(first);
+    assert!(waiting.join().unwrap());
+    if cfg!(unix) {
+        assert!(!path.exists());
+    }
+}
+
+/// The other service is a lock of its own here, as it is in another process.
+#[test]
+fn a_volume_another_service_keeps_is_given_up_on_and_left_free_here() {
+    let directory = Scratch::new();
+    let owners = Owners::in_directory(directory.path().to_path_buf());
+    let path = owners.lock(Resource::Volume, ID).unwrap();
+    let theirs = lock::Lock::alone(&path, LONG).unwrap().expect("free");
+    let short = std::time::Duration::from_millis(50);
+    assert!(volume(Some(&owners), ID, short).unwrap().is_none());
+    drop(theirs);
+    assert!(volume(Some(&owners), ID, short).unwrap().is_some());
+}
+
+/// A lock that could not be taken read as one that somebody holds, so nobody was told.
+#[test]
+fn a_release_tells_a_lock_it_cannot_take_from_one_that_a_launch_holds() {
+    let directory = Scratch::new();
+    let owners = Owners::in_directory(directory.path().to_path_buf());
+    let identity = soma::InstanceId::new(ID).unwrap();
+    let path = owners.lock(Resource::Sandbox, ID).unwrap();
+    let [first, second] = [(); 2].map(|()| lock::Lock::shared(&path).unwrap());
+    drop(first);
+    assert!(releasing(Some(&owners), &identity).unwrap().is_none());
+    drop(second);
+    assert!(releasing(Some(&owners), &identity).unwrap().is_some());
+
+    fs::remove_dir_all(directory.path().join(lock::LOCKS)).unwrap();
+    fs::write(directory.path().join(lock::LOCKS), "in the way").unwrap();
+    assert!(releasing(Some(&owners), &identity).is_err());
+    fs::remove_file(directory.path().join(lock::LOCKS)).unwrap();
+    assert!(releasing(Some(&owners), &identity).unwrap().is_some());
+}

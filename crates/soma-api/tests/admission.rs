@@ -228,21 +228,26 @@ fn a_tenant_with_its_share_of_requests_waiting_is_refused_and_another_tenant_is_
 #[test]
 fn a_release_skips_an_identity_that_is_launching_and_a_launch_waits_for_a_release() {
     let identity = soma::InstanceId::new("5eed5eed5eed5eed5eed5eed5eed5eed").expect("identity");
-    let launch = launching(&identity);
+    let launch = launching(None, &identity).expect("held");
     assert!(
-        releasing(&identity).is_none(),
+        releasing(None, &identity).expect("no lock").is_none(),
         "a launch holds the identity"
     );
     drop(launch);
 
-    let release = releasing(&identity).expect("nothing holds the identity");
+    let release = releasing(None, &identity)
+        .expect("no lock")
+        .expect("nothing holds the identity");
     let waiting = {
         let identity = identity.clone();
-        thread::spawn(move || drop(launching(&identity)))
+        thread::spawn(move || drop(launching(None, &identity)))
     };
     thread::sleep(Duration::from_millis(100));
     assert!(!waiting.is_finished(), "the launch overtook the release");
     drop(release);
     waiting.join().expect("the launch went ahead");
-    assert!(releasing(&identity).is_some(), "the launch gave it back");
+    assert!(
+        releasing(None, &identity).expect("no lock").is_some(),
+        "the launch gave it back"
+    );
 }

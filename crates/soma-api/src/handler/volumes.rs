@@ -5,6 +5,8 @@
 //! host control socket produces the missing capability, and this layer reports it as it came
 //! rather than inventing an answer.
 
+use std::time::Duration;
+
 use soma::InstanceId;
 use soma_hostd::FailureCode;
 
@@ -12,12 +14,16 @@ use crate::{
     envelope::ApiError,
     facade::SandboxFacade,
     http::response::Response,
-    owners::{self, Access, Resource},
+    owners::{self, Access, Owners, Resource},
     tenant::TenantId,
     volumes::{VolumeBody, VolumeFailure, VolumeOperation},
 };
 
 use super::{scope, success};
+
+/// The longest an attach or a destroy waits for another one of the same volume, as long as the
+/// host daemon lets a request wait for a check of its volume.
+const PATIENCE: Duration = Duration::from_secs(60);
 
 /// Serves one volume operation.
 ///
@@ -52,7 +58,7 @@ pub(super) fn serve<F: SandboxFacade + ?Sized>(
         _ if instance.is_empty() => None,
         VolumeOperation::Attach => {
             let identity = InstanceId::new(instance).map_err(|_| malformed())?;
-            held = Some(owners::launching(&identity));
+            held = Some(scope::launching(facade, &identity)?);
             scope::reserve(facade, &identity, tenant)?.then_some(identity)
         }
         _ => {
@@ -72,7 +78,7 @@ pub(super) fn serve<F: SandboxFacade + ?Sized>(
     // looked at again after the wait, which another change may have ended.
     let alone = admitted(facade).and_then(|()| match operation {
         VolumeOperation::Attach | VolumeOperation::Destroy => {
-            let alone = owners::volume(volume);
+            let alone = alone(facade.owners(), volume, PATIENCE)?;
             admitted(facade).map(|()| Some(alone))
         }
         VolumeOperation::Detach | VolumeOperation::Read => Ok(None),
@@ -111,6 +117,18 @@ pub(super) fn serve<F: SandboxFacade + ?Sized>(
         VolumeOperation::Detach | VolumeOperation::Read => {}
     }
     Ok(success(200, operation.name(), &report, None))
+}
+
+/// Holds `volume` for one change of it, or refuses it as busy when another one, whose filesystem
+/// tool may never end, still has it after `patience`.
+fn alone(
+    owners: Option<&Owners>,
+    volume: &str,
+    patience: Duration,
+) -> Result<owners::Identity, ApiError> {
+    owners::volume(owners, volume, patience)
+        .map_err(|_| scope::unavailable())?
+        .ok_or_else(|| VolumeFailure::Refused(FailureCode::VolumeBusy as u16).refusal())
 }
 
 /// Refuses a volume another tenant is recorded as the owner of, recording nothing.
@@ -195,6 +213,21 @@ mod tests {
         let body = parse(VolumeOperation::Read, Some("ab".to_owned()), b"").expect("parses");
         assert_eq!(body.volume_id, "ab");
         assert!(parse(VolumeOperation::Read, None, b"").is_err());
+    }
+
+    /// As when the first change waits for a filesystem tool that does not end.
+    #[test]
+    fn a_change_that_waited_too_long_for_another_is_refused_as_busy() {
+        let owners = Owners::in_memory();
+        let volume = "c7".repeat(16);
+        let first = alone(Some(&owners), &volume, Duration::ZERO).expect("nobody has it");
+
+        let refused = alone(Some(&owners), &volume, Duration::from_millis(50))
+            .expect_err("the first one still has it");
+        assert_eq!((refused.status(), refused.body().code), (409, "VolumeBusy"));
+
+        drop(first);
+        alone(Some(&owners), &volume, Duration::ZERO).expect("the refusal kept nothing");
     }
 
     #[test]

@@ -66,15 +66,28 @@ pub(crate) fn reconcile<F: SandboxFacade + ?Sized>(facade: &mut F, after: &mut O
 ///
 /// A record keeps the owner whatever its phase: an ended sandbox still replays the operation that
 /// ended it, and a launch that could not finish its cleanup is still the tenant's to destroy.
-/// A caller lets go of its own hold on the identity ([`crate::owners::launching`]) first.
+/// A caller lets go of its own hold on the identity ([`crate::owners::launching`]) first. A hold in
+/// another service on this state root leaves the owner alone too.
 ///
 /// Answers `false` when the host daemon did not answer, which costs the whole of [`READ_LIMIT`].
 pub(super) fn give_back<F: SandboxFacade + ?Sized>(facade: &mut F, identity: &InstanceId) -> bool {
     if facade.owners().is_none() {
         return true;
     }
-    let Some(_alone) = releasing(identity) else {
+    // Asked before the identity is held as well, so that a sandbox that is there costs no lock.
+    if !matches!(facade.has_record(identity), Ok(false)) {
         return true;
+    }
+    let _alone = match releasing(facade.owners(), identity) {
+        Ok(Some(alone)) => alone,
+        Ok(None) => return true,
+        Err(error) => {
+            eprintln!(
+                "soma-api: the owner of {} could not be given back without its lock: {error}",
+                identity.as_str()
+            );
+            return true;
+        }
     };
     if !matches!(facade.has_record(identity), Ok(false)) {
         return true;

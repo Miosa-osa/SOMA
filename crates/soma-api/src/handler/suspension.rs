@@ -14,7 +14,7 @@ use crate::envelope::ApiError;
 use crate::facade::SandboxFacade;
 use crate::failure::managed_error;
 use crate::http::response::Response;
-use crate::owners::{Resource, launching};
+use crate::owners::Resource;
 use crate::tenant::{TenantId, identify};
 use crate::wire::operation_id;
 
@@ -185,7 +185,7 @@ pub(super) fn resume<F: SandboxFacade + ?Sized>(
         image: image(body.image)?,
         keep_alive: body.keep_alive,
     };
-    let held = launching(&request.instance_id);
+    let held = scope::launching(facade, &request.instance_id)?;
     let claimed = scope::claim_launch(facade, &request.instance_id, &owner)?;
     let outcome = facade.resume_suspension(&request).map_err(|failure| {
         drop(held);

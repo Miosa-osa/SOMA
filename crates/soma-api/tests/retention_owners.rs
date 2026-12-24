@@ -7,6 +7,9 @@
 )]
 mod support;
 
+#[path = "retention_owners/lock_files.rs"]
+mod lock_files;
+
 use std::time::{Duration, Instant};
 
 use soma::InstanceId;
@@ -69,6 +72,16 @@ fn destroy_volume(pool: &FacadePool<FakeFacade>, of: &InstanceId) {
     });
 }
 
+/// The status of the owner's attach of the volume to `of`.
+fn attach(facade: &mut FakeFacade, of: &InstanceId) -> u16 {
+    let id = of.as_str();
+    let attach = format!(
+        r#"{{"operation_id":"{id}","instance_id":"{id}","volume_id":"{VOLUME}","request_fingerprint":"{id}{id}","tenant":"{OWNER}"}}"#
+    );
+    let attach = as_tenant(OWNER, "POST", "/v1/volumes/attach", &attach);
+    call(facade, &attach).0
+}
+
 /// The sweep forgot the owner of an ended sandbox whose volume is still bound to it, and another
 /// tenant that then took the identity shut the owner out of that volume.
 #[test]
@@ -96,7 +109,9 @@ fn an_owner_a_volumes_destroy_could_not_give_back_goes_with_the_next_sweep() {
     let pool = ended(std::slice::from_ref(&id));
     assert_eq!(swept(&pool).released, 1);
 
-    let held = releasing(&id).expect("nothing else holds it");
+    let held = releasing(None, &id)
+        .expect("no lock")
+        .expect("nothing else holds it");
     destroy_volume(&pool, &id);
     swept(&pool);
     assert_eq!(owner(&pool, &id).as_deref(), Some(OWNER), "still held");
@@ -152,12 +167,7 @@ fn an_owner_an_unanswered_attach_recorded_goes_with_a_sweep_of_the_next_process(
     facade.owners = Owners::in_directory(root.clone());
     facade.volume_daemon = Some(VolumeClient::at(Some("/nonexistent/hostd.sock".into())));
     facade.volume_meanwhile = Some(Box::new(|| Some(soma_hostd::FailureCode::VolumeBusy)));
-    let named = id.as_str();
-    let attach = format!(
-        r#"{{"operation_id":"{named}","instance_id":"{named}","volume_id":"{VOLUME}","request_fingerprint":"{named}{named}","tenant":"{OWNER}"}}"#
-    );
-    let attach = as_tenant(OWNER, "POST", "/v1/volumes/attach", &attach);
-    assert_eq!(call(&mut facade, &attach).0, 409);
+    assert_eq!(attach(&mut facade, &id), 409);
     drop(facade);
 
     let pool = ended(&[]);

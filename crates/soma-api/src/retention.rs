@@ -71,8 +71,16 @@ impl<F: SandboxFacade + ?Sized> TerminalRecords for F {
     fn release(&mut self, instance_id: &InstanceId) -> Result<MachineRelease, ManagedFailure> {
         // A launch that is taking the identity again needs both what the record says and its
         // owner, so the record is left for the next sweep to judge.
-        let Some(_releasing) = crate::owners::releasing(instance_id) else {
-            return Ok(MachineRelease::Kept);
+        let _releasing = match crate::owners::releasing(self.owners(), instance_id) {
+            Ok(Some(releasing)) => releasing,
+            Ok(None) => return Ok(MachineRelease::Kept),
+            Err(error) => {
+                eprintln!(
+                    "soma-api: the record of {} is kept, its lock could not be taken: {error}",
+                    instance_id.as_str()
+                );
+                return Ok(MachineRelease::Kept);
+            }
         };
         let released = SandboxFacade::release(self, instance_id)?;
         // A released identity reads as never created, so its size is not kept. Its owner is given

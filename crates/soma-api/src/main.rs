@@ -2,6 +2,7 @@ use std::{env, net::TcpListener, process, sync::Arc, time::Duration};
 
 use soma_api::{
     ApiError, CREATE_ADMISSION_ENV, CreateAdmission, FacadePool, LocalFacade, SandboxFacade,
+    owners::Owners,
     retention,
     runner::{self, RunnerConfig},
     serve_with_tunnels,
@@ -170,7 +171,7 @@ fn run() -> i32 {
         eprintln!("soma-api: automatic sizing restored for {restored} sandbox(es)");
     }
     start_autosize(pool.clone());
-    if !start_record_sweep(pool.clone()) || !start_egress_sweep(egress_sweep) {
+    if !start_record_sweep(pool.clone(), config.state_root()) || !start_egress_sweep(egress_sweep) {
         return 71;
     }
     report_ownerless(&pool);
@@ -191,6 +192,14 @@ fn run() -> i32 {
         return 74;
     }
     0
+}
+
+/// Makes the lock files of the owner records now, because a state root that has filled up by the
+/// time a sweep runs takes no new file.
+fn prepare_owner_locks(state_root: &std::path::Path) {
+    if let Err(error) = Owners::under_state_root(state_root).prepare_locks() {
+        eprintln!("soma-api: WARNING: the locks of the owner records are not all there: {error}");
+    }
 }
 
 /// Names every sandbox a tenant cannot reach because no owner record names it.
@@ -228,7 +237,8 @@ fn start_autosize(pool: FacadePool<LocalFacade>) {
 ///
 /// Records are released on the same rule whichever surface created them, so the sweep runs with
 /// or without the runner, on facades leased from the request pool.
-fn start_record_sweep(pool: FacadePool<LocalFacade>) -> bool {
+fn start_record_sweep(pool: FacadePool<LocalFacade>, state_root: &std::path::Path) -> bool {
+    prepare_owner_locks(state_root);
     let started = retention::spawn(move || {
         pool.acquire_timeout(POOL_WAIT_TIMEOUT)
             .map(|lease| Box::new(lease) as Box<dyn SandboxFacade>)
