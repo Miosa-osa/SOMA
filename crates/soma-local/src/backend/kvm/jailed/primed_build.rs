@@ -13,8 +13,8 @@ use std::{
 
 use soma::BackendFailureKind;
 use soma_jail::{
-    ArtifactKind, CgroupLimits, ControlSocket, DescriptorManifest, DescriptorRole, JailSpec,
-    LeafName, Phase, Resources, Rlimits,
+    ArtifactKind, ControlSocket, DescriptorManifest, DescriptorRole, JailSpec, LeafName, Phase,
+    Resources, Rlimits,
 };
 use soma_vmm::{
     ContractVersion, DeclaredDevices, DiskBytes, Generation, GenerationId, HotplugBytes,
@@ -26,7 +26,7 @@ use soma_vmm::{
 use super::NetworkLaunch;
 use super::anchors::Anchors;
 use super::build::{
-    HOST_OVERHEAD_BYTES, MACHINE_FD_BUDGET, MIB, PIDS_MAX, VCPU_FD_BUDGET, WORKER_IDENTITY,
+    MACHINE_FD_BUDGET, MIB, PIDS_MAX, VCPU_FD_BUDGET, WORKER_IDENTITY, cgroup_limits,
 };
 use super::control;
 use crate::backend::kvm::{claim, identity::generation_bytes, prepared::PreparedGeneration};
@@ -65,7 +65,8 @@ pub(super) fn spec_primed(
         .map_err(|_| BackendFailureKind::WorkloadRejected)?;
     let slots =
         u32::try_from(manifest.roles().len()).map_err(|_| BackendFailureKind::WorkloadRejected)?;
-    let share = crate::backend::kvm::resize::burst::plan(booted_vcpus, booted_vcpus, false);
+    let share =
+        crate::backend::kvm::resize::burst::plan(booted_vcpus, booted_vcpus, soma::CpuTier::Shared);
     let max_memory = memory_mib
         .saturating_mul(MIB)
         .saturating_add(crate::backend::kvm::hotplug::declared_bytes(prepared).unwrap_or(0));
@@ -78,16 +79,7 @@ pub(super) fn spec_primed(
     Ok(JailSpec {
         identity: WORKER_IDENTITY,
         leaf: LeafName::new(leaf_label).map_err(|_| BackendFailureKind::WorkloadRejected)?,
-        limits: CgroupLimits {
-            memory_max_bytes: memory_mib
-                .saturating_mul(MIB)
-                .saturating_add(HOST_OVERHEAD_BYTES),
-            cpu_max: share.cpu_max,
-            cpu_max_burst_us: Some(share.cpu_max_burst_us),
-            cpu_weight: Some(share.cpu_weight),
-            pids_max: PIDS_MAX,
-            io_max: None,
-        },
+        limits: cgroup_limits(memory_mib, share),
         rlimits: Rlimits {
             nofile: slots
                 + CLAIM_EXTRA_FDS

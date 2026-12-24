@@ -159,11 +159,14 @@ impl Runner {
         let instance_id = id.instance_id()?;
         let operation = operation_id(None).ok()?;
         let image = params.image.clone().unwrap_or_else(|| self.image.clone());
+        let cpu_tier = params
+            .cpu_tier
+            .unwrap_or_else(|| self.config.launch.cpu_tier());
         let mut request =
             LaunchMachineRequest::new(operation, instance_id, image, params.shape.clone())
                 .with_ephemeral_writeback(self.config.launch.ephemeral_writeback)
                 .with_huge_pages(self.config.launch.huge_pages)
-                .with_dedicated_cpu(self.config.launch.dedicated_cpu() || params.dedicated_cpu);
+                .with_cpu_tier(cpu_tier);
         if params.windowed {
             request = request.with_windowed_egress();
         }

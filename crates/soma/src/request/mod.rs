@@ -1,5 +1,6 @@
 mod command;
 mod command_context;
+mod cpu_tier;
 mod execution_limits;
 mod network;
 mod oci;
@@ -12,6 +13,7 @@ pub use command_context::{
     CommandContext, MAX_ENVIRONMENT, MAX_FIELD_BYTES as MAX_CONTEXT_FIELD_BYTES, MAX_STDIN_BYTES,
     MAX_USER_BYTES,
 };
+pub use cpu_tier::CpuTier;
 pub use execution_limits::ExecutionLimits;
 pub use network::{
     DnsPolicy, EgressPolicy, GuestAddressIntent, HostBind, HostPort, Ipv4AddressIntent,

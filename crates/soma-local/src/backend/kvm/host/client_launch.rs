@@ -218,7 +218,7 @@ fn handshake(
         resume: context.resume.map(Path::to_path_buf),
         ephemeral_writeback: context.tuning.ephemeral_writeback,
         huge_pages: context.tuning.huge_pages,
-        dedicated_cpu: context.tuning.dedicated_cpu,
+        cpu_tier: context.tuning.cpu_tier,
     };
     // Taken as late as it can be, because time before this point is time this launch spent
     // reaching the process that will build it, and a child can only time what happens after the

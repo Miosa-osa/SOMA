@@ -259,3 +259,31 @@ fn a_create_carrying_a_working_directory_is_refused() {
     );
     assert!(CreateParams::parse(br#"{"cwd":null}"#, 3_600, &launch(), true).is_ok());
 }
+
+#[test]
+fn create_params_preserve_all_cpu_tiers_and_reject_invalid_values() {
+    let omitted = CreateParams::parse(b"{}", 3_600, &launch(), true).expect("omitted");
+    assert_eq!(omitted.cpu_tier, None);
+
+    let shared =
+        CreateParams::parse(br#"{"cpu_tier":"shared"}"#, 3_600, &launch(), true).expect("shared");
+    assert_eq!(shared.cpu_tier, Some(soma::CpuTier::Shared));
+
+    let dedicated = CreateParams::parse(br#"{"cpu_tier":"dedicated"}"#, 3_600, &launch(), true)
+        .expect("dedicated");
+    assert_eq!(dedicated.cpu_tier, Some(soma::CpuTier::Dedicated));
+
+    let eco = CreateParams::parse(br#"{"cpu_tier":"eco"}"#, 3_600, &launch(), true).expect("eco");
+    assert_eq!(eco.cpu_tier, Some(soma::CpuTier::Eco));
+    assert!(!eco.cpu_tier.expect("eco").is_dedicated());
+
+    for bad in [br#"{"cpu_tier":"bogus"}"#.as_slice(), br#"{"cpu_tier":42}"#] {
+        let err = CreateParams::parse(bad, 3_600, &launch(), true).expect_err("invalid cpu_tier");
+        assert_eq!(err.status, 400);
+        assert_eq!(err.code, "INVALID_PARAM");
+        assert_eq!(
+            err.message,
+            "cpu_tier must be \"shared\", \"dedicated\", or \"eco\""
+        );
+    }
+}

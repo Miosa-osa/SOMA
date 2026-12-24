@@ -221,25 +221,13 @@ pub(super) fn spec(
     let share = crate::backend::kvm::resize::burst::plan(
         launching.vcpus,
         booted_vcpus,
-        launching.tuning.dedicated_cpu,
+        launching.tuning.cpu_tier,
     );
     Ok(JailSpec {
         identity: WORKER_IDENTITY,
         leaf: LeafName::new(&format!("soma-{}", instance.as_str()))
             .map_err(|_| BackendFailureKind::WorkloadRejected)?,
-        limits: CgroupLimits {
-            memory_max_bytes: memory_mib
-                .saturating_mul(MIB)
-                .saturating_add(HOST_OVERHEAD_BYTES),
-            // Proportional cpu.weight enforces multi-tenant fairness under contention while
-            // cpu.max + cpu.max.burst allow host-aware elastic bursting up to the booted shape
-            // (or strict capping when SOMA_CPU_BURST=strict or cpu_tier=dedicated).
-            cpu_max: share.cpu_max,
-            cpu_max_burst_us: Some(share.cpu_max_burst_us),
-            cpu_weight: Some(share.cpu_weight),
-            pids_max: PIDS_MAX,
-            io_max: None,
-        },
+        limits: cgroup_limits(memory_mib, share),
         rlimits: Rlimits {
             nofile: slots + MACHINE_FD_BUDGET + u32::from(booted_vcpus.max(1)) * VCPU_FD_BUDGET,
             nproc: PIDS_MAX,
@@ -255,4 +243,24 @@ pub(super) fn spec(
         manifest,
         phase: Phase::Startup,
     })
+}
+
+/// Builds the cgroup v2 limits for one jailed worker from its memory budget and CPU share plan.
+pub(in crate::backend::kvm) const fn cgroup_limits(
+    memory_mib: u64,
+    share: soma_jail::CpuSharePlan,
+) -> CgroupLimits {
+    CgroupLimits {
+        memory_max_bytes: memory_mib
+            .saturating_mul(MIB)
+            .saturating_add(HOST_OVERHEAD_BYTES),
+        // Proportional cpu.weight enforces multi-tenant fairness under contention (with eco
+        // pinned to 50) while cpu.max + cpu.max.burst allow host-aware elastic bursting up to the
+        // booted shape (or strict capping when SOMA_CPU_BURST=strict or cpu_tier=dedicated).
+        cpu_max: share.cpu_max,
+        cpu_max_burst_us: Some(share.cpu_max_burst_us),
+        cpu_weight: Some(share.cpu_weight),
+        pids_max: PIDS_MAX,
+        io_max: None,
+    }
 }

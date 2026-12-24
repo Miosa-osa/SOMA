@@ -32,8 +32,8 @@ mod process;
 mod reconcile;
 
 pub use burst::{
-    CPU_PERIOD_US, CPU_WEIGHT_MAX, CPU_WEIGHT_MIN, CPU_WEIGHT_PER_VCPU, CpuBurstMode, CpuSharePlan,
-    cpu_weight_for_vcpus,
+    CPU_PERIOD_US, CPU_WEIGHT_ECO, CPU_WEIGHT_MAX, CPU_WEIGHT_MIN, CPU_WEIGHT_PER_VCPU,
+    CpuBurstMode, CpuSharePlan, cpu_weight_for_vcpus,
 };
 pub use evidence::{ExitReason, JailEvidence, NamespaceIds, ProcessStatus, SIGSYS};
 pub use manifest::{

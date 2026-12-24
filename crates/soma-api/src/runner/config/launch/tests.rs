@@ -103,7 +103,8 @@ fn ephemeral_writeback_defaults_true_and_remains_configurable() {
     let base = serde_json::json!({"image": "node:22", "shape": shape, "template_id": "t"});
     let parsed: LaunchConfig = serde_json::from_value(base).expect("default launch config");
     assert!(parsed.ephemeral_writeback);
-    assert!(!parsed.huge_pages && !parsed.dedicated_cpu());
+    assert!(!parsed.huge_pages && parsed.cpu_tier() == soma::CpuTier::Shared);
+    assert!(parsed.validate().is_ok());
 
     let explicit_off = serde_json::json!({
         "image": "node:22",
@@ -114,7 +115,32 @@ fn ephemeral_writeback_defaults_true_and_remains_configurable() {
         "cpu_tier": "dedicated",
     });
     let parsed: LaunchConfig = serde_json::from_value(explicit_off).expect("explicit config");
-    assert!(!parsed.ephemeral_writeback && parsed.huge_pages && parsed.dedicated_cpu());
+    assert!(
+        !parsed.ephemeral_writeback
+            && parsed.huge_pages
+            && parsed.cpu_tier() == soma::CpuTier::Dedicated
+    );
+    assert!(parsed.validate().is_ok());
+
+    let eco = serde_json::json!({
+        "image": "node:22",
+        "shape": serde_json::to_value(isolated_shape()).expect("shape json"),
+        "template_id": "t",
+        "cpu_tier": "eco",
+    });
+    let parsed_eco: LaunchConfig = serde_json::from_value(eco).expect("eco config");
+    assert_eq!(parsed_eco.cpu_tier(), soma::CpuTier::Eco);
+    assert!(!parsed_eco.cpu_tier().is_dedicated());
+    assert!(parsed_eco.validate().is_ok());
+
+    let bogus = serde_json::json!({
+        "image": "node:22",
+        "shape": serde_json::to_value(isolated_shape()).expect("shape json"),
+        "template_id": "t",
+        "cpu_tier": "bogus",
+    });
+    let parsed_bogus: LaunchConfig = serde_json::from_value(bogus).expect("bogus parses");
+    assert!(parsed_bogus.validate().is_err());
 }
 
 #[test]

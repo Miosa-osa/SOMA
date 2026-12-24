@@ -1,7 +1,7 @@
 use std::fmt;
 
 use serde_json::Value;
-use soma::{Capabilities, DirectCommand, MachineShape, OciImage};
+use soma::{Capabilities, CpuTier, DirectCommand, MachineShape, OciImage};
 
 use crate::runner::{
     config::LaunchConfig, idle::MAX_IDLE_TIMEOUT_SECONDS, public_wire::PlatformError,
@@ -35,8 +35,8 @@ pub(super) struct CreateParams {
     pub(super) egress: Option<EgressRequest>,
     /// Whether the sandbox is created with a denied network whose egress can be opened later.
     pub(super) windowed: bool,
-    /// Whether this sandbox runs in dedicated CPU tier (strict `cpu.max`, no bursting).
-    pub(super) dedicated_cpu: bool,
+    /// Requested CPU scheduling tier (`"shared"`, `"dedicated"`, or `"eco"`), when specified.
+    pub(super) cpu_tier: Option<CpuTier>,
     /// Whether the create waits for the sandbox to be up before it answers.
     pub(super) wait_ready: bool,
     /// The command a create-and-run carries, already through every check the exec door makes.
@@ -56,7 +56,7 @@ impl fmt::Debug for CreateParams {
             .field("shape", &self.shape)
             .field("egress", &self.egress)
             .field("windowed", &self.windowed)
-            .field("dedicated_cpu", &self.dedicated_cpu)
+            .field("cpu_tier", &self.cpu_tier)
             .field("wait_ready", &self.wait_ready)
             .field("run", &self.run.is_some())
             .finish()
@@ -112,7 +112,7 @@ impl CreateParams {
         let project_id = parse_project_id(params.get("project_id"))?;
         let timeout_seconds = parse_timeout(&params, default_timeout)?;
         let idle_timeout_seconds = parse_idle_timeout(params.get("idle_timeout_sec"))?;
-        let dedicated_cpu = dedicated_cpu(&params)?;
+        let cpu_tier = parse_cpu_tier(&params)?;
         let run = RunCommand::parse(&params, shell_free_exec)?;
         let wait_ready = wait_ready(&params)?;
         if run.is_some() && !wait_ready {
@@ -129,7 +129,7 @@ impl CreateParams {
             shape,
             egress,
             windowed,
-            dedicated_cpu,
+            cpu_tier,
             wait_ready,
             run,
         })
@@ -186,15 +186,21 @@ fn parse_idle_timeout(value: Option<&Value>) -> Result<Option<u64>, PlatformErro
     }
 }
 
-/// Whether a create asks for dedicated CPU enforcement (`cpu_tier: "dedicated"`).
-fn dedicated_cpu(params: &serde_json::Map<String, Value>) -> Result<bool, PlatformError> {
+/// Parses an optional `cpu_tier` create parameter (`"shared"`, `"dedicated"`, or `"eco"`).
+fn parse_cpu_tier(
+    params: &serde_json::Map<String, Value>,
+) -> Result<Option<CpuTier>, PlatformError> {
     match params.get("cpu_tier") {
-        None | Some(Value::Null) => Ok(false),
-        Some(Value::String(tier)) if tier == "shared" => Ok(false),
-        Some(Value::String(tier)) if tier == "dedicated" => Ok(true),
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(tier)) => CpuTier::parse(tier).map(Some).ok_or_else(|| {
+            PlatformError::invalid_param(
+                "cpu_tier",
+                "cpu_tier must be \"shared\", \"dedicated\", or \"eco\"",
+            )
+        }),
         Some(_) => Err(PlatformError::invalid_param(
             "cpu_tier",
-            "cpu_tier must be \"shared\" or \"dedicated\"",
+            "cpu_tier must be \"shared\", \"dedicated\", or \"eco\"",
         )),
     }
 }
