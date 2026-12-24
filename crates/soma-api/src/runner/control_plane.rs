@@ -8,7 +8,10 @@ use rustls::RootCertStore;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName, pem::PemObject};
 use tokio_rustls::TlsConnector;
 
-use crate::runner::config::{ControlPlaneConfig, control_plane_authority};
+use crate::runner::{
+    config::{ControlPlaneConfig, control_plane_authority},
+    limits::{PEER_CONNECTION_WINDOW_BYTES, PEER_STREAM_WINDOW_BYTES},
+};
 
 /// The version of the runner's protocol with the control plane: the key feed it reads and the
 /// journal it ships.
@@ -166,6 +169,8 @@ impl Client {
             .timer(TokioTimer::new())
             .keep_alive_interval(Some(PEER_KEEPALIVE))
             .keep_alive_timeout(PEER_KEEPALIVE)
+            .initial_stream_window_size(PEER_STREAM_WINDOW_BYTES)
+            .initial_connection_window_size(PEER_CONNECTION_WINDOW_BYTES)
             .handshake(TokioIo::new(tls))
             .await
             .map_err(io::Error::other)?;

@@ -23,19 +23,20 @@ use std::{
 };
 
 use bytes::Bytes;
-use http_body_util::{BodyExt, Full};
+use http_body_util::Full;
 use hyper::client::conn::http2::SendRequest;
 use hyper_util::rt::TokioIo;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 
 use crate::runner::{
-    body::sent_whole,
     config::{ControlPlaneConfig, PeersConfig},
     control_plane::Client,
-    limits::{Activity, IdleIo, TLS_HANDSHAKE_TIMEOUT},
+    limits::{Activity, IdleIo, STREAM_STALL_TIMEOUT, TLS_HANDSHAKE_TIMEOUT},
     service::{Runner, RunnerRequest, RunnerResponse},
     transport::serve_http,
 };
+
+mod relay;
 
 /// How long reaching a peer may take before it counts as unreachable.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -67,6 +68,8 @@ pub enum Forwarded {
 /// The other runners of the region, by host tag.
 pub struct Peers {
     peers: HashMap<char, Peer>,
+    /// How long an answer waits for its reader: see [`relay::relay`].
+    stall: Duration,
 }
 
 struct Peer {
@@ -98,7 +101,10 @@ impl Peers {
                 },
             );
         }
-        Ok(Self { peers })
+        Ok(Self {
+            peers,
+            stall: STREAM_STALL_TIMEOUT,
+        })
     }
 
     /// Passes `request` to the runner holding `tag` and says what became of it.
@@ -138,29 +144,16 @@ impl Peers {
                 Some((*name, value.to_owned()))
             })
             .collect();
-        let (relay, stream) = tokio::sync::mpsc::channel(RELAY_BUFFER);
-        let mut body = response.into_body();
+        let (sender, stream) = tokio::sync::mpsc::channel(RELAY_BUFFER);
+        let body = response.into_body();
         // Only an answer the owner ended cleanly is ended cleanly here: one that broke off is cut
         // short on this hop too, so the client sees the failure instead of a short body.
         let complete = Arc::new(AtomicBool::new(false));
         let ended = Arc::clone(&complete);
+        let stall = self.stall;
         tokio::spawn(async move {
-            loop {
-                match body.frame().await {
-                    Some(Ok(frame)) => {
-                        if let Ok(data) = frame.into_data()
-                            && relay.send(data).await.is_err()
-                        {
-                            return;
-                        }
-                    }
-                    Some(Err(_)) => return,
-                    None => {
-                        let whole = sent_whole(&body, http::Version::HTTP_2);
-                        ended.store(whole, Ordering::Release);
-                        return;
-                    }
-                }
+            if relay::relay(body, &sender, stall).await {
+                ended.store(true, Ordering::Release);
             }
         });
         Forwarded::Answered(Box::new(RunnerResponse {

@@ -34,7 +34,8 @@ impl Runner {
     /// keeps trying until one listing succeeds: a sandbox created in the meantime is left as it
     /// is, and every sandbox of the earlier run is adopted the moment the store can be read.
     ///
-    /// Until then a restore of a sandbox this runner holds no record of is refused as busy.
+    /// Until then a restore or a fork of a sandbox this runner holds no record of is refused as
+    /// busy.
     pub async fn recover_before_serving(self: &std::sync::Arc<Self>) {
         for _attempt in 0..ATTEMPTS_BEFORE_SERVING {
             if self.recover_sandboxes().await {

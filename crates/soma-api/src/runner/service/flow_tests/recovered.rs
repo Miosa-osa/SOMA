@@ -124,28 +124,96 @@ async fn a_restore_or_a_fork_waits_for_the_recovery_and_a_refused_one_costs_no_l
     let early = restore(&live).await;
     assert_eq!(early.status, 429, "{:?}", body_of(&early));
     assert!(entry(&live).exists());
-    // A fork sent again names the sandbox its first attempt left, so it waits as well.
+    // A fork is recorded in its source's project, which only the recovery can tell for a source of
+    // the earlier run, so every fork of one waits, whether or not it states an operation.
     let operation = "c".repeat(32);
-    let forked = live.fork(TENANT, &OperationId::new(&operation).expect("operation"));
+    let named = format!(r#"{{"operation_id":"{operation}","checkpoint_id":"{operation}"}}"#);
+    let unnamed = format!(r#"{{"checkpoint_id":"{operation}"}}"#);
+    let path = format!("/api/v1/sandboxes/{live}/fork");
+    for body in [&named, &unnamed] {
+        let early = call(&runner, http::Method::POST, &path, body).await;
+        assert_eq!(early.status, 429, "{:?}", body_of(&early));
+    }
+    // The source of this run is known. A fork of it sent again names the sandbox its first
+    // attempt left, so that waits as well.
+    let created = call(&runner, http::Method::POST, "/api/v1/sandboxes", "{}").await;
+    let source = SandboxId::parse(&created_id(&created)).expect("id");
+    list_on_host(&engine, &source);
+    let forked = source.fork(TENANT, &OperationId::new(&operation).expect("operation"));
     list_on_host(&engine, &forked);
     std::fs::write(entry(&forked), b"{}").expect("an entry of the earlier run");
-    let path = format!("/api/v1/sandboxes/{live}/fork");
-    let body = format!(r#"{{"operation_id":"{operation}","checkpoint_id":"{operation}"}}"#);
-    let early = call(&runner, http::Method::POST, &path, &body).await;
+    let path = format!("/api/v1/sandboxes/{source}/fork");
+    let early = call(&runner, http::Method::POST, &path, &named).await;
     assert_eq!(early.status, 429, "{:?}", body_of(&early));
     assert!(entry(&forked).exists());
     // One that states no operation repeats nothing, so it reaches the engine, which here
     // cannot fork.
-    let body = format!(r#"{{"checkpoint_id":"{operation}"}}"#);
-    let first = call(&runner, http::Method::POST, &path, &body).await;
+    let first = call(&runner, http::Method::POST, &path, &unnamed).await;
     assert_eq!(first.status, 501, "{:?}", body_of(&first));
 
     engine.unlistable.store(false, Ordering::SeqCst);
     while runner.sandboxes().awaits_recovery(&ending) {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
-    assert_eq!(runner.sandboxes().live(), 2, "the live ones were adopted");
+    assert_eq!(runner.sandboxes().live(), 3, "the live ones were adopted");
     // The one still ending is not adopted, and a refused restore of it is not its end.
     assert_eq!(restore(&ending).await.status, 400);
     assert!(entry(&ending).exists());
+}
+
+/// A key scoped to the source's project was told `404` for a fork during the recovery, which it
+/// does not send again; a fork that was served then was recorded in no project for its whole life.
+#[tokio::test(start_paused = true)]
+async fn a_scoped_keys_fork_waits_for_the_recovery_and_is_then_in_its_sources_project() {
+    const PROJECT: &str = "22222222-2222-4222-8222-222222222222";
+    let engine = Arc::new(Engine::default());
+    engine.checkpoint_enabled.store(true, Ordering::SeqCst);
+    let first = runner(&engine, r#""*""#, "null");
+    let body = format!(r#"{{"project_id":"{PROJECT}"}}"#);
+    let created = call(&first, http::Method::POST, "/api/v1/sandboxes", &body).await;
+    let source = SandboxId::parse(&created_id(&created)).expect("id");
+    let sandbox = format!("/api/v1/sandboxes/{source}");
+    let path = format!("{sandbox}/checkpoints");
+    let captured = body_of(&call(&first, http::Method::POST, &path, "").await);
+    let checkpoint = captured["checkpoint_id"].as_str().expect("checkpoint_id");
+    list_on_host(&engine, &source);
+
+    // The next start has the first one's ledger, and cannot list the host yet.
+    let restarted = Arc::new(runner(&engine, &format!(r#"["{PROJECT}"]"#), "null"));
+    let entry = |runner: &crate::runner::service::Runner| {
+        let directory = runner.journal().directory().join("lifetimes");
+        directory.join(format!("{source}.json"))
+    };
+    std::fs::copy(entry(&first), entry(&restarted)).expect("the ledger's entry");
+    drop(first);
+    engine.unlistable.store(true, Ordering::SeqCst);
+    restarted.recover_before_serving().await;
+    let path = format!("{sandbox}/fork");
+    let unnamed = format!(r#"{{"checkpoint_id":"{checkpoint}"}}"#);
+    let named = format!(
+        r#"{{"operation_id":"{}","checkpoint_id":"{checkpoint}"}}"#,
+        "c".repeat(32)
+    );
+    for body in [&named, &unnamed] {
+        let early = call(&restarted, http::Method::POST, &path, body).await;
+        assert_eq!(early.status, 429, "{:?}", body_of(&early));
+    }
+    assert_eq!(engine.forks.load(Ordering::SeqCst), 0);
+
+    engine.unlistable.store(false, Ordering::SeqCst);
+    while restarted.sandboxes().awaits_recovery(&source) {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let forked = call(&restarted, http::Method::POST, &path, &unnamed).await;
+    assert_eq!(forked.status, 200, "{:?}", body_of(&forked));
+    let path = format!("/api/v1/sandboxes/{}/exec", created_id(&forked));
+    let exec = call(
+        &restarted,
+        http::Method::POST,
+        &path,
+        r#"{"command":"true"}"#,
+    )
+    .await;
+    let journaled = exec.journal.expect("an exec is paperwork");
+    assert_eq!(journaled.project_id.as_deref(), Some(PROJECT));
 }

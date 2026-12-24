@@ -49,6 +49,11 @@ pub const HTTP2_INITIAL_CONNECTION_WINDOW_BYTES: u32 = 8 * 1024 * 1024;
 pub const HTTP2_MAX_FRAME_BYTES: u32 = 256 * 1024;
 /// Maximum HTTP/2 per-stream send buffer (4 MiB, matching one full filesystem transfer chunk).
 pub const HTTP2_MAX_SEND_BUF_BYTES: usize = 4 * 1024 * 1024;
+/// What one answer forwarded by a peer may have in flight (512 KiB) on the private link.
+pub const PEER_STREAM_WINDOW_BYTES: u32 = 512 * 1024;
+/// What all of them may have in flight on that one link: room for as many as it carries at once
+/// (256 MiB), so answers nobody reads never use up the room of one that is read.
+pub const PEER_CONNECTION_WINDOW_BYTES: u32 = PEER_STREAM_WINDOW_BYTES * MAX_STREAMS_PER_CONNECTION;
 /// QUIC per-stream receive window (4 MiB) for HTTP/3 uploads.
 pub const QUIC_STREAM_WINDOW_BYTES: u32 = 4 * 1024 * 1024;
 /// QUIC connection-level receive and send window (8 MiB) for HTTP/3 transfers.

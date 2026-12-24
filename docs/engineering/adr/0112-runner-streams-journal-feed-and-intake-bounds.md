@@ -84,6 +84,26 @@ A command names no operation of its own on the runner, so a caller that followed
 The runner cannot tell a request the owner received from one that never left: a link that died while idle is found dead only when the next request is written to it, so a `POST` that never reached the owner is answered `502` too.
 `docs/product/reference/api-surface.md` states the rule for callers.
 
+### What a forwarded answer nobody reads costs the others
+
+All answers forwarded from one owner share one HTTP/2 connection.
+As built before, the runner passed each on to its client without a limit on the wait, and the connection had room for 5 MiB in flight against 2 MiB for each answer.
+Three clients that stopped reading used that room up, and every other caller's forwarded answer from that owner, of any tenant, was a status line with no body until they left.
+
+- The connection now has room for as many answers as it carries at once: 512 KiB for each of 512, so at most 256 MiB is in flight on the link from one owner.
+  That is not all the memory unread answers take: each also keeps up to 17 frames of at most 16 KiB in the relay, and what the public listener has buffered for it, which is up to 4 MiB on HTTP/2.
+  All of that but one frame stays until the client's own stream ends, also after the stall limit below has freed the call's place on the link, so the 512 calls of one link do not bound it.
+  An answer's own room went from 2 MiB to 512 KiB, which bounds one forwarded download to 512 KiB for each round trip between the two runners.
+- An answer may wait for its client for 120 seconds, added up over all of its frames, and has the whole limit again for each 4 MiB the client has taken.
+  This is the floor the owner holds a download to, so a large file may take as long as it needs and a client that takes a little now and then may not.
+- Past the limit the stream to the owner is reset and the client's answer is cut short.
+  The owner takes that as a client that left: a download ends, and a command runs to its end and is journaled with status 200, where one stalled at the owner itself is journaled with 408.
+
+The code is in `crates/soma-api/src/runner/peers/relay.rs` and `crates/soma-api/src/runner/limits.rs`.
+Two limits remain.
+A caller past the 512 calls one link carries waits until one of them ends.
+A client connection whose client stopped reading keeps its own place under the listener's connection limits until the client closes it, because a connection that is shut down for being idle still waits for its requests, and a silent command may run for 24 hours.
+
 An owner's answer whose HTTP/2 stream was reset with `NO_ERROR` is passed on as cut short; before, it reached the client as a complete body.
 The same rule holds for a request body the public listener reads whole, which is then refused before its route runs.
 Neither has a test of its own.
@@ -111,7 +131,7 @@ A restart emptied it, so a delete by id alone answered `404` for a checkpoint th
   That is a change of a public trait's default: an implementation outside this repository that captures checkpoints must override the listing.
   `Runner::prune_checkpoints` is the new public method the five-minute pass calls.
   That default was first written to answer an empty list, which emptied the index of a facade outside this repository that captures and discards and does not override the listing, so a delete by id answered `404 CHECKPOINT_NOT_FOUND` for checkpoints the host still held.
-  The loopback listener reads `Unsupported` from a listing as no checkpoints, so its list route and its destroy answer as they did.
+  The loopback listener answers `409 checkpoint_unsupported` to the list route and to a destroy with `discard_checkpoints` when the listing is `Unsupported`, and leaves `retained_checkpoints` out of any other destroy ([ADR 0093](0093-recorded-launch-shape-and-honest-checkpoint-lifecycle.md)).
   The local facade answers an empty list on a host with no checkpoint store, where it also refuses every capture, so its index has nothing to drop.
 
 Both read the files a capture published and ask no machine's host.
@@ -149,7 +169,10 @@ The authors of the changes reported these tests as passing against a fake facade
 - `one_tenant_cannot_take_the_budget_from_the_others` and `the_whole_budget_binds_whatever_the_shares_say` cover the body budget.
 - `a_command_the_owner_took_and_never_answered_is_not_sent_to_the_owner_again` in `crates/soma-api/tests/runner/forward_unanswered.rs` covers the forward, against an owner on mTLS and HTTP/2 that counts the request and resets its stream.
 
-- The same test covers the checkpoint delete under another runner's sandbox for a forward the owner never answered, and `a_delete_under_another_runners_sandbox_is_misdirected_not_missing` covers it for a forward that was not sent.
+- `answers_nobody_reads_leave_room_on_the_link_for_one_that_is_read` and `an_answer_nobody_reads_is_given_up_at_the_owner_and_cut_short_here` in `crates/soma-api/src/runner/peers/relay_tests.rs` cover the unread answers over mTLS and HTTP/2 on loopback, against an owner that never stops producing.
+  `a_reader_is_held_to_a_pace_and_not_to_each_frame_or_to_the_whole_answer` covers the pace on a paused clock.
+  Neither ran between two real runners.
+- `a_command_the_owner_took_and_never_answered_is_not_sent_to_the_owner_again` also covers the checkpoint delete under another runner's sandbox for a forward the owner never answered, and `a_delete_under_another_runners_sandbox_is_misdirected_not_missing` covers it for a forward that was not sent.
 - `a_restarted_runner_still_deletes_a_checkpoint_by_its_id_alone` and `an_indexed_checkpoint_the_host_no_longer_holds_is_dropped_and_the_rest_are_kept` cover the index against a fake store.
   The real store's listing was not run.
 - `a_facade_that_cannot_list_checkpoints_keeps_the_ones_indexed_through_it` covers a facade that captures and inherits the trait's listing: it failed while the default answered an empty list.

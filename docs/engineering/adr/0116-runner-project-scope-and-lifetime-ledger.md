@@ -62,8 +62,11 @@ A sandbox this runner holds no record of, restored through the tenant-label path
 When the ledger has an entry for it, readable or not, that entry stays until the restore has succeeded, and a refused restore leaves it.
 When it has none, one is written before the restore or the fork is launched, as for a create, and removed if that is refused, so a runner that stops meanwhile finds the key, project and lifetime at its next start.
 While a runner serves before it could list the sandboxes of its previous run, a restore of a sandbox it holds no record of is answered `429 runtime_busy`, because a record made for it would keep the recovery from adopting the sandbox with the key, project and lifetime the ledger has for it.
-A fork that states an `operation_id` and whose new sandbox it holds no record of is answered the same then, because the fork may be the repeat of one that left that sandbox running.
-A fork that states none is never a repeat and is served.
+A fork whose source it holds no record of is answered the same then, for every key and whether or not it states an `operation_id`.
+The source's project is in the ledger and is not known before the recovery, so a key scoped to that project would be told `404`, and a fork served to any other key would be recorded in no project for its whole life.
+A fork of a source the runner has on record is in that source's project and is served, with one exception.
+When it states an `operation_id` and the runner holds no record of its new sandbox, it is answered `429 runtime_busy` too, because it may be the repeat of one that left that sandbox running.
+As first written, this record let a fork that stated no `operation_id` through whatever its source, and a scoped key's fork received `404`.
 
 The idle timer of a sandbox starts when its machine is up.
 Before, it ran while the machine was built, and a sandbox whose launch took longer than its idle timeout was ended at the next sweep.
@@ -129,6 +132,8 @@ The authors of the later changes reported these tests as passing against the sam
 - `a_recovery_keeps_the_ledger_entry_of_a_sandbox_it_could_not_adopt` and `a_prune_keeps_the_entries_a_recovery_says_are_still_owed` cover the kept entries, for a release in flight only; the fake cannot list an unreadable record.
 - `an_entry_too_long_to_read_back_is_not_written` covers the refused write and the removal of the earlier entry.
 - `a_recovery_does_not_adopt_a_sandbox_this_process_created_and_gave_up` and `a_lifetime_too_long_to_count_is_one_that_never_ends` cover the last two rules.
+
+- `a_scoped_keys_fork_waits_for_the_recovery_and_is_then_in_its_sources_project` covers a scoped key's fork during the recovery and its project afterwards.
 
 No test covers the ledger being written outside the registry's lock, and the rollback rule above was read from the code and not exercised.
 The author of this record did not rerun them.

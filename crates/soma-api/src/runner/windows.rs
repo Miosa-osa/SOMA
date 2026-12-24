@@ -10,7 +10,10 @@
 use std::{
     collections::HashMap,
     hash::Hash,
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{
+        Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -66,6 +69,8 @@ struct Entry {
     base: Option<&'static str>,
     windowed: bool,
     window: Option<Window>,
+    /// Which of this record's creates wrote the entry, or none for one no create has written.
+    creation: Option<u64>,
 }
 
 /// The windows of one service, by the identity it knows a sandbox by: the runner's sandbox id,
@@ -73,12 +78,14 @@ struct Entry {
 #[derive(Debug)]
 pub struct Windows<K = SandboxId> {
     inner: Mutex<HashMap<K, Entry>>,
+    creations: AtomicU64,
 }
 
 impl<K> Default for Windows<K> {
     fn default() -> Self {
         Self {
             inner: Mutex::new(HashMap::new()),
+            creations: AtomicU64::new(0),
         }
     }
 }
@@ -97,6 +104,13 @@ impl<K: Clone + Eq + Hash> Windows<K> {
         let entry = windows.entry(id.clone()).or_default();
         entry.base = Some(base);
         entry.windowed = windowed;
+        entry.creation = Some(self.creations.fetch_add(1, Ordering::Relaxed));
+    }
+
+    /// Which create the record of a sandbox is of, for [`Self::forget_creation`].
+    #[must_use]
+    pub fn creation(&self, id: &K) -> Option<u64> {
+        self.lock().get(id).and_then(|entry| entry.creation)
     }
 
     /// Records that a sandbox may be windowed, while its host has not been asked. An open is then
@@ -234,6 +248,18 @@ impl<K: Clone + Eq + Hash> Windows<K> {
     /// Forgets a sandbox that no longer exists.
     pub fn forget(&self, id: &K) {
         self.lock().remove(id);
+    }
+
+    /// Forgets a sandbox that no longer exists, unless a create has written its record since
+    /// `creation` was read: that record is another sandbox's.
+    pub fn forget_creation(&self, id: &K, creation: Option<u64>) {
+        let mut windows = self.lock();
+        if windows
+            .get(id)
+            .is_some_and(|entry| entry.creation == creation)
+        {
+            windows.remove(id);
+        }
     }
 
     /// Every sandbox the runner holds a record for, windowed or not.
