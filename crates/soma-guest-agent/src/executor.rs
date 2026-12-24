@@ -187,15 +187,16 @@ pub fn execute(
     timings::measure(Step::Reap, || {
         let until = Instant::now() + REAP_BUDGET;
         descendants::kill_group(process_group);
-        descendants::reap_group(process_group, until);
         // A normal exit takes only the command's process group, so intentionally detached
         // daemons (`setsid`/`nohup`, e.g. `dockerd`, dev servers, headless Chrome) survive it.
         // A command that ran over or was cut off also loses what it moved out of its group,
         // and nothing else in the guest does (see `crate::survivors`). That includes a command
         // whose own process exited zero and whose group then held a pipe to the deadline.
         if timed_out || streamed.limit_hit || streamed.sink_failed {
+            // Before the wait below, which can spend the whole budget on one large process.
             survivors::sweep_command_strays(survivors::SURVIVORS_FILE, since, until);
         }
+        descendants::reap_group(process_group, until);
         pid1::reap_orphans();
     });
     if streamed.sink_failed {

@@ -25,6 +25,8 @@ mod boot;
 mod capture_warm;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod console;
+#[cfg(target_os = "linux")]
+mod contained_read;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod control;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

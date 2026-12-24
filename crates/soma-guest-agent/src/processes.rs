@@ -61,14 +61,17 @@ pub fn parse(pid: i32, stat: &str) -> Option<Process> {
 /// Every process in the guest other than this one, init, and the kernel's own threads.
 #[must_use]
 pub fn table() -> Vec<Process> {
-    other_pids()
-        .into_iter()
-        .filter_map(|pid| {
-            // A process that exits between the listing and the read is already gone.
-            let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-            parse(pid, &stat)
-        })
-        .collect()
+    other_pids().into_iter().filter_map(row).collect()
+}
+
+/// The row [`table`] holds for `pid`; `None` for a process that has gone, for this one, for
+/// init, and for a kernel thread.
+#[must_use]
+pub fn row(pid: i32) -> Option<Process> {
+    if pid <= 1 || u32::try_from(pid) == Ok(std::process::id()) {
+        return None;
+    }
+    parse(pid, &fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
 }
 
 /// The current time on the clock and in the unit `/proc/<pid>/stat` states start times in.

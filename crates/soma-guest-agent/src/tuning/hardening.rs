@@ -22,9 +22,10 @@
 
 #![allow(unsafe_code)]
 
-use std::{fs, os::unix::fs::PermissionsExt as _, path::Path};
+use std::{fs, io::ErrorKind, os::unix::fs::PermissionsExt as _, path::Path};
 
 use super::write_sysctl;
+use crate::contained_read;
 
 /// Files whose read permission is removed outright without mounting over `/proc`.
 const HIDDEN: [&str; 2] = ["/dev/kmsg", "/proc/config.gz"];
@@ -90,10 +91,24 @@ pub fn clear_boot_log() {
 ///
 /// # Errors
 ///
-/// Returns a short reason if the file could not be written.
+/// Returns a short reason if the file could not be written, or is no regular file of a size the
+/// agent reads whole.
 pub(super) fn ensure_localhost() -> Result<(), String> {
     const HOSTS: &str = "/etc/hosts";
-    let existing = fs::read_to_string(HOSTS).unwrap_or_default();
+    const MAX_HOSTS_BYTES: u64 = 4 * 1024 * 1024;
+    // An image can put anything at the path, and neither reading nor writing it may hold init.
+    let existing = match contained_read::regular(Path::new(HOSTS), MAX_HOSTS_BYTES) {
+        Ok(bytes) => String::from_utf8(bytes).unwrap_or_default(),
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::InvalidInput | ErrorKind::FileTooLarge
+            ) =>
+        {
+            return Err(short("hosts", &error));
+        }
+        Err(_) => String::new(),
+    };
     let named = existing
         .lines()
         .any(|line| line.split_whitespace().any(|word| word == "localhost"));

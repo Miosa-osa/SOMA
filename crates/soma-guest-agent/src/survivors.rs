@@ -13,19 +13,25 @@
 //! That sweep once killed every process in the guest, which took the caller's terminal and
 //! every daemon an earlier command had started along with the one command at fault. It now ends
 //! only what the command itself started, told apart by when a process was born and whom it
-//! belongs to (see [`strays`]). A process the command started on purpose to outlive it (the live
+//! belongs to (see [`Pass`]). A process the command started on purpose to outlive it (the live
 //! browser is the first) is still named in [`SURVIVORS_FILE`] and spared. Shutdown and the
 //! pre-capture sweep call [`crate::descendants::sweep_strays`] and spare nothing.
 
 #![allow(unsafe_code)]
 
+use std::collections::BTreeSet;
 use std::fs;
+use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::contained_read;
+use crate::descendants;
 use crate::held;
 use crate::pid1;
 use crate::processes::{self, Process};
+
+use strays::{Expired, Pass};
 
 const INIT_PID: i32 = 1;
 /// Where a command names the processes that are meant to outlive it, one decimal id per line.
@@ -35,6 +41,9 @@ const INIT_PID: i32 = 1;
 /// in `/run`, which every Instance gets as a fresh tmpfs, so a restored clone never inherits a
 /// survivor list from the machine that was captured.
 pub const SURVIVORS_FILE: &str = "/run/soma/survivors";
+/// The most bytes of the survivor list the agent will read; a longer list spares nothing, as an
+/// unreadable one does.
+const MAX_SURVIVORS_BYTES: u64 = 1024 * 1024;
 const SWEEP_POLL: Duration = Duration::from_millis(1);
 
 /// As PID 1, kills what a command that began at `since` left running outside its process group,
@@ -42,7 +51,9 @@ const SWEEP_POLL: Duration = Duration::from_millis(1);
 ///
 /// `since` is [`processes::ticks_since_boot`] read before the command was spawned. The process
 /// table is read again on every pass, so a stray that forks while it is being killed is caught
-/// by the next one, and the caller's bound is what ends a wait for a process that will not go.
+/// by the next one. The caller's bound ends a pass as well as the wait between two: the guest
+/// makes the table as long as it likes, so each stray is killed as it is found, and one the
+/// bound came before is left running.
 /// The reap never blocks: every process this sweep spares is still a child of init.
 ///
 /// Outside PID 1 this is a no-op so host tests never signal unrelated processes.
@@ -50,35 +61,57 @@ pub fn sweep_command_strays(survivors: &str, since: u64, until: Instant) -> usiz
     if !pid1::is_pid1() {
         return 0;
     }
-    sweep(survivors, since, until, processes::table)
+    sweep(
+        survivors,
+        since,
+        until,
+        descendants::other_pids_unless,
+        &processes::row,
+    )
 }
 
-/// The sweep itself, over the process table `table` reads on every pass.
+/// The sweep itself, over the processes `listing` names on every pass, each read with `row`.
+/// The listing is `None` when the bound it is given passes first.
 ///
-/// Whoever calls this must be entitled to signal every row that table can hold and to collect
+/// Whoever calls this must be entitled to signal every process `row` can read and to collect
 /// every child of this process; init is, over the whole guest.
-fn sweep(survivors: &str, since: u64, until: Instant, table: impl Fn() -> Vec<Process>) -> usize {
-    let text = fs::read_to_string(survivors).unwrap_or_default();
+fn sweep(
+    survivors: &str,
+    since: u64,
+    until: Instant,
+    listing: impl Fn(&dyn Fn() -> bool) -> Option<Vec<i32>>,
+    row: &dyn Fn(i32) -> Option<Process>,
+) -> usize {
+    let text = contained_read::regular(Path::new(survivors), MAX_SURVIVORS_BYTES)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .unwrap_or_default();
     let ids = survivor_ids(&text);
     let cgroups = spared_cgroups(&text);
+    let expired = || Instant::now() >= until;
     let mut reaped = 0;
     loop {
-        let targets: Vec<i32> = strays(since, &ids, &table())
-            .into_iter()
-            .filter(|pid| {
-                cgroups.is_empty()
-                    || !fs::read_to_string(format!("/proc/{pid}/cgroup"))
-                        .is_ok_and(|contents| cgroup_spared(&cgroups, &contents))
-            })
-            .collect();
-        for pid in &targets {
-            // SAFETY: `kill` with a positive identifier has no memory preconditions; the
-            // identifier was read from the process table, which holds neither this process nor
-            // init (see `processes::table`).
-            unsafe { libc::kill(*pid, libc::SIGKILL) };
+        let mut killed = false;
+        let mut pass = Pass::new(since, &ids, row, &expired);
+        for pid in listing(&expired).unwrap_or_default() {
+            match pass.is_stray(pid) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(Expired) => break,
+            }
+            if !cgroups.is_empty()
+                && fs::read_to_string(format!("/proc/{pid}/cgroup"))
+                    .is_ok_and(|contents| cgroup_spared(&cgroups, &contents))
+            {
+                continue;
+            }
+            // SAFETY: `kill` with a positive identifier has no memory preconditions; a stray
+            // has a row, and `row` reads neither this process nor init (see `processes::row`).
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            killed = true;
         }
         reaped += held::reap_others();
-        if targets.is_empty() || Instant::now() >= until {
+        if !killed || expired() {
             return reaped;
         }
         thread::sleep(SWEEP_POLL);
@@ -89,7 +122,7 @@ fn sweep(survivors: &str, since: u64, until: Instant, table: impl Fn() -> Vec<Pr
 ///
 /// Ids at or below init are dropped, so a list can never name init or exempt "everything".
 #[must_use]
-pub fn survivor_ids(text: &str) -> Vec<i32> {
+pub fn survivor_ids(text: &str) -> BTreeSet<i32> {
     text.lines()
         .filter_map(|line| line.trim().parse::<i32>().ok())
         .filter(|id| *id > INIT_PID)
@@ -122,55 +155,12 @@ pub fn cgroup_spared(spared: &[String], proc_cgroup: &str) -> bool {
         .any(|path| {
             spared
                 .iter()
-                .any(|root| path == root || path.starts_with(&format!("{root}/")))
+                .filter_map(|root| path.strip_prefix(root.as_str()))
+                .any(|rest| rest.is_empty() || rest.starts_with('/'))
         })
 }
 
-/// The processes the end of a command that began at `since` must kill.
-///
-/// A process is the command's when it was started at or after `since` and nothing ties it to
-/// work that was already running. Three things do, and each spares it:
-///
-/// - a parent, at any remove, that is older than the command and is not init: the process is a
-///   child of a daemon or of the terminal's shell, which went on working while the command ran;
-/// - a process group or session led by a live process older than the command: the same, for a
-///   child whose parent has since exited, since a process keeps both across being orphaned;
-/// - the survivor list naming its id, its group, or its session.
-///
-/// What is left started during the command and belongs to nothing older: the command's own
-/// group, and whatever it moved into a group or session of its own. The one thing this cannot
-/// tell apart is an orphan that an older daemon started in a brand-new session while the command
-/// ran; a daemon that does so names its cgroup in the survivor list, as the container engine
-/// does.
-#[must_use]
-pub fn strays(since: u64, survivors: &[i32], table: &[Process]) -> Vec<i32> {
-    let row = |pid: i32| table.iter().find(|process| process.pid == pid);
-    let older = |pid: i32| pid > INIT_PID && row(pid).is_some_and(|leader| leader.started < since);
-    let descends_from_older = |process: &Process| {
-        let mut parent = process.parent;
-        // The table is finite and a parent chain has no cycle, so its length bounds the walk.
-        for _ in 0..table.len() {
-            match row(parent) {
-                Some(ancestor) if ancestor.started < since => return true,
-                Some(ancestor) => parent = ancestor.parent,
-                None => return false,
-            }
-        }
-        false
-    };
-    table
-        .iter()
-        .filter(|process| process.started >= since)
-        .filter(|process| {
-            ![process.pid, process.group, process.session]
-                .iter()
-                .any(|id| survivors.contains(id))
-        })
-        .filter(|process| !older(process.group) && !older(process.session))
-        .filter(|process| !descends_from_older(process))
-        .map(|process| process.pid)
-        .collect()
-}
+mod strays;
 
 #[cfg(test)]
 mod tests;

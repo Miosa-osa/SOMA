@@ -1,10 +1,27 @@
+use std::cell::Cell;
+
 use super::*;
+
+/// What one whole pass over `table`, which reads at most `reads` rows, takes for strays.
+fn strays(since: u64, survivors: &[i32], table: &[Process], reads: usize) -> Vec<i32> {
+    let survivors = survivors.iter().copied().collect();
+    let left = Cell::new(reads);
+    let row = |pid| {
+        left.set(left.get().checked_sub(1).expect("a row was read again"));
+        let at = table.binary_search_by_key(&pid, |process| process.pid);
+        at.ok().map(|at| table[at])
+    };
+    let mut pass = Pass::new(since, &survivors, &row, &|| false);
+    let pids = table.iter().map(|process| process.pid);
+    pids.filter(|pid| pass.is_stray(*pid).expect("never expires"))
+        .collect()
+}
 
 #[test]
 fn survivor_lists_ignore_noise_and_never_name_init() {
     assert_eq!(
         survivor_ids("412\n 77 \nnot-a-number\n\n1\n0\n-5\n"),
-        [412, 77]
+        [412, 77].into()
     );
     assert!(survivor_ids("").is_empty());
 }
@@ -20,7 +37,7 @@ fn a_command_that_ran_over_takes_only_what_it_started_and_nothing_listed() {
         started,
         zombie: false,
     };
-    let table = [
+    let mut table = [
         row(300, 1, 300, 300, 400),    // the terminal's shell, opened long before
         row(910, 300, 910, 300, 1200), // a job typed at it while the command ran
         row(350, 1, 350, 350, 500),    // a dev server an earlier command left on purpose
@@ -34,9 +51,46 @@ fn a_command_that_ran_over_takes_only_what_it_started_and_nothing_listed() {
         row(821, 820, 821, 820, 1080),
     ];
 
-    assert_eq!(strays(1000, &[820], &table), [800, 810, 811]);
+    table.sort_by_key(|process| process.pid);
+
+    // No process is read twice, however many descend from it.
+    let once = table.len();
+    assert_eq!(strays(1000, &[820], &table, once), [800, 810, 811]);
     // With no list the second detached process goes too, and still nothing older does.
-    assert_eq!(strays(1000, &[], &table), [800, 810, 811, 820, 821]);
+    assert_eq!(strays(1000, &[], &table, once), [800, 810, 811, 820, 821]);
+}
+
+#[test]
+fn a_deep_line_of_descent_is_walked_once_and_a_pass_stops_when_its_time_does() {
+    // Every process a session of its own under the one before it, as a `setsid` chain is.
+    let depth = 5000;
+    let table: Vec<Process> = (0..depth)
+        .map(|index| Process {
+            pid: 100 + index,
+            parent: if index == 0 { 1 } else { 99 + index },
+            group: 100 + index,
+            session: 100 + index,
+            started: 1000,
+            zombie: false,
+        })
+        .collect();
+    // Init is asked for by name and never read, so the chain costs one read a process.
+    assert_eq!(strays(1000, &[], &table, table.len()).len(), table.len());
+
+    // The clock is asked inside a walk too: the deepest process alone would read them all.
+    let reads = Cell::new(0);
+    let row = |pid: i32| {
+        reads.set(reads.get() + 1);
+        usize::try_from(pid - 100)
+            .ok()
+            .and_then(|at| table.get(at))
+            .copied()
+    };
+    let survivors = BTreeSet::new();
+    let expired = || reads.get() >= 10;
+    let mut pass = Pass::new(1000, &survivors, &row, &expired);
+    assert_eq!(pass.is_stray(99 + depth), Err(Expired));
+    assert_eq!(reads.get(), 10);
 }
 
 #[test]
@@ -44,7 +98,7 @@ fn cgroup_lines_spare_the_named_subtree_and_never_the_root() {
     let text = "412\ncgroup:/docker-engine\n cgroup:/docker/ \ncgroup:/\ncgroup:relative\ncgroup:/a/../b\n";
     assert_eq!(spared_cgroups(text), ["/docker-engine", "/docker"]);
     // Plain id lines and cgroup lines do not interfere.
-    assert_eq!(survivor_ids(text), [412]);
+    assert_eq!(survivor_ids(text), [412].into());
     let spared = spared_cgroups(text);
     assert!(cgroup_spared(&spared, "0::/docker-engine\n"));
     assert!(cgroup_spared(&spared, "0::/docker/3f9c\n"));
@@ -74,11 +128,11 @@ fn the_command_sweep_keeps_the_listed_survivor_and_kills_and_collects_the_stray(
         return;
     }
     let own = i32::try_from(std::process::id()).expect("pid");
-    let children = || -> Vec<Process> {
-        processes::table()
-            .into_iter()
-            .filter(|process| process.parent == own)
-            .collect()
+    let child = |pid| processes::row(pid).filter(|process| process.parent == own);
+    let children = |expired: &dyn Fn() -> bool| -> Option<Vec<i32>> {
+        let mut pids = descendants::other_pids_unless(expired)?;
+        pids.retain(|pid| child(*pid).is_some());
+        Some(pids)
     };
     let since = processes::ticks_since_boot();
     // `setsid` execs `sleep` in place when it is not a group leader, so the child's id is
@@ -94,13 +148,18 @@ fn the_command_sweep_keeps_the_listed_survivor_and_kills_and_collects_the_stray(
     let directory = tempfile::tempdir().expect("a directory for the list");
     let list = directory.path().join("survivors");
     fs::write(&list, format!("{}\n", survivor.id())).expect("list");
-    assert_eq!(children().len(), 2, "both children are in the table");
+    assert_eq!(
+        children(&|| false).map(|pids| pids.len()),
+        Some(2),
+        "both children are in the table"
+    );
 
     let reaped = sweep(
         list.to_str().expect("utf8 path"),
         since,
         Instant::now() + Duration::from_secs(5),
         children,
+        &child,
     );
 
     let row = |pid: u32| fs::read_to_string(format!("/proc/{pid}/stat")).ok();

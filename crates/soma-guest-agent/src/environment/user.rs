@@ -5,10 +5,14 @@
 //! consult the same file this does, and reading it here keeps the lookup free of C library state
 //! and testable without a guest.
 
-use std::fs;
+use std::path::Path;
+
+use crate::contained_read;
 
 /// The account database every image this agent boots is expected to carry.
 const PASSWD: &str = "/etc/passwd";
+/// The most bytes of the database the agent will read; a larger one names no account.
+const MAX_PASSWD_BYTES: u64 = 4 * 1024 * 1024;
 
 /// The numeric identity one named account resolves to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -24,7 +28,10 @@ pub struct Credentials {
 /// Returns `None` when the database cannot be read or holds no such account, which the caller
 /// reports as a refused invocation rather than silently running as somebody else.
 pub fn resolve(name: &[u8]) -> Option<Credentials> {
-    lookup(&fs::read(PASSWD).ok()?, name)
+    lookup(
+        &contained_read::regular(Path::new(PASSWD), MAX_PASSWD_BYTES).ok()?,
+        name,
+    )
 }
 
 /// Finds one account in the exact bytes of a `passwd` database.

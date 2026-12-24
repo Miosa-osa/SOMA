@@ -23,14 +23,19 @@
 //! Warming is advisory throughout. A missing path or an unreadable one is not an error, because a
 //! Generation that cannot be warmed must still boot.
 
-use std::fs;
 use std::io::Read as _;
+use std::path::Path;
+
+use crate::contained_read;
 
 /// Where the composed root may carry an explicit list of paths to warm, one per line.
 ///
 /// Nothing emits this yet. It is read first so that a Generation which does declare its runtime
 /// overrides the conventional list below without another agent change.
 const WARM_LIST: &str = "/etc/soma/warm";
+
+/// Most bytes read of that list; a longer one is taken for no list.
+const MAX_LIST_BYTES: u64 = 1024 * 1024;
 
 /// Runtime entrypoints warmed when the Generation declares no list of its own.
 ///
@@ -59,10 +64,11 @@ const MAX_ENTRIES: usize = 256;
 /// Reading is the whole point: the bytes are discarded, and what remains is the guest page cache
 /// the snapshot will capture.
 pub fn runtime() -> usize {
-    match fs::read_to_string(WARM_LIST) {
-        Ok(list) => warm_listed(&list),
+    let list = contained_read::regular(Path::new(WARM_LIST), MAX_LIST_BYTES).ok();
+    match list.and_then(|bytes| String::from_utf8(bytes).ok()) {
+        Some(list) => warm_listed(&list),
         // No declared list, so fall back to the conventional runtime paths.
-        Err(_) => CONVENTIONAL
+        None => CONVENTIONAL
             .iter()
             .filter(|path| read_through(path))
             .count(),
@@ -88,7 +94,7 @@ fn warm_listed(list: &str) -> usize {
 
 /// Reads one file to the bound, discarding the bytes. Returns whether anything was read.
 fn read_through(path: &str) -> bool {
-    let Ok(file) = fs::File::open(path) else {
+    let Ok(file) = contained_read::open(Path::new(path)) else {
         return false;
     };
     // Heap rather than stack: PID 1 runs on a modest stack and a large local buffer here would
@@ -106,6 +112,8 @@ fn read_through(path: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]
