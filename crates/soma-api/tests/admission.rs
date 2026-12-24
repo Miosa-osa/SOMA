@@ -22,7 +22,7 @@ use soma_api::{
     owners::{launching, releasing},
     serve,
 };
-use support::{FIXTURE_INSTANCE_ID, FakeFacade, Mode, anonymous, as_tenant, call, identified};
+use support::{FIXTURE_INSTANCE_ID, FakeFacade, Mode, anonymous, as_tenant, identified};
 
 /// The pool size the service shares out, and what one sandbox may have in flight in it.
 const WORKERS: usize = 8;
@@ -253,21 +253,6 @@ fn a_tenant_with_its_share_of_requests_waiting_is_refused_and_another_tenant_is_
     }
     let next = exchange(&address, &command_at("acme", OTHER_INSTANCE));
     assert_eq!(status(&next), 404, "the place was given back: {next}");
-}
-
-/// The facade gives up a stop, a suspension or a destroy whose sandbox another operation still
-/// holds. The caller is told that, as a refusal it may repeat, not that the state store failed.
-#[test]
-fn an_ending_the_facade_gave_up_waiting_for_is_answered_turn_busy() {
-    let path = format!("/v1/sandboxes/{FIXTURE_INSTANCE_ID}");
-    let routes = ["stop", "suspend"].map(|verb| ("POST", format!("{path}/{verb}")));
-    for (method, route) in routes.into_iter().chain([("DELETE", path.clone())]) {
-        let mut facade = FakeFacade::new(Mode::TurnBusy);
-        let (status, body) = call(&mut facade, &identified(method, &route, ""));
-        assert_eq!(status, 429, "{route}: {body}");
-        assert_eq!(body["error"]["code"], "turn_busy", "{route}: {body}");
-        assert_eq!(body["error"]["retryable"], true, "{route}: {body}");
-    }
 }
 
 /// The record sweep forgets the owner of an identity it releases, and a launch relies on the

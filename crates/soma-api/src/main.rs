@@ -71,8 +71,7 @@ fn start_runner(
     // One set of bounds for both surfaces: they lease from the same pool, so a call waiting for
     // a sandbox's turn, or a read waiting in a guest, counts the same whichever listener it
     // arrived on.
-    let backend = runner::Backend::new(opener).sharing(admission);
-    runner::spawn_on(config, backend)
+    runner::spawn(config, opener, admission)
         .map(drop)
         .map_err(|error| {
             eprintln!("soma-api: the public runner could not start: {error}");

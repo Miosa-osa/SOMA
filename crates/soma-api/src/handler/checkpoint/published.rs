@@ -2,13 +2,32 @@
 
 use serde::Serialize;
 use soma::InstanceId;
+use soma_local::{CheckpointFailure, CheckpointReceipt};
 
 use crate::{envelope::ApiError, facade::SandboxFacade, http::response::Response};
 
 #[derive(Serialize)]
 struct Published<'a> {
     instance_id: &'a InstanceId,
-    checkpoints: Vec<soma_local::CheckpointReceipt>,
+    checkpoints: Vec<CheckpointReceipt>,
+}
+
+/// What the sandbox has published, for the routes of this listener.
+///
+/// A facade that cannot list checkpoints at all has no store these routes could show or empty,
+/// so here it reads as a sandbox with none. The runner's index does not read it that way.
+///
+/// # Errors
+///
+/// Returns the storage failure when the store is there and could not be read.
+pub(in crate::handler) fn published<F: SandboxFacade + ?Sized>(
+    facade: &mut F,
+    instance: &InstanceId,
+) -> Result<Vec<CheckpointReceipt>, CheckpointFailure> {
+    match facade.checkpoints(instance) {
+        Err(CheckpointFailure::Unsupported) => Ok(Vec::new()),
+        listed => listed,
+    }
 }
 
 /// Answers the receipt of every checkpoint the sandbox has published on this host.
@@ -20,9 +39,7 @@ pub(in crate::handler) fn list<F: SandboxFacade + ?Sized>(
     facade: &mut F,
     instance: &InstanceId,
 ) -> Result<Response, ApiError> {
-    let checkpoints = facade
-        .checkpoints(instance)
-        .map_err(super::refusal::listing)?;
+    let checkpoints = published(facade, instance).map_err(super::refusal::listing)?;
     Ok(super::super::success(
         200,
         "sandbox.checkpoint.list",

@@ -7,12 +7,14 @@ use crate::{
     version::{API_VERSION_HEADER, ApiVersion},
 };
 
-/// The first API version whose callers are sent `operation_in_progress` (ADR 0091).
+/// The first API version whose callers are sent the refusal codes that version added for
+/// conditions an earlier one already answered: `operation_in_progress` (ADR 0091), the capture
+/// refusals `sandbox_paused`, `memory_plugged` and `volume_not_attached` (ADR 0093), and
+/// `turn_busy` from a stop, a suspension or a destroy (ADR 0079).
 ///
 /// A caller that states an earlier version, or none, was written against a service that
-/// answered the same condition `409 state_conflict` with `retryable` false, and is still
-/// answered that way: a code it has never seen is not an addition to a caller that matches on
-/// the old one.
+/// answered each of those conditions with another code, and is still answered that way: a code
+/// it has never seen is not an addition to a caller that matches on the old one.
 pub const IN_PROGRESS_SINCE: ApiVersion = ApiVersion::new(1, 16);
 
 thread_local! {
@@ -53,8 +55,8 @@ impl Drop for Answering {
     }
 }
 
-/// Whether the request being answered on this thread stated a version that knows
-/// `operation_in_progress`.
+/// Whether the request being answered on this thread stated a version that knows the codes
+/// [`IN_PROGRESS_SINCE`] lists.
 pub(super) fn since_in_progress() -> bool {
     SINCE_IN_PROGRESS.get()
 }

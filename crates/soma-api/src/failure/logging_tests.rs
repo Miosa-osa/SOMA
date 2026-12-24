@@ -95,3 +95,14 @@ fn an_absent_resource_is_not_logged() {
     assert_eq!(managed_error(&failure).status(), 404);
     assert_eq!(refusal_line(&failure, managed_error(&failure)), None);
 }
+
+/// A launch that a destroy or a stop claimed is over, and the identical create is then answered
+/// with its recorded failure. Answered as a store conflict it read as something that clears on
+/// its own, which sent its caller into a create that could never succeed.
+#[test]
+fn a_launch_a_termination_claimed_is_a_settled_refusal() {
+    let error = run_kind_error(RunFailureKind::LaunchClaimed);
+    assert_eq!(error.status(), 409);
+    assert_eq!(error.body().code, "state_conflict");
+    assert!(!error.body().retryable);
+}

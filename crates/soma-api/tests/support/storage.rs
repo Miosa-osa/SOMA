@@ -11,10 +11,24 @@ impl SandboxStorage for FakeFacade {
         Some(&self.owners)
     }
 
-    fn checkpoints(
+    fn checkpoint(
         &mut self,
         _instance: &soma::InstanceId,
+        _operation: &soma::OperationId,
+    ) -> Result<soma_local::CheckpointReceipt, soma_local::CheckpointFailure> {
+        Err(self
+            .checkpoints
+            .capture_refusal
+            .unwrap_or(soma_local::CheckpointFailure::Unsupported))
+    }
+
+    fn checkpoints(
+        &mut self,
+        instance: &soma::InstanceId,
     ) -> Result<Vec<soma_local::CheckpointReceipt>, soma_local::CheckpointFailure> {
+        if self.checkpoints.unlisted {
+            return checkpoints::Inherited.checkpoints(instance);
+        }
         Ok(self.checkpoints.published.clone())
     }
 

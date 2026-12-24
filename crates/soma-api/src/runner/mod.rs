@@ -58,10 +58,18 @@ pub struct RunnerHandle {
     pub thread: thread::JoinHandle<()>,
 }
 
-/// How often the runner looks for expired sandboxes and stale destroyed records.
+/// How often the runner looks for expired sandboxes and stale destroyed records, and for egress
+/// windows that have run out.
 const REAP_INTERVAL: Duration = Duration::from_secs(1);
+/// How often the runner drops the indexed checkpoints its host no longer holds.
+const CHECKPOINT_PRUNE_INTERVAL: Duration = Duration::from_mins(5);
 
 /// Starts the runner on its own asynchronous runtime, on its own thread.
+///
+/// `admission` is the one the service's loopback listener counts against. Both surfaces lease
+/// from one pool and the bounds are on that pool, so the runner's turn-taking calls, its
+/// destroys and its waiting terminal reads are counted against the same bounds. There is no way
+/// to start a runner without saying which bounds it shares.
 ///
 /// Everything that can fail on bad configuration fails here, before this returns: the
 /// certificate is read, the journal is opened, and both public sockets are bound. A runner that
@@ -72,19 +80,12 @@ const REAP_INTERVAL: Duration = Duration::from_secs(1);
 ///
 /// Returns the first setup failure: an unreadable certificate or key, a journal that cannot be
 /// opened, or a public address that cannot be bound.
-pub fn spawn(config: RunnerConfig, opener: FacadeOpener) -> io::Result<RunnerHandle> {
-    spawn_on(config, Backend::new(opener))
-}
-
-/// Starts the runner on a backend the caller built, as [`spawn`] does on a plain opener.
-///
-/// The service uses it to hand the runner the bound on waiting terminal reads that its loopback
-/// listener counts against, so the two surfaces share one bound on the one pool they lease from.
-///
-/// # Errors
-///
-/// Returns what [`spawn`] returns.
-pub fn spawn_on(config: RunnerConfig, backend: Backend) -> io::Result<RunnerHandle> {
+pub fn spawn(
+    config: RunnerConfig,
+    opener: FacadeOpener,
+    admission: &crate::CreateAdmission,
+) -> io::Result<RunnerHandle> {
+    let backend = Backend::new(opener).sharing(admission);
     let worker_threads = thread::available_parallelism().map_or(4, |count| count.get().min(16));
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(worker_threads)
@@ -161,6 +162,24 @@ impl Started {
             loop {
                 interval.tick().await;
                 reaper.reap().await;
+            }
+        });
+        // Apart from the reaper: a pass of it can wait on a destroy, and a window that has run
+        // out is closed on time all the same.
+        let sweeper = Arc::clone(&self.runner);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(REAP_INTERVAL);
+            loop {
+                interval.tick().await;
+                sweeper.sweep_windows();
+            }
+        });
+        let pruner = Arc::clone(&self.runner);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(CHECKPOINT_PRUNE_INTERVAL);
+            loop {
+                interval.tick().await;
+                pruner.prune_checkpoints().await;
             }
         });
         tokio::spawn(tls::watch(Arc::clone(&self.tls)));

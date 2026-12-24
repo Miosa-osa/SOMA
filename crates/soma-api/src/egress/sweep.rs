@@ -1,11 +1,21 @@
 //! The sweep that closes egress windows: all of them once after a restart, then each as it
 //! runs out.
 //!
-//! Each close runs on a worker of its own, on a facade of its own, and the workers are bounded.
-//! A machine host that does not answer holds one worker for as long as the control call waits,
-//! so closing one sandbox's window does not wait on another sandbox's host. A window the host
-//! did not confirm is tried again after the windows not yet tried, on fewer workers, and no
-//! sooner than a sweep interval after its last close was started, however often it is looked at.
+//! Each close runs on a worker of its own, on a facade of its own, and the workers are bounded:
+//! [`CLOSERS`] at once. A machine host that does not answer holds one worker for as long as the
+//! control call waits. A sandbox whose close held its worker longer than [`SLOW_AFTER`] is
+//! known to be slow for [`SLOW_MEMORY`] from the end of that close, whatever the host answered
+//! then and however fast it answers after. Such sandboxes hold at most [`SLOW_CLOSERS`] workers
+//! between them, and one while that many closes in flight are slow already. The sandboxes not
+//! known to be slow hold at most [`NEW_CLOSERS`], so neither kind shuts the other out. Within
+//! [`SLOW_MEMORY`] of its last slow close a sandbox does not hold a worker of the other kind.
+//!
+//! A window still due after a close is closed again no sooner than a sweep interval after that
+//! close ended, however often it is looked at. The window that has waited longest goes first,
+//! counted from when it was first found due or from when its retry fell due, so a sandbox that
+//! is never confirmed takes its turn behind the ones waiting before it, and windows that keep
+//! running out do not keep a retry waiting. A close that ends starts the next one waiting, so
+//! a worker is not left idle until the next interval.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -25,8 +35,15 @@ use crate::facade::SandboxFacade;
 
 /// The most windows being closed at once. Each holds a facade from the pool requests use.
 const CLOSERS: usize = 4;
-/// The most of them spent on windows the host did not confirm last time.
-const RETRY_CLOSERS: usize = 1;
+/// The most of them held by sandboxes whose host is known to answer slowly or not at all.
+const SLOW_CLOSERS: usize = 2;
+/// The most of them held by sandboxes not known to be slow: the rest is kept for the known.
+const NEW_CLOSERS: usize = CLOSERS - 1;
+/// How long a close holds its worker before its sandbox counts as slow.
+const SLOW_AFTER: Duration = SWEEP_INTERVAL;
+/// How long a sandbox stays known to be slow after a close that was. A sandbox can hold a
+/// worker of the other kind once in this long, so it is long beside the wait of a control call.
+const SLOW_MEMORY: Duration = Duration::from_hours(1);
 /// How often the deny after a restart is looked at while the service waits for it.
 const SETTLE_POLL: Duration = Duration::from_millis(20);
 
@@ -34,14 +51,45 @@ type Opener = dyn Fn() -> Option<Box<dyn SandboxFacade>> + Send + Sync;
 
 #[derive(Default)]
 struct Closing {
-    /// The closes in flight: whether each is a retry, and the instant of the pass that
-    /// started it.
+    /// The closes in flight: whether each sandbox was known to be slow, and when it started.
     busy: HashMap<InstanceId, (bool, Instant)>,
     /// The windows the host did not confirm closed; each was reported once.
     unconfirmed: HashSet<InstanceId>,
-    /// The windows still due after a close, and when that close was started. The next one
-    /// starts a sweep interval later.
-    tried: HashMap<InstanceId, Instant>,
+    /// The due windows, and since when each may be closed: since it was first found due, or
+    /// a sweep interval after the end of a close that left it due.
+    waiting: HashMap<InstanceId, Instant>,
+    /// The sandboxes known to be slow, and when the last close that held its worker longer
+    /// than [`SLOW_AFTER`] ended. Kept for [`SLOW_MEMORY`], whether or not a window is due.
+    slow: HashMap<InstanceId, Instant>,
+}
+
+impl Closing {
+    /// The closes in flight of sandboxes known to be slow when they started, or of the others.
+    fn in_flight(&self, known: bool) -> usize {
+        let of_kind = self.busy.values().filter(|(slow, _)| *slow == known);
+        of_kind.count()
+    }
+
+    /// The closes in flight that are slow at `now`: those of sandboxes known to be slow, and
+    /// those that have by now proved slow themselves.
+    fn slow_in_flight(&self, now: Instant) -> usize {
+        self.busy
+            .values()
+            .filter(|(slow, started)| *slow || now.saturating_duration_since(*started) > SLOW_AFTER)
+            .count()
+    }
+
+    /// Whether a close of a sandbox of this kind may start at `now`.
+    ///
+    /// One worker is the known slow sandboxes' whatever else is in flight, and they take a
+    /// second only while that leaves fewer than [`SLOW_CLOSERS`] slow closes in flight.
+    fn admits(&self, known: bool, now: Instant) -> bool {
+        if known {
+            self.in_flight(true) == 0 || self.slow_in_flight(now) < SLOW_CLOSERS
+        } else {
+            self.in_flight(false) < NEW_CLOSERS
+        }
+    }
 }
 
 /// The sweep of one service. Clones share its state.
@@ -151,39 +199,41 @@ impl Sweep {
         true
     }
 
-    /// Starts a close for each window due by `now` that has none in flight, the ones not yet
-    /// tried first. It does not wait for them: [`Sweep::spawn`] calls it once an interval.
+    /// Starts a close for each window due by `now` that has none in flight, as far as the
+    /// workers go. It does not wait for them: [`Sweep::spawn`] calls it once an interval.
     ///
-    /// A window still due after a close is left alone until a sweep interval after the `now`
-    /// that close was started with, so calling this more often asks no host more often.
+    /// A window still due after a close is left alone until a sweep interval after that close
+    /// ended, so calling this more often asks no host more often.
     pub fn pass(&self, now: Instant) {
-        let due = WINDOWS.expired(now);
         let mut closing = self.lock();
+        // Read under the lock, at an instant no earlier than the lock was taken: a close that
+        // has recorded its end made its window due before it did, so every record found here
+        // is of a window found due here, and none is dropped for a window that is.
+        let now = now.max(Instant::now());
+        let due = WINDOWS.expired(now);
         closing.unconfirmed.retain(|id| due.contains(id));
-        closing.tried.retain(|id, _| due.contains(id));
-        let (retries, fresh): (Vec<_>, Vec<_>) = due
+        closing.waiting.retain(|id, _| due.contains(id));
+        closing
+            .slow
+            .retain(|_, ended| now.saturating_duration_since(*ended) < SLOW_MEMORY);
+        let Closing { busy, waiting, .. } = &mut *closing;
+        let mut waiting = due
             .into_iter()
-            .partition(|id| closing.unconfirmed.contains(id));
-        let ordered = fresh
-            .into_iter()
-            .map(|id| (id, false))
-            .chain(retries.into_iter().map(|id| (id, true)));
-        for (instance_id, retry) in ordered {
+            .map(|id| (*waiting.entry(id.clone()).or_insert(now), id))
+            .filter(|(_, id)| !busy.contains_key(id))
+            .filter(|(since, _)| *since <= now)
+            .collect::<Vec<_>>();
+        // The longest waiting first.
+        waiting.sort_by_key(|(since, _)| *since);
+        for (_, instance_id) in waiting {
             if closing.busy.len() >= CLOSERS {
                 break;
             }
-            let retrying = closing.busy.values().filter(|(retry, _)| *retry).count();
-            let paced = closing
-                .tried
-                .get(&instance_id)
-                .is_some_and(|tried| now.saturating_duration_since(*tried) < SWEEP_INTERVAL);
-            if paced
-                || closing.busy.contains_key(&instance_id)
-                || (retry && retrying >= RETRY_CLOSERS)
-            {
+            let known = closing.slow.contains_key(&instance_id);
+            if !closing.admits(known, now) {
                 continue;
             }
-            closing.busy.insert(instance_id.clone(), (retry, now));
+            closing.busy.insert(instance_id.clone(), (known, now));
             let sweep = self.clone();
             let closed = instance_id.clone();
             let started = thread::Builder::new()
@@ -197,18 +247,40 @@ impl Sweep {
 
     /// Closes one due window on a facade of its own and records what the host answered.
     fn close(&self, instance_id: &InstanceId) {
-        let confirmed = (self.open)().and_then(|mut facade| close_due(&mut *facade, instance_id));
+        let mut asked = None;
+        let confirmed = (self.open)().and_then(|mut facade| {
+            // Timed from the lease: a pool that was slow to lend says nothing of the host.
+            let began = Instant::now();
+            let confirmed = close_due(&mut *facade, instance_id);
+            asked = confirmed.map(|_| began.elapsed());
+            confirmed
+        });
+        self.record(instance_id, confirmed, asked);
+        // The worker is free now, so the next window waiting for one does not wait for the
+        // next interval. A window is still closed no more often than its own interval allows.
+        self.pass(Instant::now());
+    }
+
+    /// Records the end of one close: `asked` is how long the host took when it was asked.
+    fn record(&self, instance_id: &InstanceId, confirmed: Option<bool>, asked: Option<Duration>) {
         let mut closing = self.lock();
-        let started = closing.busy.remove(instance_id);
+        closing.busy.remove(instance_id);
+        let ended = Instant::now();
+        // Whatever the host answered: one that confirms late held its worker as long as one
+        // that failed late, and a fast answer later does not undo it.
+        if asked.is_some_and(|took| took > SLOW_AFTER) {
+            closing.slow.insert(instance_id.clone(), ended);
+        }
         if confirmed == Some(true) {
             closing.unconfirmed.remove(instance_id);
-            closing.tried.remove(instance_id);
+            closing.waiting.remove(instance_id);
             return;
         }
-        // Not confirmed, or not asked: the next close of it waits its interval.
-        if let Some((_, started)) = started {
-            closing.tried.insert(instance_id.clone(), started);
-        }
+        // Not confirmed, or not asked: the next close of it waits its interval from here, so
+        // one that held its worker for longer than the interval is not due again at once.
+        closing
+            .waiting
+            .insert(instance_id.clone(), ended + SWEEP_INTERVAL);
         // Said once for each window, not once a second for as long as it is stuck.
         if confirmed == Some(false) && closing.unconfirmed.insert(instance_id.clone()) {
             eprintln!(

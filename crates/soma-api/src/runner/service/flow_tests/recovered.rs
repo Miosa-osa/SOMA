@@ -1,0 +1,87 @@
+//! What a restarted runner has back once it has recovered: its tenants' sandboxes, and the
+//! checkpoints those sandboxes published.
+
+use std::sync::{Arc, atomic::Ordering};
+
+use soma::{BackendKind, MachineName, SandboxEntry, SandboxLiveness, SandboxPhase};
+
+use super::{Engine, TENANT, body_of, call, created_id, runner};
+use crate::runner::ids::SandboxId;
+
+/// Lists `id` on the host as a sandbox `TENANT` created, as the state store does after a restart.
+fn list_on_host(engine: &Engine, id: &SandboxId) {
+    engine
+        .listed
+        .lock()
+        .expect("listed")
+        .push(SandboxEntry::new(
+            id.instance_id().expect("instance"),
+            SandboxPhase::Active,
+            BackendKind::LinuxKvm,
+            Some(MachineName::parse(format!("t-{TENANT}")).expect("label")),
+            SandboxLiveness::Live,
+        ));
+}
+
+#[tokio::test]
+async fn a_restarted_runner_readopts_the_sandboxes_its_tenants_created() {
+    let engine = Arc::new(Engine::default());
+    let id = SandboxId::mint('3');
+    list_on_host(&engine, &id);
+    let runner = runner(&engine, r#""*""#, "null");
+    runner.recover_sandboxes().await;
+
+    let exec = call(
+        &runner,
+        http::Method::POST,
+        &format!("/api/v1/sandboxes/{id}/exec"),
+        r#"{"command":"false"}"#,
+    )
+    .await;
+    assert_eq!(exec.status, 200);
+    assert_eq!(
+        exec.body,
+        br#"{"data":{"exit_code":3,"stderr":"no","stdout":""}}"#.to_vec()
+    );
+    let journal = exec.journal.expect("an exec is paperwork");
+    assert_eq!(journal.exit_code, Some(3));
+}
+
+/// The index of retained checkpoints lived only in memory, so after a restart a delete by id
+/// alone answered `404` for a checkpoint the host still held. A recovery now reads back what
+/// each sandbox it adopts has published.
+#[tokio::test]
+async fn a_restarted_runner_still_deletes_a_checkpoint_by_its_id_alone() {
+    let engine = Arc::new(Engine::default());
+    engine.checkpoint_enabled.store(true, Ordering::SeqCst);
+    let first = runner(&engine, r#""*""#, "null");
+    let created = call(&first, http::Method::POST, "/api/v1/sandboxes", "{}").await;
+    let id = created_id(&created);
+    let captured = call(
+        &first,
+        http::Method::POST,
+        &format!("/api/v1/sandboxes/{id}/checkpoints"),
+        "",
+    )
+    .await;
+    assert_eq!(captured.status, 200);
+    let checkpoint = body_of(&captured)["checkpoint_id"]
+        .as_str()
+        .expect("checkpoint_id")
+        .to_owned();
+    drop(first);
+
+    list_on_host(&engine, &SandboxId::parse(&id).expect("id"));
+    let restarted = runner(&engine, r#""*""#, "null");
+    assert!(restarted.recover_sandboxes().await);
+    let deleted = call(
+        &restarted,
+        http::Method::DELETE,
+        &format!("/api/v1/checkpoints/{checkpoint}"),
+        "",
+    )
+    .await;
+
+    assert_eq!(deleted.status, 200, "{:?}", body_of(&deleted));
+    assert!(engine.checkpoints.lock().expect("checkpoints").is_empty());
+}

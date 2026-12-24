@@ -8,7 +8,9 @@ use sha2::{Digest, Sha256};
 use soma::InstanceId;
 
 use crate::{
-    admission::{CreateAdmission, TerminalWaits, TurnAdmission, TurnPermit, TurnUse},
+    admission::{
+        CreateAdmission, TerminalWaits, TurnAdmission, TurnPermit, TurnUse, WindowClosers,
+    },
     envelope::ApiError,
     facade::SandboxFacade,
     tenant::{MAX_TENANT_BYTES, identify},
@@ -107,6 +109,13 @@ impl Backend {
     #[must_use]
     pub const fn terminal_waits(&self) -> &TerminalWaits {
         &self.terminal_waits
+    }
+
+    /// How many closes the window sweep may hold a facade for at once: a share of the pool
+    /// whose bounds this backend was given, so a small pool is not all held by the sweep.
+    #[must_use]
+    pub const fn window_closers(&self) -> WindowClosers {
+        self.turns.window_closers()
     }
 
     /// Leases a facade, runs `call` on it, and reports where the time went.

@@ -2,7 +2,13 @@
 
 use soma_local::CheckpointFailure;
 
-use crate::envelope::ApiError;
+use crate::{envelope::ApiError, failure::named_codes_known};
+
+const PAUSED: &str = "the sandbox is paused; resume it before capturing a checkpoint";
+const MEMORY_PLUGGED: &str =
+    "the guest kept memory added after boot; shrink it to its boot size first";
+const VOLUME_NOT_ATTACHED: &str =
+    "the sandbox declares a durable volume that is not attached to it";
 
 /// The refusal of a capture.
 ///
@@ -10,6 +16,10 @@ use crate::envelope::ApiError;
 /// code, because a caller does something different about each and none is cured by asking again.
 /// `checkpoint_refused` is what is left: a cause the host did not name, which the next attempt
 /// may not meet.
+///
+/// The three named codes are sent only to a request that stated the API version that added them.
+/// Every other caller is answered `checkpoint_refused`, as it was for the same three causes
+/// before they had codes, with the cause in the message.
 pub(super) fn capture(failure: CheckpointFailure) -> ApiError {
     match failure {
         CheckpointFailure::NotFound => ApiError::not_found(),
@@ -25,24 +35,9 @@ pub(super) fn capture(failure: CheckpointFailure) -> ApiError {
             "the sandbox did not meet checkpoint capture requirements",
             false,
         ),
-        CheckpointFailure::Paused => ApiError::new(
-            409,
-            "sandbox_paused",
-            "the sandbox is paused; resume it before capturing a checkpoint",
-            false,
-        ),
-        CheckpointFailure::MemoryPlugged => ApiError::new(
-            409,
-            "memory_plugged",
-            "the guest kept memory added after boot; shrink it to its boot size first",
-            false,
-        ),
-        CheckpointFailure::VolumeNotAttached => ApiError::new(
-            409,
-            "volume_not_attached",
-            "the sandbox declares a durable volume that is not attached to it",
-            false,
-        ),
+        CheckpointFailure::Paused => named("sandbox_paused", PAUSED),
+        CheckpointFailure::MemoryPlugged => named("memory_plugged", MEMORY_PLUGGED),
+        CheckpointFailure::VolumeNotAttached => named("volume_not_attached", VOLUME_NOT_ATTACHED),
         CheckpointFailure::Storage => ApiError::new(
             503,
             "checkpoint_storage_unavailable",
@@ -56,6 +51,16 @@ pub(super) fn capture(failure: CheckpointFailure) -> ApiError {
             true,
         ),
     }
+}
+
+/// A capture refused for a cause that has a code of its own for the callers that know it.
+fn named(code: &'static str, cause: &'static str) -> ApiError {
+    let code = if named_codes_known() {
+        code
+    } else {
+        "checkpoint_refused"
+    };
+    ApiError::new(409, code, cause, false)
 }
 
 /// The refusal of a discard.
@@ -95,29 +100,44 @@ pub(crate) fn listing(_failure: CheckpointFailure) -> ApiError {
 #[cfg(test)]
 mod tests {
     use super::{CheckpointFailure, capture};
+    use crate::{
+        failure::Answering,
+        http::request::{Method, Request},
+        version::API_VERSION_HEADER,
+    };
 
-    /// Each named cause keeps the 409 the collapsed refusal had and gains its own code.
+    /// Outside a request, as for a caller that stated no version, each cause is answered with
+    /// the code it had before it was named. Inside a request that states the version that named
+    /// them, each has its own code, with the status and `retryable` it always had.
     #[test]
-    fn a_capture_refusal_names_its_cause() {
+    fn a_capture_refusal_names_its_cause_to_a_caller_that_knows_the_names() {
         let code = |failure| {
             let error = capture(failure);
             (error.status(), error.body().code, error.body().retryable)
         };
+        let causes = [
+            (CheckpointFailure::Paused, "sandbox_paused"),
+            (CheckpointFailure::MemoryPlugged, "memory_plugged"),
+            (CheckpointFailure::VolumeNotAttached, "volume_not_attached"),
+        ];
+        for (cause, _) in causes {
+            assert_eq!(code(cause), (409, "checkpoint_refused", false));
+        }
+        let headers = vec![(API_VERSION_HEADER.to_owned(), "1.16".to_owned())];
+        let request = Request::from_parts(
+            Method::Post,
+            "/v1/sandboxes".to_owned(),
+            headers,
+            Vec::new(),
+        );
+        let answering = Answering::request(&request);
+        for (cause, named) in causes {
+            assert_eq!(code(cause), (409, named, false));
+        }
         assert_eq!(
             code(CheckpointFailure::CaptureRefused),
             (409, "checkpoint_refused", false)
         );
-        assert_eq!(
-            code(CheckpointFailure::Paused),
-            (409, "sandbox_paused", false)
-        );
-        assert_eq!(
-            code(CheckpointFailure::MemoryPlugged),
-            (409, "memory_plugged", false)
-        );
-        assert_eq!(
-            code(CheckpointFailure::VolumeNotAttached),
-            (409, "volume_not_attached", false)
-        );
+        drop(answering);
     }
 }

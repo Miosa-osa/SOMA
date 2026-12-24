@@ -7,7 +7,7 @@
 )]
 mod support;
 
-use support::{Call, FIXTURE_INSTANCE_ID, FakeFacade, Mode, call, identified};
+use support::{Call, FIXTURE_INSTANCE_ID, FakeFacade, Mode, call, identified, stating};
 
 const CHECKPOINT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const OTHER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -164,4 +164,59 @@ fn the_checkpoint_listing_answers_each_published_receipt() {
         listed[0]["state_digest"],
         format!("sha256:{}", "2".repeat(64))
     );
+}
+
+/// The storage trait's own listing answers that it cannot list, so the runner never reads it as
+/// a host that holds nothing. On this listener a facade with no store still answers as it did:
+/// an empty list, and a destroy that had nothing to discard.
+#[test]
+fn a_facade_with_no_checkpoint_listing_answers_this_listener_as_one_with_none() {
+    let mut facade = FakeFacade::new(Mode::Succeed);
+    facade.checkpoints.unlisted = true;
+    let path = format!("/v1/sandboxes/{FIXTURE_INSTANCE_ID}");
+
+    let listing = format!("{path}/checkpoints");
+    let (status, answer) = call(&mut facade, &identified("GET", &listing, ""));
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["result"]["checkpoints"], serde_json::json!([]));
+
+    let (status, answer) = call(
+        &mut facade,
+        &identified("DELETE", &path, r#"{"discard_checkpoints":true}"#),
+    );
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(facade.calls, vec![Call::Destroy]);
+    assert_eq!(
+        answer["result"]["retained_checkpoints"],
+        serde_json::json!([])
+    );
+}
+
+/// answered `checkpoint_refused` before each cause had a code. A caller that states no API
+/// version, or one before the codes, matches on that and is still sent it.
+#[test]
+fn a_capture_refusal_is_named_as_the_callers_api_version_names_it() {
+    use soma_local::CheckpointFailure::{MemoryPlugged, Paused, VolumeNotAttached};
+    let path = format!("/v1/sandboxes/{FIXTURE_INSTANCE_ID}/checkpoints");
+    let body = format!(r#"{{"operation_id":"{OPERATION}"}}"#);
+    for (cause, named) in [
+        (Paused, "sandbox_paused"),
+        (MemoryPlugged, "memory_plugged"),
+        (VolumeNotAttached, "volume_not_attached"),
+    ] {
+        let answered = |request: &str| {
+            let mut facade = FakeFacade::new(Mode::Succeed);
+            facade.checkpoints.capture_refusal = Some(cause);
+            let (status, answer) = call(&mut facade, request);
+            let error = &answer["error"];
+            (status, error["code"].clone(), error["retryable"].clone())
+        };
+        let before = (409, "checkpoint_refused".into(), false.into());
+        assert_eq!(answered(&identified("POST", &path, &body)), before);
+        assert_eq!(answered(&stating("1.15", "POST", &path, &body)), before);
+        assert_eq!(
+            answered(&stating("1.16", "POST", &path, &body)),
+            (409, named.into(), false.into())
+        );
+    }
 }

@@ -5,6 +5,7 @@
 //! The certificates under `tests/fixtures/runner` are throwaway test material issued by a test
 //! CA whose key was discarded; they authenticate nothing outside these tests.
 
+mod admission;
 mod clients;
 mod contract;
 mod control_plane;

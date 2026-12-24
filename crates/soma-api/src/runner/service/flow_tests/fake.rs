@@ -50,10 +50,11 @@ impl SandboxFacade for Fake {
 
     fn set_egress(
         &mut self,
-        _: &soma::InstanceId,
+        instance: &soma::InstanceId,
         request: soma_local::EgressSetRequest,
     ) -> Result<soma_local::EgressSetOutcome, soma_local::EgressSetFailure> {
         self.0.egress_calls.lock().expect("calls").push(request);
+        self.0.ask_egress_host(instance);
         self.ask_host();
         match self.0.egress_script.lock().expect("script").pop_front() {
             Some(scripted) => scripted,
@@ -251,6 +252,11 @@ impl SandboxFacade for Fake {
     }
 }
 
+/// A storage facade that overrides nothing.
+struct Inherited;
+
+impl SandboxStorage for Inherited {}
+
 impl SandboxStorage for Fake {
     fn checkpoint(
         &mut self,
@@ -259,6 +265,17 @@ impl SandboxStorage for Fake {
     ) -> Result<soma_local::CheckpointReceipt, soma_local::CheckpointFailure> {
         self.ask_host();
         self.0.fake_checkpoint(instance, operation)
+    }
+
+    fn checkpoints(
+        &mut self,
+        instance: &soma::InstanceId,
+    ) -> Result<Vec<soma_local::CheckpointReceipt>, soma_local::CheckpointFailure> {
+        if self.0.checkpoints_unlisted.load(Ordering::SeqCst) {
+            // The trait's own body, as an implementor that does not override it inherits it.
+            return Inherited.checkpoints(instance);
+        }
+        Ok(self.0.fake_checkpoints(instance))
     }
 
     fn discard_checkpoint(

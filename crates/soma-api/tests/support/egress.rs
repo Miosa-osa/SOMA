@@ -1,7 +1,8 @@
 //! What the route double holds for the network routes: one sandbox's broker bundle.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, sync::Arc};
 
+use soma::InstanceId;
 use soma_local::{EgressSetFailure, EgressSetOutcome, EgressSetRequest};
 
 /// Whether the host's backend can hold an egress window.
@@ -13,6 +14,11 @@ pub enum Windows {
     /// As any other backend: no sandbox holds one, and none can confirm a deny.
     Never,
 }
+
+/// A host shared by every facade of a pool: what it answers a change of one sandbox's egress.
+pub type Host = dyn Fn(&InstanceId, EgressSetRequest) -> Result<EgressSetOutcome, EgressSetFailure>
+    + Send
+    + Sync;
 
 /// The egress of the sandbox the double serves, as a host that holds its bundle answers.
 #[derive(Default)]
@@ -31,11 +37,22 @@ pub struct EgressFake {
     pub stuck: bool,
     /// What happens elsewhere in the service while the host works on the next change.
     pub meanwhile: Option<Box<dyn FnOnce() + Send>>,
+    /// A host of several sandboxes that answers every change itself, whichever facade asks.
+    pub host: Option<Arc<Host>>,
+    /// Which facade of its pool this is, where a test numbers them to tell them apart.
+    pub facade: usize,
 }
 
 impl EgressFake {
-    pub fn set(&mut self, request: EgressSetRequest) -> Result<EgressSetOutcome, EgressSetFailure> {
+    pub fn set(
+        &mut self,
+        instance_id: &InstanceId,
+        request: EgressSetRequest,
+    ) -> Result<EgressSetOutcome, EgressSetFailure> {
         self.requests.push(request);
+        if let Some(host) = &self.host {
+            return host(instance_id, request);
+        }
         if let Some(meanwhile) = self.meanwhile.take() {
             meanwhile();
         }

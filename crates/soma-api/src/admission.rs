@@ -27,7 +27,7 @@ mod terminal_waits;
 mod turns;
 pub use polled_read::PolledRead;
 pub use terminal_waits::{TerminalWaits, WaitingRead};
-pub use turns::{TurnAdmission, TurnPermit, TurnUse};
+pub use turns::{TurnAdmission, TurnPermit, TurnUse, WindowClosers};
 
 /// The environment variable that sets the bound.
 ///

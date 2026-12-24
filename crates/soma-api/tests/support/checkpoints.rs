@@ -15,7 +15,16 @@ pub struct CheckpointFake {
     /// An earlier discard retired a checkpoint and its files could not be removed, so no
     /// listing shows it.
     pub unfinished_discard: bool,
+    /// Why the host refuses a capture; `None` is a host with no checkpoint store.
+    pub capture_refusal: Option<soma_local::CheckpointFailure>,
+    /// Leaves the listing as the storage trait gives it, as a facade with no store does.
+    pub unlisted: bool,
 }
+
+/// A storage facade that overrides nothing.
+pub struct Inherited;
+
+impl soma_api::SandboxStorage for Inherited {}
 
 impl CheckpointFake {
     /// Publishes one checkpoint of the fixture sandbox under `id`.

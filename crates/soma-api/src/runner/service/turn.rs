@@ -10,8 +10,14 @@
 //! file reads, or pauses, behind it at one sandbox would hold every facade on the host, and
 //! every other tenant, the reaper and the egress sweep would be refused.
 //!
-//! The reaper and the egress sweep are the runner's own work and take no tenant's place. Each
-//! asks the host about one sandbox at a time, so each holds one facade at most.
+//! A destroy a caller asks for waits for that turn too, for at most
+//! [`crate::local::TERMINATION_TURN_WAIT`], and is counted as the listener counts one: among its
+//! tenant's few places for endings, apart from the work it ends.
+//!
+//! The reaper and the egress sweep are the runner's own work and take no tenant's place. The
+//! reaper destroys one sandbox at a time, so it holds one facade at most. The sweep holds at
+//! most a fixed number of facades, and no more than a fixed few of them for one tenant's
+//! sandboxes: see `egress/sweep.rs`.
 
 use soma::InstanceId;
 

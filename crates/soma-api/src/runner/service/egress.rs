@@ -7,7 +7,10 @@
 //! - An open answers only after the broker has put the rules in force.
 //! - A window that has run out is never answered as open: it is denied first, then opened anew.
 //! - A failed open leaves the sandbox denied, and says so by closing again before it answers.
-//! - A window is closed when it runs out, by this runner, whether or not the caller returns.
+//! - When a window runs out this runner asks the host to deny, whether or not the caller
+//!   returns, and holds the window on record until the host has confirmed. The runner's part is
+//!   the asking: how soon a machine's host that is running a command shuts the window is the
+//!   host's, and ADR 0096 says what it is.
 //! - A close that is not confirmed is retried by the sweep, and is reported as a failure, never
 //!   as done.
 //!
@@ -34,6 +37,7 @@ mod turn;
 mod wire;
 
 use change::Change;
+pub(super) use sweep::Closing;
 pub(super) use turn::EgressTurns;
 use wire::{json_body, not_windowed, parse_open, window_body};
 

@@ -54,3 +54,14 @@ pub(in super::super) async fn reap_until_destroyed(runner: &Runner, engine: &Eng
         runner.reap().await;
     }
 }
+
+/// One sweep of the egress windows, waited to its end: every close it started is over, and so
+/// is every close one of those started in its turn.
+pub(in super::super) async fn swept(runner: &Runner) {
+    runner.sweep_windows();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !runner.egress_closing.idle() {
+        assert!(Instant::now() < deadline, "a close never ended");
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+}

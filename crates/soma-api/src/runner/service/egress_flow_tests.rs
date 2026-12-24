@@ -6,10 +6,11 @@ use std::{sync::Arc, time::Duration};
 
 use soma_local::{EgressSetFailure, EgressSetOutcome};
 
-use super::flow_tests::{Engine, body_of, call, created_id, runner};
+use super::flow_tests::{Engine, body_of, call, created_id, runner, swept};
 
 mod lapsed;
 mod lifetime;
+mod sweep;
 mod turn;
 
 const WINDOWED: &str = r#"{"network":{"egress":"denied","windowed":true}}"#;
@@ -196,7 +197,7 @@ async fn a_close_that_is_not_confirmed_is_retried_by_the_sweep() {
     assert_eq!(network(&runner, &id).await["window_id"], "w1");
 
     // The sweep tries again and the host confirms.
-    runner.reap().await;
+    swept(&runner).await;
     assert_eq!(
         calls(&engine),
         vec![(true, true), (false, false), (false, false)],
@@ -218,7 +219,7 @@ async fn a_window_is_closed_when_it_runs_out_and_a_failed_close_is_retried() {
 
     // Due, and the first close fails: the window stays recorded and the sweep keeps trying.
     script(&engine, vec![Err(EgressSetFailure::Unavailable)]);
-    runner.reap().await;
+    swept(&runner).await;
     assert_eq!(calls(&engine), vec![(true, true), (false, false)]);
     assert_eq!(
         network(&runner, &id).await["window_id"],
@@ -226,7 +227,7 @@ async fn a_window_is_closed_when_it_runs_out_and_a_failed_close_is_retried() {
         "still recorded, so still retried"
     );
 
-    runner.reap().await;
+    swept(&runner).await;
     assert_eq!(
         calls(&engine),
         vec![(true, true), (false, false), (false, false)]
@@ -234,7 +235,7 @@ async fn a_window_is_closed_when_it_runs_out_and_a_failed_close_is_retried() {
     assert!(network(&runner, &id).await["window_id"].is_null());
 
     // And a closed window is left alone by the next sweep.
-    runner.reap().await;
+    swept(&runner).await;
     assert_eq!(calls(&engine).len(), 3);
 }
 

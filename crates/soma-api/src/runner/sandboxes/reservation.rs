@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::{Instant, SandboxId, Sandboxes, records::Phase, records::TOMBSTONE_RETENTION};
+use super::{Instant, Owner, SandboxId, Sandboxes, records::Phase, records::TOMBSTONE_RETENTION};
 
 /// The sandbox one create reserved, held until the request that reserved it is done with it.
 ///
@@ -51,6 +51,15 @@ impl Sandboxes {
     #[must_use]
     pub(in crate::runner) fn holds(&self, id: &SandboxId) -> bool {
         self.lock().contains_key(id)
+    }
+
+    /// Who owns the sandbox this runner records under `id`, for the runner's own work on it.
+    ///
+    /// No caller is checked here: it is for the sweeps and the recovery, which act for the
+    /// runner, and never for deciding what a key may reach.
+    #[must_use]
+    pub(in crate::runner) fn owner_of(&self, id: &SandboxId) -> Option<Owner> {
+        self.lock().get(id).map(|record| record.owner.clone())
     }
 
     /// Forgets a reservation the creating request still owns, giving its tenant slot back.

@@ -9,6 +9,15 @@ mod answering;
 
 pub use answering::{Answering, IN_PROGRESS_SINCE};
 
+/// Whether the request being answered stated [`IN_PROGRESS_SINCE`] or a later version, and so
+/// is sent the codes that version gave to conditions an earlier one answered otherwise.
+///
+/// Outside a request nothing stated a version, so this is false there.
+#[must_use]
+pub fn named_codes_known() -> bool {
+    answering::since_in_progress()
+}
+
 /// Translates a facade managed failure into an HTTP refusal.
 ///
 /// Every code and message here is copied from the CLI's failure table rather than reworded, so
@@ -111,6 +120,16 @@ fn run_kind_error(kind: RunFailureKind) -> ApiError {
             500,
             "evidence_mismatch",
             "backend evidence violated the SOMA contract",
+            false,
+        ),
+        // A destroy or a stop claimed the sandbox while this launch was building it. The launch
+        // is over and the identical request is answered with its failure, so this is the settled
+        // refusal under the code that already names one, never something to send again.
+        RunFailureKind::LaunchClaimed => ApiError::new(
+            409,
+            "state_conflict",
+            "a destroy or a stop claimed the sandbox while it was launching; the launch was \
+             rolled back",
             false,
         ),
         RunFailureKind::StateStore { kind } => state_store_error(kind),

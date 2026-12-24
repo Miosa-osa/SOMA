@@ -116,11 +116,24 @@ pub(crate) fn document(
 }
 
 /// Starts the runner the way the service does, from a plain thread: it builds its own runtime.
+///
+/// The bounds it shares are its own here, sized for the service's default pool.
 pub(crate) async fn start_runner(
     config: RunnerConfig,
     opener: FacadeOpener,
 ) -> runner::RunnerHandle {
-    tokio::task::spawn_blocking(move || runner::spawn(config, opener))
+    let creates = std::num::NonZeroUsize::new(8).expect("a positive constant");
+    start_runner_sharing(config, opener, soma_api::CreateAdmission::new(creates)).await
+}
+
+/// Starts the runner through the entry point the service's `main` calls, sharing `admission`
+/// as the service shares its loopback listener's.
+pub(crate) async fn start_runner_sharing(
+    config: RunnerConfig,
+    opener: FacadeOpener,
+    admission: soma_api::CreateAdmission,
+) -> runner::RunnerHandle {
+    tokio::task::spawn_blocking(move || runner::spawn(config, opener, &admission))
         .await
         .expect("the start task")
         .expect("the runner starts")

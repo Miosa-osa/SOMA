@@ -82,16 +82,20 @@ pub trait SandboxStorage {
 
     /// The receipt of every checkpoint a sandbox has published on this host.
     ///
-    /// The default has no checkpoint store, so it has published none.
+    /// An empty list is a statement that the host holds none for this sandbox: the runner drops
+    /// its record of every checkpoint a list lacks. A facade that captures checkpoints must
+    /// therefore list them here. The default cannot list, and says so with `Unsupported`, which
+    /// is never read as a sandbox with no checkpoints.
     ///
     /// # Errors
     ///
-    /// Returns the storage failure when the store cannot be read.
+    /// Returns `Unsupported` when this facade cannot list checkpoints, and the storage failure
+    /// when the store cannot be read.
     fn checkpoints(
         &mut self,
         _instance: &soma::InstanceId,
     ) -> Result<Vec<soma_local::CheckpointReceipt>, soma_local::CheckpointFailure> {
-        Ok(Vec::new())
+        Err(soma_local::CheckpointFailure::Unsupported)
     }
 
     /// Discards an exact published checkpoint after its consumer is finished.

@@ -8,7 +8,7 @@ mod support;
 
 use soma::{BackendKind, InstanceId, SandboxEntry, SandboxLiveness, SandboxPhase};
 use soma_api::autosize::{Policy, set, tick, view};
-use support::{FIXTURE_INSTANCE_ID, FakeFacade, Mode, call, identified};
+use support::{FIXTURE_INSTANCE_ID, FakeFacade, Mode, call, identified, stating};
 
 #[test]
 fn a_range_is_kept_while_the_host_holds_the_stopped_sandbox_and_dropped_after() {
@@ -108,7 +108,7 @@ fn a_suspension_that_gave_up_waiting_gives_the_range_back() {
     let mut facade = FakeFacade::new(Mode::TurnBusy);
     let path = format!("/v1/sandboxes/{}/suspend", instance.as_str());
 
-    let (status, body) = call(&mut facade, &identified("POST", &path, ""));
+    let (status, body) = call(&mut facade, &stating("1.16", "POST", &path, ""));
 
     assert_eq!(status, 429, "{body}");
     assert_eq!(view(&instance).policy, Some(policy));

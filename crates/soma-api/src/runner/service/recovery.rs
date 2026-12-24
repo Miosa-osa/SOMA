@@ -124,6 +124,9 @@ impl Runner {
         // A restart loses every window's timer, so each adopted sandbox is told to deny: a window
         // that was open is closed, and one that holds none answers that it has nothing to change.
         self.close_recovered_windows(&adopted).await;
+        // The checkpoint index died with the previous process too, and is read back from what
+        // each adopted sandbox has published.
+        self.recover_checkpoints(&adopted).await;
         eprintln!("soma-api: runner recovered {} sandboxes", adopted.len());
         true
     }

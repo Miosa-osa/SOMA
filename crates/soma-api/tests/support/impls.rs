@@ -41,10 +41,10 @@ impl SandboxFacade for FakeFacade {
 
     fn set_egress(
         &mut self,
-        _instance_id: &soma::InstanceId,
+        instance_id: &soma::InstanceId,
         request: soma_local::EgressSetRequest,
     ) -> Result<soma_local::EgressSetOutcome, soma_local::EgressSetFailure> {
-        self.egress.set(request)
+        self.egress.set(instance_id, request)
     }
 
     fn launch(
@@ -88,6 +88,9 @@ impl SandboxFacade for FakeFacade {
         self.record(Call::Execute)?;
         if let Some(failure) = self.command_failure.take() {
             return Err(failure);
+        }
+        if let Some(running) = self.command_running.take() {
+            running();
         }
         self.last_stdin = request.command().context().stdin().to_vec();
         self.last_environment = request.command().context().environment().to_vec();

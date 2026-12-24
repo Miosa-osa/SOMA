@@ -34,6 +34,9 @@ pub(crate) struct Engine {
     pub(crate) tunnel_failure: Mutex<Option<soma_api::TunnelFailure>>,
     /// The guest's files, by path; directories are only the prefixes of the paths under them.
     pub(crate) files: Mutex<std::collections::BTreeMap<Vec<u8>, Vec<u8>>>,
+    /// The next destroy waits here until the test lets it go, as one waiting for its sandbox's
+    /// turn behind a command does.
+    pub(crate) destroy_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     /// A ranged read at or past this offset finds the sandbox gone.
     pub(crate) reads_fail_from: Mutex<Option<u64>>,
 }
@@ -149,6 +152,11 @@ impl SandboxFacade for FakeFacade {
 
     fn destroy(&mut self, _: DestroyMachineRequest) -> Result<LifecycleOutcome, ManagedFailure> {
         self.0.destroys.fetch_add(1, Ordering::SeqCst);
+        let gate = self.0.destroy_gate.lock().expect("gate").take();
+        if let Some(gate) = gate {
+            // A test that ends without letting it go drops the sender, which ends the wait.
+            let _released = gate.recv();
+        }
         let receipt = receipt();
         Ok(LifecycleOutcome {
             instance_id: receipt.instance_id().clone(),

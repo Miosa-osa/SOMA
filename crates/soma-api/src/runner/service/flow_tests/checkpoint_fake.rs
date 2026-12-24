@@ -65,6 +65,9 @@ impl Engine {
         if !self.checkpoint_enabled.load(Ordering::SeqCst) {
             return Err(soma_local::CheckpointFailure::Unsupported);
         }
+        if let Some(refusal) = self.checkpoint_refusal.lock().expect("refusal").take() {
+            return Err(refusal);
+        }
         let receipt = soma_local::CheckpointReceipt {
             instance_id: instance.clone(),
             checkpoint_id: operation.clone(),
@@ -82,6 +85,18 @@ impl Engine {
             .expect("checkpoints")
             .insert(stored(instance, operation), receipt.clone());
         Ok(receipt)
+    }
+
+    /// What the store holds for `instance`, as the host's listing reads it back.
+    pub(super) fn fake_checkpoints(
+        &self,
+        instance: &soma::InstanceId,
+    ) -> Vec<soma_local::CheckpointReceipt> {
+        let published = self.checkpoints.lock().expect("checkpoints");
+        let of_instance = published
+            .values()
+            .filter(|receipt| receipt.instance_id == *instance);
+        of_instance.cloned().collect()
     }
 
     pub(super) fn fake_discard_checkpoint(

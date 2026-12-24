@@ -5,7 +5,7 @@ use crate::{envelope::ApiError, facade::SandboxFacade, http::response::Response}
 mod launched;
 mod published;
 pub(crate) mod refusal;
-pub(super) use published::list;
+pub(super) use published::{list, published};
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]

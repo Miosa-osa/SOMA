@@ -7,8 +7,9 @@ use soma::{
 };
 
 use super::{
-    ApiError, Response, SandboxFacade, SandboxReport, checkpoint::refusal, managed_error,
-    optional_body, success, volume,
+    ApiError, Response, SandboxFacade, SandboxReport,
+    checkpoint::{published, refusal},
+    managed_error, optional_body, success, volume,
 };
 
 /// What a stop, a suspension or a destroy answers when another operation still held the sandbox
@@ -16,8 +17,11 @@ use super::{
 ///
 /// The request holds a pooled facade while it waits, and a stop waits for the command its sandbox
 /// is running, so the wait has an end. A stop or a suspension that met it changed nothing. A
-/// destroy had already recorded that the sandbox is ending, so no new command starts on it. Each
-/// may be sent again, and a destroy is what ends a sandbox whose command will not.
+/// destroy is answered this way only once the record says the sandbox is ending: a running
+/// machine is recorded as being destroyed, so no new command starts on it, and a launch still in
+/// flight is marked, so it rolls back instead of publishing. A destroy that gave up over no
+/// record, or over a sandbox that had ended, is answered from that record instead. Each may be
+/// sent again, and a destroy is what ends a sandbox whose command will not.
 const TURN_BUSY: ApiError = ApiError::new(
     429,
     "turn_busy",
@@ -30,9 +34,17 @@ const TURN_BUSY: ApiError = ApiError::new(
 ///
 /// The store reports a turn that was not free in time, and a record another request changed
 /// first, as the same conflict. Both mean the sandbox is in use and the request may be repeated.
+///
+/// `turn_busy` is sent only to a request that stated the API version that added it to these
+/// routes. Every other caller is answered what the same conflict answered before, the retryable
+/// `500 state_store_failure`.
 pub(super) fn ending_error(failure: &ManagedFailure) -> ApiError {
     match failure {
-        ManagedFailure::StateStore(StateStoreFailureKind::Conflict) => TURN_BUSY,
+        ManagedFailure::StateStore(StateStoreFailureKind::Conflict)
+            if crate::failure::named_codes_known() =>
+        {
+            TURN_BUSY
+        }
         other => managed_error(other),
     }
 }
@@ -89,7 +101,7 @@ pub(super) fn destroy<F: SandboxFacade + ?Sized>(
         instance_id.clone(),
     );
     if body.discard_checkpoints {
-        let published = facade.checkpoints(instance_id).map_err(refusal::listing)?;
+        let published = published(facade, instance_id).map_err(refusal::listing)?;
         for receipt in published {
             let digest = GenerationId::new(receipt.state_digest)
                 .map_err(|_| refusal::listing(soma_local::CheckpointFailure::Storage))?;
@@ -110,7 +122,7 @@ pub(super) fn destroy<F: SandboxFacade + ?Sized>(
     // Unfinished discards are files no listing shows, so a list is only given once none is left.
     let retained_checkpoints = facade
         .finish_checkpoint_discards(instance_id)
-        .and_then(|()| facade.checkpoints(instance_id))
+        .and_then(|()| published(facade, instance_id))
         .ok()
         .map(|published| {
             published

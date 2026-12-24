@@ -13,6 +13,7 @@ use soma_api::{
 
 pub mod checkpoints;
 pub mod egress;
+pub mod egress_host;
 mod filesystem;
 mod terminal;
 
@@ -116,6 +117,8 @@ pub struct FakeFacade {
     pub egress: egress::EgressFake,
     /// The failure the next command answers with, as an engine reported it.
     pub command_failure: Option<ManagedFailure>,
+    /// What the next command waits for before it answers, as a command that takes its time.
+    pub command_running: Option<Box<dyn FnOnce() + Send>>,
     /// How the sandbox behind the terminal routes is occupied.
     pub terminal: TerminalMode,
 }
@@ -162,6 +165,7 @@ impl FakeFacade {
             checkpoints: checkpoints::CheckpointFake::default(),
             egress: egress::EgressFake::default(),
             command_failure: None,
+            command_running: None,
             terminal: TerminalMode::default(),
         }
     }

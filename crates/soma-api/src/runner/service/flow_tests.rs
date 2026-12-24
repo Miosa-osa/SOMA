@@ -10,10 +10,9 @@ use std::{
 
 use bytes::Bytes;
 use soma::{
-    BackendFailureKind, BackendKind, DestroyMachineRequest, ExecuteMachineRequest,
-    ExecutionReceipt, FileMachineRequest, InspectMachineRequest, LaunchMachineRequest, MachineName,
-    ManagedFailure, PtyMachineRequest, SandboxEntry, SandboxLiveness, SandboxPhase,
-    StopMachineRequest, TerminalStatus,
+    BackendFailureKind, DestroyMachineRequest, ExecuteMachineRequest, ExecutionReceipt,
+    FileMachineRequest, InspectMachineRequest, LaunchMachineRequest, ManagedFailure,
+    PtyMachineRequest, SandboxEntry, StopMachineRequest, TerminalStatus,
 };
 
 use super::{Runner, RunnerRequest, RunnerResponse};
@@ -26,7 +25,6 @@ use crate::{
     runner::{
         backend::Backend,
         config::{RunnerConfig, tests::document},
-        ids::SandboxId,
         journal::{
             Journal,
             tests::{scratch, wait_for},
@@ -36,10 +34,13 @@ use crate::{
 };
 
 mod checkpoint_fake;
+mod egress_fake;
 mod fake;
 mod read;
+mod recovered;
+pub(super) use egress_fake::EgressHosts;
 pub(super) use fake::StreamScript;
-pub(super) use read::{body_of, created_id, reap_until_destroyed, timing_of};
+pub(super) use read::{body_of, created_id, reap_until_destroyed, swept, timing_of};
 
 const RECEIPT: &str = include_str!("../../../tests/fixtures/receipt.json");
 
@@ -87,6 +88,10 @@ pub(super) struct Engine {
             Result<soma_local::EgressSetOutcome, soma_local::EgressSetFailure>,
         >,
     >,
+    /// Which sandboxes' hosts do not answer an egress change yet, and which were asked.
+    pub(super) egress_hosts: Mutex<EgressHosts>,
+    /// What the next capture is refused with instead of publishing, taken one at a time.
+    pub(super) checkpoint_refusal: Mutex<Option<soma_local::CheckpointFailure>>,
     /// The guest every file call reaches.
     pub(super) guest: Mutex<crate::runner::files::tests::MemoryGuest>,
     /// Enables in-place pause/resume simulation on the fake facade.
@@ -95,6 +100,9 @@ pub(super) struct Engine {
     /// Enables checkpoint/fork/discard simulation on the fake facade.
     pub(super) checkpoint_enabled: std::sync::atomic::AtomicBool,
     pub(super) checkpoints: Mutex<std::collections::HashMap<String, soma_local::CheckpointReceipt>>,
+    /// Makes the facade one that captures and discards but leaves the listing as the trait
+    /// gives it, as a facade written before the listing existed does.
+    pub(super) checkpoints_unlisted: std::sync::atomic::AtomicBool,
     pub(super) forks: AtomicUsize,
 }
 
@@ -179,40 +187,6 @@ pub(super) async fn call_as(
             streamed: None,
         })
         .await
-}
-
-#[tokio::test]
-async fn a_restarted_runner_readopts_the_sandboxes_its_tenants_created() {
-    let engine = Arc::new(Engine::default());
-    let id = SandboxId::mint('3');
-    engine
-        .listed
-        .lock()
-        .expect("listed")
-        .push(SandboxEntry::new(
-            id.instance_id().expect("instance"),
-            SandboxPhase::Active,
-            BackendKind::LinuxKvm,
-            Some(MachineName::parse(format!("t-{TENANT}")).expect("label")),
-            SandboxLiveness::Live,
-        ));
-    let runner = runner(&engine, r#""*""#, "null");
-    runner.recover_sandboxes().await;
-
-    let exec = call(
-        &runner,
-        http::Method::POST,
-        &format!("/api/v1/sandboxes/{id}/exec"),
-        r#"{"command":"false"}"#,
-    )
-    .await;
-    assert_eq!(exec.status, 200);
-    assert_eq!(
-        exec.body,
-        br#"{"data":{"exit_code":3,"stderr":"no","stdout":""}}"#.to_vec()
-    );
-    let journal = exec.journal.expect("an exec is paperwork");
-    assert_eq!(journal.exit_code, Some(3));
 }
 
 #[tokio::test]

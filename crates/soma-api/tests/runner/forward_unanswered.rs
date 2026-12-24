@@ -116,4 +116,12 @@ async fn a_command_the_owner_took_and_never_answered_is_not_sent_to_the_owner_ag
     .await;
     assert_eq!(read.status, 421);
     assert_eq!(read.body["runner_url"], "https://b.run-us.miosa.ai");
+
+    // So is the delete of a checkpoint under that sandbox. It used to be looked up in this
+    // runner's own index and answered `404`, as if the checkpoint its owner holds were gone.
+    let checkpoint =
+        format!("/api/v1/sandboxes/{foreign}/checkpoints/0123456789abcdef0123456789abcdef");
+    let delete = h2(three.address, "DELETE", &checkpoint, Some(TOKEN), "").await;
+    assert_eq!(delete.status, 421, "{}", delete.text);
+    assert_eq!(delete.body["runner_url"], "https://b.run-us.miosa.ai");
 }

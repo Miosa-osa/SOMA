@@ -7,8 +7,9 @@ use std::{
 use soma::{DestroyMachineRequest, ManagedFailure, ManagedStateError, StateStoreFailureKind};
 
 use crate::{
+    admission::TurnUse,
     runner::{
-        backend::CallTiming,
+        backend::{Backend, CallTiming},
         ids::SandboxId,
         journal::{Entry, EntryKind},
         keys::Principal,
@@ -76,6 +77,22 @@ impl Runner {
                 return with_journal(response, journal(status, None, None));
             }
         };
+        // A destroy waits for its sandbox's turn on a pooled facade, so it takes one of its
+        // tenant's places for endings first, as the loopback listener counts the same request.
+        // Refused, the sandbox is given back as it was, for the destroy sent again. An id with
+        // no instance is refused by the release itself, before any facade.
+        let admitted = id
+            .instance_id()
+            .map(|instance| self.admitted(principal, &instance, TurnUse::Destroy));
+        let backend = match admitted {
+            Some(Ok(backend)) => backend,
+            Some(Err(refused)) => {
+                self.sandboxes.release(&id);
+                let status = refused.status;
+                return with_journal(*refused, journal(status, Some(&owner), None));
+            }
+            None => self.backend.clone(),
+        };
         // The destroy runs to its end even if this request is dropped while it runs, so the
         // sandbox is never left claimed by a destroy nobody is waiting for (see [`detached`]).
         let began = Instant::now();
@@ -94,7 +111,7 @@ impl Runner {
             unread.ms = millis(began.elapsed());
             paperwork.record(unread);
         };
-        let Some(result) = detached::finish(self.release(&id), orphaned).await else {
+        let Some(result) = detached::finish(self.release(&id, backend), orphaned).await else {
             self.sandboxes.release(&id);
             let error = PlatformError::destroy_outcome_unknown("destroy_lost");
             return with_journal(
@@ -122,9 +139,15 @@ impl Runner {
     /// Destroys one sandbox the caller has already claimed with `begin_destroy` or the reaper.
     ///
     /// The future owns everything it needs, so it can outlive the request that asked for it.
-    fn release(&self, id: &SandboxId) -> impl Future<Output = Release> + Send + 'static {
-        let (backend, sandboxes, windows, id) = (
-            self.backend.clone(),
+    /// That includes `backend`, and with it the admission place a caller's destroy took: the
+    /// place is given back when the facade this leases is back in the pool, not when the
+    /// request ends.
+    fn release(
+        &self,
+        id: &SandboxId,
+        backend: Backend,
+    ) -> impl Future<Output = Release> + Send + 'static {
+        let (sandboxes, windows, id) = (
             Arc::clone(&self.sandboxes),
             Arc::clone(&self.windows),
             id.clone(),
@@ -187,6 +210,9 @@ impl Runner {
     /// One sweep of contract C7: destroys every sandbox whose lifetime has run out or whose
     /// tenant is suspended, and forgets old destroyed ones.
     ///
+    /// Egress windows are not closed here. A destroy can wait for its sandbox's turn, and a
+    /// window that has run out does not wait behind it: see [`Self::sweep_windows`].
+    ///
     /// The fast lane's sandboxes expired on the control plane's schedule; a runner sandbox has
     /// no one else to end it, so the runner does, and journals it as `expire`.
     /// The control plane's own reaper stays as a backstop.
@@ -195,8 +221,6 @@ impl Runner {
         self.sandboxes.sweep(now);
         // A sandbox whose record is gone takes its network record with it.
         self.forget_gone_windows();
-        // A window that has run out is closed here, whether or not its caller is still around.
-        self.close_expired_windows().await;
         let keys = &self.keys;
         self.sandboxes
             .cap_unrecorded(|tenant| keys.max_lifetime(tenant));
@@ -204,7 +228,8 @@ impl Runner {
             .sandboxes
             .claim_expired(now, |tenant| keys.reap_reason(tenant));
         for (id, owner, reason) in claimed {
-            let result = self.release(&id).await;
+            // The runner's own work, one sandbox at a time: it takes no tenant's place.
+            let result = self.release(&id, self.backend.clone()).await;
             if let Released::Gone(at) = result.outcome {
                 self.journal.record(Entry {
                     kind: EntryKind::Expire,
@@ -239,8 +264,8 @@ enum Released {
     Failed(&'static str),
     Busy,
     /// Another operation still held the sandbox when the destroy gave up waiting for it
-    /// ([`crate::local::TERMINATION_TURN_WAIT`]). The engine has recorded that the sandbox is
-    /// ending, so no command starts on it, and a destroy sent again finishes it.
+    /// ([`crate::local::TERMINATION_TURN_WAIT`]). What the engine has recorded by then is its
+    /// own to say (`Engine::bound_termination_wait`); a destroy sent again finishes it.
     Held,
 }
 

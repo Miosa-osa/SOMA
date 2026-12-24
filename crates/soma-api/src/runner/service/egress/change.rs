@@ -148,27 +148,34 @@ impl Change<'_> {
         }
     }
 
-    /// Shuts the window on record when it has run out. A close the host does not confirm is
-    /// tried again on the next sweep; a sandbox that is gone has nothing left to close.
+    /// Shuts the window on record when it has run out, and answers whether the sweep is done
+    /// with it: `false` is a close the host did not confirm, which a later sweep tries again. A
+    /// sandbox that is gone has nothing left to close.
     ///
     /// The sweep listed the window before it had the turn, and an open or a close may have
     /// replaced or shut it since, so it is looked at again here: a window that is not due is
     /// not the sweep's to deny.
-    pub(super) fn expire(&mut self) {
+    pub(super) fn expire(&mut self) -> bool {
         let due = self
             .windows
             .current(self.id)
             .is_some_and(|window| window.expires <= Instant::now());
         if !due {
-            return;
+            return true;
         }
         match self.deny() {
-            Ok(_) => {}
-            Err(EgressSetFailure::NotFound) => self.windows.forget(self.id),
-            Err(failure) => eprintln!(
-                "soma-api: runner could not close the egress window of {}: {failure:?}",
-                self.id
-            ),
+            Ok(_) => true,
+            Err(EgressSetFailure::NotFound) => {
+                self.windows.forget(self.id);
+                true
+            }
+            Err(failure) => {
+                eprintln!(
+                    "soma-api: runner could not close the egress window of {}: {failure:?}",
+                    self.id
+                );
+                false
+            }
         }
     }
 
