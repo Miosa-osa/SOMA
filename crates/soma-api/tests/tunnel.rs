@@ -218,6 +218,7 @@ fn the_guests_refusals_name_themselves() {
         (TunnelFailure::NoNetwork, "422", "sandbox_has_no_network"),
         (TunnelFailure::PortNotAllowed, "403", "port_not_allowed"),
         (TunnelFailure::Unreachable, "502", "guest_unreachable"),
+        (TunnelFailure::Limit, "429", "tunnel_limit"),
         (TunnelFailure::Unavailable, "503", "tunnel_unavailable"),
     ] {
         let (address, tunnels) = start(TunnelPolicy::default(), Some(failure));

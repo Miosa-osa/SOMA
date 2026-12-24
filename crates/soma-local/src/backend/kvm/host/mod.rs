@@ -217,17 +217,22 @@ const SUSPEND_CEILING: Duration = ceiling::SUSPEND.saturating_add(Duration::from
 /// for a reason of this process's own, fails with [`BackendFailureKind::MachineBusy`], and the
 /// machine runs on. So it does after [`BackendFailureKind::CapacityExhausted`], which says that the
 /// disk may have no room for the Suspension; a host built before that check makes none.
+///
+/// `begin` is called once the host listens to this caller, and nothing is sent when it fails or
+/// takes so long that the host may stop listening.
 pub(super) fn suspend(
     directory: &Path,
     instance: &InstanceId,
     staging: std::path::PathBuf,
+    begin: &dyn Fn() -> Result<(), BackendFailureKind>,
 ) -> Result<bool, HostFailure> {
     let call = Call::Suspend {
         instance_id: instance.clone(),
         staging,
         knows_no_room: true,
     };
-    match ask(directory, instance, &call, TURN_CEILING, SUSPEND_CEILING)? {
+    let (turn, within) = (TURN_CEILING, SUSPEND_CEILING);
+    match transport::ask_once(begin, directory, instance, &call, turn, within)? {
         Answer::Suspended => Ok(true),
         Answer::SuspendRefused => Ok(false),
         Answer::Refused(refusal) => Err(HostFailure::Refused(refusal.into())),

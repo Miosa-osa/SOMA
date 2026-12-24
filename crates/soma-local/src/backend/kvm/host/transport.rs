@@ -21,7 +21,7 @@ use rustix::{
 };
 use soma::{BackendFailureKind, FileCaller, InstanceId};
 
-use super::{Answer, Call, HostFailure, channel};
+use super::{Answer, Call, HostFailure, channel, serve::REQUEST_CEILING};
 
 const UNAVAILABLE: HostFailure = HostFailure::Refused(BackendFailureKind::Unavailable);
 /// What everything that fails before the first byte of a call answers, whatever failed.
@@ -34,6 +34,18 @@ pub(super) const NOT_SENT: HostFailure = HostFailure::Refused(BackendFailureKind
 /// How long a call waits for its turn before it asks whether its caller is still there, and how
 /// often it asks again.
 const CALLER_CHECK: Duration = Duration::from_millis(100);
+
+/// How much of the time the host waits for the call, once it listens, what is done before the call
+/// may use ([`ask_once`]).
+///
+/// It is half of what a host of any build waits. A call sent close to the end of that could be
+/// given up by the host unread, and its caller could not tell that from an outcome nobody saw.
+const BEGIN_CEILING: Duration = if cfg!(test) {
+    Duration::from_secs(1)
+} else {
+    Duration::from_secs(15)
+};
+const _: () = assert!(BEGIN_CEILING.as_secs() * 2 <= REQUEST_CEILING.as_secs());
 
 /// Sends `call` when the host's turn comes, within `turn`, and reads its answer `within` that
 /// long from then on.
@@ -56,7 +68,27 @@ pub(super) fn ask_for(
     turn: Duration,
     within: Duration,
 ) -> Result<Answer, HostFailure> {
-    read_answer(&open_for(caller, directory, instance, call, turn, within)?)
+    let mut stream = reach(caller, directory, instance, turn, within)?;
+    exchange(&mut stream, call)
+}
+
+/// [`ask`], calling `begin` between the host's turn and the first word of the call. One that fails,
+/// or that takes longer than [`BEGIN_CEILING`], gives the call up with nothing sent.
+pub(super) fn ask_once(
+    begin: &dyn Fn() -> Result<(), BackendFailureKind>,
+    directory: &Path,
+    instance: &InstanceId,
+    call: &Call,
+    turn: Duration,
+    within: Duration,
+) -> Result<Answer, HostFailure> {
+    let mut stream = reach(None, directory, instance, turn, within)?;
+    let listening = Instant::now();
+    begin().map_err(HostFailure::Refused)?;
+    if listening.elapsed() >= BEGIN_CEILING {
+        return Err(NOT_SENT);
+    }
+    exchange(&mut stream, call)
 }
 
 /// Connects, waits up to `turn` for the host to listen to this caller, and sends `call`.
@@ -73,14 +105,16 @@ pub(super) fn open(
     turn: Duration,
     within: Duration,
 ) -> Result<UnixStream, HostFailure> {
-    open_for(None, directory, instance, call, turn, within)
+    let mut stream = reach(None, directory, instance, turn, within)?;
+    channel::write_line(&mut stream, call).map_err(|()| UNAVAILABLE)?;
+    Ok(stream)
 }
 
-fn open_for(
+/// Connects and waits up to `turn` for the host to listen, with nothing of a call sent yet.
+fn reach(
     caller: Option<&FileCaller>,
     directory: &Path,
     instance: &InstanceId,
-    call: &Call,
     turn: Duration,
     within: Duration,
 ) -> Result<UnixStream, HostFailure> {
@@ -90,7 +124,6 @@ fn open_for(
         .set_read_timeout(Some(within))
         .and_then(|()| stream.set_write_timeout(Some(within)))
         .map_err(|_| NOT_SENT)?;
-    channel::write_line(&mut stream, call).map_err(|()| UNAVAILABLE)?;
     Ok(stream)
 }
 
@@ -159,7 +192,8 @@ fn write_within(
     if given_up() { Err(NOT_SENT) } else { Ok(()) }
 }
 
-/// Sends `call` at once and reads its answer, for a listener that is never busy for long.
+/// Sends `call` at once and reads its answer, to a listener that is never busy for long or whose
+/// turn has come.
 pub(super) fn exchange(stream: &mut UnixStream, call: &Call) -> Result<Answer, HostFailure> {
     channel::write_line(stream, call).map_err(|()| UNAVAILABLE)?;
     read_answer(stream)

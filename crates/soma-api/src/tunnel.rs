@@ -11,12 +11,14 @@
 //! - how many tunnels one sandbox, one tenant and one process may hold at once ([`TunnelTable`]),
 //! - how long an idle tunnel lives,
 //! - how each failure is named to the caller ([`Refusal`]),
-//! - and the two byte pumps, one for the blocking loopback server and one for the runner's
-//!   asynchronous one.
+//! - and the byte pump both faces run ([`pump`]).
 //!
 //! The upgrade token is `soma-tunnel`: `Connection: Upgrade` and `Upgrade: soma-tunnel` on a
 //! `GET`, answered `101` with the same two headers. After the `101` the connection is the guest
-//! port, byte for byte, with half-close honoured in both directions.
+//! port, byte for byte, with half-close honoured in both directions: an end that has sent all it
+//! has still receives the other's answer. Once either end has ended its side, a minute in which no
+//! bytes move ends the tunnel, because an end that only stopped sending and one that is gone look
+//! the same from here.
 
 use std::{ops::RangeInclusive, time::Duration};
 
@@ -191,6 +193,7 @@ impl From<TunnelFailure> for Refusal {
                 retryable: false,
             },
             TunnelFailure::PortNotAllowed => Refused::PortNotAllowed.into(),
+            TunnelFailure::Limit => Refused::Limit.into(),
             TunnelFailure::Unreachable => Self {
                 status: 502,
                 code: "guest_unreachable",

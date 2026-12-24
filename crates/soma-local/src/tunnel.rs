@@ -17,6 +17,8 @@ pub enum TunnelFailure {
     PortNotAllowed,
     /// The guest did not accept the connection in time.
     Unreachable,
+    /// The process holding the sandbox relays as many tunnels as it may.
+    Limit,
     /// The exchange failed for any other reason.
     Unavailable,
 }

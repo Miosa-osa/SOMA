@@ -46,8 +46,19 @@ async fn a_tunnel_ends_when_its_key_is_revoked_and_not_when_the_feed_is_lost() {
         seq += 1;
     };
     for withdrawn in [without_exec, revoked] {
-        let (mut stream, head, rest) = open(runner.address, &request).await;
-        assert_eq!(status(&head), "101", "{head}");
+        // A key that was given its scopes back may open a tunnel once the runner has read so.
+        let opened = async {
+            loop {
+                let (stream, head, rest) = open(runner.address, &request).await;
+                if status(&head) == "101" {
+                    return (stream, rest);
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        let (mut stream, rest) = tokio::time::timeout(Duration::from_secs(10), opened)
+            .await
+            .expect("the key opens a tunnel");
         let _banner = read_exactly(&mut stream, rest, BANNER.len()).await;
 
         let connections = state.connections().len();
@@ -76,7 +87,5 @@ async fn a_tunnel_ends_when_its_key_is_revoked_and_not_when_the_feed_is_lost() {
             .await
             .unwrap_or_else(|_| panic!("the tunnel outlived: {withdrawn}"));
         send(&restored);
-        eventually("the key to be usable again", || true).await;
-        tokio::time::sleep(Duration::from_millis(500)).await;
     }
 }

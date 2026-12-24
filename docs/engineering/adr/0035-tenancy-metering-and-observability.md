@@ -451,6 +451,29 @@ As first built it did so every 15 seconds, so a sandbox with a shorter idle time
 A command stream, a transfer or any other request in progress is not ended by a revocation.
 `a_tunnel_ends_when_its_key_is_revoked_and_not_when_the_feed_is_lost` and `one_tenant_leaves_a_quarter_of_the_places_to_the_others` cover the two against a fake facade; nothing was run on KVM.
 
+A tunnel honours half-close in both directions, on both listeners.
+A client that has sent its request and closed its write side still receives the guest's answer, and a guest that has ended its side still receives what the client sends.
+As first built the machine host closed the guest's connection when the caller's side ended, so such a client read a clean and empty end, and the API ended a tunnel when the guest ended its side.
+
+- One thread of the machine host relays a tunnel and waits on both sockets at once, so an end that stops reading cannot hold it.
+  As first built two threads copied with blocking calls, and a guest that stopped reading left both of them and their descriptors behind after the caller had closed.
+- When the caller is gone the relay passes on what it had sent, and leaves once the guest has ended its side too, or after ten seconds; a guest that takes longer may lose the rest.
+  Until then it reads and drops what the guest sends, because closing a connection with bytes unread resets it and discards what was still to be delivered.
+  A guest that ignores the end of its input therefore keeps its place in the machine host for those ten seconds.
+- The end of one side does not say whether that end is gone, for a client and a guest alike, so from then on 60 seconds in which no bytes move, or the idle limit when that is shorter, end the tunnel.
+  A client that has closed its write side therefore loses an answer whose first byte, or next byte, takes the guest longer than that.
+  A guest that merely closes its connection, or exits, is seen as one that stopped sending until the client sends something.
+  Only a guest connection that was reset, or a machine host that is gone, ends the tunnel within about a second.
+- One machine host relays at most 64 tunnels, and `TunnelFailure::Limit` is its refusal of the next, answered with the code that the other tunnel limits have.
+  An operator who allows one sandbox more than 64 still gets 64.
+  A host with no thread to give refuses the tunnel as unavailable and keeps its machine; as first built it panicked, which ends a release build.
+- An API of an earlier build does not know the new refusal and answers it `503 tunnel_unavailable`, which is retryable as well.
+- A sandbox held by a machine host of an earlier build keeps the former behaviour until it is launched again: a client that closes its write side loses the answer, the guest's end ends the tunnel, and that host has no bound of 64.
+- Both listeners run one pump, and the loopback one runs it on the thread that served its connection.
+
+The machine host has no seccomp filter; only the jailed worker, which carries no tunnel, has one.
+The tests in `crates/soma-local/src/backend/kvm/host/tunnel/` run the production relay against real sockets with a test client and a test guest, and `crates/soma-api/src/tunnel/pump_tests.rs` covers the pump; no machine host was run, thread exhaustion was not tested, and nothing was run on KVM.
+
 The capability status is Designed, and it stays Designed until the gates below have retained evidence
 on a named host profile.
 

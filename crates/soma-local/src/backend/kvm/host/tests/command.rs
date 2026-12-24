@@ -3,6 +3,7 @@
 use std::{
     io::BufReader,
     os::unix::net::UnixListener,
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -72,6 +73,62 @@ fn a_call_whose_turn_does_not_come_was_never_asked() {
     let (stream, _) = listener.accept().expect("the caller that gave up");
     let heard = channel::hear::<Call>(&stream, Duration::from_secs(10), MAX_LINE_BYTES);
     assert!(heard.is_none(), "nothing is left for the host to serve");
+}
+
+/// The engine wrote that the Instance was being suspended before the host's turn had come, and a
+/// restart during the wait ended a machine whose guest had been told nothing.
+#[test]
+fn a_suspension_begins_when_its_turn_has_come_and_is_not_sent_when_it_cannot() {
+    let directory = tempfile::tempdir().expect("directory");
+    let id = instance(ONE);
+    let listener = UnixListener::bind(channel::socket_path(directory.path(), &id)).expect("bind");
+    let listening = AtomicBool::new(false);
+    let refused = thread::scope(|scope| {
+        let host = scope.spawn(|| {
+            thread::sleep(Duration::from_millis(300));
+            listening.store(true, Ordering::SeqCst);
+            let (stream, _) = listener.accept().expect("the caller");
+            channel::hear::<Call>(&stream, Duration::from_secs(10), MAX_LINE_BYTES)
+        });
+        let refused = host::suspend(directory.path(), &id, "/staging".into(), &|| {
+            assert!(listening.load(Ordering::SeqCst), "begun while it waited");
+            Err(BackendFailureKind::MachineBusy)
+        });
+        assert!(host.join().expect("host").is_none(), "nothing was asked");
+        refused
+    });
+    assert!(matches!(
+        refused,
+        Err(HostFailure::Refused(BackendFailureKind::MachineBusy))
+    ));
+}
+
+/// The host waits thirty seconds for a call it has turned to, and the record of the suspension is
+/// written in that time. A write that outlasted it was read as a suspension nobody saw the end of,
+/// and the machine was released although its guest had been told nothing.
+#[test]
+fn a_suspension_whose_beginning_outlasts_the_host_was_never_asked() {
+    let directory = tempfile::tempdir().expect("directory");
+    let id = instance(ONE);
+    let listener = UnixListener::bind(channel::socket_path(directory.path(), &id)).expect("bind");
+    let (left, leaving) = std::sync::mpsc::channel();
+    let refused = thread::scope(|scope| {
+        scope.spawn(move || {
+            let (stream, _) = listener.accept().expect("the caller");
+            let heard = channel::hear::<Call>(&stream, Duration::from_secs(2), MAX_LINE_BYTES);
+            assert!(heard.is_none(), "nothing was asked");
+            drop(stream);
+            left.send(()).expect("the caller waits");
+        });
+        host::suspend(directory.path(), &id, "/staging".into(), &|| {
+            leaving.recv().expect("the host gave up");
+            Ok(())
+        })
+    });
+    assert!(matches!(
+        refused,
+        Err(HostFailure::Refused(BackendFailureKind::MachineBusy))
+    ));
 }
 
 /// An old save waited behind a long command for a caller that had gone, and landed on a newer one.

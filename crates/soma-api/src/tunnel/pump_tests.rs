@@ -137,3 +137,64 @@ fn the_blocking_pump_ends_a_tunnel_whose_client_never_reads() {
         .recv_timeout(Duration::from_secs(20))
         .expect("a client that reads nothing does not hold the tunnel");
 }
+
+/// Both faces run this pump, so the blocking one speaks for the two.
+#[test]
+fn a_guest_that_ends_its_side_first_still_receives_the_rest() {
+    use std::{
+        io::{Read as _, Write as _},
+        net::{Shutdown, TcpListener},
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let address = listener.local_addr().expect("address");
+    let (guest_end, mut guest) = UnixStream::pair().expect("pair");
+    let server = thread::spawn(move || {
+        let (client, _) = listener.accept().expect("accept");
+        pump_blocking(&client, &guest_end, Duration::from_secs(30));
+    });
+    let mut client = TcpStream::connect(address).expect("connect");
+    guest.write_all(b"send it").expect("the guest asks");
+    guest.shutdown(Shutdown::Write).expect("and is done");
+    let mut asked = Vec::new();
+    client.read_to_end(&mut asked).expect("the guest's end");
+    assert_eq!(asked, b"send it");
+    let sent = vec![7_u8; 1024 * 1024];
+    let (mut writer, outgoing) = (client, sent.clone());
+    let writer = thread::spawn(move || writer.write_all(&outgoing).map(|()| writer));
+    let mut got = vec![0_u8; sent.len()];
+    guest.read_exact(&mut got).expect("the client's bytes");
+    assert!(got.iter().all(|byte| *byte == 7));
+    drop(writer.join().expect("writer").expect("write"));
+    assert_eq!(guest.read(&mut [0]).expect("the client's end"), 0);
+    server.join().expect("the pump ends once both have");
+}
+
+/// Neither end says more than that it ended its side: the host keeps its end open for a guest that
+/// only stopped sending, and a client that is gone closed as one that awaits its answer does.
+#[tokio::test(start_paused = true)]
+async fn silence_after_either_side_ended_does_not_hold_the_tunnel() {
+    use tokio::io::AsyncWriteExt as _;
+    for client_ends in [true, false] {
+        let (mut client, client_end) = tokio::io::duplex(1024);
+        let (mut guest, guest_end) = tokio::net::UnixStream::pair().expect("pair");
+        if client_ends {
+            client.shutdown().await.expect("the client ends its side");
+        } else {
+            guest.shutdown().await.expect("the guest ends its side");
+        }
+        let started = tokio::time::Instant::now();
+        pump(
+            client_end,
+            guest_end,
+            Duration::from_secs(600),
+            || {},
+            || true,
+        )
+        .await;
+        let took = started.elapsed();
+        assert!(
+            took >= Duration::from_secs(60) && took < Duration::from_secs(90),
+            "client ends: {client_ends}, {took:?}"
+        );
+    }
+}

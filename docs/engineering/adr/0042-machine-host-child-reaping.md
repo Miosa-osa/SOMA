@@ -78,6 +78,7 @@ The delegated subtree therefore enables the `memory` and `pids` controllers besi
 The limit is on the root and not copied onto each leaf, because the unit's limit is shared by everything in it and a copy per machine would turn one shared cap into one cap each.
 The surviving machines are then bounded together, separately from whatever the unit's remaining processes use.
 The production unit sets no `MemoryMax=` and `TasksMax=infinity`, so today the root is unlimited and the gain is that the machines are counted under one cgroup.
+Because `pids.max` is shared, no machine host may take threads without a bound: it relays at most 64 tunnels, with one thread each ([ADR 0035](0035-tenancy-metering-and-observability.md)).
 A host reports whether its leaf is accounted (the controllers are enabled in the subtree), below.
 
 ### Races and visibility
@@ -121,5 +122,5 @@ A machine launched directly with a `t-` name (as the proof does, on loopback) is
 A scratch API unit on a SOMA host, beside production and with its own port, state root, and cgroup subtree, creates a claimed machine, restarts, and must show: the machine-host pid is unchanged, its cgroup path is the live leaf and not the unit's, execute still works, the list names the instance with `host: live`, and the tenant-labelled instance is recovered by the runner.
 The same sequence against the unmodified binary must show the machine gone.
 
-`a_machine_host_starts_after_the_binary_was_renamed_over` in `crates/soma-local/src/backend/kvm/host/sterile/spawn.rs` runs a copy of the test binary that renames another file over itself and then starts a host.
-The process it starts is that copy and not a machine host that serves a launch, and nothing was run on KVM.
+`a_machine_host_starts_after_the_binary_was_renamed_over` in `crates/soma-local/src/backend/kvm/host/sterile/spawn.rs` runs the test binary under a second name, a hard link, and that process renames another file over itself and then starts a host.
+The process it starts is that test binary and not a machine host that serves a launch, and nothing was run on KVM.

@@ -49,7 +49,7 @@ use super::{
 };
 
 /// How long the host waits for a caller that has connected to state its request.
-const REQUEST_CEILING: Duration = Duration::from_secs(30);
+pub(super) const REQUEST_CEILING: Duration = Duration::from_secs(30);
 
 const RELEASED: i32 = 0;
 const REFUSED: i32 = 1;
@@ -184,6 +184,7 @@ fn answer_until_released(
     guest_end::watch(socket.to_path_buf(), Arc::clone(&worker));
     // What shuts this machine's egress window without waiting for this loop.
     let watch = window::Watch::start(socket, instance, backend.egress_denier(instance));
+    let tunnels = super::tunnel::Relays::default();
     for mut stream in accept::connections(listener) {
         let Some(call) = requests::receive(&stream) else {
             continue;
@@ -230,7 +231,8 @@ fn answer_until_released(
         if let Call::Tunnel { instance_id, port } = &call {
             // The caller's connection becomes the tunnel, so it is handed over and the loop
             // moves on to the next request.
-            super::tunnel::serve(backend, stream, (instance_id, *port), &activity, started);
+            let dial = || backend.connect_resident(instance_id, *port);
+            tunnels.serve(stream, dial, &activity, started);
             idle::stamp(&activity, started);
             continue;
         }
