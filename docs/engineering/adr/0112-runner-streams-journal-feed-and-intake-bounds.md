@@ -68,6 +68,34 @@ A command names no operation of its own on the runner, so a caller that followed
 The runner cannot tell a request the owner received from one that never left: a link that died while idle is found dead only when the next request is written to it, so a `POST` that never reached the owner is answered `502` too.
 `docs/product/reference/api-surface.md` states the rule for callers.
 
+A request that falls back to this runner in the first two cases is answered by its own route, and every route that names a sandbox in its path checks the id's tag before anything else, which is what answers `421`.
+`DELETE /api/v1/sandboxes/{id}/checkpoints/{checkpoint}` did not: it looked the checkpoint up in this runner's own index first, found nothing, and answered `404 CHECKPOINT_NOT_FOUND` for a checkpoint the owning runner still held.
+It now checks the tag first.
+A sandbox id in that path that does not parse is answered `400 INVALID_ID`, where it was `404 CHECKPOINT_NOT_FOUND`.
+
+### What the checkpoint index is
+
+The runner keeps an index of the checkpoints its tenants captured through it, in memory, so a delete or a fork can name a checkpoint by its id alone and so a checkpoint keeps its sandbox's project after the sandbox's record is gone.
+As built before, nothing but a capture added to it and nothing but a delete through the runner took away from it.
+A restart emptied it, so a delete by id alone answered `404` for a checkpoint the host held; an entry whose checkpoint had left the host by another road, such as the loopback listener's discard, stayed for the life of the process.
+
+- A recovery reads back what each sandbox it adopts has published, through `SandboxFacade::checkpoints`, and records each under the tenant label and the ledger's project of that sandbox.
+  An entry a capture recorded is never replaced by one read back.
+- Every five minutes the runner lists what the host holds for each sandbox in the index and drops the entries whose checkpoint is not there.
+  The entries are read before the host is, an entry is dropped only if it is still the one that was read, and a sandbox whose list could not be read keeps its entries.
+- An empty list from `SandboxFacade::checkpoints` is therefore a statement that the host holds none of that sandbox's checkpoints, and a facade that captures checkpoints must list them.
+  The method is declared on `SandboxStorage`, the public trait every `SandboxFacade` implements.
+  Its default cannot list, and now answers `Err(CheckpointFailure::Unsupported)` where it answered `Ok` with an empty list, which the runner treats as a list that could not be read: it reads nothing back through such a facade, without logging, and drops nothing indexed through it.
+  That is a change of a public trait's default: an implementation outside this repository that captures checkpoints must override the listing.
+  `Runner::prune_checkpoints` is the new public method the five-minute pass calls.
+  That default was first written to answer an empty list, which emptied the index of a facade outside this repository that captures and discards and does not override the listing, so a delete by id answered `404 CHECKPOINT_NOT_FOUND` for checkpoints the host still held.
+  The loopback listener reads `Unsupported` from a listing as no checkpoints, so its list route and its destroy answer as they did.
+  The local facade answers an empty list on a host with no checkpoint store, where it also refuses every capture, so its index has nothing to drop.
+
+Both read the files a capture published and ask no machine's host.
+A checkpoint whose sandbox was destroyed before the restart is not read back, because the host lists sandboxes and not checkpoints: it is reached, as before, by a delete or a fork that names its sandbox and state digest.
+A sandbox the ledger does not know is recovered with no project, so its checkpoints are read back with none and answer only to an unscoped key, which is what its sandbox does.
+
 ## Consequences
 
 - A client of `exec/stream` must treat `STREAM_OUTPUT_DROPPED` as a command that ran, with the exit code given, and whose output is incomplete.
@@ -77,6 +105,8 @@ The runner cannot tell a request the owner received from one that never left: a 
 - A control plane that sends a revoke the runner cannot read stops creates on that runner until its next snapshot; it does not stop commands on sandboxes that already run.
 - A tenant that sends many large bodies at once receives `429 runtime_busy` while other tenants are served.
 - A QUIC client pays one more round trip on its first connection.
+- A caller that read `404 CHECKPOINT_NOT_FOUND` from a sandbox-scoped checkpoint delete as "gone" was wrong whenever the forward had failed; it now receives `421` and sends the delete to the owner.
+- Up to five minutes after a checkpoint leaves the host by another road, the runner's index still names it; a delete or a fork of it in that time is answered by the host, which says it is not there.
 
 ## Upgrade and rollback
 
@@ -95,6 +125,12 @@ The authors of the changes reported these tests as passing against a fake facade
 - `one_tenant_cannot_take_the_budget_from_the_others` and `the_whole_budget_binds_whatever_the_shares_say` cover the body budget.
 - `a_command_the_owner_took_and_never_answered_is_not_sent_to_the_owner_again` in `crates/soma-api/tests/runner/forward_unanswered.rs` covers the forward, against an owner on mTLS and HTTP/2 that counts the request and resets its stream.
 
+- The same test covers the checkpoint delete under another runner's sandbox for a forward the owner never answered, and `a_delete_under_another_runners_sandbox_is_misdirected_not_missing` covers it for a forward that was not sent.
+- `a_restarted_runner_still_deletes_a_checkpoint_by_its_id_alone` and `an_indexed_checkpoint_the_host_no_longer_holds_is_dropped_and_the_rest_are_kept` cover the index against a fake store.
+  The real store's listing was not run.
+- `a_facade_that_cannot_list_checkpoints_keeps_the_ones_indexed_through_it` covers a facade that captures and inherits the trait's listing: it failed while the default answered an empty list.
+
 The `error` event reaching a reader that starts reading again within the stall limit is not covered, and no test was found for the QUIC retry.
-The author of this record did not rerun the tests.
+The author of this record did not rerun the tests above the two checkpoint entries.
+The checkpoint tests were run when they were written, on a host without `/dev/kvm`.
 Nothing was run on KVM, and no control plane was run against this build.

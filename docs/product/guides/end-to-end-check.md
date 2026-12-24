@@ -64,8 +64,11 @@ recorded separately in `cleanup-checks.tsv` as `clean`, `leaked`, or `unverified
 
 The stage fails only when a check observed a difference.
 An `unverified` check is printed in the summary and in `cleanup-checks.tsv` rather than being counted as a pass.
-With any check unverified the closing line reads "Every stage passed. Not verified, so nothing is claimed about:" followed by the checks, and not that the sandbox left nothing behind.
-The exit status is the same either way.
+With any check unverified the closing lines name the checks nothing is claimed about, and do not say that the sandbox left nothing behind.
+Such a run exits `3` and not `0`, because a surface nobody read was not shown to be clean.
+`--accept-unverified` takes the checks, out of `processes`, `netns` and `nftables`, that the host is known to be unable to show the user running the check.
+A run whose only unverified checks are accepted ones exits `0`, and its closing line still names them.
+`results.json` lists every unverified check under `cleanup_unverified`, accepted or not.
 
 ## What it does not prove
 
@@ -129,15 +132,15 @@ scripts/end-to-end-check.sh --image alpine:3.20 --expect 'Alpine Linux' \
     --command /bin/cat /etc/os-release
 ```
 
-The exit status is `0` when every stage passed, `1` when one failed, and `2` on a usage or platform
-error.
+The exit status is `0` when every stage passed and every cleanup check was made or accepted unmade, `1` when a stage failed, `2` on a usage or platform error, and `3` when every stage passed but a cleanup check that was not accepted could not be made.
+An option that takes a value and is given none exits `2` with the message `<option> needs a value`.
 
 ## What it writes
 
 Inside the work directory:
 
 - `results.json`, schema `soma.e2e.v1`: the image, host, commit, the first failing stage or `null`,
-  and one object per stage with its status, bounded detail, duration, and log path.
+  the cleanup checks that could not be made, and one object per stage with its status, bounded detail, duration, and log path.
 - `cleanup-checks.tsv`: one row per cleanup check, as name, verdict, and detail.
 - `logs/<stage>.log`: the full untruncated output of each stage. The detail string is bounded to
   200 characters so a summary stays readable; the log is where the whole failure lives.

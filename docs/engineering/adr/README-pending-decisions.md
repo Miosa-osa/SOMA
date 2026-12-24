@@ -131,8 +131,9 @@ Until then a caller can state on the host only the three classes, and the egress
 ### Close an egress window when the service that opened it is gone
 
 `soma-api` closes a window when it runs out, and closes every window when it starts, before it serves a request.
-Nothing closes one while the service is down, because the broker holds no timer.
-Decide whether a window's deadline belongs in the broker, which would add a field to its `SetEgress` request and a timer to the daemon.
+While the service is down nothing closes one at its own `ttl_ms`, because the broker holds no timer.
+The machine host closes it fifteen minutes after its open, the longest `ttl_ms` a caller may state, because an open does not tell the host how long its window is.
+Decide whether a window's own deadline belongs in the open the host receives, or in the broker, which would add a field to its `SetEgress` request and a timer to the daemon.
 
 ### End a running command on a hosted machine
 
@@ -222,12 +223,14 @@ The one rule that covers all of them: before a process of a new build is started
 
 | Shared state | What goes wrong with both builds running | Recorded in |
 | --- | --- | --- |
-| Instance records under a state root | A build from before terminations took the Instance turn ends an Instance without holding it, and a new process that wins the turn concludes the other died and runs the same cleanup beside it. | [ADR 0105](0105-bounded-termination-waits-and-launch-settlement.md) |
-| Suspensions under a state root | An older process takes no claim, writes no mark and holds no lock on its plaintext, so a new process can resume the same Suspension, and its sweep removes plaintext the older process is using. | [ADR 0108](0108-local-suspension-custody-sealed-checkpoints-and-the-docker-contract.md) |
-| Jail leaves under a cgroup root | An older launcher holds no lock on its leaves, so they look unowned, and `JailLedger::recover` would kill what is in them. | [ADR 0085](0085-jail-leaf-ownership-lock.md) |
+| Instance records under a state root | A build from before terminations took the Instance turn ends an Instance without holding it, and a new process that wins the turn concludes the other died and runs the same cleanup beside it. A build from before a launch took the turn launches without holding it. A launching record that a termination claimed carries `ending`, and a failed launch sent again over an unsettled attempt carries `relaunched`; an older build refuses either record as corrupt, so it can neither inspect, launch over nor destroy that Instance. | [ADR 0105](0105-bounded-termination-waits-and-launch-settlement.md) |
+| Suspensions under a state root | An older process takes no claim, writes no mark and holds no lock on its plaintext, so a new process can resume the same Suspension, and its sweep removes plaintext the older process is using. An unreleased build of this branch reads `ran` only on the line after the mark, so a claim file of mark, `unsure`, `ran` reads there as not run. | [ADR 0108](0108-local-suspension-custody-sealed-checkpoints-and-the-docker-contract.md), [ADR 0105](0105-bounded-termination-waits-and-launch-settlement.md) |
+| Machine host socket names in the host directory | The directory lock excludes only processes of the new build. An older process unlinks a name it could not connect to, and an older machine host unlinks its Instance's name by path when it leaves, so it can take the name of a new host. The displaced host notices within about fifteen seconds, stops serving and releases its machine; until then two hosts can hold a machine for one Instance. | [ADR 0108](0108-local-suspension-custody-sealed-checkpoints-and-the-docker-contract.md) |
+| Egress windows of machine hosts that keep running | A machine host started by an older build has no second socket and no deadline, so a close for its sandbox waits behind a running command and nothing closes its window while no service runs. | [ADR 0096](0096-egress-windows-on-the-loopback-listener.md) |
+| Jail leaves under a cgroup root | An older launcher holds no lock on its leaves, so they look unowned, and `JailLedger::recover` would kill what is in them. A release of an Instance that finds neither a host nor a jail record does exactly that to the leaf named after the Instance, so it ends the worker of an older machine host that still runs. A launch for such an Instance kills nothing and is refused while that leaf holds a process. An older machine host writes no jail record, and the leaf of a prepared worker it claimed has a name that cannot be derived, so a release of its Instance after it has gone answers complete without having looked at that jail. | [ADR 0085](0085-jail-leaf-ownership-lock.md), [ADR 0098](0098-volume-destroy-names-its-instance-and-launch-ownership-switch.md) |
 | Staging under `.incoming` of a prepared store | An older publisher holds no lock on its staging directory, so the next publish of a new build removes it while it is being filled. | [ADR 0113](0113-prepared-publish-bounds-sparse-holes-and-locks-its-staging.md) |
 | The `soma-hostd` socket path | An older daemon takes no lock beside its socket, so a new daemon can replace the socket of one that is between its bind and its listen. | [ADR 0109](0109-hostd-launch-starts-its-worker-and-one-daemon-serves-a-socket-path.md) |
-| The `soma-hostd` pool ledger | An older daemon ignores `owner.lock` and `operations.retired`, so two builds on one ledger reconcile each other's workers, and after a rollback a late replay of a retired operation can be granted a second worker. | [ADR 0031](0031-persistent-host-runtime-ownership.md), amendment |
+| The `soma-hostd` pool ledger | An older daemon ignores `owner.lock`, `operations.retired` and `retired.workers`, so two builds on one ledger reconcile each other's workers, after a rollback a late replay of a retired operation can be granted a second worker, and after a rollback over an interrupted retirement the older daemon reconciles the half-removed workers as open ones until the new build opens the ledger again and removes them. | [ADR 0031](0031-persistent-host-runtime-ownership.md), amendment |
 | The `soma-netd` state root | The ledger's retention and the recovered endpoints rest on one broker for one state root; an older broker reads no `.ports` file and prunes nothing. | [ADR 0083](0083-network-ledger-retention-and-port-records.md) |
 
 Three further effects of an upgrade or a rollback need no second process to go wrong.
@@ -249,13 +252,19 @@ These were found while the records above were written and are not yet fixed.
 
 - The comment on `activation` in `crates/soma-local/src/backend/kvm/network.rs` still describes a launch that returns before its network is proven; [ADR 0086](0086-launch-reports-only-a-proven-network.md) names it.
 - The module comment of `crates/soma-api/examples/runner_files/main.rs` still tells its reader to export `SOMA_ALLOW_UNCERTIFIED_GENERATION`, which no code reads.
-  The scripts no longer export it; retained evidence logs and the benchmark provenance list still name it, as a record of what was set at the time.
+  The scripts no longer export it, and the benchmark harness under `benchmarks/local_alpha` no longer reads it or forwards it to the engines it starts.
+  An earlier revision of this list and of the claim ledger said no code read it while that harness still did.
+  The harness's provenance keeps the member `allow_uncertified_generation` and always records it false, so retained results still validate; retained evidence logs still name the variable, as a record of what was set at the time.
+  The launch command in `docs/product/guides/templates.md` still sets it, to no effect.
 - A sandbox reached through the wrong backend is refused as a state-store failure of kind `Corrupt`, which reads as a damaged store (ADR 0114).
 - The verification gate of [ADR 0034](0034-per-sandbox-state-and-suspension.md) that asks for two concurrent resumes of one Suspension contradicts the code, which resumes a Suspension once (ADR 0108).
 - No test was found for the two `409` answers of a resize (ADR 0111).
 - The directory trees in `docs/engineering/architecture/module-map.md` still list seven files that no longer exist under those names: `request.rs` and `platform.rs` of `soma-vmm`, `x86_64/cmdline.rs`, `x86_64/cpuid.rs` and `virtio/devices/block/backend.rs` of `soma-kvm`, and `generation/process/capture.rs` and `generation/process/supervise.rs` of `soma-generation`.
 - The seven Docker lifecycle tests in `crates/soma-local/tests/docker_lifecycle.rs` are ignored without a Docker daemon and no gate runs them.
-- A launch the backend answered and the engine refused as not matching what was asked is recorded as a failed launch and settles as `NeverRan`, although a guest may have run; the record has no field that tells the two apart (ADR 0105).
+- Every launch that ends in its own failure with its cleanup complete settles as `NeverRan`, which says no machine was published and not that no guest ran: a launch whose guest booted and failed its readiness, and one the backend answered and the engine refused, settle the same as one the backend refused before it built anything.
+  The record keeps neither the failure's kind nor how far the backend came, and the `Backend` trait has no contract for it, so telling them apart needs a new backend interface (ADR 0105).
+- The machine host's own deadline for an egress window is the fifteen minute ceiling and not the caller's `ttl_ms`, because an open does not carry it; `soma-api` states the same ceiling a second time in `MAX_WINDOW`, and the module comment of `crates/soma-api/src/egress.rs` still says the host holds no timer (ADR 0096).
+- No test drives a workspace start that a termination claimed, and none drives the file store's turn from two processes (ADR 0105).
 - No test launches a machine from a Suspension, so the order in which a resume notes its mark as `unsure` and launches is read from the code and not run (ADR 0105).
 - At the runner's recovery, a sandbox whose deny the host answers while still open is logged and never asked again, because the runner records a deny as owed only for a failed open (ADR 0096).
 - An automatic host port of a network assignment written before ports were recorded is unknown to the ledger, so a later claim can still be given it; closing that needs the port read back from the kernel's translation table (ADR 0083).

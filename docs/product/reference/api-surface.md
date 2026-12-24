@@ -95,6 +95,9 @@ A relayed answer carries the header `soma-runner-url`, the owner's address as `h
 A call the runner did not pass on is answered `421` with the body `{"error":"misdirected","runner_url":"<owner>"}`.
 That is the answer when no peer is configured for the tag, when the link to the owner cannot be opened, when the request asks for a tunnel upgrade, and when its body is a streamed upload.
 The owner has not seen such a request, so the caller sends the same request to `runner_url`.
+`DELETE /api/v1/sandboxes/{id}/checkpoints/{checkpoint}` is answered this way like every other call that names a sandbox in its path, whatever its body, and never `404 CHECKPOINT_NOT_FOUND` by a runner that does not hold the sandbox.
+A sandbox id in that path that cannot be read is answered `400 INVALID_ID`, where it was `404 CHECKPOINT_NOT_FOUND`.
+`DELETE /api/v1/checkpoints/{checkpoint}` names no sandbox in its path: it is answered by the runner it was sent to, which answers `421` when the body names another runner's sandbox and `404 CHECKPOINT_NOT_FOUND` when the body names none and that runner has no record of the checkpoint.
 
 A call that was handed to the owner's link and never answered is treated by its method.
 `GET`, `HEAD`, `PUT`, `DELETE`, `OPTIONS` and `TRACE` are answered `421` as above, because sending one again does nothing the first did not.
@@ -260,10 +263,12 @@ The request must use the source owner's bearer key and an isolated shape.
 
 ## Capture refusals and the list of published checkpoints
 
-`POST /v1/sandboxes/{instance}/checkpoints` answers `409` for a capture the host refuses, and from 1.16 the code names the cause.
+`POST /v1/sandboxes/{instance}/checkpoints` answers `409` for a capture the host refuses, and the code names the cause to a request that states `soma-api-version` 1.16 or later.
+A request that states an earlier version, or no version, is answered `409 checkpoint_refused` for each of the three named causes, as those versions answered them.
 `sandbox_paused` is a paused sandbox, `memory_plugged` is a guest that kept memory added after boot, and `volume_not_attached` is a declared durable volume that is not attached.
 `checkpoint_refused` remains for a cause the host does not name, and is the only one of the four that a later attempt may not meet.
 A machine whose holding process was built before 1.16 still answers `checkpoint_refused` for all four.
+The public runner's `POST /api/v1/sandboxes/{id}/checkpoints` takes no version, and answers `409 checkpoint_refused` for all four; for the three named causes `error.details.cause` is `sandbox_paused`, `memory_plugged` or `volume_not_attached`.
 
 `GET /v1/sandboxes/{instance}/checkpoints` answers `instance_id` and `checkpoints`, the receipt of every checkpoint the sandbox has published on this host, ordered by `checkpoint_id`.
 Each entry is the receipt its capture answered, so a caller whose capture request timed out can record or discard what was published.
@@ -317,16 +322,25 @@ Retry with the same values to recover the original receipt.
 A sandbox whose record is between two states answers `409 operation_in_progress`, which is retryable, to a request that states `soma-api-version` 1.16 or later ([ADR 0091](../../engineering/adr/0091-unfinished-operations-answer-operation-in-progress.md)).
 A request that states an earlier version, or no version, is answered as those versions answered the condition: `409 state_conflict` with `retryable` false.
 Such a caller cannot tell an unfinished operation from a settled refusal, so a caller that reconciles a create must state 1.16.
+A service that serves a minor below 1.16 refuses a request that states 1.16 with `400 api_version_unsupported` before any route runs, so a caller that states it reads `GET /v1/version` first, or handles that `400` by stating the minor the answer's `soma-api-version` header names.
 The record is in that condition while a create is launching the machine, while a stop or a destroy is tearing it down, and, for filesystem and terminal calls only, while a command runs.
 `GET /v1/sandboxes/{instance}`, the command route, the filesystem and terminal routes and `POST /v1/sandboxes/{instance}/stop` can answer it, and so can a create whose earlier interrupted launch could not be cleaned up.
 A create repeated with the same request while its first launch is still running answers it too, and rolls nothing back; the same create sent again after the launch answered is replayed.
 A create or a restore of an identity that another operation holds while the service has no record of it answers it as well.
+So does a create, a restore or a start of a sandbox that has ended while another request still holds it: the launch waits up to 2 seconds for that request, which is only reading or replacing the record, and answers this code when it has not let go by then.
 A command, a filesystem call and a terminal call sent during a launch are answered this way at once and do not wait for the launch.
 The code does not say that a process is still working: a record a dead process left behind answers the same way.
 Only `404 machine_not_found` means that the sandbox is absent.
 A caller that gives up on a launch sends `DELETE /v1/sandboxes/{instance}`, which rolls back a launch that never finished and answers `404 machine_not_found` when there is nothing to destroy.
 A `DELETE`, a stop or a suspension sent while the launch is still running waits for it, and is answered `429 turn_busy` when the launch has not answered within the 30 seconds a termination waits.
-It never rolls back a machine the host is still building: the same `DELETE` sent again after the launch answered destroys the machine the launch built.
+A request that does not state `soma-api-version` 1.16 or later is answered the retryable `500 state_store_failure` in its place.
+It never rolls back a machine the host is still building.
+A stop or a suspension so refused changed nothing, and the launch goes on.
+A `DELETE` so refused has claimed the launch: the launch does not publish its machine, rolls it back, and its create or start is answered `409 state_conflict` with `retryable` false.
+The same create sent again is answered `409 replay_unavailable`, a start sent again starts the stopped sandbox, and the same `DELETE` sent again records the destroy.
+A claimed launch that could not roll back stays between two states and refuses every create and start with `409 state_conflict`, and the `DELETE` sent again rolls it back.
+A sandbox that keeps checkpoints then still lists as launching until the start that was claimed is sent again, which puts it back to stopped and is refused, or until its checkpoints are discarded with it.
+A `DELETE` that gave up while the service has no record of the sandbox is answered `404 machine_not_found`; a create that had not yet written its record goes on.
 For a request that states 1.16 or later, `409 state_conflict` means only a sandbox whose state is settled and forbids the operation.
 The public runner's callers state no `soma-api-version`, so the `filesystem` and `terminal` calls it forwards are answered `409 state_conflict` for this condition.
 
@@ -409,9 +423,13 @@ A close that is not answered `200` leaves the egress possibly open, and the serv
 `base` is the `egress` and `windowed` the create named, and is null for a sandbox whose create named no network or that this process did not create and found holding no bundle after a restart.
 It is the service's record and not a reading of the kernel, so a null `base` proves nothing about the sandbox's egress.
 
-The service closes a window when its `ttl_ms` runs out, whether or not the caller returns.
-A restart of the service asks every sandbox on the host to deny before it closes anything else, because the timers ended with the previous process.
-Nothing closes a window between the end of one process and the start of the next.
+The service asks the host to close a window when its `ttl_ms` runs out, whether or not the caller returns, and keeps the window on record and keeps asking until the host confirms.
+The close does not wait for a command the sandbox is running: the machine host answers it on a second socket.
+A machine host started by a build before that socket existed answers a close only when the running command has ended, so on such a host a window that runs out during a command stays open until then.
+A restart of the service asks every sandbox on the host to deny before it closes anything else, because the service's timers ended with the previous process.
+Between the end of one process and the start of the next, no window is closed at its own `ttl_ms`.
+The machine host closes it by itself fifteen minutes after it was opened, which is the longest `ttl_ms` a caller may state; a machine host started by an earlier build holds no such timer.
+None of this was observed on a KVM host.
 
 | Status and code | Meaning | Retryable |
 | --- | --- | --- |
@@ -497,10 +515,15 @@ Two stops or suspensions may wait at one sandbox, and two destroys beside them; 
 Beyond those they answer `429 sandbox_busy` and `503 runtime_busy` as the other routes do.
 The public runner leases from the same workers, so its commands, its `fs` and `files` calls, its read of one sandbox, its pause, resume and checkpoint, its egress open and close, the dial of its tunnels, and the `filesystem`, `terminal` and `stop` calls it forwards are counted against the same shares, by the tenant of the key that made them.
 A runner egress close that is refused for want of a place or a worker leaves the window it names due at once, so the runner's sweep closes it whether or not the caller asks again.
+A runner destroy is counted among its tenant's destroys in the same way, so a tenant with a sixteenth of the workers, and at least one, already waiting on destroys receives `429 TENANT_BUSY` for the next, and the sandbox it named is left as it was.
+The same admission can answer `429 SANDBOX_BUSY` when two destroys of that one sandbox already wait; the runner claims a sandbox for one destroy at a time before it asks, so that takes destroys of the same sandbox waiting on the loopback listener.
+The destroy the runner's reaper sends for an expired sandbox is the runner's own and takes no tenant's place.
 A runner call beyond its sandbox's share is answered `429 SANDBOX_BUSY` and one beyond its tenant's share `429 TENANT_BUSY`, before any worker is taken; both are retryable and carry `retry_after_ms`.
 A place on the runner is held until the call it was taken for has ended, whether or not its caller is still connected.
 A stop, a suspension or a destroy waits at most 30 seconds for another operation, most often a running command, to let go of its sandbox, and then receives `429 turn_busy`.
-A stop or a suspension so refused changed nothing; a destroy so refused has already closed the sandbox to new commands, and the same destroy sent again finishes it.
+`turn_busy` on these three routes is sent to a request that states `soma-api-version` 1.16 or later; a request that states an earlier version, or none, receives `500 state_store_failure` with `retryable` true, which is what the same conflict answered before 1.16.
+A stop or a suspension so refused changed nothing; a destroy so refused has already closed the sandbox to new commands, or claimed the launch it waited behind, and the same destroy sent again finishes it.
+A stop or a suspension that was still releasing the machine when a destroy gave up behind it is answered `500 state_store_failure`, and the destroy sent again records the end.
 A destroy does not wait for a running command to end by itself: it asks the backend to release the machine under it.
 The KVM host cannot do that while the command runs, because a machine there answers one caller at a time: such a destroy waits up to 120 seconds, fails with the sandbox as it was, and succeeds when sent again after the command has ended.
 A connection beyond the service's connection limit receives `503 connection_limit`.

@@ -87,24 +87,56 @@ The repeat cannot reap the dead worker, because no handle to it outlives the fir
 A machine host does not live for as long as its Instance can be asked about.
 It leaves by itself when its guest powers off or its worker dies, when nobody has used a machine without `keep_alive` for 30 minutes, when its listener fails, and when the client of its launch is gone before the answer, and it can be killed.
 As first built, a host that left with its jail unproven left nothing that said so: the next destroy found no host, looked only at the host's own live cgroup leaf, and answered a complete cleanup of an Instance nobody held.
-A host now writes the name of its jail's cgroup leaf beside its socket once the machine is launched, in `crates/soma-local/src/backend/kvm/host/jail_record.rs`, and removes it only when a release of its own proved the jail gone.
+A host now writes the name of its jail's cgroup leaf beside its socket once the machine is launched, in `crates/soma-local/src/backend/kvm/host/jail_record.rs`, and removes it only when a release of its own proved gone every jail the record names.
 A cleanup that finds no host reads that record, kills what the leaf still holds, removes the leaf and the jail root, and answers a cleanup failure, every time it is asked, until nothing is left.
 It does so on a graceful cleanup as on a forced one, and once the jail is proven gone it removes the dead socket name the host left (ADR 0108).
 The next host of the same Instance does the same before it builds anything, and refuses the launch with a resource conflict over a jail that will not go.
-The record holds the leaf's name and nothing else.
-The cgroup root and the jail root parent come from the reader's own configuration, so a reader that was not configured to build jails, and a record that is not one whole leaf name, both answer a cleanup failure until an operator removes the record.
+The record holds leaf names, one to a line, and nothing else.
+More than one is the jail of a launch that failed and whose teardown was not proven, beside the machine's own.
+That includes the jail a host tore down without proof before a launch that then succeeded, such as a prepared worker it dropped.
+A host's release reclaims those once its machine is released, rewrites the record with the ones that would not go, and answers a cleanup failure while one is left, so the destroy is asked again and a guest restart is not launched over it.
+The machine itself is released by then: the host stays up without a machine, each destroy sent again tries the leftover jails again, and the one that succeeds reports that the host owned no machine.
+A release that cannot lock its socket directory, or that reads its own record and finds it not whole or cannot read it, answers a cleanup failure too, where it answered a complete cleanup.
+A release by a host whose socket name is no longer its own leaves the record beside that name alone (ADR 0108).
+A record names at most four leaves, the ones it already names are kept first, and a write that would name a fifth is refused and logged with the record left as it was: a launch whose record cannot be written is refused as unavailable and its machine released, and the leaves a failed launch left are then only in the log.
+The record exists only on this branch, and an unreleased build of it wrote and read exactly one name, so such a build reads a record of several as not whole and fails closed over it.
+The cgroup root and the jail root parent come from the reader's own configuration, so a reader that was not configured to build jails, and a record that is not whole leaf names, both answer a cleanup failure.
+A record that is not whole stays until an operator removes it or the host machine restarts: the first use of the socket directory in each boot removes the unreadable records and the staged `*.jail-new` files the boots before it left, and marks the directory with a file named `jail-records-of-boot-` and the kernel's boot id so it is done once.
+No clock is read for that, and a whole record from an earlier boot is kept and reclaimed as any other.
+Until then every release of that Instance, a forced one included, fails as a cleanup failure and every launch of it is refused with a resource conflict.
+As first built the record was not synced and nothing swept it, so a loss of power could leave an empty record that held its Instance that way for good; an earlier revision of this decision stated the two halves apart and never that outcome.
+Only bytes that were read and are not a record count as unreadable there.
+A record that could not be opened or read may be whole, so a pass that meets one removes nothing and leaves no mark, and the next use of the directory looks again.
+Until a pass completes, the pass of another process can remove a file a host has staged and not yet named, and that host's write is then refused, which fails closed.
 
 A guest restart follows from the same rule.
 A machine host whose guest restarted releases the old machine and launches it again in place.
-When that release cannot prove the jail gone, the host no longer launches again over it: the relaunch is refused, the host leaves, and the Instance reads as lost until it is destroyed.
+When that release cannot prove gone the machine's jail or another jail the record names, the host no longer launches again over it: the relaunch is refused, the host leaves, and the Instance reads as lost until it is destroyed.
 
 Limits of the record, stated and not fixed:
 
 - It is written after the launch built the jail, so a host killed between the two leaves a jail with no record.
+  The next launch of that Instance kills nothing in a leaf no record names, so it can be refused with a resource conflict until that leaf has emptied or a release has reclaimed it.
 - A host that cannot write the record refuses the launch and releases the machine, and a release that fails at that moment leaves a jail with no record.
 - A prewarmed jail that no Instance was assigned to has no socket and no record.
 - A process that holds its own machine, as `soma run` does, has no socket and writes no record.
-- The record is not synced, because no jail outlives a restart of the host machine.
+- The record's bytes are synced before the rename that names them, so a power loss leaves the name on a whole record or on none.
+  The rename is not synced, because no jail outlives a restart of the host machine.
+  An empty record under the name would otherwise fail every release and every launch of its Instance.
+- A machine host started by a build before the record wrote none.
+  Where no record is found, the leaf a launch that claimed no prepared worker names after its Instance is looked for all the same, on a host configured to build jails.
+  Such a host holds no lock on its leaf either (ADR 0085), so its leaf cannot be told from one whose supervisor is gone.
+  A release that finds neither host nor record kills what that leaf holds and removes it, which ends the worker of an older host that is still running.
+  Where the live cgroup subtree is configured the host process itself has left or been killed before that; elsewhere it may still run.
+  A launch kills nothing there: it removes the leaf and the jail root when the leaf holds no process, and is refused with a resource conflict when the leaf holds one or its state cannot be read.
+  This is a trust assumption of the release path: no record and no lock is read as no living owner.
+  The leaf of a prepared worker such a host claimed has a name that cannot be derived, so a release that finds neither host nor record still answers complete for it.
+- A launch that fails tears its jail down, and a teardown that was not proven is logged to standard error and written to the record before the host leaves.
+  The next launch of that Instance is then refused with a resource conflict, and its next release fails, until the jail is reclaimed.
+  As first built, the result of that teardown was discarded and the Host's ownership withdrawn all the same.
+  The ownership is still withdrawn; the record is what holds the Instance to the jail.
+  That needs a host with a socket, so a process that holds its own machine only logs it.
+- The fsync of a record cannot be tested without a crash, and no power loss was simulated.
 
 The reclamation above would replace all of this.
 
@@ -118,6 +150,12 @@ It checks that the refused destroy answers `409 VolumeInstanceMismatch` and leav
 What it leaves in the way is a file in the jail root, since a plain directory cannot stand in for a cgroup leaf that has not drained.
 `a_destroy_that_finds_no_host_reclaims_the_jail_the_host_left_unproven` in `crates/soma-local/src/backend/kvm/lifecycle/resident/unproven_tests.rs` plays a host that recorded its jail, failed its own release and left, then drives the cleanup of an Instance no host answers for: it fails while the jail root cannot be removed and with no jail configuration, and completes once the root is empty.
 `a_record_that_is_not_whole_proves_nothing` covers a damaged record.
+`crates/soma-local/src/backend/kvm/host/tests/records.rs` holds the rest.
+`a_record_left_unreadable_by_an_earlier_boot_does_not_hold_its_instance` drives the function a release decides by with two boot names, `an_instance_with_no_record_is_not_settled_while_its_jail_is_left` covers the leaf named after an Instance, and `the_jail_a_failed_launch_left_is_written_down_and_reclaimed` and `only_an_unproven_teardown_is_remembered_for_the_record` cover the functions a failed launch's teardown and the host call, not a teardown with a real jail handle, which needs root and was not run.
+`a_release_keeps_the_record_of_a_jail_it_could_not_reclaim` calls the host's release with a record that names the machine's leaf and one more whose root cannot be removed, for a host that holds its socket name and no machine, so the machine's own leaf is one that is already gone.
+`a_full_record_is_not_rewritten_without_the_jails_it_names` fills a record and adds a fifth leaf.
+`a_record_that_could_not_be_looked_at_is_not_swept` uses a name that resolves to itself for a record that cannot be opened.
+`a_launch_does_not_kill_what_a_leaf_no_record_names_holds` uses a directory with a `cgroup.events` file for a leaf, and reads the file a kill would leave there; no process was in it.
 Both run without root, so the jail is a directory with a file in it and its cgroup leaf is one that is already gone: no worker was killed and no real leaf drained in either.
 `the_ownership_switch_opens_a_backend_on_a_socket_nothing_serves` in `crates/soma-local/src/backend/kvm/opening_tests.rs` opens a backend with a socket that nothing serves: the opening is refused without the switch and succeeds with it off.
 `only_the_off_words_of_the_ownership_switch_drop_the_socket` in `crates/soma-local/src/backend/kvm/runtime_tests.rs` checks which values count as off.

@@ -10,6 +10,8 @@ The MCP server no longer hands an open backend choice to the local runtime's aut
 The change is part of the same branch as this record, so this record names it by its rule and not by a commit.
 Before it, a tool call that left the backend as `auto` or `local` got that selection, which on Apple Silicon macOS picks Docker when its daemon answers, and a call could also name Docker.
 The change alters a trust assumption, what kernel isolation a tool call may accept, and no decision recorded it.
+The subject line of the commit that made it says the two surfaces agree on the automatic backend.
+They do not, on purpose, as the decision below states, and a pushed subject line is not reworded, so this record is what holds.
 
 Separately, a stop that finds a command whose host process died reports the interruption and ends the record, and the same stop sent again then succeeds.
 Both surfaces reported that failure as final.
@@ -57,12 +59,14 @@ Over the shared state root, while Docker's daemon answers, neither surface reach
 The authors of the changes reported these tests as passing.
 
 - `an_open_call_on_macos_is_an_apple_machine_unless_the_operator_chose_docker` covers the rule as a pure function, on Linux.
-- `a_stop_told_to_send_again_is_recorded_when_it_is_sent_again` in `crates/soma-cli/src/app/failure_tests.rs` and `a_stop_told_it_may_be_sent_again_is_recorded_when_it_is` in `crates/soma-mcp/src/local/failure_tests.rs` take the failure from a real engine over a test backend: a first engine dies inside a command, a second engine over the same store sends the stop, and the failure goes through `stop_failure` and `map_stop_failure`, the functions the two surfaces call.
-  Each asserts that the answer is retryable and carries the receipt, and that the identical stop is then recorded.
+- `a_stop_told_to_send_again_is_recorded_when_it_is_sent_again` in `crates/soma-cli/src/app/failure_tests.rs` and `a_stop_told_it_may_be_sent_again_is_recorded_when_it_is` in `crates/soma-mcp/src/local/failure_tests.rs` take the failure from a real engine over a test backend: a first engine dies inside a command, a second engine over the same store sends the stop, and the engine's answer goes through `stopped`, the function in `crates/soma-cli/src/app/operation.rs` and in `crates/soma-mcp/src/local.rs` that each surface answers every stop with.
+  Each asserts that the first answer is retryable and carries the receipt, and that the identical stop is then answered as stopped.
 - `a_command_that_finds_itself_abandoned_is_not_told_to_ask_again` in both files shows the same condition reported by the command itself is not retryable.
 - `a_stop_that_finds_an_interrupted_command_succeeds_when_sent_again` covers the engine behavior the mappings rest on, with a test backend.
 
 These replace two tests that read the mapping tables back and could not fail for what they named.
-The CLI's mapping is private to `stop_failure`, so the stop path no longer compiles if it is routed around it; nothing equivalent holds the MCP server's call of `map_stop_failure` in place.
+A first version of them called `stop_failure` and `map_stop_failure` directly, so pointing either surface's stop at the general mapping again left them green.
+`stopped` is now the one place on each surface that chooses the stop's mapping, and the tests fail when it chooses another.
+The dispatch arm that calls `stopped` takes the local runtime, which no test can build without a backend, so a stop routed around `stopped` altogether would still not be caught.
 Nothing was run on macOS, and nothing was run on KVM.
 The author of this record did not rerun the tests.

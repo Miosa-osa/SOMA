@@ -25,6 +25,9 @@ The rules are in `crates/soma-guest-agent/src/executor.rs`, its submodules `pipe
 - Output a member left in a pipe before it let go is delivered too, however slowly the caller takes it.
   When the agent first finds that no member holds a pipe, it counts the bytes in each pipe once more and reads that many before the command ends.
   Bytes of that count still unread at the command's deadline make the command a timeout.
+  Bytes of a count that are no longer in the pipe are not owed: before each read of owed bytes the agent lowers what it owes to what the pipe holds.
+  Only the agent is meant to read these pipes, but a process running as root in the guest can open the agent's reading end and take bytes first.
+  As first built the count was never lowered, so after such a read the agent polled the pipes without a timeout, at its realtime priority, until the command's deadline and then reported a timeout; a review found it by reading.
   As first built, the bytes owed were counted once, when the command's own process exited, and a wait that lapsed with no holder ended the command with no last read: what a member wrote after that count and left behind, up to a pipe-full for each stream, was dropped with the status of a clean exit.
 - A member that still holds a pipe at the command's deadline makes the command a timeout.
   Before, the command reported its own process's status, the output was cut and the member was killed.
@@ -43,7 +46,9 @@ A reading during which a member disappeared is not believed: the table is read a
 A reading has the limit of every drain, 100 milliseconds past the command's deadline.
 The limit is checked before every entry of the process table, of a member's thread list and of a descriptor list, including the second listing that confirms a pass.
 A reading that reaches the limit starts no further read and counts as still holding, which ends the command as a timeout.
-Only the single read already under way can finish after the limit.
+What can finish after the limit is the single read already under way and, for the entry it belongs to, the lookups in two sorted sets of process identifiers.
+As first built, a pass sorted the whole listing and compared every member it found gone against an unsorted list of all it had seen gone, and neither step asked about the limit; a review found that by reading.
+A pass now visits the members in the order `/proc` lists them and not by ascending process identifier, which changes no answer.
 
 ### What a timeout is, and what it kills
 
@@ -64,6 +69,12 @@ The caller that held it is gone and its successor cannot name it.
 
 `scripts/persistence-gate.sh` starts its background process in gate 1 with `setsid sleep 600 >/dev/null 2>&1 &`.
 The gate now fails when that process is not running before the stop, and an adapter answers `pgrep -f '[s]leep 600'`.
+
+The gate and the Step A adapter it is run through were corrected in a later round.
+`scripts/stepa-gate/host-api.sh` had no `read` call, the adapter sent one, and the gate discarded the adapter's standard error, so gates 1 to 3 reported changed content on every run and the Step A gate could not pass; it failed closed.
+The helper now has the `read` call, and its delete and its create from standard input exit non-zero on an answer outside the 200s, where they discarded it.
+`scripts/persistence-gate.sh` shows the adapter's standard error, reports a read the adapter could not make as a failed read and not as changed content, and fails gate 1 when the check for a surviving process itself fails, which it used to read as no survivor.
+None of this was run against a host: the contracts below use a fake API and an ssh stub.
 
 ## Consequences
 
@@ -94,12 +105,19 @@ They run the executor on the host, not in a guest.
 - `output_written_in_the_group_after_the_command_exited_is_delivered`, `a_group_member_that_gave_the_pipes_up_is_not_waited_for` and `a_group_member_that_holds_the_pipes_past_the_deadline_makes_the_command_a_timeout` cover the completion rule.
 - `output_a_group_member_left_in_the_pipe_before_it_went_is_delivered_to_a_slow_sink`, `output_left_in_the_pipe_at_the_deadline_makes_the_command_a_timeout` and `a_group_that_let_go_is_done_only_after_what_it_left_was_counted_and_read` cover the count taken when the group lets go.
 - `a_pass_whose_time_runs_out_reads_no_further_member_and_answers_as_held` and `the_shipped_reading_of_a_member_answers_as_held_wherever_its_time_runs_out` cover the time bound on a reading, the first with a scripted table and both with a clock the test steps.
-  Neither measures how long one read of a large `/proc` takes.
+  Neither measures how long one read of a large `/proc` takes, and no test measures the lookups that replaced the sort and the list.
+  The second test counted the descriptors of a child directly after `spawn` returned and failed once for a reviewer (6 against 15) and passed on every rerun.
+  `spawn` can return before the kernel has closed the descriptors the test process marked close-on-exec, so the count could be of a table the reading no longer found.
+  The child is now a shell that reports that it runs before anything is counted, and then waits on its standard input.
+  After that change the two tests passed in 25 runs of their module and 7 runs of the executor tests on one Linux x86_64 host; the earlier failure was not reproduced there before or after.
+- `bytes_another_reader_took_are_not_polled_for_until_the_deadline` covers owed bytes that another reader took, through the output loop with a second reader of the same pipe; without the recount it runs to its deadline and fails.
 - `a_process_that_left_the_group_and_gave_the_pipes_up_outlives_a_command_that_ends_at_once` runs the gate's command shape.
 - `a_pipe_is_told_by_its_link_text_and_a_file_named_like_one_is_not_a_pipe`, `a_process_whose_first_thread_has_exited_still_holds_what_its_other_threads_do` and `a_pass_in_which_a_member_went_is_not_believed_and_the_next_one_finds_its_child` cover the holder check.
 - `terminal_precedence_is_limit_then_deadline_then_ending` covers the status.
 - `a_command_that_ran_over_takes_only_what_it_started_and_nothing_listed` and `the_command_sweep_keeps_the_listed_survivor_and_kills_and_collects_the_stray` cover the sweep, the second over a process table limited to the test's own children.
-- `scripts/tests/persistence-gate-contract.sh` covers the gate against a fake adapter.
+- `scripts/tests/persistence-gate-contract.sh` covers the gate against a fake adapter, with cases for a read that cannot be made and a survivor check that fails.
+- `scripts/tests/stepa-gate-contract.sh` drives every adapter call, write, read, exec, stop, start, reboot, api-restart and an unknown one, through the generated adapter and the real helper against a strict ssh stub and a fake API, and runs gates 2 and 3 through them; before, it exercised `start` alone.
+  Its first-phase ssh stub still answers unknown preflight probes with success, by design.
 
 The sweep after a timeout runs only when the agent is PID 1, so the kill of a detached process after a held-pipe timeout was not observed.
 No test closes a terminal through a reconnect.

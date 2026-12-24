@@ -22,7 +22,9 @@ A discard needs the checkpoint's `state_digest`, which only the lost answer carr
 
 ## Decision
 
-All four changes are additions to API 1.x, and a request or response that was valid before is still valid.
+Three of the four changes are additions to API 1.x, and a request or response that was valid before is still valid.
+The fourth, a capture refusal that names its cause, replaces the code of three existing conditions, so it is sent only to a request that states 1.16 or later, as its section records.
+An earlier revision of this decision called all four additions and sent the new codes to every caller.
 
 ### Restore and fork take the shape and name from the record
 
@@ -53,9 +55,16 @@ The discards and the destroy are not one transaction: a request that fails betwe
 
 ### A capture refusal names its cause
 
-`CheckpointFailure` gains `Paused`, `MemoryPlugged` and `VolumeNotAttached`, answered as `409 sandbox_paused`, `409 memory_plugged` and `409 volume_not_attached`.
+`CheckpointFailure` gains `Paused`, `MemoryPlugged` and `VolumeNotAttached`, answered as `409 sandbox_paused`, `409 memory_plugged` and `409 volume_not_attached` to a request that states API 1.16 or later.
 `409 checkpoint_refused` remains for a cause the host does not name.
 The status is the one all four had, so a caller that reads only the status sees no change.
+The three causes were answered `409 checkpoint_refused` before they had codes, so a new code for them is not an addition to a caller that matches on the old one.
+On the loopback listener a request that states an earlier version, or none, is therefore still answered `409 checkpoint_refused` for all three, with the cause in the message, through the mechanism ADR 0091 describes for `operation_in_progress`.
+An earlier revision of this decision sent the three codes to every caller.
+A request to the public runner states no API version, so `POST /api/v1/sandboxes/{id}/checkpoints` answers `409 checkpoint_refused` for all four causes.
+For the three named ones it carries the cause as `error.details.cause`, with the values `sandbox_paused`, `memory_plugged` and `volume_not_attached`, and in the message.
+`details` is a member the runner's errors already had, so that is an addition; an earlier revision sent the three as codes on the runner too.
+`a_refused_capture_keeps_its_code_and_names_its_cause_in_details` in `crates/soma-api/src/runner/service/checkpoint/route_tests.rs` covers it through `Runner::handle` against a fake host.
 
 The enum is carried by name between the process that holds a machine and the process that asked.
 A holder built before this change still answers `capture_refused`.
@@ -89,5 +98,6 @@ One route that does either atomically would need a new admission path in the eng
 `a_stopped_instance_restores_with_the_shape_its_record_holds` drives the engine's public interface with an in-memory store and a test backend.
 `tests/checkpoints.rs` in `soma-api` drives the four routes through the HTTP parser and router against a route double.
 `a_listing_holds_each_published_receipt_and_refuses_one_filed_under_another_name` reads a temporary directory laid out as the checkpoint root.
-`a_capture_refusal_names_its_cause` pins the status and code of each refusal.
+`a_capture_refusal_is_named_as_the_callers_api_version_names_it` in `crates/soma-api/tests/checkpoints.rs` drives the capture route through `handle` for a request that states no version, one that states 1.15 and one that states 1.16, against a route double that refuses with each cause.
+The unit test in `crates/soma-api/src/handler/checkpoint/refusal.rs` pins the status and code of each refusal on both sides of that gate.
 Nothing was run on KVM: no capture was refused by a real paused machine, by plugged memory or by a detached volume, and no destroy discarded a real checkpoint.

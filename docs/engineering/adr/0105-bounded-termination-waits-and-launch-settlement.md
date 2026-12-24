@@ -23,8 +23,49 @@ One that gives up fails with `ManagedFailure::StateStore(StateStoreFailureKind::
 `LocalRuntime::bound_termination_wait` sets the same bound on the runtime's engine.
 An engine that is never given a bound waits as before.
 
-A stop or a suspension that gave up changed nothing.
-A destroy, and a stop that ends commands, had already recorded that the Instance is ending, so no new command starts, and the same or a later request finishes it.
+A stop that waits for commands, or a suspension, that gave up changed nothing.
+A destroy, and a stop that ends commands, are answered from the record they read as they give up, as the section on what such a termination answers records.
+An earlier revision of this decision said such a termination "had already recorded that the Instance is ending".
+That was false behind a launch, behind another stop that then failed, and over a record that was absent or of an ended Instance.
+
+A destroy, and a stop that ends commands, do not ask for the turn once and wait.
+They read the record, claim what it names, and ask for the turn for 50 milliseconds at a time, reading the record again before each ask (`termination_turn` in `crates/soma/src/engine/managed_termination/turn.rs`).
+A machine that a launch publishes while they wait is therefore recorded as ending at once, and a command that took the turn first has its machine released under it instead of being waited for.
+Before, the claim ran once, so a command that won the turn as a launch let go of it kept the destroy waiting for its whole bound.
+An engine with no bound waits the same way, slice after slice and without an end, through `StateStore::turn_within` and no longer through one call of `StateStore::turn`.
+On a store that keeps the default `turn_within` the first ask waits as `turn` does, so there nothing is read again while it waits.
+
+### A termination that stops waiting answers from the record
+
+A destroy, and a stop that ends commands, that stops waiting for the turn fails with the store's `Conflict` only when the record then says the Instance is ending.
+
+- A machine that was active is recorded as being destroyed, or stopped, as before.
+- A machine another stop or suspension was still ending is claimed from it, under this operation.
+  That operation's own writes are against the revision the claim replaced, so when its cleanup fails it cannot put the machine back to active.
+  When its cleanup succeeds it fails to record itself and answers a store conflict, and the claiming request sent again records the end.
+  A stop never claims from a destroy.
+- A launch still in flight is marked: its launching record gains `ending: true`.
+  The launch holds the turn, so its publishing write is the only thing the mark can meet, and that write is against the revision the mark replaced.
+  The launch releases the machine it built, ends its own record at the mark, and answers `RunFailureKind::LaunchClaimed`, a new variant of that public enum.
+  A create is recorded as a launch that failed, and the identical create sent again is answered with that failure's receipt.
+  A restore or a workspace start puts back the stopped record it was launched over.
+  A claim that lands before the backend fails is ended the same way, under the backend's own failure: the stopped record is put back, or the record is released when the launch was refused for want of a prepared machine, and a destroy sent after that release answers `MachineNotFound`.
+  Before, either write met the mark's revision, failed, and left the record launching.
+- No record is answered `ManagedStateError::MachineNotFound`.
+- The record of an Instance that has ended, and an imported recovery, are decided exactly as under the turn and written against the revision read.
+  Deciding them needs no turn: nothing in them says an operation is under way, and nothing is asked of the backend.
+  Whoever holds the turn and read the same record first loses its own write and is refused.
+
+A claimed launch whose rollback is incomplete, whose storage does not reconcile, or whose process died stays launching and marked.
+No launch is admitted over a marked record: the same create sent again, a restore and a workspace start are refused with `ManagedStateError::OperationConflict` by a caller that gets the turn.
+While the claimed launch is still in flight it holds the turn, and the same launch sent again is answered `ManagedStateError::RecoveryRequired` from the record, as over any launch in flight.
+A command, a filesystem call and a terminal call answer `RecoveryRequired` for it, as for any record left launching.
+A destroy rolls it back and records itself.
+A stop finishes it only when it was launched over a stopped record: it runs the rollback and answers with the stop the Instance was started from, and leaves the record as it is.
+The same start sent again then reconciles what it staged, puts the stopped record back and is refused with `ManagedStateError::OperationConflict`.
+A stop of a marked create answers `ManagedStateError::RecoveryRequired`, as it does of any launch left unfinished, and a destroy ends it.
+
+What these answers do not promise is in Limits.
 
 ### A stop may end a running command
 
@@ -63,9 +104,13 @@ A launch, a restore, a fork and a workspace start take the Instance turn before 
 Before, a launch held no turn: a destroy that read the record between the launch's first write and the backend's answer rolled back a machine that was not built yet, recorded the Instance as destroyed, and left the machine the backend then built running under no record.
 A destroy, a stop or a suspension sent during a launch now waits for the turn, or gives up with the store's `Conflict` on an engine with a bound, and a destroy that gets the turn after the launch published releases the machine the launch built.
 A termination that finds a record left launching while it holds the turn therefore knows the process that launched it is gone, as it knows of a record left executing.
-A launch never waits for the turn: it asks once with a wait of zero and, when the turn is held, answers from the record without writing or releasing anything.
+A launch asks for the turn with a wait of zero and, when the turn is held, answers from the record without writing or releasing anything.
+It never waits behind a machine or another launch.
+The one record it waits over is that of an Instance that has ended, or of an imported recovery: whoever holds the turn there is only reading the record or replacing it, so the launch asks again every 20 milliseconds for at most 2 seconds, and answers `ManagedStateError::RecoveryRequired` when the turn is still held after that (`launch_turn` in `crates/soma/src/engine/managed_launch/turn.rs`).
+As first built on this branch, a launch answered `OperationConflict` from such a record at once, so a start that met a command being refused by a stopped Instance, for the one read that refusal takes, was itself refused with a conflict nobody retries, where a build from before a launch took the turn admitted it.
+The failure a launch has just recorded for the same request is still answered at once, as `ReplayUnavailable`.
 [ADR 0091](0091-unfinished-operations-answer-operation-in-progress.md) lists those answers and what a command, a filesystem call and a terminal call are answered during a launch.
-The cleanup of a launch whose publishing write fails is unchanged: the record stays launching, and the same launch sent again or a destroy rolls it back.
+The cleanup of a launch whose publishing write fails for any reason but a claim is unchanged: the record stays launching, and the same launch sent again or a destroy rolls it back.
 
 ### A launch is settled by the record of that launch
 
@@ -117,20 +162,37 @@ These are stated, not fixed.
 - The bound holds only on a store that overrides `StateStore::turn_within`.
   The method's default waits for the turn without a bound.
   The file store and the in-memory store override it.
-  A launch asks for the turn once through the same method and never waits for it, so on a store that keeps the default a create waits behind whatever holds the Instance.
+  A launch asks for the turn through the same method, so on a store that keeps the default a create waits behind whatever holds the Instance.
+  On such a store a destroy, or a stop that ends commands, reads the record once before it waits and not again, so the claim of a machine published meanwhile waits for the turn.
 - A bounded wait in the file store asks for the lock every 5 milliseconds and does not queue.
   A caller that waits without a bound, such as a command, may be served first every time, so a bounded stop behind a steady stream of commands can give up although the turn was free in between.
   A destroy, or a stop that ends commands, is what ends such an Instance.
+- A destroy, and a stop that ends commands, wait in 50 millisecond slices of that bounded wait even on an engine with no bound, so on the file store they hold no place in the lock's queue either.
+  What they rely on is the claim made without the turn, not their place: once the record says the machine is ending no new command is admitted, so the turn comes free when the operation in flight ends.
+  On a store that keeps the default `turn_within` they queue as before.
+- A launch that waits over the record of an ended Instance gives up after 2 seconds with `RecoveryRequired`, which tells its caller to ask again and does not say what holds the turn.
+  A holder that keeps the turn over such a record for longer than that, which no operation of this engine does, is answered that way for as long as it holds.
 - A backend whose machine answers one caller at a time cannot release the machine under a running command.
   The hosted KVM machine host is one: there a destroy waits behind the command for as long as the backend waits for a release, then fails, and is sent again.
   `crates/soma/src/engine/managed_termination/claim.rs` states this.
+- A termination that stopped waiting ends what its record said when it was read, and nothing that begins later.
+  A launch that holds the turn and has not written its record is, to every reader of the store, a launch that began after a destroy that found no record, and it publishes.
+  A launch admitted after a claimed launch was rolled back, a new create over its failed record or a new start of the stopped record, is a new launch and is not refused because a destroy once gave up.
+  A caller that must end an Instance sends the destroy again until it is answered as destroyed or as not found.
+- A stop finishes a claimed start without reconciling what the start staged, because only the start holds the lease and names the checkpoint.
+  Until the same start is sent again or the Instance is destroyed, such a record lists as launching and refuses every other start.
 - A record keeps one launch.
   Once the record of a launch has been released, or replaced by a later launch that did not stop it first, `launch_settlement` answers `NoRecord` or `Unsettled` for it, and nothing tells whether it ran.
   A Suspension whose resume ran without marking it as spent, because the process crashed or the launch's publishing write failed, and whose Instance was then destroyed and released, is therefore kept and busy, not whole.
   The cost is the other case the engine cannot tell from it: a resume that crashed after writing its mark and before its launch was admitted leaves a Suspension that is whole and still answers every other resume as busy.
   The same resume sent again, a destroy of the Suspension, or its expiry ends that.
-- A launch the backend answered and the engine then refused, because the answer did not match what was asked, is recorded as that launch's own failure once its cleanup is complete, and settles as `NeverRan` although a guest may have run before the cleanup.
-  The record has no field that tells it from a launch the backend refused.
+- `NeverRan` says that no machine was published: no caller was answered with one and no command, filesystem call or terminal call reached one.
+  It does not say that no guest executed.
+  Every launch that ends in its own failure with its cleanup complete settles this way: one the backend refused before it built anything, one whose guest booted and then failed its readiness, and one the backend answered and the engine then refused because the answer did not match what was asked.
+  The record keeps neither the failure's kind nor how far the backend had come, and the `Backend` trait has no contract that says which launch failures come before a guest, so the engine cannot tell them apart.
+  An earlier revision of this limit named the last case only.
+  A Suspension whose resume failed after its guest had begun to run from the suspended memory is therefore left whole for the next resume.
+  Whether a backend's own failed launches can have run a guest was read from `crates/soma/src/engine/managed_launch/settled.rs` and `failure.rs`, and was not traced through the KVM backend.
 - A Suspension is not protected from the same resume sent again.
   A repeat over a record left launching rolls that machine back and launches again, and a repeat after the record was released launches again, in both cases from the same members and under the same Instance identity.
 - A Suspension that settles as `Unsettled` because its Instance's record is of another launch stays busy until that record is released.
@@ -150,8 +212,18 @@ A stop or a destroy that finds a record left `Terminating` by another operation 
   A record without the mark is byte for byte what earlier builds wrote, and this build reads every earlier record.
   A build from before the mark refuses a record that carries it as corrupt, because the record refuses unknown fields.
   After a rollback such an Instance cannot be inspected, launched over or destroyed by the older build; it is destroyed with this build before the rollback, or its record is removed by the operator.
+- A launching record may carry a new optional member, `ending`, written only when it is true, which is only on a launch that a termination claimed.
+  A launching record without it is byte for byte what earlier builds wrote, and this build reads every earlier record.
+  A build from before the member refuses a record that carries it as corrupt, so after a rollback, or beside this build on one state root, an older process can neither inspect, launch over nor destroy such an Instance.
+  The member is short lived when the launch that was claimed is alive, because that launch replaces or releases the record as it ends.
+  It outlives the launch only when the rollback was incomplete, the storage did not reconcile, or the process died; such an Instance is destroyed with this build before a rollback, or its record is removed by the operator.
 - The Suspension claim file may carry a new `unsure` line after the mark.
-  A build from before it ignores the line, so after a rollback it settles such a mark as that build did, which can leave a Suspension whole that this build would keep busy.
+  The claim file with a mark exists only on this branch, so the only builds that read one without knowing the line are unreleased builds of this branch.
+  Such a build reads `ran` only when it is the line directly after the mark (`crates/soma-local/src/suspension/custody.rs` as of commit `45888039`).
+  A file that holds the mark, then `unsure`, then `ran`, which this build writes for a repeated resume that produced a machine, reads there as a launch not known to have run.
+  That build then settles the mark from the Instance's record alone, and when that record has been released it leaves whole a Suspension that this build knows was spent.
+  No such build was released; one must not be started on a state root this build has written.
+  A build from `main` takes no claim at all, which ADR 0108 records.
 - Nothing else in the record format changes, so nothing needs migrating once the older processes are gone.
 
 Two builds on one state root at the same time were not tested.
@@ -160,10 +232,20 @@ Two builds on one state root at the same time were not tested.
 
 - A caller of a bounded engine must treat `StateStore(Conflict)` from a stop, a suspension or a destroy as "in use, send again".
   The store reports a record another request changed first as the same conflict.
-- The loopback API answers it as `429 turn_busy`, and the runner answers its destroy as `409 SANDBOX_BUSY`, as ADR 0079 records.
+- A bounded destroy, or stop that ends commands, of an Instance with no record is answered `MachineNotFound` while another operation holds the turn, where it was answered that conflict.
+  Over an ended Instance it is answered as it would be with the turn, where it was answered that conflict.
+- A launch that a termination claimed fails with `RunFailureKind::LaunchClaimed`, where the machine was published.
+  A caller that matches the enum exhaustively must add the variant.
+  The loopback API answers it `409 state_conflict` and the command line `state_conflict`, both not retryable, and the MCP server as a conflict.
+- A stop or a suspension that was still releasing a machine when a destroy gave up behind it fails with a store conflict although its cleanup may have finished, and the destroy sent again records the end.
+- The loopback API answers a termination's `StateStore(Conflict)` as `429 turn_busy` to a request that states API 1.16 or later and as the retryable `500 state_store_failure` to any other, and the runner answers its destroy as `409 SANDBOX_BUSY`, as ADR 0079 records.
 - A destroy that keeps checkpoints interrupts a running command.
 - A backend outside this repository that refuses command contexts must override `delivers_command_context`.
 - A destroy, a stop or a suspension sent during a launch waits for the launch, where a destroy used to roll it back at once.
+- A create, a restore or a start that finds the turn held over the record of an ended Instance waits up to 2 seconds for it and is then answered `RecoveryRequired`, where it was answered `OperationConflict` at once.
+  The loopback API answers that as `409 operation_in_progress` to a request that states 1.16 or later and as `409 state_conflict` to any other (ADR 0091).
+- A stop that ends commands and gives up behind a launch claims the launch, where it recorded nothing.
+  On the loopback API that is the `DELETE` of a sandbox with published checkpoints.
 - A create on a store that keeps the default `StateStore::turn_within` waits behind whatever holds the Instance turn.
 - A sandbox whose launch was left unfinished, or failed, is destroyed only through the backend that launched it; through another backend the destroy fails as a corrupt store and the record stays.
 - An interrupted resume over an identity that another launch has since used keeps its Suspension instead of destroying it.
@@ -176,11 +258,17 @@ Two builds on one state root at the same time were not tested.
 Tests named here drive public interfaces with an in-memory store and a test backend, or a route double.
 `a_failed_launch_over_a_stopped_record_is_not_read_as_having_run`, `a_launch_left_launching_is_not_read_as_never_ran_once_its_host_is_gone` and `a_record_of_another_launch_does_not_settle_this_one` pin the settlement, and failed against the first form of the method.
 `a_destroy_over_a_launch_left_launching_does_not_settle_it_as_never_ran` pins the destroyed record.
-`a_destroy_during_a_launch_waits_for_it_and_releases_the_machine_it_built`, `a_destroy_of_a_launch_left_launching_is_refused_to_another_backend`, `a_destroy_of_a_launch_that_failed_is_refused_to_another_backend` and `a_repeat_of_a_destroy_left_unfinished_is_refused_to_another_backend` in `crates/soma/tests/durable_lifecycle/launching.rs` pin the turn a launch holds and the backend check.
+`a_destroy_still_waiting_when_a_launch_ends_releases_the_machine_it_built` in `destroy_behind_launch.rs`, and `a_destroy_of_a_launch_left_launching_is_refused_to_another_backend`, `a_destroy_of_a_launch_that_failed_is_refused_to_another_backend` and `a_repeat_of_a_destroy_left_unfinished_is_refused_to_another_backend` in `crates/soma/tests/durable_lifecycle/launching.rs` pin the turn a launch holds and the backend check.
 `a_repeat_that_fails_over_an_attempt_that_ran_does_not_settle_the_launch_as_never_ran` and `a_repeat_refused_for_want_of_a_prepared_machine_keeps_the_record_of_an_attempt_that_ran` pin the mark.
 `a_launch_left_launching_then_destroyed_then_released_never_reads_as_a_whole_suspension` and `a_repeat_that_failed_over_an_unsettled_attempt_does_not_settle_the_attempt_before_it` in `crates/soma-local/src/runtime/suspension/here/tests.rs` pin what the local runtime makes of each settlement, and `a_mark_remembers_that_its_resume_was_sent_again_over_an_unsettled_attempt` in `crates/soma-local/src/suspension/tests.rs` pins that the note outlives its writer.
 They drive the function `resume_here` and `recover` decide by, not a resume: no test here launches a machine from a Suspension.
 `a_destroy_that_gave_up_waiting_is_answered_busy_and_finished_by_its_repeat` pins the runner's answer and failed before the change.
-`an_ending_the_facade_gave_up_waiting_for_is_answered_turn_busy` covers the stop, suspension and destroy routes.
+`an_ending_the_facade_gave_up_waiting_for_is_answered_as_the_callers_version_names_it` covers the stop, suspension and destroy routes.
+`a_destroy_that_gives_up_behind_a_launch_keeps_the_launch_from_publishing` in `destroy_behind_launch.rs`, the four tests of `claimed_launch.rs` and the four of `claimed_record.rs`, all under `crates/soma/tests/durable_lifecycle`, pin what a termination that stops waiting answers and leaves, with an in-memory store and a gated test backend.
+`a_destroy_behind_a_launch_ends_the_command_that_took_the_turn_first` in the first of those files forces, through a store wrapper, the order in which a command takes the turn as the launch lets go, and fails when the claim runs only once.
+`a_create_over_an_ended_instance_waits_for_a_call_that_is_only_reading_its_record` in the same file pins the 2 second wait of a launch.
+They cover a create and a restore; no test drives a workspace start, which is admitted through the same function as a restore.
+`a_destroy_that_gives_up_behind_a_launch_claims_it_through_the_file_store` in `crates/soma-local/tests/file_store_claim.rs` drives the engine over the file store with the engine's test backend.
+It uses two store handles in one process, so the advisory lock between two processes was not exercised.
 The author of this decision did not rerun the tests of the bounded wait, of `ending_commands`, of `delivers_command_context` or of the foreign backend, which the round that added them reported as passing.
 Nothing was run on KVM, and no resume was interrupted on a real host.

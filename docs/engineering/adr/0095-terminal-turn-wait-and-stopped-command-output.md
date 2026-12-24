@@ -51,7 +51,8 @@ A forwarded read that waits takes a place in the same count, and holds it until 
 A forwarded read beyond the bound is served by the runner the way the loopback listener serves one, with its task sleeping between reads that do not wait.
 `Server-Timing` on such an answer sums the `pool` and `exec` of its reads, and leaves the sleeps between them out of both.
 
-The service gives its runner the loopback listener's count through `Backend::sharing(&CreateAdmission)` and `runner::spawn_on`, which are additions to the library.
+The service gives its runner the loopback listener's count through `runner::spawn`, which takes the listener's `CreateAdmission` and shares it with `Backend::sharing`.
+As first built, the library offered `runner::spawn` without an admission and `runner::spawn_on` with a backend the caller had built; both are gone, so a runner cannot be started with a count of its own (ADR 0079).
 `Backend::sharing` hands over the listener's bounds on turn-taking calls with the count of waiting reads (ADR 0079); it replaces `Backend::with_terminal_waits`, which this decision first added and no release carried.
 `runner::spawn` and `Backend::new` are unchanged, and a runner started with them counts its reads against a bound of its own, sized for the default pool of 512 workers.
 `admission::PolledRead` is the part both surfaces share: which request is a waiting read, the read each poll sends, and whether an answer ends the wait.
@@ -84,7 +85,7 @@ A caller that ignores `result` on a refusal reads `output_limit` and `guest_time
 
 `StateStore::turn_within` has a default, so a store outside this repository still compiles, and waits without a bound.
 
-A program that embeds the runner with `runner::spawn` beside a loopback listener on one pool keeps two separate counts until it moves to `runner::spawn_on`, so its waiting reads can together hold more than half of that pool.
+A program that embeds the runner with `runner::spawn` must now pass the `CreateAdmission` its loopback listener counts against, and no longer compiles until it does; one that passes a second admission of its own keeps two separate counts, so its waiting reads can together hold more than half of that pool.
 The `soma-api` binary shares the count.
 
 ## Consequences

@@ -62,7 +62,7 @@ Three questions decided the design.
 A machine host that has received its launch capability moves itself, before it launches the machine, into a leaf of the delegated cgroup subtree named by `SOMA_JAIL_CGROUP_ROOT` (`soma-<instance>-live`).
 That is the leaf a live CPU resize already creates, so a later resize finds it and writes `cpu.max` there.
 The subtree is a sibling of the API unit's control group, so the unit's kill does not reach it.
-The production hosts already set the variable and delegate the subtree (`deploy/soma-api-host`, miosa-compute #2035).
+The production hosts already set the variable and delegate the subtree, in deployment files kept outside this repository.
 
 A sterile host that has claimed nothing stays in the unit's group and ends with the unit.
 The API refills its pool on start.

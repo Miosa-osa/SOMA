@@ -40,23 +40,38 @@ The service refuses work it cannot admit instead of letting it hold the pool:
   Two stops or suspensions may wait at one sandbox, and two destroys beside them, so stops waiting behind a command never keep a destroy out.
   One tenant may have a sixteenth of the workers, and at least one, waiting on stops and suspensions, and as much again on destroys.
   The next request receives `429 sandbox_busy` or `503 runtime_busy`, as a command does.
-- A stop, a suspension or a destroy waits at most 30 seconds for another operation to let go of its sandbox, and then receives `429 turn_busy`.
+- A stop, a suspension or a destroy waits at most 30 seconds for another operation to let go of its sandbox, and then receives `429 turn_busy` when its request states API 1.16 or later.
+  A request that states an earlier version, or none, receives the retryable `500 state_store_failure` that the same conflict answered before.
   A stop or a suspension that gave up changed nothing.
-  A destroy had already recorded that the sandbox is ending, so no new command starts, and the same destroy sent again finishes it.
+  A destroy is answered this way only once the record says the sandbox is ending: a running machine is recorded as being destroyed, so no new command starts, and a launch still in flight is marked, so it rolls back instead of publishing (ADR 0105).
+  The same destroy sent again finishes it.
+  A destroy that gave up over a sandbox with no record is answered `404 machine_not_found`, and over one that had already ended as it would have been without the wait.
   As first written, this decision counted none of the three and bounded none of their waits, so a stop held a worker for as long as the command ahead of it ran, and enough stops at one busy sandbox held every worker.
 - The runner leases its facades from the same pool, so its destroy, and the destroy its reaper sends for an expired sandbox, wait at most the same 30 seconds.
   A runner destroy that gave up is answered `409 SANDBOX_BUSY`, the retryable answer it already gives a destroy sent while a command runs, and is journaled with status 409.
   The sandbox stays recorded and is still counted as live, because it still holds its machine.
-  The engine has recorded that it is ending, so a command sent to it is refused until a destroy sent again, or a later sweep of the reaper, ends it.
+  The engine answers this way only once the record says the sandbox is ending, so a command sent to it is refused until a destroy sent again, or a later sweep of the reaper, ends it.
+  A runner destroy that gave up over a sandbox the store has no record of, or one that had already ended, is answered `200` as destroyed, because the engine answers those from the record and no longer as a conflict (ADR 0105).
+  A create the runner had answered before its machine was up is waited for by the runner before it destroys, as before.
   As first built, the runner answered `503 SANDBOX_DESTROY_OUTCOME_UNKNOWN` with the reason `state_store_failure`.
 - The public runner counts its own calls against the same shares, because it leases from the same workers.
   Its commands and command streams, every `fs` and `files` call, its read of one sandbox, its pause, resume and checkpoint, its egress open and close, the dial of its tunnels, and the `filesystem`, `terminal` and `stop` calls it forwards each take a place before any worker is leased.
   A tenant on the runner is the tenant of the key that made the call.
   A call beyond its sandbox's share is answered `429 SANDBOX_BUSY` with `retry_after_ms` 200, and one beyond its tenant's share `429 TENANT_BUSY` with `retry_after_ms` 1000.
   `TENANT_BUSY` is a new runner error code.
+  A destroy a caller sends to the runner takes one of its tenant's places for destroys, as the loopback listener's does, after the runner has claimed the sandbox and before any worker is leased.
+  Refused, it is answered `429 TENANT_BUSY`, journaled with status 429, and the sandbox is given back as it was for the destroy sent again.
+  The place is held until the worker the destroy leased is back in the pool, which can be after the request has gone.
+  The destroy the reaper sends for an expired or suspended sandbox takes no place: it is the runner's own work, one sandbox at a time.
+  As first built, a runner destroy took no place, so the bound on one tenant's destroys held on the loopback listener and not on the runner.
+  `runner::spawn` takes the admission the loopback listener counts against as a third argument, and `runner::spawn_on` is removed, so there is no other way to start a runner and a service cannot start one with a backend that counts against bounds of its own.
+  A program that embeds the runner must pass the `CreateAdmission` its listener uses; nothing stops it from building a second one and passing that, and no test starts the service binary to check which it passes.
+  `soma_api::admission::WindowClosers`, `TurnAdmission::window_closers` and `Backend::window_closers` are new public items that carry the sweep's bounds.
   It is not `runtime_busy`, which tells a client to try another runner at once, because the sandbox lives on this one.
   A place is held by the call on the worker and not by the request, so it stays taken until the call has ended even when its caller has gone.
-  The runner's reaper and its egress sweep take no place: they are the runner's own work and hold one worker at a time.
+  The runner's reaper and its egress sweep take no place: they are the runner's own work.
+  The reaper holds one worker at a time, and the sweep holds as many as the closes it may run at once, a sixteenth of the pool, at least one and at most eight (ADR 0096).
+  As this decision first described the sweep, it ran inside the reaper and held one worker.
   A restore and a fork on the runner are bounded by the create limit and by no tenant's share.
   As first written, this decision bounded none of the runner's calls: a tenant with one long command and enough file reads behind it held every worker, and the reaper and the egress sweep were refused with the other tenants.
   The service hands the runner its listener's bounds through `Backend::sharing(&CreateAdmission)`, which replaces `Backend::with_terminal_waits` in the library; a runner built with `Backend::new` alone keeps bounds of its own, sized for the default pool.
@@ -76,8 +91,12 @@ This decision makes a one-time exception and keeps major 1.
 Serving the old behavior beside the new one would keep the hole open, and the listener is reached only through a trusted caller that chooses the tenant it states.
 
 The bounds on stops, suspensions and destroys were added after 1.15, in the round that made the minor 1.16.
-They add no error code and do not change the surface digest: `429 sandbox_busy`, `503 runtime_busy` and `429 turn_busy` already existed, and are new answers on three existing routes.
-A `429 turn_busy` from a stop, a suspension or a destroy replaces `500 state_store_failure` for a turn that was not free in time or a record another request changed first; both are retryable.
+`429 sandbox_busy` and `503 runtime_busy` already existed and are new answers on three existing routes.
+`429 turn_busy` did not exist before 1.16: that round added it for the terminal routes (ADR 0095) and for these three.
+On a stop, a suspension or a destroy it names a condition that was already answered, a turn that was not free in time or a record another request changed first, which was the retryable `500 state_store_failure`.
+A changed status for an existing condition is not an addition, so `turn_busy` is sent on these routes only to a request that states 1.16 or later, through the mechanism ADR 0091 describes for `operation_in_progress`.
+A request that states an earlier version, or none, is still answered `500 state_store_failure` with `retryable` true.
+An earlier revision of this decision sent `429 turn_busy` to every caller and said the code already existed.
 
 ## Deployment order
 
@@ -101,8 +120,9 @@ A tenant can no longer read the host's load, empty its warm pool, or release its
 A tenant can still read what the host keeps warm and which images are launched on it without a warm machine, through `GET /v1/prewarm`.
 A client that sends more concurrent requests to one sandbox than its share must handle `429 sandbox_busy` by retrying; before, it waited for the turn or received `503` when the pool was full.
 A two-worker service lets one sandbox have one such request in flight, so a service meant for concurrent use of one sandbox needs at least five workers to reach the floor of four.
-A stop of a sandbox whose command runs longer than 30 seconds is answered `429 turn_busy` and must be sent again, or replaced by a destroy; before, it waited for the command.
+A stop of a sandbox whose command runs longer than 30 seconds is answered `429 turn_busy`, or the retryable `500 state_store_failure` when its request does not state 1.16, and must be sent again, or replaced by a destroy; before, it waited for the command.
 A stop that waits does not queue ahead of commands already waiting for the same sandbox, so a caller that keeps sending commands can keep a stop waiting, and a destroy is what ends such a sandbox.
+A runner client must handle `429 TENANT_BUSY` on a destroy by waiting `retry_after_ms` and sending it again; before, a runner destroy was never refused for its tenant's share.
 A runner client must handle `429 SANDBOX_BUSY` and `429 TENANT_BUSY` on its commands, file calls, read of one sandbox, pause, resume, checkpoint, egress and tunnel routes by waiting `retry_after_ms` and sending the call again; before, those calls waited on a worker, and one tenant could hold all of them.
 One tenant can hold at most three quarters of the workers through the runner.
 A runner destroy of a sandbox that something else holds for longer than 30 seconds, such as a long file transfer or another process on the same state root, is answered `409 SANDBOX_BUSY` and must be sent again; before, it waited.
@@ -110,6 +130,7 @@ Between that answer and the destroy that finishes it, the runner lists the sandb
 An expired sandbox whose reaper destroy gave up is tried again by each later sweep and writes no `expire` line until one succeeds.
 [ADR 0105](0105-bounded-termination-waits-and-launch-settlement.md) records the engine and host interfaces these bounds are built on, and their limits.
 In a pool of fewer than sixteen workers the shares of stops and destroys round up to one worker each, so one tenant can hold more than seven eighths of it.
+The runner's egress window sweep holds facades outside these shares: a sixteenth of the pool, at least one and at most eight ([ADR 0096](0096-egress-windows-on-the-loopback-listener.md)).
 
 ## Evidence
 
@@ -119,11 +140,13 @@ The authors of the later bounds reported these tests as passing, against a route
 
 - `a_sandbox_with_stops_waiting_refuses_the_next_stop_and_can_still_be_destroyed` and `a_sandbox_with_its_share_of_requests_waiting_refuses_the_next_but_can_still_be_ended` cover the bounds for one sandbox.
 - `a_tenant_with_its_share_of_requests_waiting_is_refused_and_another_tenant_is_served` covers the bound for one tenant on commands, through the real accept loop with eight workers.
-- `an_ending_the_facade_gave_up_waiting_for_is_answered_turn_busy` covers the stop, suspension and destroy routes.
+- `an_ending_the_facade_gave_up_waiting_for_is_answered_as_the_callers_version_names_it` covers the stop, suspension and destroy routes, for a request that states 1.16, one that states 1.15 and one that states no version.
 - `a_bounded_stop_gives_up_while_a_command_runs_and_succeeds_once_it_has_ended` covers the engine's bounded wait.
 - `a_destroy_that_gave_up_waiting_is_answered_busy_and_finished_by_its_repeat` and `an_expired_sandbox_whose_destroy_gave_up_is_ended_by_a_later_sweep` cover the runner.
 - `file_calls_at_one_sandbox_are_held_to_its_share_of_the_pool`, `a_caller_that_goes_away_keeps_its_place_until_its_call_ends`, `commands_and_forwarded_calls_are_held_to_the_tenants_share_of_the_pool` and `calls_that_wait_for_the_machines_host_are_held_to_the_sandboxes_share` in `crates/soma-api/src/runner/service/turn_tests.rs` cover the runner, on a real pool of facades wired through `Backend::sharing` and a fake host.
 
-No test covers the bound for one tenant on stops or on destroys, and none shows a stop being starved by commands.
+- `a_destroy_takes_one_of_its_tenants_places_in_the_admission_the_runner_was_given` in `crates/soma-api/tests/runner/admission.rs` starts a runner through `runner::spawn` with bounds for a pool of sixteen workers, which leave one place for a tenant's destroys, and checks that a second destroy of that tenant is refused; its author reported that it fails when `spawn` stops sharing the admission and when a destroy takes no place.
+
+No test covers the bound for one tenant on stops, or on destroys on the loopback listener, and none shows a stop being starved by commands.
 The author of this record did not rerun them.
 The full suite was not run, no control plane was tested against this build, and nothing was run on KVM.

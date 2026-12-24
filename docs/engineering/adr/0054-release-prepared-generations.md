@@ -66,4 +66,4 @@ Entries reflink each other on XFS, so `du` over-counts what a removal frees.
 - A leaked named head blocks every removal until an operator removes it; it belongs to no live Instance, so removing it is safe.
 - A removed reference is gone for this host: a prewarm set naming it is `unknown_reference`, and a launch for it is refused as not prepared.
 - An entry put back after an `in_use` descriptor check has no cached value, so the next lookup verifies and admits it again.
-- The keep-N gap for host template Generations on the MIOSA side (miosa-compute #3554) is separate and unchanged.
+- The keep-N gap for host template Generations on the MIOSA side is tracked outside this repository and is separate and unchanged.

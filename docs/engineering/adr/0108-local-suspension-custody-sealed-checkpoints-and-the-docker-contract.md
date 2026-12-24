@@ -91,6 +91,20 @@ The rules are in `crates/soma-local/src/backend/docker`.
 - A process built before this change does not look for a claim either, so after a rollback it can resume a Suspension that a process of this build holds.
 - The operating rule: stop every older process that uses the state root, and wait for its resumes to end, before a process of this build is started on it, and the same in the other direction for a rollback.
 - A mark left by this build is ignored by an older build, so a resume interrupted before a rollback is not settled until this build runs again.
+- The directory lock on socket names excludes only processes of this build.
+  A process built before it unlinks a name it could not connect to, and a machine host built before it unlinks its Instance's name by path when it leaves, whoever holds the name by then.
+  Machine hosts keep running across an upgrade, so such a host can take the name of a host of this build.
+  A host of this build looks at its own name every fifteen seconds; one whose name is gone or names another socket shuts its listener and releases its machine, and removes neither the name nor the jail record unless they are still its own (`crates/soma-local/src/backend/kvm/host/serve/named.rs`).
+  Until it has looked, two hosts can hold a machine for one Instance, and the machine of the displaced one is ended, not kept.
+  That holds for a machine launched with `keep_alive` as well: before, a host that had lost its name kept such a machine running where nothing could reach it.
+  This build cannot stop an older process from unlinking a name; it only bounds how long the displaced host stays.
+  An earlier revision of this decision recorded no row for it, although ADR 0087 and ADR 0099 both rest on older machine hosts running on across an upgrade.
+- A machine host built before the jail record writes none.
+  A release that finds neither host nor record reclaims the leaf a launch names after its Instance, so the jail of such a host is not reported gone while it is there (ADR 0098).
+  Such a host holds no lock on that leaf, so the reclaim kills its worker even while the host runs.
+  A launch of this build for the same Instance, which can happen once the older host's socket name no longer answers, kills nothing: it is refused with a resource conflict while that leaf holds a process.
+  A prepared worker such a host claimed has a leaf this build cannot name, and a release of its Instance after the host has gone still answers complete.
+  The operating rule above covers both: no older machine host is left running when this build starts.
 
 ## Evidence
 
@@ -102,6 +116,7 @@ The authors of the changes reported these tests as passing.
 - `a_lookup_never_removes_a_name_and_the_next_host_to_bind_it_replaces_it`, `a_host_that_saw_a_dead_name_looks_again_under_the_lock_before_it_replaces_it` and `a_host_that_stops_leaves_a_name_another_host_took` in the same file cover the lookup, the bind under the lock and the stop.
   They use real sockets in a temporary directory and no machine.
 - `a_root_that_cannot_be_opened_does_not_vouch_for_its_leaves` covers the cgroup root, over ordinary directories.
+- `a_host_whose_name_was_taken_stops_serving_and_leaves_the_name_alone` in `crates/soma-local/src/backend/kvm/host/serve/named.rs` covers the host that looks at its own name, with a short interval and no machine.
 
 The tests in `crates/soma-local/tests/docker_lifecycle.rs` need a Docker daemon and are ignored without one; no gate runs them and no run of them is retained.
 No test covers two processes of different builds on one state root, and no test shows that a checkpoint survives a loss of power.

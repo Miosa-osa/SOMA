@@ -46,4 +46,4 @@ That is the only reason the control plane could not give a SOMA sandbox the same
 
 ## Not decided here
 
-Persisted sandbox environment, streaming file transfer, a guest `Stat` and `Rename` request, and incremental exec output are separate decisions (`tasks/soma-guest-api-v2.md` in the MIOSA repository).
+Persisted sandbox environment, streaming file transfer, a guest `Stat` and `Rename` request, and incremental exec output are separate decisions, planned outside this repository.

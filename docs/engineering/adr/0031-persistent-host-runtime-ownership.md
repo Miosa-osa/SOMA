@@ -214,7 +214,8 @@ The directory holds these files:
 - `.tmp` is an unpublished write, and the next open removes it.
 - `.torn` is a record that was cut short at the very end, set aside when the ledger opens.
   A damaged record anywhere else still fails the open.
-- `retired.list` names the records of a retirement in progress, and the next open finishes it.
+- `retired.workers` names the workers of a retirement in progress, sixteen bytes each, and the next open finishes it by removing every record of those workers that the directory then holds.
+  An unreleased build of this amendment named record sequences in `retired.list`; this build does not read that file.
 - `operations.retired` holds sixteen bytes for each retired operation.
   It is synced before the retirement intent, loaded into memory at open, and never pruned.
 
@@ -225,11 +226,23 @@ A client that repeats a Destroy after the window must treat an unknown Instance 
 `operations.retired` has no checksum, so damage to it is not detected, and a damaged identity could let an old operation claim again.
 The record format is unchanged, but a build from before this amendment ignores `operations.retired` and `owner.lock`.
 After a rollback to such a build, a late replay of a retired operation can be granted a second worker, and the two builds must never run against one ledger at the same time.
+Such a build also ignores `retired.workers`.
+A retirement removes its records from the newest sequence down, so a pass that was interrupted leaves the oldest records of each worker it had not finished.
+A build from before this amendment that then starts folds each of those workers as one that never closed, reconciles it as a suspect, and so probes its recorded process, asks the broker to release its recorded resources and appends a reconciliation record for it.
+That worker had closed before it was retired, and this was read from the code of both builds and not run with an older binary.
+It also numbers its appends from the highest sequence it finds, so it uses again the sequences the pass had freed.
+When this build next opens the ledger it removes every record of the named workers, the ones the other build appended included, and keeps a record of any other worker whatever its sequence.
+The order of the unlinks survives a power loss only on a filesystem that makes directory changes durable in the order they were made, as the journals of ext4 and XFS do; elsewhere an older build can find a record without its beginning and refuse to start until this build has opened the ledger once.
 `DirectoryVolumes::with_keys` is replaced by `DirectoryVolumes::open_with_keys`, because opening the store finishes interrupted destroys and must use the caller's keyring.
 
 ### Evidence
 
 The author of the change reported that 57 library tests of `soma-hostd` for the ledger and the volume store passed, with the four tests in `crates/soma-hostd/tests/replay.rs` and the one in `crates/soma-hostd/tests/volume_takeover.rs`.
 They include `a_replay_beyond_the_window_is_refused_instead_of_granted_a_second_worker` and `a_ledger_has_one_owner_at_a_time`.
+`an_interrupted_retirement_is_finished_after_an_earlier_build_ran_in_between` interrupts a pass, writes the records an older build would append, including one on a reused sequence for a worker of its own, and requires this build to open the ledger and fold it.
+The older build in that test is a helper that folds every record file; no older binary was run.
+The same test checks, before it appends anything, that what the interrupted pass left can be folded without the decision file.
+The fuzz target `ledger_records` in `fuzz/fuzz_targets` decodes this daemon's records and the network broker's, as given and with the checksum or the intent digests made right, and opens a scratch directory of them with `Ledger::open` of each daemon, a retirement file among them.
+It was built with plain cargo and run for 30,000 iterations without coverage guidance over seeds made by hand, which found nothing; it was not run under `cargo fuzz`, which the Fuzz workflow uses.
 They use in-process test launchers.
 Nothing was run on KVM.
