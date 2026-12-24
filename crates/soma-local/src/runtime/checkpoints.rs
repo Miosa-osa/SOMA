@@ -233,6 +233,12 @@ impl LocalRuntime {
                     instance.as_str()
                 ),
             }
+            if let Err(failure) = self.finish_checkpoint_discards(instance) {
+                eprintln!(
+                    "soma: a discarded checkpoint of destroyed {} was not removed: {failure:?}",
+                    instance.as_str()
+                );
+            }
         }
         #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
         {

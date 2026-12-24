@@ -114,6 +114,10 @@ fn launch(
                     ephemeral_writeback: request.ephemeral_writeback,
                     huge_pages: request.huge_pages,
                     dedicated_cpu: request.dedicated_cpu,
+                    eco_cpu: request.eco_cpu,
+                    keep_alive: request.keep_alive,
+                    // Decided by the process that admitted the launch.
+                    require_prepared: false,
                 },
             },
         )
@@ -129,7 +133,9 @@ fn answer_until_released(
     let instance = &request.instance_id;
     let activity = Arc::new(AtomicU64::new(0));
     let started = Instant::now();
-    idle::watch(
+    // A machine asked to stay is its caller's to end, so nothing here watches it for idleness.
+    let _watched = idle::watch(
+        request.keep_alive,
         socket.to_path_buf(),
         listener.try_clone().ok(),
         Arc::clone(&activity),
@@ -146,7 +152,7 @@ fn answer_until_released(
         };
         if matches!(call, Call::Shutdown) {
             // It may have waited behind a request that used the machine after it was sent.
-            if idle::expired(&activity, started) {
+            if idle::ends(request.keep_alive, idle::idle_secs(&activity, started)) {
                 break;
             }
             continue;

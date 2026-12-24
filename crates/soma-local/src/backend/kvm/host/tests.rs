@@ -172,6 +172,8 @@ fn launch_wire_with(skip_warm: bool, windowed: bool) -> LaunchWire {
         ephemeral_writeback: false,
         huge_pages: false,
         dedicated_cpu: false,
+        eco_cpu: false,
+        keep_alive: false,
     }
 }
 
@@ -265,14 +267,6 @@ fn a_host_that_predates_windowed_egress_refuses_a_windowed_launch() {
         serde_json::from_str::<LaunchWireWithoutWindowed>(&ordinary).is_ok(),
         "and an ordinary launch still reads"
     );
-    let mut tuned = launch_wire_with(false, false);
-    tuned.ephemeral_writeback = true;
-    tuned.huge_pages = true;
-    tuned.dedicated_cpu = true;
-    let encoded = serde_json::to_string(&tuned).expect("encodes tuned");
-    assert!(serde_json::from_str::<LaunchWireWithoutWindowed>(&encoded).is_err());
-    let decoded: LaunchWire = serde_json::from_str(&encoded).expect("decodes tuned");
-    assert!(decoded.ephemeral_writeback && decoded.huge_pages && decoded.dedicated_cpu);
 }
 
 #[test]
@@ -294,3 +288,4 @@ fn a_hosted_windowed_launch_is_only_served_attached_to_a_bundle() {
 
 mod abandoned;
 mod streaming;
+mod tuning;

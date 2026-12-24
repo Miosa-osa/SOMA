@@ -29,6 +29,15 @@ use super::identity::{LaunchIdentity, hex16};
 /// The environment locator naming the Host Runtime socket this Backend registers with.
 pub(super) const SOCKET_VARIABLE: &str = "SOMA_HOSTD_SOCKET";
 
+/// The switch that keeps launches away from the Host Runtime while its socket is configured.
+///
+/// The socket also gives a host its durable volumes, and those need nothing of launch ownership:
+/// the daemon's volume store is keyed by Instance identity and never consults its Instance table.
+/// A host that wants the volumes alone sets this to `off`, and then no launch claims a worker of
+/// the daemon's pool, so that pool does not have to be sized for every machine (SOMA#217).
+/// Left unset, a configured socket still means ownership, as it always has.
+pub(super) const OWNERSHIP_VARIABLE: &str = "SOMA_HOSTD_LAUNCH_OWNERSHIP";
+
 /// Who owns the Instances one Backend launches.
 pub(super) enum Ownership {
     /// No Host Runtime is configured, so this process owns its Instance for as long as it
@@ -42,11 +51,6 @@ pub(super) enum Ownership {
 }
 
 impl Ownership {
-    /// Returns the configured locator, or `None` when this Host has no Runtime.
-    pub(super) fn configured() -> Option<OsString> {
-        std::env::var_os(SOCKET_VARIABLE).filter(|value| !value.is_empty())
-    }
-
     /// Resolves who owns Instances from the locator an operator supplied.
     ///
     /// # Errors
@@ -161,6 +165,17 @@ impl Ownership {
             again_if_restarted(client, socket, |host| host.get(identity)).is_ok()
         })
     }
+}
+
+/// The Host Runtime socket launches register with, from the two values an operator sets.
+///
+/// Only an explicit `off`, `0` or `false` turns ownership off; anything else leaves a configured
+/// socket meaning what it meant before the switch existed.
+pub(super) fn locator(socket: Option<OsString>, ownership: Option<&OsStr>) -> Option<OsString> {
+    let off = ownership
+        .and_then(OsStr::to_str)
+        .is_some_and(|value| matches!(value, "off" | "0" | "false"));
+    socket.filter(|value| !off && !value.is_empty())
 }
 
 /// The failure kind one refused registration reports.

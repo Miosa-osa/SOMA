@@ -52,20 +52,55 @@ pub(crate) fn published_checkpoints(
     }
 }
 
+/// The receipt of every checkpoint `instance` has published, as each was written at capture.
+///
+/// A receipt that names another Instance or checkpoint than the directory holding it is a
+/// storage failure rather than an entry: a caller reconciles against this list, and discards by
+/// what it reads here.
+pub(crate) fn published_receipts(
+    instance: &InstanceId,
+) -> Result<Vec<crate::CheckpointReceipt>, CheckpointFailure> {
+    match configured_root() {
+        Ok(root) => receipts_in(&root, instance, true),
+        Err(CheckpointFailure::Unsupported) => Ok(Vec::new()),
+        Err(failure) => Err(failure),
+    }
+}
+
 fn published_in(
     root: &Path,
     instance: &InstanceId,
 ) -> Result<Vec<(OperationId, GenerationId)>, CheckpointFailure> {
+    receipts_in(root, instance, false)?
+        .into_iter()
+        .map(|receipt| {
+            let digest =
+                GenerationId::new(receipt.state_digest).map_err(|_| CheckpointFailure::Storage)?;
+            Ok((receipt.checkpoint_id, digest))
+        })
+        .collect()
+}
+
+/// Reads every published receipt of `instance`; `exact` refuses one filed under another name.
+fn receipts_in(
+    root: &Path,
+    instance: &InstanceId,
+    exact: bool,
+) -> Result<Vec<crate::CheckpointReceipt>, CheckpointFailure> {
     let mut published = Vec::new();
-    visit_in(root, Some(instance), |path, _instance, operation| {
-        let receipt: crate::CheckpointReceipt =
+    visit_in(root, Some(instance), |path, instance, operation| {
+        let mut receipt: crate::CheckpointReceipt =
             serde_json::from_slice(&read_bounded(&path.join(RECEIPT))?)
                 .map_err(|_| CheckpointFailure::Storage)?;
-        let digest =
-            GenerationId::new(receipt.state_digest).map_err(|_| CheckpointFailure::Storage)?;
-        published.push((operation.clone(), digest));
+        if exact && (&receipt.instance_id != instance || &receipt.checkpoint_id != operation) {
+            return Err(CheckpointFailure::Storage);
+        }
+        // The directory name is the identity a discard is addressed by.
+        receipt.checkpoint_id = operation.clone();
+        published.push(receipt);
         Ok(true)
     })?;
+    published.sort_unstable_by(|a, b| a.checkpoint_id.as_str().cmp(b.checkpoint_id.as_str()));
     Ok(published)
 }
 
@@ -145,6 +180,35 @@ mod tests {
         )
         .expect("private receipt");
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).expect("private dir");
+    }
+
+    #[test]
+    fn a_listing_holds_each_published_receipt_and_refuses_one_filed_under_another_name() {
+        let root = tempfile::tempdir().expect("root");
+        let mine = InstanceId::new("a".repeat(32)).expect("instance");
+        let digest = format!("sha256:{}", "3".repeat(64));
+        publish(root.path(), mine.as_str(), &"d".repeat(32), &digest);
+        publish(root.path(), mine.as_str(), &"c".repeat(32), &digest);
+        publish(root.path(), &"b".repeat(32), &"e".repeat(32), &digest);
+
+        let listed = super::receipts_in(root.path(), &mine, true).expect("listed");
+        let ids: Vec<&str> = listed.iter().map(|r| r.checkpoint_id.as_str()).collect();
+        assert_eq!(ids, ["c".repeat(32), "d".repeat(32)]);
+        assert!(listed.iter().all(|r| r.state_digest == digest));
+
+        let misfiled = root
+            .path()
+            .join(format!("{}.{}", mine.as_str(), "f".repeat(32)));
+        fs::rename(
+            root.path()
+                .join(format!("{}.{}", "b".repeat(32), "e".repeat(32))),
+            misfiled,
+        )
+        .expect("a publication moved under another name");
+        assert_eq!(
+            super::receipts_in(root.path(), &mine, true),
+            Err(crate::CheckpointFailure::Storage),
+        );
     }
 
     #[test]

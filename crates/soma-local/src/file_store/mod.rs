@@ -188,6 +188,14 @@ impl StateStore for FileStateStore {
     fn turn(&self, instance_id: &InstanceId) -> Result<InstanceTurn, StateStoreFailure> {
         turn::take(&self.locks, instance_id)
     }
+
+    fn turn_within(
+        &self,
+        instance_id: &InstanceId,
+        wait: std::time::Duration,
+    ) -> Result<Option<InstanceTurn>, StateStoreFailure> {
+        turn::take_within(&self.locks, instance_id, wait)
+    }
 }
 
 /// Removes an Instance directory that holds nothing, and leaves one that holds anything.

@@ -38,29 +38,44 @@ pub(super) fn stamp(activity: &AtomicU64, started: Instant) {
     activity.store(started.elapsed().as_secs(), Ordering::Relaxed);
 }
 
-/// Whether nothing has used the machine for [`CEILING`].
-pub(super) fn expired(activity: &AtomicU64, started: Instant) -> bool {
+/// How many seconds ago the machine was last used.
+pub(super) fn idle_secs(activity: &AtomicU64, started: Instant) -> u64 {
     let last = activity.load(Ordering::Relaxed);
-    started.elapsed().as_secs().saturating_sub(last) >= CEILING.as_secs()
+    started.elapsed().as_secs().saturating_sub(last)
 }
 
-/// Asks the serve loop to end once the machine is idle, for as long as this host runs.
+/// Whether a host whose machine has been idle for `idle_secs` ends now.
+///
+/// Never for a machine launched with `keep_alive` (ADR 0090): its caller ends it with a stop or
+/// a destroy, so a shutdown request on its socket is answered by carrying on.
+pub(super) const fn ends(keep_alive: bool, idle_secs: u64) -> bool {
+    !keep_alive && idle_secs >= CEILING.as_secs()
+}
+
+/// Asks the serve loop to end once the machine is idle, for as long as this host runs, and says
+/// whether anything now watches it.
+///
+/// A machine launched with `keep_alive` is its caller's to end, so nothing is started for it.
 ///
 /// A host whose socket name was removed can no longer be asked by anyone, this watcher included,
 /// so `listener`, a second handle to the same socket, is shut down instead: the loop's accept then
 /// fails, and it releases the machine on its way out.
 pub(super) fn watch(
+    keep_alive: bool,
     socket: PathBuf,
     listener: Option<UnixListener>,
     activity: Arc<AtomicU64>,
     started: Instant,
-) {
-    let _ignored = thread::Builder::new()
+) -> bool {
+    if keep_alive {
+        return false;
+    }
+    thread::Builder::new()
         .name("soma-machine-idle".to_owned())
         .spawn(move || {
             loop {
                 thread::sleep(TICK);
-                if !expired(&activity, started) {
+                if !ends(false, idle_secs(&activity, started)) {
                     continue;
                 }
                 match UnixStream::connect(&socket) {
@@ -85,5 +100,32 @@ pub(super) fn watch(
                     Err(_) => {}
                 }
             }
-        });
+        })
+        .is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_machine_not_asked_to_stay_ends_at_the_idle_ceiling() {
+        let ceiling = CEILING.as_secs();
+        assert!(!ends(false, ceiling - 1));
+        assert!(ends(false, ceiling));
+        assert!(!ends(true, ceiling));
+        assert!(!ends(true, u64::MAX));
+    }
+
+    #[test]
+    fn a_machine_asked_to_stay_is_given_no_idle_watch() {
+        let watched = |keep_alive| {
+            let activity = Arc::new(AtomicU64::new(0));
+            // No socket is behind this name; a watch that starts first sleeps a whole tick.
+            let socket = PathBuf::from("soma-idle-watch-test.sock");
+            watch(keep_alive, socket, None, activity, Instant::now())
+        };
+        assert!(!watched(true));
+        assert!(watched(false));
+    }
 }

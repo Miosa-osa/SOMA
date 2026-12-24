@@ -25,7 +25,11 @@ mod start;
 mod suspend;
 mod targets;
 
-use std::{path::PathBuf, time::Duration};
+use std::{
+    ffi::{OsStr, OsString},
+    path::PathBuf,
+    time::Duration,
+};
 
 use soma::BackendKind;
 use soma_hostd::{ExhaustedBehavior, Limits};
@@ -33,11 +37,12 @@ use soma_hostd::{ExhaustedBehavior, Limits};
 use crate::{LocalFailure, LocalFailureKind};
 
 use super::clock::OperationClocks;
-pub(crate) use checkpoint::retention::published_checkpoints;
 pub(super) use checkpoint::retention::retains_stopped_checkpoint;
+pub(crate) use checkpoint::retention::{published_checkpoints, published_receipts};
 pub use checkpoint::{CheckpointArtifact, CheckpointExport, ImportRefusal, ImportStage};
 pub(crate) use checkpoint::{
-    discard_checkpoint, import_cold_workspace, install_import, open_export, verify_import,
+    discard_checkpoint, finish_discards, import_cold_workspace, install_import, open_export,
+    verify_import,
 };
 pub(super) use host::LaunchHandoff;
 use host::Role;
@@ -171,8 +176,25 @@ impl KvmBackend {
     }
 
     pub(in crate::backend::kvm) fn with_role(role: Role) -> Result<Self, LocalFailure> {
+        Self::owned_as(
+            role,
+            std::env::var_os(runtime::SOCKET_VARIABLE),
+            std::env::var_os(runtime::OWNERSHIP_VARIABLE).as_deref(),
+        )
+    }
+
+    /// Opens the Backend from the two values that decide who owns its launches.
+    ///
+    /// They are arguments rather than read here so that the pairing of the socket with its
+    /// switch is the code an opening actually runs (SOMA#217).
+    fn owned_as(
+        role: Role,
+        socket: Option<OsString>,
+        switch: Option<&OsStr>,
+    ) -> Result<Self, LocalFailure> {
         let prepared_target = target_for(&role);
-        let ownership = Ownership::resolve(Ownership::configured().as_deref())
+        let locator = runtime::locator(socket, switch);
+        let ownership = Ownership::resolve(locator.as_deref())
             .map_err(|_| LocalFailure::new(LocalFailureKind::BackendUnavailable))?;
         let jail = if jailed::Anchors::is_configured() {
             // A host told to jail its machines and unable to build one refuses to open at all.
@@ -255,12 +277,5 @@ const fn limits(target: usize) -> Limits {
 }
 
 #[cfg(test)]
-mod target_tests {
-    use super::{Role, target_for};
-
-    #[test]
-    fn a_per_instance_host_never_builds_an_unclaimable_spare_machine() {
-        assert_eq!(target_for(&Role::Hosted("/run/soma".into())), 0);
-        assert_eq!(target_for(&Role::MachineHost), 0);
-    }
-}
+#[path = "kvm/opening_tests.rs"]
+mod target_tests;

@@ -14,8 +14,8 @@ use std::{
 use soma::GenerationId;
 
 use super::super::{
-    CANDIDATE, GENERATION_ID, GENERATION_ID_BYTES, INCOMING, MAX_REFERENCE_BYTES, REFERENCE,
-    entry::read_bounded,
+    CANDIDATE, GENERATION_ID, GENERATION_ID_BYTES, MAX_REFERENCE_BYTES, REFERENCE,
+    entry::read_bounded, is_staging,
 };
 use crate::PruneError;
 
@@ -71,7 +71,7 @@ pub(super) fn survey(root: &Path) -> Result<(Vec<Surveyed>, Vec<Surveyed>), Prun
     let entries = children(root, false)
         .map_err(|_| unavailable("the prepared root cannot be read"))?
         .into_iter()
-        .filter(|(name, _)| name != HOLDING && name != INCOMING)
+        .filter(|(name, _)| name != HOLDING && !is_staging(name.as_ref()))
         .map(|(name, path)| read(name, path))
         .collect();
     let holding = root.join(HOLDING);

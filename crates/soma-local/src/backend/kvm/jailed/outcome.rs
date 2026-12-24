@@ -6,7 +6,7 @@
 use soma::BackendFailureKind;
 use soma_guest::TerminalStatus;
 use soma_jail::{ProbeReport, RootView};
-use soma_vmm::control::{Outcome, OutputStream};
+use soma_vmm::control::{Outcome, OutputStream, PairingError, WorkerIdentity};
 use soma_vmm::{ExitStatus, FailureKind};
 
 /// The report a handle holds before its worker has attested anything.
@@ -42,6 +42,34 @@ pub(super) fn describes_a_jail(report: &ProbeReport) -> bool {
         && !report.root.writable
         && !report.root.proc_visible
         && !report.root.sys_visible
+}
+
+/// Reads a worker's first packet: the worker must be the one this broker was installed with,
+/// and its attestation must describe the jail this broker built.
+///
+/// The pairing is checked first, and nothing is asked of a worker that fails it. Its packets
+/// would be read under another release's layout, which is no way to drive a machine.
+///
+/// # Errors
+///
+/// Returns [`BackendFailureKind::Unavailable`] with the reason for a worker from another
+/// release, which an operator repairs by installing the pair, and
+/// [`BackendFailureKind::IsolationFailure`] for an attestation that does not describe a jail.
+pub(super) fn admitted(
+    packet: &str,
+) -> Result<ProbeReport, (BackendFailureKind, Option<PairingError>)> {
+    let (attestation, worker) = WorkerIdentity::split(packet)
+        .map_err(|error| (BackendFailureKind::Unavailable, Some(error)))?;
+    worker
+        .paired_with(soma_vmm::control::supervisor_build())
+        .map_err(|error| (BackendFailureKind::Unavailable, Some(error)))?;
+    let report = ProbeReport::decode(attestation)
+        .map_err(|_| (BackendFailureKind::IsolationFailure, None))?;
+    if describes_a_jail(&report) {
+        Ok(report)
+    } else {
+        Err((BackendFailureKind::IsolationFailure, None))
+    }
 }
 
 /// Admits only a Prepare that restored and parked an identity-free sterile VM.

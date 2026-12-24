@@ -218,11 +218,7 @@ pub(super) fn spec(
         DescriptorManifest::new(roles).map_err(|_| BackendFailureKind::WorkloadRejected)?;
     let slots =
         u32::try_from(manifest.roles().len()).map_err(|_| BackendFailureKind::WorkloadRejected)?;
-    let share = crate::backend::kvm::resize::burst::plan(
-        launching.vcpus,
-        booted_vcpus,
-        launching.tuning.dedicated_cpu,
-    );
+    let share = launching.tuning.cpu_share(launching.vcpus, booted_vcpus);
     Ok(JailSpec {
         identity: WORKER_IDENTITY,
         leaf: LeafName::new(&format!("soma-{}", instance.as_str()))

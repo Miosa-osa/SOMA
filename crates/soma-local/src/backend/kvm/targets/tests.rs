@@ -183,3 +183,43 @@ fn jailed_hosts_allow_primed_targets_when_anchors_are_usable_and_fail_closed_oth
     );
     std::fs::remove_dir_all(root).ok();
 }
+
+fn held(reference: &str, count: usize) -> crate::prewarm::TargetStatus {
+    crate::prewarm::TargetStatus {
+        reference: reference.to_owned(),
+        generation_id: format!("sha256:{}", "ab".repeat(32)),
+        memory_mib: 512,
+        target: count,
+        prepared: 0,
+        building: false,
+        last_failure: None,
+        claimed_primed: 0,
+        claimed_miss: 0,
+    }
+}
+
+/// Two writers that read one set cannot both replace it: the second is told the set moved.
+#[test]
+fn a_replacement_is_refused_once_the_set_it_read_has_changed() {
+    use super::revision::{of, require};
+    use crate::prewarm::Source::Persisted;
+
+    let read = of(Persisted, 0, &[held("node:22", 2), held("python:3", 1)]);
+    // The revision names the set, not the order it is listed in or what is built for it.
+    let mut filling = held("node:22", 2);
+    filling.prepared = 1;
+    filling.claimed_miss = 9;
+    assert_eq!(read, of(Persisted, 0, &[held("python:3", 1), filling]));
+    assert_eq!(require(Some(&read), &read), Ok(()));
+
+    let moved = of(Persisted, 0, &[held("node:22", 2)]);
+    assert_ne!(read, moved);
+    assert_eq!(
+        require(Some(&read), &moved),
+        Err(PrewarmError::RevisionMismatch {
+            current: moved.clone()
+        })
+    );
+    // A writer that states no revision replaces the set whatever it is, as before.
+    assert_eq!(require(None, &moved), Ok(()));
+}

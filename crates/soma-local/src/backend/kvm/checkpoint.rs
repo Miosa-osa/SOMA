@@ -16,7 +16,7 @@ mod restore;
 pub(super) mod retention;
 mod seal;
 pub(super) use attestation::{stamps_hold, vouch_head};
-pub(crate) use discard::discard_checkpoint;
+pub(crate) use discard::{discard_checkpoint, finish_discards};
 use read::{read_bounded, read_published, read_staged};
 pub(super) use restore::{RestoreArtifacts, restore_artifacts};
 
@@ -89,7 +89,7 @@ pub(super) fn perform(
         return Ok(receipt.receipt);
     }
     if paused {
-        return Err(CheckpointFailure::CaptureRefused);
+        return Err(CheckpointFailure::Paused);
     }
     let volume_id = if source.has_volume {
         if super::scratch_volume::exists(instance) {
@@ -148,7 +148,7 @@ fn attached_workspace(instance: &InstanceId) -> Result<String, CheckpointFailure
         Reply::VolumeOwned { volume, state } if state == VolumeState::Attached.code() => {
             Ok(volume.hex())
         }
-        _ => Err(CheckpointFailure::CaptureRefused),
+        _ => Err(CheckpointFailure::VolumeNotAttached),
     }
 }
 

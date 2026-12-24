@@ -109,7 +109,7 @@ pub(in crate::backend::kvm) fn sweep_configured_root() {
 }
 
 /// Removes the live leaf for `instance` and answers whether it is vacated: `false` means a process
-/// still runs in it at `deadline`.
+/// still runs in it at `deadline`, or that the subtree could not be read to find out.
 fn remove_leaf_under(root: &Path, instance: &InstanceId, deadline: Instant) -> bool {
     let leaf = root.join(leaf_name(instance));
     let mut pause = RETRY_PAUSE;
@@ -120,7 +120,15 @@ fn remove_leaf_under(root: &Path, instance: &InstanceId, deadline: Instant) -> b
             result
         });
         match outcome {
-            None | Some(Ok(())) => return true,
+            // The subtree could not be opened or locked, so nobody looked inside the leaf. Only a
+            // leaf that is provably not there is vacated; anything else is not known.
+            None => {
+                return matches!(
+                    std::fs::symlink_metadata(&leaf),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound
+                );
+            }
+            Some(Ok(())) => return true,
             Some(Err(err)) if err.kind() == io::ErrorKind::NotFound => return true,
             Some(Err(_)) if Instant::now() >= deadline => {
                 return match std::fs::read_to_string(leaf.join("cgroup.procs")) {

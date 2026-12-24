@@ -43,7 +43,7 @@ impl KvmBackend {
                 instance.as_str(),
                 given_back.plugged_mb
             );
-            Err(CheckpointFailure::CaptureRefused)
+            Err(CheckpointFailure::MemoryPlugged)
         };
         if let Some(live) = self.live_for(instance) {
             let regrown = memory::resize(

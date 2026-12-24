@@ -184,6 +184,11 @@ pub(super) fn suspend(
 /// Releases the hosted machine, and waits for the host to close the connection.
 ///
 /// The host removes its socket and releases the guest before closing the connection.
+///
+/// The host answers one caller at a time. A release sent while it serves a command waits behind
+/// that command, and this caller gives up after [`CONTROL_CEILING`]. So a destroy does not end a
+/// command that is running on a hosted machine: it fails, and succeeds when sent again once the
+/// command has ended. Ending it sooner needs a second way into the host, which is not built.
 pub(super) fn cleanup(
     directory: &Path,
     instance: &InstanceId,

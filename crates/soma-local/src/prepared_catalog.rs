@@ -27,6 +27,9 @@ pub struct PreparedSummary {
     pub volume_class_gib: Option<u32>,
     /// The compiler policy the Generation was built under.
     pub compiler_policy: Option<u16>,
+    /// The digest of the OCI manifest the Generation was certified from, which is the only
+    /// digest a pinned reference to it may carry.
+    pub oci_manifest_digest: Option<String>,
     /// Why the entry does not resolve, when it does not; every other field is then `None`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refusal: Option<&'static str>,
@@ -44,6 +47,7 @@ impl PreparedSummary {
             disk_mib: None,
             volume_class_gib: None,
             compiler_policy: None,
+            oci_manifest_digest: None,
             refusal: Some(refusal),
         }
     }

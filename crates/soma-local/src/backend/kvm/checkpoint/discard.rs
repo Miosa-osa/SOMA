@@ -47,44 +47,93 @@ fn discard_from(
     }
 
     if directory_exists(&retired)? {
-        // The receipt stays until everything else is gone, allowing a retry
-        // after a partial removal to check that it still has the exact target.
-        let receipt = retired.join(RECEIPT);
-        if receipt
-            .try_exists()
-            .map_err(|_| CheckpointFailure::Storage)?
-        {
-            let bound: CheckpointReceipt = serde_json::from_slice(&read_bounded(&receipt)?)
-                .map_err(|_| CheckpointFailure::Storage)?;
-            if &bound.instance_id != instance
-                || &bound.checkpoint_id != checkpoint
-                || bound.state_digest != state_digest.as_str()
-            {
-                return Err(CheckpointFailure::CaptureRefused);
-            }
-        } else if fs::read_dir(&retired)
-            .map_err(|_| CheckpointFailure::Storage)?
-            .next()
-            .is_some()
-        {
-            return Err(CheckpointFailure::Storage);
-        }
-
-        for name in [STATE, MEMORY, OVERLAY, VOLUME]
-            .into_iter()
-            .chain(attestation::names())
-            .chain([RECEIPT])
-        {
-            match fs::remove_file(retired.join(name)) {
-                Ok(()) => {}
-                Err(error) if error.kind() == ErrorKind::NotFound => {}
-                Err(_) => return Err(CheckpointFailure::Storage),
-            }
-        }
-        fs::remove_dir(&retired).map_err(|_| CheckpointFailure::Storage)?;
+        remove_retired(&retired, |bound| {
+            &bound.instance_id == instance
+                && &bound.checkpoint_id == checkpoint
+                && bound.state_digest == state_digest.as_str()
+        })?;
     }
 
     sync_directory(root)
+}
+
+/// Removes a retired publication whose receipt, while it is still there, satisfies `bound`.
+fn remove_retired(
+    retired: &Path,
+    bound: impl FnOnce(&CheckpointReceipt) -> bool,
+) -> Result<(), CheckpointFailure> {
+    // The receipt stays until everything else is gone, allowing a retry
+    // after a partial removal to check that it still has the exact target.
+    let receipt = retired.join(RECEIPT);
+    if receipt
+        .try_exists()
+        .map_err(|_| CheckpointFailure::Storage)?
+    {
+        let stored: CheckpointReceipt = serde_json::from_slice(&read_bounded(&receipt)?)
+            .map_err(|_| CheckpointFailure::Storage)?;
+        if !bound(&stored) {
+            return Err(CheckpointFailure::CaptureRefused);
+        }
+    } else if fs::read_dir(retired)
+        .map_err(|_| CheckpointFailure::Storage)?
+        .next()
+        .is_some()
+    {
+        return Err(CheckpointFailure::Storage);
+    }
+
+    for name in [STATE, MEMORY, OVERLAY, VOLUME]
+        .into_iter()
+        .chain(attestation::names())
+        .chain([RECEIPT])
+    {
+        match fs::remove_file(retired.join(name)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(_) => return Err(CheckpointFailure::Storage),
+        }
+    }
+    fs::remove_dir(retired).map_err(|_| CheckpointFailure::Storage)
+}
+
+/// Finishes every discard of `instance` that renamed its publication away and did not remove it.
+///
+/// The rename is the point a discard commits, and no listing shows a retired publication, so one
+/// left by a failed removal or a dead process could never be discarded by its identity again.
+/// The destroy of an Instance finishes them, and reports the Instance as gone only once it has.
+pub(crate) fn finish_discards(instance: &InstanceId) -> Result<(), CheckpointFailure> {
+    match configured_root() {
+        Ok(root) => finish_discards_in(&root, instance),
+        Err(CheckpointFailure::Unsupported) => Ok(()),
+        Err(failure) => Err(failure),
+    }
+}
+
+fn finish_discards_in(root: &Path, instance: &InstanceId) -> Result<(), CheckpointFailure> {
+    let prefix = format!(".discarded-{}.", instance.as_str());
+    let mut finished = false;
+    for entry in fs::read_dir(root).map_err(|_| CheckpointFailure::Storage)? {
+        let entry = entry.map_err(|_| CheckpointFailure::Storage)?;
+        let file_name = entry.file_name();
+        let Some(checkpoint) = file_name.to_str().and_then(|n| n.strip_prefix(&prefix)) else {
+            continue;
+        };
+        let checkpoint = OperationId::new(checkpoint).map_err(|_| CheckpointFailure::Storage)?;
+        if !directory_exists(&entry.path())? {
+            return Err(CheckpointFailure::Storage);
+        }
+        // A retired directory is named by the discard that checked its receipt, so a receipt
+        // that names anything else was not put there by one.
+        remove_retired(&entry.path(), |bound| {
+            &bound.instance_id == instance && bound.checkpoint_id == checkpoint
+        })
+        .map_err(|_| CheckpointFailure::Storage)?;
+        finished = true;
+    }
+    if finished {
+        sync_directory(root)?;
+    }
+    Ok(())
 }
 
 fn directory_exists(path: &Path) -> Result<bool, CheckpointFailure> {
@@ -188,5 +237,46 @@ mod tests {
             Err(CheckpointFailure::Storage),
         );
         assert!(retired.join(MEMORY).is_file());
+    }
+
+    #[test]
+    fn a_destroy_finishes_the_discards_of_its_instance_that_stopped_part_way() {
+        let directory = tempfile::tempdir().unwrap();
+        let (instance, checkpoint, digest) = identity();
+        let retire = |instance: &InstanceId| {
+            let retired = directory.path().join(format!(
+                ".discarded-{}.{}",
+                instance.as_str(),
+                checkpoint.as_str()
+            ));
+            fs::create_dir(&retired).unwrap();
+            fs::write(retired.join(MEMORY), b"memory image").unwrap();
+            let receipt = serde_json::json!({
+                "instance_id": instance.as_str(),
+                "checkpoint_id": checkpoint.as_str(),
+                "generation_id": digest.as_str(),
+                "state_digest": digest.as_str(),
+                "memory_digest": digest.as_str(),
+                "memory_bytes": 12,
+                "overlay_bytes": 0,
+                "overlay_digest": null,
+            });
+            let mut file = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(retired.join(RECEIPT))
+                .unwrap();
+            file.write_all(&serde_json::to_vec(&receipt).unwrap())
+                .unwrap();
+            retired
+        };
+        let mine = retire(&instance);
+        let other = retire(&InstanceId::new("55".repeat(16)).unwrap());
+
+        assert_eq!(finish_discards_in(directory.path(), &instance), Ok(()));
+
+        assert!(!mine.exists());
+        assert!(other.join(MEMORY).is_file());
     }
 }

@@ -59,6 +59,21 @@ fn staging_and_entries_without_a_reference_are_not_listed() {
     std::fs::remove_dir_all(root).ok();
 }
 
+/// An operator copies an entry in under `.incoming-<name>` and renames it when the copy is
+/// complete. A copy that was cut short holds a reference and no identity, and it is not an entry.
+#[test]
+fn an_interrupted_copy_beside_the_staging_root_is_not_an_entry() {
+    let root = scratch("interrupted-copy");
+    entry(&root, ".incoming-ref-node", "node:22", false);
+    std::fs::remove_file(root.join(".incoming-ref-node").join(CANDIDATE)).expect("cut short");
+    assert_eq!(catalog_in(&root).expect("the root is readable"), []);
+    assert_eq!(
+        super::find(Some(&root), "node:22").expect_err("nothing is prepared"),
+        super::PreparedError::NotPrepared
+    );
+    std::fs::remove_dir_all(root).ok();
+}
+
 #[test]
 fn an_unreadable_root_is_an_error_not_an_empty_list() {
     let root = scratch("missing").join("absent");

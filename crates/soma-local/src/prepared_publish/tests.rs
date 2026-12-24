@@ -105,3 +105,33 @@ fn invalid_references_and_sources_are_refused() {
         Err(PublishPreparedError::InvalidSource(_))
     ));
 }
+
+#[test]
+fn the_compile_only_options_are_refused_where_they_mean_nothing() {
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let compile = |sha: Option<&str>| PublishPreparedRequest {
+        reference: "custom/template:v1".to_owned(),
+        rootfs_tar_path: Some("/var/tmp/rootfs.tar".to_owned()),
+        rootfs_tar_sha256: sha.map(str::to_owned),
+        reuse_existing: true,
+        ..PublishPreparedRequest::default()
+    };
+    assert!(compile(Some(&digest)).validate().is_ok());
+    for refused in [
+        compile(Some("sha256:nothex")),
+        PublishPreparedRequest {
+            rootfs_tar_path: None,
+            oci_layout_path: Some("/var/tmp/layout".to_owned()),
+            ..compile(Some(&digest))
+        },
+        PublishPreparedRequest {
+            reuse_existing: true,
+            ..bundle_req("custom/template:v1")
+        },
+    ] {
+        assert!(matches!(
+            refused.validate(),
+            Err(PublishPreparedError::InvalidSource(_))
+        ));
+    }
+}

@@ -62,6 +62,9 @@ pub(super) struct Live {
     pub(super) cpu_limit: u16,
     /// Whether this sandbox runs in dedicated CPU tier (strict `cpu.max`, no bursting).
     pub(super) dedicated_cpu: bool,
+    /// Whether this sandbox runs in the eco CPU tier (half the fair share), kept so a live
+    /// resize plans the same weight the launch did.
+    pub(super) eco_cpu: bool,
     /// The memory the machine booted with, in MiB.
     pub(super) memory_mib: u64,
     /// Whether this machine holds a bundle whose egress may be opened and closed.
@@ -203,6 +206,12 @@ impl KvmBackend {
                 claim::prepare_and_claim(&self.machines, prepared, boot_mib)
             }
         };
+        // Refused before anything is built, so a caller that would reject an on-demand machine
+        // is never left one. A jailed launch decides the same in `launch_in_a_jail`.
+        if tuning.require_prepared && claimed.is_none() && self.jail.is_none() {
+            let on_demand = resume.is_some() || checkpoint.is_some() || tuning.huge_pages;
+            return Err(self.fail(operation, LaunchTuning::unprepared(on_demand)));
+        }
         // No secret reaches this Backend yet: the portable request carries a Template's secret
         // references, not values, and the host side that resolves one does not exist. The
         // placement is wired, so a launch given a secret it cannot place fails here.
@@ -245,6 +254,7 @@ impl KvmBackend {
             vcpus: booted_vcpus,
             cpu_limit,
             dedicated_cpu: tuning.dedicated_cpu,
+            eco_cpu: tuning.eco_cpu,
             memory_mib: boot_mib,
             windowed,
         });

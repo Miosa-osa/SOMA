@@ -11,9 +11,11 @@
 //! leads to.
 
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File, OpenOptions, TryLockError},
     io,
     path::{Path, PathBuf},
+    thread,
+    time::{Duration, Instant},
 };
 
 use soma::{InstanceId, InstanceTurn, StateStoreFailure};
@@ -29,17 +31,60 @@ pub(super) fn take(
 ) -> Result<InstanceTurn, StateStoreFailure> {
     let path = turn_path(locks, instance_id);
     loop {
-        reject_unsafe_existing_file(&path)?;
-        let mut options = OpenOptions::new();
-        options.create(true).read(true).write(true);
-        set_create_file_mode(&mut options);
-        let file = options.open(&path).map_err(|_| unavailable())?;
-        set_file_permissions(&file)?;
+        let file = open(&path)?;
         file.lock().map_err(|_| unavailable())?;
         if leads_to(&path, &file)? {
             return Ok(InstanceTurn::new(HeldTurn { file, path }));
         }
     }
+}
+
+/// How often a bounded wait asks for the lock again: the kernel offers no timed advisory lock.
+const RETRY_INTERVAL: Duration = Duration::from_millis(5);
+
+/// Takes the turn unless another caller still holds it once `wait` has passed.
+///
+/// A waiter here does not queue behind the lock as [`take`] does, so a caller that waits without
+/// a bound may be served first. It gives up without having held anything, and leaves the file
+/// for the holder, or the next taker, to remove.
+pub(super) fn take_within(
+    locks: &Path,
+    instance_id: &InstanceId,
+    wait: Duration,
+) -> Result<Option<InstanceTurn>, StateStoreFailure> {
+    let path = turn_path(locks, instance_id);
+    let started = Instant::now();
+    loop {
+        let file = open(&path)?;
+        match file.try_lock() {
+            Ok(()) => {
+                if leads_to(&path, &file)? {
+                    return Ok(Some(InstanceTurn::new(HeldTurn { file, path })));
+                }
+                // The holder removed the name as it left: the next open makes the file anew.
+                continue;
+            }
+            Err(TryLockError::WouldBlock) => {}
+            Err(TryLockError::Error(_)) => return Err(unavailable()),
+        }
+        let Some(left) = wait.checked_sub(started.elapsed()) else {
+            return Ok(None);
+        };
+        if left.is_zero() {
+            return Ok(None);
+        }
+        thread::sleep(left.min(RETRY_INTERVAL));
+    }
+}
+
+fn open(path: &Path) -> Result<File, StateStoreFailure> {
+    reject_unsafe_existing_file(path)?;
+    let mut options = OpenOptions::new();
+    options.create(true).read(true).write(true);
+    set_create_file_mode(&mut options);
+    let file = options.open(path).map_err(|_| unavailable())?;
+    set_file_permissions(&file)?;
+    Ok(file)
 }
 
 pub(super) fn turn_path(locks: &Path, instance_id: &InstanceId) -> PathBuf {

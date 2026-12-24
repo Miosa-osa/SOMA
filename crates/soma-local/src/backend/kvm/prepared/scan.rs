@@ -7,9 +7,12 @@
 
 use std::path::{Path, PathBuf};
 
-use super::cache::generations;
+use super::cache::{Retained, generations};
 use super::entry::{Claim, claims, published_name, read_bounded, read_entry};
-use super::{INCOMING, MAX_REFERENCE_BYTES, PreparedError, PreparedGeneration, REFERENCE, STORE};
+use super::{
+    GENERATION_ID, GENERATION_ID_BYTES, MAX_REFERENCE_BYTES, PreparedError, PreparedGeneration,
+    REFERENCE, STORE, is_staging,
+};
 
 /// Finds the Generation prepared for `reference` under `root`.
 ///
@@ -27,8 +30,22 @@ pub(in crate::backend::kvm) fn find(
 ) -> Result<PreparedGeneration, PreparedError> {
     let root = root.ok_or(PreparedError::StoreUnset)?;
     let key = (root.to_path_buf(), reference.to_owned());
+    let mut dropped = None;
     if let Some(found) = generations().get(&key) {
-        return Ok(found);
+        match what_entry_states(&found) {
+            Stated::Same => return Ok(found),
+            // Nothing shows the entry changed, so the admitted value stays where a prune can
+            // still see who holds it, and only this request is refused.
+            Stated::Unreadable => return Err(PreparedError::Damaged),
+            // The entry was replaced or removed on disk after it was admitted. What a request
+            // launches is what the root holds now, so the admitted value is dropped and the
+            // root is read again; a launch that already holds the old Generation keeps its own
+            // handles.
+            Stated::Changed => {
+                generations().evict(&key, |cached| cached.id == found.id);
+                dropped = Some(found);
+            }
+        }
     }
     // A root that is simply absent is a different operator problem from one that is a link, and
     // reporting the wrong one sends the operator to the wrong place. Anything else that cannot
@@ -47,7 +64,7 @@ pub(in crate::backend::kvm) fn find(
         // An entry that cannot be read is not skipped: an unreadable name could be the second
         // claimant that makes this reference ambiguous, so the scan fails rather than guessing.
         let path = entry.map_err(|_| PreparedError::StoreUnreadable)?.path();
-        if path.file_name().is_some_and(|name| name == INCOMING) || !path.is_dir() {
+        if path.file_name().is_some_and(is_staging) || !path.is_dir() {
             continue;
         }
         match claims(&path, reference) {
@@ -63,7 +80,7 @@ pub(in crate::backend::kvm) fn find(
         [only] => only,
         _ => return Err(PreparedError::Ambiguous),
     };
-    let found = read_entry(root, only, reference)?;
+    let found = keep_held(dropped, read_entry(root, only, reference)?);
     // A prune that released this entry while it was being read has moved it out of the root, and
     // caching what was read would reopen what the prune just released.
     if !generations().admit(key, found.clone(), only) {
@@ -72,13 +89,81 @@ pub(in crate::backend::kvm) fn find(
     Ok(found)
 }
 
+/// The dropped value in place of the one just read, when both are one Generation still in use.
+///
+/// A prune refuses an entry whose cached value is held outside the cache, and it can only count
+/// the holders of the value that is cached. An entry that moved inside the root is the same
+/// Generation under another path, so the value its holders share goes back with the new path.
+fn keep_held(dropped: Option<PreparedGeneration>, read: PreparedGeneration) -> PreparedGeneration {
+    match dropped {
+        Some(held) if held.id == read.id && Retained::held_elsewhere(&held) => PreparedGeneration {
+            store: read.store,
+            ..held
+        },
+        _ => read,
+    }
+}
+
+/// What the entry an admitted Generation was read from says now.
+enum Stated {
+    /// The entry states the admitted Generation.
+    Same,
+    /// The entry is gone, is a link, or states another Generation.
+    Changed,
+    /// The entry could not be read, which shows nothing about what it states.
+    Unreadable,
+}
+
+/// Reads what the entry an admitted Generation came from states now.
+///
+/// Only the entry's `generation.id` is read, which is what a publisher writes last, so a lookup
+/// that hits the cache costs one bounded read and never the verification of an artifact. A
+/// failure to read it is kept apart from a different answer: descriptor pressure or a transient
+/// I/O error on an entry nobody replaced must not drop a value that launches still hold.
+fn what_entry_states(found: &PreparedGeneration) -> Stated {
+    use std::io::{ErrorKind, Read as _};
+    let Some(entry) = found.store.parent() else {
+        return Stated::Changed;
+    };
+    let stated = entry.join(GENERATION_ID);
+    let absent = |error: &std::io::Error| {
+        matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+    };
+    match std::fs::symlink_metadata(&stated) {
+        Ok(metadata) if metadata.file_type().is_symlink() => return Stated::Changed,
+        Ok(_) => {}
+        Err(error) if absent(&error) => return Stated::Changed,
+        Err(_) => return Stated::Unreadable,
+    }
+    let file = match std::fs::File::open(&stated) {
+        Ok(file) => file,
+        Err(error) if absent(&error) => return Stated::Changed,
+        Err(_) => return Stated::Unreadable,
+    };
+    let mut bytes = Vec::new();
+    if file
+        .take(GENERATION_ID_BYTES)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return Stated::Unreadable;
+    }
+    // A file that fills the bound may have been cut off at it, which admission refuses too.
+    let whole = (bytes.len() as u64) < GENERATION_ID_BYTES;
+    if whole && bytes.trim_ascii() == found.id.as_str().as_bytes() {
+        Stated::Same
+    } else {
+        Stated::Changed
+    }
+}
+
 /// Verifies and retains every named Generation before a hosted service accepts traffic.
 pub(in crate::backend::kvm) fn preload() -> Result<(), PreparedError> {
     let root = store_root().ok_or(PreparedError::StoreUnset)?;
     let entries = std::fs::read_dir(&root).map_err(|_| PreparedError::StoreUnreadable)?;
     for entry in entries {
         let path = entry.map_err(|_| PreparedError::StoreUnreadable)?.path();
-        if path.file_name().is_some_and(|name| name == INCOMING) || !path.is_dir() {
+        if path.file_name().is_some_and(is_staging) || !path.is_dir() {
             continue;
         }
         let reference_path = path.join(REFERENCE);
@@ -127,6 +212,14 @@ pub(super) fn summary_from(found: &PreparedGeneration) -> crate::PreparedSummary
         disk_mib: Some(manifest.template.writable_storage_bytes / MIB),
         volume_class_gib: persistence.enabled.then_some(persistence.size_class_gib),
         compiler_policy: Some(manifest.compiler_policy_version),
+        oci_manifest_digest: Some(
+            manifest
+                .source
+                .oci_manifest_digest
+                .to_oci()
+                .as_str()
+                .to_owned(),
+        ),
         refusal: None,
     }
 }
@@ -137,7 +230,7 @@ pub(super) fn catalog_in(root: &Path) -> Result<Vec<crate::PreparedSummary>, cra
     let mut catalog = Vec::new();
     for entry in entries {
         let path = entry.map_err(|_| CatalogError::StoreUnavailable)?.path();
-        if path.file_name().is_some_and(|name| name == INCOMING) || !path.is_dir() {
+        if path.file_name().is_some_and(is_staging) || !path.is_dir() {
             continue;
         }
         let Some(bytes) = read_bounded(&path.join(REFERENCE), MAX_REFERENCE_BYTES) else {

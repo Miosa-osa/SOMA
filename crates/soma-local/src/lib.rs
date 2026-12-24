@@ -58,6 +58,21 @@ pub fn host_machine(expected_socket: Option<&std::path::Path>) -> i32 {
     backend::host_machine(expected_socket)
 }
 
+/// Records the build of the binary that holds machines in this process.
+///
+/// A jailed worker states the release and commit it was built as before anything is asked of it,
+/// and a worker from another build is refused. This library cannot read the commit its binary
+/// was built from, so the binary states it once at start with `soma_version::build!()`. Without
+/// this call a worker's control protocol and release are still compared, and its commit is not.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub fn declare_build(build: &soma_version::Build) {
+    soma_vmm::control::declare_supervisor_build(build);
+}
+
+/// Other targets hold no jailed worker, so there is nothing to compare a build with.
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+pub const fn declare_build(_build: &soma_version::Build) {}
+
 /// Creates sterile machine-host processes before a hosted KVM service accepts traffic.
 ///
 /// A sterile host owns no VM or Instance and only removes process creation from Launch latency.
@@ -116,7 +131,36 @@ pub const fn start_prewarm(
 /// could not be persisted.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub fn set_prewarm_targets(targets: &[PrewarmTarget]) -> Result<PrewarmStatus, PrewarmError> {
-    backend::set_prewarm_targets(targets)
+    backend::set_prewarm_targets(targets, None)
+}
+
+/// Replaces the desired prewarm set only while it is still at `if_revision`.
+///
+/// `None` replaces it whatever it is, as [`set_prewarm_targets`] does.
+///
+/// # Errors
+///
+/// Returns [`PrewarmError::RevisionMismatch`] with the current revision when the set changed
+/// since the caller read it, and otherwise what [`set_prewarm_targets`] returns.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub fn set_prewarm_targets_if(
+    targets: &[PrewarmTarget],
+    if_revision: Option<&str>,
+) -> Result<PrewarmStatus, PrewarmError> {
+    backend::set_prewarm_targets(targets, if_revision)
+}
+
+/// Non-KVM targets prepare nothing, so a set is refused.
+///
+/// # Errors
+///
+/// Always [`PrewarmError::Unsupported`].
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+pub const fn set_prewarm_targets_if(
+    _targets: &[PrewarmTarget],
+    _if_revision: Option<&str>,
+) -> Result<PrewarmStatus, PrewarmError> {
+    Err(PrewarmError::Unsupported)
 }
 
 /// Non-KVM targets prepare nothing, so a set is refused.
@@ -143,6 +187,7 @@ pub fn prewarm_status() -> PrewarmStatus {
 #[must_use]
 pub const fn prewarm_status() -> PrewarmStatus {
     PrewarmStatus {
+        revision: String::new(),
         source: Source::EnvDefault,
         persisted_error: None,
         budget_mib: 0,

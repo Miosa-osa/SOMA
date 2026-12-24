@@ -91,5 +91,6 @@ impl Opened {
             self.shape.clone(),
         )
         .with_resume(self.plaintext.path().to_path_buf())
+        .with_keep_alive(request.keep_alive)
     }
 }

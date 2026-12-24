@@ -89,7 +89,19 @@ impl LocalRuntime {
         crate::egress::set_egress_machine(directory, instance, request)
     }
 
+    /// Makes every stop, destroy and suspension of this runtime give up, with the durable store's
+    /// `Conflict`, when another operation still holds the Machine once it has waited `wait`.
+    ///
+    /// A runtime lent from a bounded pool sets this, so a stop behind a long command gives the
+    /// runtime back instead of keeping it for the whole command. A request that gave up may be
+    /// sent again; see [`soma::Engine::bound_termination_wait`] for what it left behind.
+    pub const fn bound_termination_wait(&mut self, wait: std::time::Duration) {
+        self.engine.bound_termination_wait(wait);
+    }
+
     /// Gracefully attempts to stop and release one managed Machine.
+    ///
+    /// A command the Machine is running finishes first.
     ///
     /// # Errors
     ///
@@ -111,16 +123,17 @@ impl LocalRuntime {
     /// RAM, and network) while preserving the durable owner record and checkpoint artifacts so
     /// checkpoints remain forkable until explicitly deleted. Otherwise, the Instance is destroyed
     /// and any orphan checkpoints are discarded.
+    ///
+    /// Either way a command the Machine is running is not waited for: the stop that keeps the
+    /// checkpoints releases the machine under it exactly as the destroy would.
     pub fn destroy_machine(
         &mut self,
         request: DestroyMachineRequest,
     ) -> Result<MachineDestroy, ManagedFailure> {
         let instance = request.instance_id().clone();
         if self.has_published_checkpoints(&instance) {
-            let stopped = self.engine.stop_machine(StopMachineRequest::new(
-                request.operation_id().clone(),
-                instance,
-            ))?;
+            let stop = StopMachineRequest::new(request.operation_id().clone(), instance);
+            let stopped = self.engine.stop_machine(stop.ending_commands())?;
             return Ok(MachineDestroy::from_stop(stopped));
         }
         let destroyed = self.engine.destroy_machine(request)?;

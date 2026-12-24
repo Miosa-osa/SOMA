@@ -40,6 +40,12 @@ pub struct PublishPreparedRequest {
     /// Host path to a custom rootfs `.tar` or `.tar.gz` archive to compile and certify locally.
     #[serde(default)]
     pub rootfs_tar_path: Option<String>,
+    /// The `sha256:<64-hex>` digest the caller expects of the `rootfs_tar_path` file's bytes.
+    #[serde(default)]
+    pub rootfs_tar_sha256: Option<String>,
+    /// Answers the entry that already claims `reference` instead of compiling a second one.
+    #[serde(default)]
+    pub reuse_existing: bool,
     /// Requested vCPU count for local compilation (`oci_layout_path` or `rootfs_tar_path`).
     #[serde(default)]
     pub vcpus: Option<u16>,
@@ -115,6 +121,7 @@ impl PublishPreparedRequest {
             }
         }
         let is_compile = self.oci_layout_path.is_some() || self.rootfs_tar_path.is_some();
+        validate::validate_compile_options(self, is_compile)?;
         let has_shape = self.vcpus.is_some()
             || self.memory_mib.is_some()
             || self.ceiling_mib.is_some()

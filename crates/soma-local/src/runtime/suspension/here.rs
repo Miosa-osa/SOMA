@@ -1,9 +1,6 @@
 //! The suspension lifecycle on the KVM host, where the store is.
 
-use soma::{
-    MachineLaunch, ManagedFailure, SandboxLiveness, SandboxPhase, TerminalStatus, UnreadableRecord,
-    WorkloadEvidence,
-};
+use soma::{LaunchSettlement, MachineLaunch, ManagedFailure, TerminalStatus, WorkloadEvidence};
 
 use super::super::LocalRuntime;
 use crate::{
@@ -132,33 +129,23 @@ impl LocalRuntime {
     /// Reads from the Instance's own record whether the marked launch produced it.
     ///
     /// The record is written before the launch and stays until the Instance is released, so none
-    /// at all means the launch never began.
+    /// at all means the launch never began. One that ended says which by what it ended from: a
+    /// launch that failed ended without an Instance, and the Suspension it was given is whole.
+    /// A record of any other launch of the same identity says nothing of the marked one, so the
+    /// Suspension is kept and stays busy until that record is released.
     fn launched(&mut self, mark: &Mark) -> Launched {
         if mark.ran {
             return Launched::Yes;
         }
-        let Ok(listing) = self.engine.list_machines_reporting_unreadable() else {
-            return Launched::Unsettled;
-        };
-        let (entries, unreadable) = listing.into_parts();
-        if unreadable
-            .iter()
-            .map(UnreadableRecord::instance_id)
-            .any(|instance| instance == &mark.instance_id)
+        match self
+            .engine
+            .launch_settlement(&mark.instance_id, &mark.operation_id)
         {
-            return Launched::Unsettled;
-        }
-        match entries
-            .iter()
-            .find(|entry| entry.instance_id() == &mark.instance_id)
-        {
-            Some(entry) if entry.phase() != SandboxPhase::Launching => Launched::Yes,
-            // Its host died before the launch was recorded, and took the Instance with it.
-            Some(entry) if entry.liveness() == SandboxLiveness::Absent => Launched::No,
-            Some(_) => Launched::Unsettled,
-            // A record that lists nothing has ended, and it may have run before it did.
-            None if self.state_root.join(mark.instance_id.as_str()).exists() => Launched::Yes,
-            None => Launched::No,
+            Ok(LaunchSettlement::Ran) => Launched::Yes,
+            Ok(LaunchSettlement::NoRecord | LaunchSettlement::NeverRan) => Launched::No,
+            // Unread, in flight, another launch's record, or a failed launch that still holds
+            // something on this host.
+            Ok(LaunchSettlement::Unsettled) | Err(_) => Launched::Unsettled,
         }
     }
 }

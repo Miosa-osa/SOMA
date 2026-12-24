@@ -1,6 +1,7 @@
 //! KVM host implementation of prepared Generation publication and cache refresh.
 
 mod compile_local;
+mod existing;
 #[cfg(test)]
 mod tests;
 
@@ -8,7 +9,8 @@ use std::path::Path;
 
 use soma::GenerationId;
 use soma_generation::{
-    PreparedBundleSource, PreparedPublishError, PreparedPublishErrorKind, publish_prepared_bundle,
+    PreparedBundleSource, PreparedPublishError, PreparedPublishErrorKind, PreparedPublishOutcome,
+    publish_prepared_bundle,
 };
 
 use super::{
@@ -32,6 +34,20 @@ pub(crate) fn publish(
 pub(super) fn publish_in(
     root: &Path,
     request: &PublishPreparedRequest,
+) -> Result<PublishPreparedOutcome, PublishPreparedError> {
+    publish_with(root, request, compile_local::compile_and_publish)
+}
+
+/// [`publish_in`] with the compile step supplied, so what surrounds a compile can be exercised
+/// on a host that cannot run one.
+fn publish_with(
+    root: &Path,
+    request: &PublishPreparedRequest,
+    compile: impl FnOnce(
+        &Path,
+        &PublishPreparedRequest,
+        Option<&GenerationId>,
+    ) -> Result<PreparedPublishOutcome, PublishPreparedError>,
 ) -> Result<PublishPreparedOutcome, PublishPreparedError> {
     let expected_id = request
         .generation_id
@@ -71,7 +87,24 @@ pub(super) fn publish_in(
         )
         .map_err(|error| map_generation_error(&request.reference, &error))?
     } else {
-        compile_local::compile_and_publish(root, request, expected_id.as_ref())?
+        // A compile takes minutes and its result is not reproducible, so a repeat is answered
+        // from the entry the first one installed rather than by compiling a rival to it.
+        if let Some(installed) = existing::answer(root, request, expected_id.as_ref())? {
+            return Ok(installed);
+        }
+        match compile(root, request, expected_id.as_ref()) {
+            Ok(outcome) => outcome,
+            // Another compile of the same reference committed while this one ran. Its entry
+            // answers under the same conditions as before the compile, and otherwise the
+            // conflict stands.
+            Err(conflict @ PublishPreparedError::ReferenceConflict { .. }) => {
+                return match existing::answer(root, request, expected_id.as_ref()) {
+                    Ok(Some(installed)) => Ok(installed),
+                    Ok(None) | Err(_) => Err(conflict),
+                };
+            }
+            Err(error) => return Err(error),
+        }
     };
 
     // Invalidate any prior cached entry for this reference and re-admit through the exact launch

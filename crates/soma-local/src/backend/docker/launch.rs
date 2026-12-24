@@ -27,6 +27,10 @@ impl DockerBackend {
     ) -> Result<LaunchObservation, BackendFailure> {
         let operation = request.operation_id();
         let admitted = self.clocks.elapsed_ns(operation);
+        // This backend keeps no prepared containers, so every launch here is on demand.
+        if request.require_prepared() {
+            return Err(self.failure(operation, BackendFailureKind::PreparedNotOffered));
+        }
         let prepared = request
             .prepared()
             .downcast_ref::<DockerPreparedWorkload>()

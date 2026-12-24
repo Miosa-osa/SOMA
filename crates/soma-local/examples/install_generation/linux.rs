@@ -104,7 +104,13 @@ fn existing_claim(root: &Path, reference: &str) -> Result<Option<PathBuf>, Box<d
         if kind.is_symlink() {
             return Err("the prepared root contains a symbolic link".into());
         }
-        if !kind.is_dir() || entry.file_name() == ".incoming" {
+        // Staging is never an entry: the publisher's `.incoming`, and a hand copy to
+        // `.incoming-<name>` that was cut short and may already hold a `reference` file.
+        let staging = entry
+            .file_name()
+            .as_encoded_bytes()
+            .starts_with(b".incoming");
+        if !kind.is_dir() || staging {
             continue;
         }
         let path = entry.path();

@@ -90,6 +90,9 @@ pub(super) fn relaunch(
                     ephemeral_writeback: request.ephemeral_writeback,
                     huge_pages: request.huge_pages,
                     dedicated_cpu: request.dedicated_cpu,
+                    eco_cpu: request.eco_cpu,
+                    keep_alive: request.keep_alive,
+                    require_prepared: false,
                 },
             },
         )

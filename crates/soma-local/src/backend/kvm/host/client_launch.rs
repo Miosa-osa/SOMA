@@ -115,11 +115,17 @@ pub(in crate::backend::kvm) fn launch(
         || tuning.huge_pages
         || (volume.is_some() && !crate::backend::kvm::jailed::Anchors::is_configured())
     {
+        // These launches restore their own machine, which is the on-demand road by definition,
+        // and no pool was asked, so the refusal is not one a refill clears (ADR 0102).
+        if tuning.require_prepared {
+            return Err(LaunchTuning::unprepared(true));
+        }
         sterile::spawn_unprimed()?
     } else {
         sterile::claim(
             prepared,
             prepared.manifest.shape.memory_bytes / (1024 * 1024),
+            tuning.require_prepared,
         )?
     };
     let context = LaunchContext {
@@ -144,6 +150,12 @@ pub(in crate::backend::kvm) fn launch(
             sterile::reap_gracefully(&mut child, std::time::Duration::from_millis(500));
             Err(BackendFailureKind::Unsupported)
         }
+        // A primed host that still restored on demand is ended here, not handed back.
+        Ok(launched) if tuning.require_prepared && !prepared_worker(&launched) => {
+            let _ignored = super::cleanup(directory, instance_id, true);
+            sterile::reap_gracefully(&mut child, std::time::Duration::from_millis(500));
+            Err(BackendFailureKind::PreparedPoolShort)
+        }
         Ok(launched) => {
             // What the guest read from its head travels back with the answer, so the pool can warm
             // the next head for this Generation while it is prepared rather than while the next
@@ -163,6 +175,11 @@ pub(in crate::backend::kvm) fn launch(
             Err(kind)
         }
     }
+}
+
+/// Whether the machine a launch was served by had been prepared before the launch arrived.
+const fn prepared_worker(launched: &Launched) -> bool {
+    matches!(launched.preparation, soma::PreparationClass::PreparedWorker)
 }
 
 /// Whether a launch's observed network is the one a windowed request needs: attached to a
@@ -213,6 +230,8 @@ fn handshake(
         ephemeral_writeback: context.tuning.ephemeral_writeback,
         huge_pages: context.tuning.huge_pages,
         dedicated_cpu: context.tuning.dedicated_cpu,
+        eco_cpu: context.tuning.eco_cpu,
+        keep_alive: context.tuning.keep_alive,
     };
     // Taken as late as it can be, because time before this point is time this launch spent
     // reaching the process that will build it, and a child can only time what happens after the

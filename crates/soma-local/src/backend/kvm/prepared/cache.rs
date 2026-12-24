@@ -88,6 +88,19 @@ impl<T: Clone + Retained> Cache<T> {
         }
     }
 
+    /// Drops the cached value for `key` when `stale` says it is the one the caller found stale.
+    ///
+    /// Unlike [`Self::invalidate`] this drops a value that is held elsewhere: the entry it was
+    /// read from no longer states it, so the cache has nothing on disk to keep open for it, and
+    /// its holders keep their own handles. The check runs under the lock, so a value another
+    /// lookup admitted in the meantime is left alone.
+    pub(super) fn evict(&self, key: &CacheKey, stale: impl FnOnce(&T) -> bool) {
+        let mut map = self.lock();
+        if map.get(key).is_some_and(stale) {
+            map.remove(key);
+        }
+    }
+
     /// Takes `key` out of the cache and moves `from` to `to`, or does neither.
     pub(super) fn release(&self, key: &CacheKey, from: &Path, to: &Path) -> Release<T> {
         let mut map = self.lock();

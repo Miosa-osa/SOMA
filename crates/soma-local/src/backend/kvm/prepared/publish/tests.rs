@@ -1,6 +1,8 @@
 //! Linux KVM prepared-store publish tests: cache invalidation, catalog visibility, and refusals.
 
 mod fixture;
+mod held;
+mod repeat;
 
 use std::fs;
 
@@ -127,5 +129,59 @@ fn local_compile_fails_closed_when_host_compiler_env_is_unconfigured() {
         catalog_in(root.path())
             .expect("catalog readable")
             .is_empty()
+    );
+}
+
+/// An operator, or a second installer, replaces an entry in place. The lookup must answer with
+/// what the root holds, not with the Generation this process admitted before the replacement.
+#[test]
+fn an_entry_replaced_on_disk_is_read_again_instead_of_served_from_the_admitted_copy() {
+    let root = tempfile::tempdir().expect("store root");
+    let elsewhere = tempfile::tempdir().expect("second store root");
+    let first = BundleFixture::build(b"replaced-on-disk-v1", Some("custom/replaced:v1"));
+    let second = BundleFixture::build(b"replaced-on-disk-v2", Some("custom/replaced:v1"));
+    let request = |bundle: &BundleFixture| PublishPreparedRequest {
+        reference: bundle.reference.clone(),
+        generation_id: Some(bundle.generation_id.as_str().to_owned()),
+        bundle_path: Some(bundle.bundle_dir.display().to_string()),
+        ..PublishPreparedRequest::default()
+    };
+    publish_in(root.path(), &request(&first)).expect("first publish");
+    publish_in(elsewhere.path(), &request(&second)).expect("second publish, in another root");
+    let held = find(Some(root.path()), &first.reference).expect("admitted");
+    assert_eq!(held.id, first.generation_id);
+
+    let entry_name = |store: &std::path::Path| {
+        fs::read_dir(store)
+            .expect("store")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name())
+            .find(|name| name.to_string_lossy().starts_with("ref-"))
+            .expect("one published entry")
+    };
+    let name = entry_name(root.path());
+    assert_eq!(
+        name,
+        entry_name(elsewhere.path()),
+        "one reference, one name"
+    );
+    fs::remove_dir_all(root.path().join(&name)).expect("remove the admitted entry");
+    fs::rename(elsewhere.path().join(&name), root.path().join(&name)).expect("replace the entry");
+
+    let found = find(Some(root.path()), &first.reference).expect("the replacement resolves");
+    assert_eq!(found.id, second.generation_id);
+    let catalog = catalog_in(root.path()).expect("catalog readable");
+    assert_eq!(
+        catalog[0].generation_id.as_deref(),
+        Some(second.generation_id.as_str())
+    );
+    // A launch that took the old Generation before the replacement still holds what it took.
+    assert_eq!(held.id, first.generation_id);
+
+    // An entry removed from the root is no longer prepared, whatever this process admitted.
+    fs::remove_dir_all(root.path().join(&name)).expect("remove the entry");
+    assert_eq!(
+        find(Some(root.path()), &first.reference).err(),
+        Some(PreparedError::NotPrepared)
     );
 }

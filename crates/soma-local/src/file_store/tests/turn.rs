@@ -82,3 +82,30 @@ fn a_turn_file_a_dead_holder_left_is_taken_and_removed() {
     drop(store.turn(&instance()).expect("turn"));
     assert!(cfg!(not(unix)) || !path.exists());
 }
+
+/// A caller that bounds its wait is told the turn is held instead of waiting for it, and takes
+/// the turn as soon as the holder gives it back.
+#[test]
+fn a_bounded_turn_gives_up_while_another_holds_it() {
+    let root = TempRoot::new("turn-bounded");
+    let first = FileStateStore::open(root.path()).expect("open first store");
+    let second = FileStateStore::open(root.path()).expect("open second store");
+    let held = first.turn(&instance()).expect("first turn");
+
+    let refused = second
+        .turn_within(&instance(), Duration::from_millis(50))
+        .expect("the store answers");
+    assert!(
+        refused.is_none(),
+        "a bounded turn was taken from its holder"
+    );
+
+    drop(held);
+    let taken = second
+        .turn_within(&instance(), Duration::ZERO)
+        .expect("the store answers");
+    assert!(taken.is_some(), "a free turn was not taken");
+    drop(taken);
+    let path = turn_path(&root.path().join(LOCK_DIRECTORY), &instance());
+    assert!(cfg!(not(unix)) || !path.exists(), "a turn file was left");
+}

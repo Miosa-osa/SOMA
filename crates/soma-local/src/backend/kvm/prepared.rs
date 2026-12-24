@@ -45,6 +45,15 @@ const STORE_DIRECTORY: &str = "store";
 /// Private publisher staging, outside the runtime and prune entry sets.
 const INCOMING: &str = ".incoming";
 
+/// Whether a name directly under the prepared root is staging rather than an entry.
+///
+/// The publisher stages in `.incoming`, and an operator copying an entry in by hand stages it
+/// beside that under a name that starts the same way before renaming it into place. A copy that
+/// was interrupted is half an entry, and it must not be read as a damaged one.
+fn is_staging(name: &std::ffi::OsStr) -> bool {
+    name.as_encoded_bytes().starts_with(INCOMING.as_bytes())
+}
+
 /// Most a reference file may hold. An image reference is short.
 const MAX_REFERENCE_BYTES: u64 = 4096;
 /// Exact upper bound for `sha256:` plus 64 lowercase hexadecimal digits.

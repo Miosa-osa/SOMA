@@ -96,12 +96,18 @@ impl PrimedJailed {
                 &format!("jailed prewarm pid={pid} {text}"),
             );
         }
-        let report =
-            ProbeReport::decode(&text).map_err(|_| BackendFailureKind::IsolationFailure)?;
-        if !outcome::describes_a_jail(&report) {
-            return Err(BackendFailureKind::IsolationFailure);
-        }
-        primed.attestation = report;
+        primed.attestation = outcome::admitted(&text).map_err(|(kind, unpaired)| {
+            if let (Some(anchors), Some(unpaired)) = (anchors, unpaired) {
+                anchors.record(
+                    &primed.leaf_label,
+                    &format!(
+                        "worker refused: not the worker this release installed ({})",
+                        unpaired.reason()
+                    ),
+                );
+            }
+            kind
+        })?;
         let reply = primed
             .control()?
             .ask(&Request::Prepare(primed.generation.clone()), LAUNCH_CEILING)
@@ -149,14 +155,14 @@ impl PrimedJailed {
         } else {
             None
         };
-        if (launching.vcpus != self.booted_vcpus || launching.tuning.dedicated_cpu)
+        if (launching.vcpus != self.booted_vcpus
+            || launching.tuning.dedicated_cpu
+            || launching.tuning.eco_cpu)
             && let Some(handle) = self.handle.as_ref()
         {
-            let share = crate::backend::kvm::resize::burst::plan(
-                launching.vcpus,
-                self.booted_vcpus,
-                launching.tuning.dedicated_cpu,
-            );
+            let share = launching
+                .tuning
+                .cpu_share(launching.vcpus, self.booted_vcpus);
             crate::backend::kvm::resize::apply_cpu_share(handle.cgroup(), share)
                 .map_err(|_| BackendFailureKind::Unavailable)?;
         }

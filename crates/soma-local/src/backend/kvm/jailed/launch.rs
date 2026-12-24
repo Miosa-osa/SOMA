@@ -28,13 +28,18 @@ impl Jailed {
         let text = self.control.receive(ATTESTATION_CEILING)?;
         let pid = self.handle.as_ref().map_or(0, JailHandle::pid);
         anchors.record(instance.as_str(), &format!("jailed pid={pid} {text}"));
-        let report =
-            ProbeReport::decode(&text).map_err(|_| BackendFailureKind::IsolationFailure)?;
-        if outcome::describes_a_jail(&report) {
-            Ok(report)
-        } else {
-            Err(BackendFailureKind::IsolationFailure)
-        }
+        outcome::admitted(&text).map_err(|(kind, unpaired)| {
+            if let Some(unpaired) = unpaired {
+                anchors.record(
+                    instance.as_str(),
+                    &format!(
+                        "worker refused: not the worker this release installed ({})",
+                        unpaired.reason()
+                    ),
+                );
+            }
+            kind
+        })
     }
 
     /// Launches the machine and then narrows the worker's filter to its steady state.

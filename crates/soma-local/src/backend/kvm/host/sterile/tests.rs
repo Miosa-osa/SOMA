@@ -103,7 +103,7 @@ fn a_claim_racing_a_shrink_wins_a_live_machine_or_gets_a_miss() {
                     start.wait();
                     let mut won = Vec::new();
                     for _ in 0..MACHINES {
-                        if let Some(host) = take(&key("node:22")) {
+                        if let Some(host) = take(&key("node:22"), false) {
                             won.push(host);
                         }
                     }
@@ -288,21 +288,21 @@ fn a_claim_prefers_a_primed_machine_over_a_spare() {
         available.push(host(None));
         available.push(host(Some(key("other:1"))));
     }
-    let first = take(&key("node:22")).expect("a machine");
+    let first = take(&key("node:22"), true).expect("a machine");
     assert!(
         first.primed == Some(key("node:22")),
         "the primed one, not the spare"
     );
-    let second = take(&key("node:22")).expect("the spare");
+    // A launch that requires a prepared machine is not served by the spare (ADR 0090).
+    assert!(take(&key("node:22"), true).is_none());
+    let second = take(&key("node:22"), false).expect("the spare");
     assert!(second.primed.is_none());
     assert!(
-        take(&key("node:22")).is_none(),
+        take(&key("node:22"), false).is_none(),
         "the other shape's machine is not taken"
     );
-    for mut left in [first, second] {
-        terminate(&mut left.child);
-    }
-    for mut host in std::mem::take(&mut *locked(&pool().available)) {
+    let rest = std::mem::take(&mut *locked(&pool().available));
+    for mut host in rest.into_iter().chain([first, second]) {
         terminate(&mut host.child);
     }
 }

@@ -166,6 +166,10 @@ impl KvmBackend {
             Released::Incomplete => CleanupDisposition::Incomplete,
         };
         let Some(method) = method else {
+            // Only a jail that could not be proven killed, reaped and removed ends here, so the
+            // worker, its memory and its volume lock may still exist. The Host keeps its record
+            // of the Instance: releasing it would hand the pool slot and the capacity to another
+            // launch and erase the one durable trace of a teardown nobody proved (SOMA#218).
             return Err(BackendFailureKind::CleanupFailure);
         };
         // The machine is gone, so the Host must stop owning the Instance that named it. A

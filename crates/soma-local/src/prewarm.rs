@@ -74,6 +74,13 @@ pub enum Source {
 /// The desired set and what exists.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct PrewarmStatus {
+    /// Names the desired set: it changes exactly when a target, a count or the source does.
+    ///
+    /// A writer sends the revision it read with its replacement, and the set is replaced only
+    /// while that is still the revision, so two writers cannot each undo the other's change.
+    /// It is derived from the set, so it means the same after a restart. Empty where nothing is
+    /// prepared.
+    pub revision: String,
     pub source: Source,
     /// Set when a persisted set existed and could not be read; the environment defaults applied.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -96,6 +103,8 @@ pub enum PrewarmError {
     InvalidTarget(String),
     /// The set asks for more memory than the host budget.
     BudgetExceeded { budget_mib: u64, requested_mib: u64 },
+    /// The set changed since the caller read it; `current` is the revision it has now.
+    RevisionMismatch { current: String },
     /// This target prepares nothing.
     Unsupported,
     /// The set was valid but could not be persisted.
@@ -112,6 +121,7 @@ impl PrewarmError {
             Self::UnknownReference(_) => "unknown_reference",
             Self::InvalidTarget(_) => "invalid_target",
             Self::BudgetExceeded { .. } => "prewarm_budget_exceeded",
+            Self::RevisionMismatch { .. } => "revision_mismatch",
             Self::Unsupported => "prewarm_unsupported",
             Self::Unpersisted(_) => "prewarm_not_persisted",
             Self::StoreUnavailable(_) => "prewarm_store_unavailable",

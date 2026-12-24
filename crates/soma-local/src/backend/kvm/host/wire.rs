@@ -6,13 +6,14 @@
 //! side's own clock.
 
 pub(super) mod exchange;
+mod refusal;
 
 pub(super) use exchange::{Answer, Call};
+pub(super) use refusal::Refusal;
 
 use serde::{Deserialize, Serialize};
 use soma::{
-    BackendFailureKind, EffectiveNetwork, GenerationId, InstanceId, MachineShape, OperationId,
-    PreparationClass,
+    EffectiveNetwork, GenerationId, InstanceId, MachineShape, OperationId, PreparationClass,
 };
 use std::path::PathBuf;
 
@@ -112,6 +113,15 @@ pub(super) struct LaunchWire {
     /// Disable opportunistic CPU bursting (`cpu_tier == "dedicated"`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) dedicated_cpu: bool,
+    /// Half the fair CPU share under contention (`cpu_tier == "eco"`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) eco_cpu: bool,
+    /// The host must not end this machine because nobody addressed it (ADR 0090).
+    ///
+    /// Written only when set, as `windowed` is: a host that predates it refuses the frame, so a
+    /// machine asked to stay is never held by a host that would reap it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) keep_alive: bool,
 }
 
 /// What a launch established, whichever side performed it.
@@ -183,71 +193,6 @@ pub(in crate::backend::kvm) struct LiveCgroup {
 pub(super) enum Ready {
     Launched(Launched),
     Refused(Refusal),
-}
-
-/// A backend refusal in a form that crosses a process boundary.
-///
-/// `BackendFailureKind` carries no timing, and the timing a caller reads belongs to the clock of
-/// the process it asked, so only the kind travels.
-#[derive(Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum Refusal {
-    Unsupported,
-    Unavailable,
-    ResourceConflict,
-    SandboxPaused,
-    WorkloadRejected,
-    ShapeMisfit,
-    CapacityExhausted,
-    CheckpointIncompatible,
-    GuestAgentOutdated,
-    IsolationFailure,
-    GuestFailure,
-    Timeout,
-    OutputLimit,
-    CleanupFailure,
-}
-
-impl From<BackendFailureKind> for Refusal {
-    fn from(kind: BackendFailureKind) -> Self {
-        match kind {
-            BackendFailureKind::Unsupported => Self::Unsupported,
-            BackendFailureKind::Unavailable => Self::Unavailable,
-            BackendFailureKind::ResourceConflict => Self::ResourceConflict,
-            BackendFailureKind::SandboxPaused => Self::SandboxPaused,
-            BackendFailureKind::WorkloadRejected => Self::WorkloadRejected,
-            BackendFailureKind::ShapeMisfit => Self::ShapeMisfit,
-            BackendFailureKind::CapacityExhausted => Self::CapacityExhausted,
-            BackendFailureKind::CheckpointIncompatible => Self::CheckpointIncompatible,
-            BackendFailureKind::GuestAgentOutdated => Self::GuestAgentOutdated,
-            BackendFailureKind::IsolationFailure => Self::IsolationFailure,
-            BackendFailureKind::GuestFailure => Self::GuestFailure,
-            BackendFailureKind::Timeout => Self::Timeout,
-            BackendFailureKind::OutputLimit => Self::OutputLimit,
-            BackendFailureKind::CleanupFailure => Self::CleanupFailure,
-        }
-    }
-}
-
-impl From<Refusal> for BackendFailureKind {
-    fn from(refusal: Refusal) -> Self {
-        match refusal {
-            Refusal::Unsupported => Self::Unsupported,
-            Refusal::Unavailable => Self::Unavailable,
-            Refusal::ResourceConflict => Self::ResourceConflict,
-            Refusal::SandboxPaused => Self::SandboxPaused,
-            Refusal::WorkloadRejected => Self::WorkloadRejected,
-            Refusal::ShapeMisfit => Self::ShapeMisfit,
-            Refusal::CapacityExhausted => Self::CapacityExhausted,
-            Refusal::CheckpointIncompatible => Self::CheckpointIncompatible,
-            Refusal::GuestAgentOutdated => Self::GuestAgentOutdated,
-            Refusal::IsolationFailure => Self::IsolationFailure,
-            Refusal::GuestFailure => Self::GuestFailure,
-            Refusal::Timeout => Self::Timeout,
-            Refusal::OutputLimit => Self::OutputLimit,
-            Refusal::CleanupFailure => Self::CleanupFailure,
-        }
-    }
 }
 
 #[cfg(test)]

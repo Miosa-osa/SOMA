@@ -36,6 +36,15 @@ pub(super) struct BundleFixture {
 
 impl BundleFixture {
     pub(super) fn build(tag: &[u8], reference_override: Option<&str>) -> Self {
+        Self::certified_from(tag, reference_override, Sha256Digest::of(tag))
+    }
+
+    /// A bundle whose manifest records `oci_digest` as the OCI manifest it was compiled from.
+    pub(super) fn certified_from(
+        tag: &[u8],
+        reference_override: Option<&str>,
+        oci_digest: Sha256Digest,
+    ) -> Self {
         let dir = tempfile::tempdir().expect("fixture dir");
         let bundle_dir = dir.path().join("bundle");
         let blobs = bundle_dir.join("store/v1/blobs/sha256");
@@ -43,7 +52,6 @@ impl BundleFixture {
         fs::create_dir_all(bundle_dir.join("store/v1/tmp")).expect("tmp dir");
 
         let profile = CompilerProfile::v1();
-        let oci_digest = Sha256Digest::of(tag);
         let reference = reference_override.map_or_else(
             || format!("custom/local-fixture@{oci_digest}"),
             str::to_owned,

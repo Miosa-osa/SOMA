@@ -129,7 +129,7 @@ fn burst_exceeding_primed_pool_depth_claims_all_primed_and_cleanly_misses_excess
             let k = k.clone();
             thread::spawn(move || {
                 start.wait();
-                let claimed = take(&k);
+                let claimed = take(&k, false);
                 let hit = claimed.as_ref().is_some_and(|host| host.primed.is_some());
                 if let Some(host) = claimed {
                     retire(host);

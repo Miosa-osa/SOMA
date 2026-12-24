@@ -42,7 +42,19 @@ pub struct ColdWorkspaceTarget {
 pub enum CheckpointFailure {
     NotFound,
     Unsupported,
+    /// The capture was refused for a cause none of the named refusals below covers, such as a
+    /// device that was not quiescent; it is also what a receipt that does not match answers.
     CaptureRefused,
     Storage,
     Unconfirmed,
+    /// The machine is paused, and a capture needs it running. Resume it first.
+    ///
+    /// The three named refusals were `CaptureRefused` before they had names. A host built before
+    /// them still answers `CaptureRefused`, and a client built before them cannot read these, so
+    /// it reports the capture as unconfirmed.
+    Paused,
+    /// The guest kept memory that was plugged after boot, which a checkpoint cannot hold.
+    MemoryPlugged,
+    /// The machine declares a durable volume that is not attached to it.
+    VolumeNotAttached,
 }

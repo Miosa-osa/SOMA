@@ -111,6 +111,16 @@ impl LocalRuntime {
         self.engine.restore_owner(instance)
     }
 
+    /// Reads the shape a possibly restorable Instance was launched with.
+    /// # Errors
+    /// Returns the durable-store failure if the record cannot be read.
+    pub fn recorded_shape(
+        &mut self,
+        instance: &soma::InstanceId,
+    ) -> Result<Option<soma::MachineShape>, ManagedFailure> {
+        self.engine.recorded_shape(instance)
+    }
+
     /// Restores an existing stopped Instance from a published checkpoint.
     /// # Errors
     /// Returns the typed managed failure if restore could not be admitted or completed.
@@ -262,4 +272,5 @@ impl std::fmt::Debug for LocalRuntime {
 }
 
 mod control;
+mod published;
 mod suspension;

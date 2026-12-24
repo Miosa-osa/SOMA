@@ -78,6 +78,32 @@ pub(super) fn validate_reference(reference: &str) -> Result<(), PublishPreparedE
     Ok(())
 }
 
+/// Refuses the two compile-only options on a request that compiles nothing or has no archive.
+pub(super) fn validate_compile_options(
+    request: &super::PublishPreparedRequest,
+    is_compile: bool,
+) -> Result<(), PublishPreparedError> {
+    if request.reuse_existing && !is_compile {
+        return Err(PublishPreparedError::InvalidSource(
+            "reuse_existing applies only to oci_layout_path or rootfs_tar_path compilation"
+                .to_owned(),
+        ));
+    }
+    let Some(digest) = request.rootfs_tar_sha256.as_deref() else {
+        return Ok(());
+    };
+    if request.rootfs_tar_path.is_none() {
+        return Err(PublishPreparedError::InvalidSource(
+            "rootfs_tar_sha256 applies only to rootfs_tar_path".to_owned(),
+        ));
+    }
+    OciDigest::parse(digest).map(drop).map_err(|_| {
+        PublishPreparedError::InvalidSource(
+            "rootfs_tar_sha256 must be sha256:<64 lowercase hex digits>".to_owned(),
+        )
+    })
+}
+
 /// Decodes standard RFC 4648 base64 strictly (no whitespace, valid padding).
 pub(crate) fn decode_base64(input: &str) -> Result<Vec<u8>, PublishPreparedError> {
     let bytes = input.as_bytes();

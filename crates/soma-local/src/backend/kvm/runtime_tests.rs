@@ -50,6 +50,24 @@ fn operation(tag: char) -> OperationId {
     OperationId::new(std::iter::repeat_n(tag, 32).collect::<String>()).expect("operation")
 }
 
+/// The table of switch values; the opening path is pinned in `kvm.rs` (SOMA#217).
+#[test]
+fn only_the_off_words_of_the_ownership_switch_drop_the_socket() {
+    let socket = || Some(OsStr::new("/run/soma-hostd/allocator.sock").to_owned());
+    for off in ["off", "0", "false"] {
+        let resolved = super::locator(socket(), Some(OsStr::new(off)));
+        assert_eq!(resolved, None, "{off} leaves launches with this process");
+    }
+    for kept in [None, Some("on"), Some(""), Some("volumes")] {
+        assert_eq!(
+            super::locator(socket(), kept.map(OsStr::new)),
+            socket(),
+            "{kept:?} leaves a configured socket owning launches, as before the switch"
+        );
+    }
+    assert_eq!(super::locator(None, None), None);
+}
+
 #[test]
 fn no_configured_locator_keeps_the_in_process_lifecycle() {
     let ownership = Ownership::resolve(None).expect("an unconfigured Host resolves");

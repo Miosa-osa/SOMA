@@ -135,6 +135,13 @@ impl KvmBackend {
                 PreparationClass::PreparedWorker,
                 primed.claim(anchors, &jailed_launching, network),
             ),
+            // Refused before a jail is built (ADR 0090); the arm below withdraws the Instance.
+            None if tuning.require_prepared => (
+                PreparationClass::OnDemand,
+                Err(crate::backend::kvm::lifecycle::LaunchTuning::unprepared(
+                    checkpoint.is_some() || tuning.huge_pages,
+                )),
+            ),
             None => (
                 PreparationClass::OnDemand,
                 Jailed::launch(anchors, &jailed_launching, network),

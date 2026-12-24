@@ -9,7 +9,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use soma::GenerationId;
+use soma::{GenerationId, OciDigest};
 use soma_generation::{
     PreparedBundleSource, PreparedCompileHost, PreparedCompileInput, PreparedCompileRequest,
     PreparedCompileShape, PreparedPublishOutcome, compile_prepared_candidate,
@@ -149,15 +149,18 @@ pub(super) fn compile_and_publish(
             "compile request requires oci_layout_path or rootfs_tar_path".to_owned(),
         ));
     };
-    let defaults = PreparedCompileShape::default();
-    let shape = PreparedCompileShape {
-        vcpus: request.vcpus.unwrap_or(defaults.vcpus),
-        memory_mib: request.memory_mib.unwrap_or(defaults.memory_mib),
-        ceiling_mib: request.ceiling_mib,
-        disk_mib: request.disk_mib.unwrap_or(defaults.disk_mib),
-        compiler_policy: request.compiler_policy,
-        ttl_seconds: request.ttl_seconds.unwrap_or(defaults.ttl_seconds),
-    };
+    let shape = requested_shape(request);
+    let rootfs_tar_digest = request
+        .rootfs_tar_sha256
+        .as_deref()
+        .map(|digest| {
+            OciDigest::parse(digest).map_err(|_| {
+                PublishPreparedError::InvalidSource(
+                    "rootfs_tar_sha256 must be sha256:<64 lowercase hex digits>".to_owned(),
+                )
+            })
+        })
+        .transpose()?;
     let host = PreparedCompileHost {
         kernel: &paths.kernel,
         kernel_config: &paths.kernel_config,
@@ -172,6 +175,7 @@ pub(super) fn compile_and_publish(
             reference: &request.reference,
             input,
             shape,
+            rootfs_tar_digest: rootfs_tar_digest.as_ref(),
         },
         &host,
     )
@@ -203,6 +207,19 @@ pub(super) fn compile_and_publish(
         &PreparedBundleSource::Directory(&stage.path),
     )
     .map_err(|error| map_generation_error(&request.reference, &error))
+}
+
+/// The machine shape a compile request asks for, with the defaults an absent field takes.
+pub(super) fn requested_shape(request: &PublishPreparedRequest) -> PreparedCompileShape {
+    let defaults = PreparedCompileShape::default();
+    PreparedCompileShape {
+        vcpus: request.vcpus.unwrap_or(defaults.vcpus),
+        memory_mib: request.memory_mib.unwrap_or(defaults.memory_mib),
+        ceiling_mib: request.ceiling_mib,
+        disk_mib: request.disk_mib.unwrap_or(defaults.disk_mib),
+        compiler_policy: request.compiler_policy,
+        ttl_seconds: request.ttl_seconds.unwrap_or(defaults.ttl_seconds),
+    }
 }
 
 fn require_env_path(name: &str) -> Result<PathBuf, PublishPreparedError> {

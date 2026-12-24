@@ -163,18 +163,22 @@ impl Backend for LocalBackend {
         Ok(false)
     }
 
+    /// Only the KVM backend delivers a command's environment, working directory, user, and
+    /// standard input.
+    fn delivers_command_context(&self) -> bool {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        return matches!(self, Self::Kvm(_));
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        false
+    }
+
     fn execute(
         &mut self,
         request: ExecutionRequest<'_>,
     ) -> Result<CommandObservation, BackendFailure> {
-        // Only the KVM backend delivers a command's environment, working directory, user, and
-        // standard input. The others would run the command without them, which is a different
-        // command, so they refuse it.
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-        let delivers_context = matches!(self, Self::Kvm(_));
-        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-        let delivers_context = false;
-        if !request.command().context().is_empty() && !delivers_context {
+        // A backend that cannot deliver a context would run the command without it, which is a
+        // different command, so it refuses before it addresses the machine.
+        if !request.command().context().is_empty() && !self.delivers_command_context() {
             return Err(self.unsupported(request.operation_id()));
         }
         match self {

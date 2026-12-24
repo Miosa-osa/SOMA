@@ -147,7 +147,7 @@ fn resize_cpu(
         }
         CpuPlan::Apply => {}
     }
-    let share = burst::plan(wanted, booted, live.dedicated_cpu);
+    let share = burst::plan(wanted, booted, live.dedicated_cpu).eco(live.eco_cpu);
     let applied = if let Held::Jailed(jailed) = &live.held
         && let Some(leaf) = jailed.cgroup()
     {
@@ -182,7 +182,7 @@ fn apply_initial_unjailed_cpu(instance: &InstanceId, live: &super::lifecycle::Li
     let Ok(leaf) = leaf_for(&root, instance, false) else {
         return;
     };
-    let share = burst::plan(live.cpu_limit, live.vcpus, live.dedicated_cpu);
+    let share = burst::plan(live.cpu_limit, live.vcpus, live.dedicated_cpu).eco(live.eco_cpu);
     let _ignored = apply_cpu_share(&leaf, share);
 }
 

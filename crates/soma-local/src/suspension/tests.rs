@@ -61,6 +61,7 @@ fn resume(id: SuspensionId, attempt: char) -> ResumeRequest {
         instance_id: InstanceId::new(identity).expect("instance"),
         suspension_id: id.hex(),
         image: Some(OciImage::parse("alpine:latest").expect("image")),
+        keep_alive: false,
     }
 }
 
@@ -99,6 +100,20 @@ fn one_resume_at_a_time_holds_a_suspension_and_an_interrupted_one_is_remembered(
         second.claim_for(&request),
         Err(SuspensionFailure::Unknown)
     ));
+}
+
+#[test]
+fn a_resume_asked_to_stay_launches_a_machine_that_is_kept() {
+    let root = tempfile::tempdir().expect("root");
+    let id = sealed(root.path(), 2, now_unix() + 600);
+    let suspensions = Suspensions::at(root.path());
+    let mut request = resume(id, 'a');
+    let claim = suspensions.claim_for(&request).expect("the resume");
+    let opened = suspensions.open(&claim, &request).expect("opened");
+
+    assert!(!opened.launch(&request).keep_alive());
+    request.keep_alive = true;
+    assert!(opened.launch(&request).keep_alive());
 }
 
 #[test]

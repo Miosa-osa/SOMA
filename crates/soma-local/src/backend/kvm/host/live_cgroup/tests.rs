@@ -88,6 +88,18 @@ fn remove_leaf_under_retries_until_leaf_drains() {
     assert!(!target_dir.exists(), "leaf must be removed once it drains");
 }
 
+/// A leaf nobody could look into may still hold a machine host. Calling it vacated would report
+/// a cleanup complete, and let a second machine take the identity of one that still runs.
+#[test]
+fn a_root_that_cannot_be_opened_does_not_vouch_for_its_leaves() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("subtree");
+    std::os::unix::fs::symlink(&root, &root).expect("a root no open can follow");
+    let target = InstanceId::new("dddddddddddddddddddddddddddddddd").unwrap();
+
+    assert!(!remove_leaf_under(&root, &target, Instant::now()));
+}
+
 #[test]
 fn remove_leaf_under_is_a_clean_noop_when_absent() {
     let root = tempfile::tempdir().expect("temp root");

@@ -64,6 +64,10 @@ pub struct ResumeRequest {
     pub suspension_id: String,
     /// The image to resolve the Generation from, when the suspension did not keep one.
     pub image: Option<OciImage>,
+    /// Asks the host not to end the resumed machine for idleness (ADR 0102).
+    ///
+    /// A Suspension does not record what its machine was launched with, so a resume states it.
+    pub keep_alive: bool,
 }
 
 /// Why a suspension or a resume did not happen.

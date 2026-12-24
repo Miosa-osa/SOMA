@@ -15,6 +15,14 @@ use soma_vmm::{
 use super::super::{control, primed_build};
 use super::PrimedJailed;
 
+mod pairing;
+
+/// A worker's first packet: its attestation, then the release it was built as.
+fn first_packet(report: &ProbeReport) -> String {
+    let worker = soma_vmm::control::WorkerIdentity::of(&soma_version::Build::unknown());
+    format!("{}{}", report.encode(), worker.encode())
+}
+
 fn valid_report() -> ProbeReport {
     ProbeReport {
         pid: 1,
@@ -165,7 +173,9 @@ fn prepare_requires_a_valid_jail_attestation_before_entering_the_pool() {
         let (supervisor, far) = ControlSocket::pair().expect("pair");
         let worker = thread::spawn(move || {
             let socket = ControlSocket::adopt(far);
-            socket.send(&bad.encode()).expect("send bad attestation");
+            socket
+                .send(&first_packet(&bad))
+                .expect("send bad attestation");
             if let Ok(packet) = socket.receive(MAX_REQUEST_BYTES, Duration::from_millis(200)) {
                 assert!(
                     matches!(Request::decode(&packet), Ok(Request::Shutdown(_))),
@@ -186,7 +196,7 @@ fn prepare_claim_and_seal_transfers_descriptors_and_narrows_seccomp() {
     let (supervisor, far) = ControlSocket::pair().expect("pair");
     let worker = thread::spawn(move || {
         let socket = ControlSocket::adopt(far);
-        socket.send(&valid_report().encode()).expect("attest");
+        socket.send(&first_packet(&valid_report())).expect("attest");
 
         let (prep_req, fds) = recv_packet(&socket);
         assert!(fds.is_empty(), "prepare carries zero tenant FDs");
@@ -234,7 +244,7 @@ fn claim_fails_closed_when_worker_refuses_steady_state_seccomp_seal() {
     let (supervisor, far) = ControlSocket::pair().expect("pair");
     let worker = thread::spawn(move || {
         let socket = ControlSocket::adopt(far);
-        socket.send(&valid_report().encode()).expect("attest");
+        socket.send(&first_packet(&valid_report())).expect("attest");
         let _ = recv_packet(&socket);
         socket.send(&Reply::Prepared.encode()).expect("prepared");
         let (Request::Claim { launch, .. }, _) = recv_packet(&socket) else {
@@ -270,7 +280,7 @@ fn dropping_an_unclaimed_primed_worker_sends_shutdown_for_clean_teardown() {
     let (supervisor, far) = ControlSocket::pair().expect("pair");
     let worker = thread::spawn(move || {
         let socket = ControlSocket::adopt(far);
-        socket.send(&valid_report().encode()).expect("attest");
+        socket.send(&first_packet(&valid_report())).expect("attest");
         let _ = recv_packet(&socket);
         socket.send(&Reply::Prepared.encode()).expect("prepared");
         let shutdown = socket

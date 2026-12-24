@@ -5,6 +5,7 @@
 
 mod persist;
 mod resolve;
+mod revision;
 #[cfg(test)]
 mod tests;
 
@@ -95,7 +96,13 @@ pub(crate) fn start(state_root: &Path, workers: usize) -> Result<(), BackendFail
 }
 
 /// Replaces the desired set, applying it whole or not at all.
-pub(crate) fn set(targets: &[PrewarmTarget]) -> Result<PrewarmStatus, PrewarmError> {
+///
+/// With `if_revision` the set is replaced only while that is still its revision; the comparison
+/// and the replacement happen under one lock, so no other writer fits between them.
+pub(crate) fn set(
+    targets: &[PrewarmTarget],
+    if_revision: Option<&str>,
+) -> Result<PrewarmStatus, PrewarmError> {
     let plans = resolve(targets)?;
     let committed = committed_mib(&plans)?;
     // On a jailed host, verify the jail anchors are usable before persisting or disturbing the
@@ -105,48 +112,47 @@ pub(crate) fn set(targets: &[PrewarmTarget]) -> Result<PrewarmStatus, PrewarmErr
     let Some(root) = guard.state_root.clone() else {
         return Err(PrewarmError::Unsupported);
     };
+    revision::require(if_revision, &status_of(&guard).revision)?;
     persist(&root, targets).map_err(PrewarmError::Unpersisted)?;
     let spares = unprimed_spares(guard.default_workers, &plans);
     host::install_sets(plans, spares);
     guard.source = Source::Persisted;
     guard.persisted_error = None;
     guard.committed_mib = committed;
-    drop(guard);
-    Ok(status())
+    Ok(status_of(&guard))
 }
 
 pub(crate) fn status() -> PrewarmStatus {
-    let (source, persisted_error, committed_mib) = {
-        let guard = lock();
-        (
-            guard.source,
-            guard.persisted_error.clone(),
-            guard.committed_mib,
-        )
-    };
+    status_of(&lock())
+}
+
+/// The readback, taken while the caller holds the manager so no set lands inside it.
+fn status_of(manager: &Manager) -> PrewarmStatus {
     let pool = host::snapshot();
+    let targets: Vec<TargetStatus> = pool
+        .targets
+        .into_iter()
+        .map(|target| TargetStatus {
+            reference: target.reference,
+            generation_id: target.generation_id,
+            memory_mib: target.memory_mib,
+            target: target.target,
+            prepared: target.prepared,
+            building: target.building,
+            last_failure: target.last_failure,
+            claimed_primed: target.claimed_primed,
+            claimed_miss: target.claimed_miss,
+        })
+        .collect();
     PrewarmStatus {
-        source,
-        persisted_error,
+        revision: revision::of(manager.source, pool.generic_target, &targets),
+        source: manager.source,
+        persisted_error: manager.persisted_error.clone(),
         budget_mib: budget_mib(),
-        committed_mib,
+        committed_mib: manager.committed_mib,
         unprimed_target: pool.generic_target,
         unprimed_prepared: pool.generic_prepared,
-        targets: pool
-            .targets
-            .into_iter()
-            .map(|target| TargetStatus {
-                reference: target.reference,
-                generation_id: target.generation_id,
-                memory_mib: target.memory_mib,
-                target: target.target,
-                prepared: target.prepared,
-                building: target.building,
-                last_failure: target.last_failure,
-                claimed_primed: target.claimed_primed,
-                claimed_miss: target.claimed_miss,
-            })
-            .collect(),
+        targets,
         uncovered_demand: pool
             .uncovered_demand
             .into_iter()
@@ -199,6 +205,7 @@ fn describe(error: &PrewarmError) -> String {
             budget_mib,
             requested_mib,
         } => format!("{requested_mib} MiB is over the {budget_mib} MiB budget"),
+        PrewarmError::RevisionMismatch { current } => format!("the set is at revision {current}"),
         PrewarmError::Unsupported => "this host prepares nothing".to_owned(),
     }
 }

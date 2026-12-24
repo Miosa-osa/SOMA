@@ -10,6 +10,9 @@
 //!
 //! Sandboxes launched with `cpu_tier == "dedicated"` (`dedicated_cpu = true`) always enforce
 //! [`CpuBurstMode::Strict`] regardless of `SOMA_CPU_BURST`.
+//!
+//! Sandboxes launched with `cpu_tier == "eco"` keep the host's burst mode and take half the
+//! fair-share weight, which a caller applies with [`CpuSharePlan::eco`] on the plan from here.
 
 use std::sync::OnceLock;
 

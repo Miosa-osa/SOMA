@@ -236,16 +236,20 @@ pub(super) fn spawn_unprimed() -> Result<SterileHost, BackendFailureKind> {
 }
 
 /// Claims one pre-spawned host, falling back to a synchronous spawn only after depletion.
+///
+/// With `primed_only` nothing but a machine primed for this shape is taken, and a pool without
+/// one answers [`BackendFailureKind::PreparedPoolShort`] with no process spawned (ADR 0090).
 pub(super) fn claim(
     prepared: &PreparedGeneration,
     memory_mib: u64,
+    primed_only: bool,
 ) -> Result<SterileHost, BackendFailureKind> {
     let wanted = PrimedKey {
         reference: prepared.reference.clone(),
         generation_id: prepared.id.clone(),
         memory_mib,
     };
-    let claimed = take(&wanted);
+    let claimed = take(&wanted, primed_only);
     // The machine the launch found is what the planner reads: a primed one is a hit, anything
     // else (an unprimed spare, or none at all) means nothing was prepared for this shape.
     {
@@ -261,7 +265,11 @@ pub(super) fn claim(
             demand.miss += 1;
         }
     }
-    let claimed = claimed.map_or_else(|| spawn(None), Ok)?;
+    let claimed = match claimed {
+        Some(claimed) => claimed,
+        None if primed_only => return Err(BackendFailureKind::PreparedPoolShort),
+        None => spawn(None)?,
+    };
     schedule_refill();
     Ok(claimed)
 }
@@ -271,13 +279,16 @@ pub(super) fn claim(
 /// The machine leaves the pool under the same lock that `retire_surplus` scans under, so every
 /// machine is owned by exactly one of them: a claim that wins owns a whole live machine, and one
 /// that loses finds none and builds its own. A machine is never terminated while claimed.
-fn take(wanted: &PrimedKey) -> Option<SterileHost> {
+fn take(wanted: &PrimedKey, primed_only: bool) -> Option<SterileHost> {
     let mut available = locked(&pool().available);
     // A machine primed for this shape first, so the hit counter stays honest when primed machines
     // and unprimed spares coexist; a spare only when none is primed for it.
     let index = available
         .iter()
         .rposition(|host| host.primed.as_ref() == Some(wanted))
-        .or_else(|| available.iter().rposition(|host| host.primed.is_none()))?;
+        .or_else(|| {
+            let spare = || available.iter().rposition(|host| host.primed.is_none());
+            (!primed_only).then(spare).flatten()
+        })?;
     Some(available.swap_remove(index))
 }
