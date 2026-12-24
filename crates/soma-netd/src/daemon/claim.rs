@@ -224,7 +224,7 @@ fn launch_bytes(assigned: &Assigned) -> [u8; 35] {
 /// A random bundle identity whose short name nothing this broker knows already carries.
 ///
 /// Kernel objects are named by the first four bytes alone. An identity that shared them with
-/// a pinned bundle or with any ledger record would let a replayed release of the older bundle
+/// a pinned bundle, an unfinished one or any ledger record would let a replayed release of the older bundle
 /// name the newer one's objects, so such an identity is drawn again.
 pub(super) fn fresh_id(broker: &Broker) -> Result<BundleId, Error> {
     for _ in 0..8 {
@@ -234,7 +234,10 @@ pub(super) fn fresh_id(broker: &Broker) -> Result<BundleId, Error> {
             .map_err(|error| Error::io(Step::OpenTun, &error))?;
         let id = BundleId::new(bytes)?;
         let short = id.short_hex();
-        if !broker.namespace_dir().join(&short).exists() && !broker.ledger().names_short(&short)? {
+        if !broker.namespace_dir().join(&short).exists()
+            && !broker.owes_rollback(&short)
+            && !broker.ledger().names_short(&short)?
+        {
             return Ok(id);
         }
     }

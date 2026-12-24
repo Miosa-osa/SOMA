@@ -9,7 +9,9 @@
 //! Translation happens at both the prerouting and the output hook, because a host process
 //! connecting to a published loopback endpoint never traverses prerouting. Both then leave
 //! through the bundle's host veth, where a masquerade replaces the original source, so the
-//! guest answers an address that is routable back to the host.
+//! guest answers an address that is routable back to the host. The masquerade also ties the tracked
+//! connection to that veth, so the kernel forgets it when release deletes the veth; nothing else
+//! does.
 
 use std::fmt::Write as _;
 

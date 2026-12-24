@@ -27,10 +27,13 @@ pub(crate) use egress::CHANGE_CEILING;
 pub use egress::EgressChange;
 pub(crate) use recovered::Recovered;
 mod prepare;
+pub(crate) use prepare::roll_back;
 mod recovered;
+mod rollback;
 mod types;
 
 use allocator::Allocator;
+pub(crate) use rollback::Unbuilt;
 
 impl Broker {
     /// Replaces the guest ports [`Broker::connect_guest`] may dial.
@@ -63,6 +66,8 @@ pub struct Broker {
     ledger: Ledger,
     generation: CleanupGeneration,
     allocator: Mutex<Allocator>,
+    /// The bundles whose rollback is not complete.
+    unbuilt: Mutex<Vec<Unbuilt>>,
     prewarm: NetworkIntent,
     connect_ports: ConnectPorts,
 }
@@ -94,6 +99,7 @@ impl Broker {
             ledger,
             generation,
             allocator: Mutex::new(Allocator::new(ipam)),
+            unbuilt: Mutex::default(),
             prewarm,
             connect_ports: ConnectPorts::default(),
         })
@@ -143,7 +149,8 @@ impl Broker {
             .recycle(lease_index, zone);
     }
 
-    /// Prepares one sterile bundle; any failure tears down what was built.
+    /// Prepares one sterile bundle; any failure tears down what was built, and what that leaves
+    /// is tried again while the daemon serves.
     ///
     /// Addresses a link of the host already routes, such as those of a bundle a previous process
     /// left behind, are passed over.

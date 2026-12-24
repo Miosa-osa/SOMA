@@ -10,6 +10,17 @@ const LOW_WATER: usize = 8;
 /// How long a worker backs off after a failed preparation before it tries again.
 const PREPARE_BACKOFF: Duration = Duration::from_secs(1);
 
+impl State {
+    /// Tells every background thread to end. `serve` joins them all, so without this a broker that
+    /// cannot go on would be a live process that answers nobody.
+    pub(super) fn stop(&self) {
+        self.stopping.store(true, Ordering::Release);
+        // Taken and dropped so a worker between its check and its wait is woken.
+        drop(self.pool());
+        self.refill.notify_all();
+    }
+}
+
 /// Keeps the pool at its target by building bundles outside every lock, until the daemon stops.
 pub(super) fn prepare_worker(state: &State) {
     loop {

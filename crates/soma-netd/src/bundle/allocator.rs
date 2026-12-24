@@ -229,6 +229,7 @@ impl super::Broker {
             ledger: crate::Ledger::open(&state_dir.join("ledger")).expect("ledger"),
             generation,
             allocator: std::sync::Mutex::new(Allocator::new(ipam)),
+            unbuilt: std::sync::Mutex::default(),
             connect_ports: crate::connect::ConnectPorts::default(),
         }
     }

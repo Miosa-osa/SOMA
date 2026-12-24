@@ -218,6 +218,11 @@ pub(crate) fn teardown(
         NetNamespace::open(pin)?.within(|| sysctl::set_forwarding(false))?;
         Ok(StepResult::Removed)
     });
+    // This forgets what the guest opened, which is all that is in the zone. A connection to a
+    // published port arrives from elsewhere and is tracked outside it. The kernel drops that one
+    // when the veth goes, below, because the publication table masquerades it out of that veth
+    // (`firewall/publish.rs`); without that masquerade it would outlive this bundle and could
+    // reach the next holder of the guest's address.
     let conntrack = step(&mut failure, || {
         nft::flush_zone(zone).map(|()| StepResult::Removed)
     });

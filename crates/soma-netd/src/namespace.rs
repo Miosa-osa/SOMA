@@ -40,6 +40,15 @@ impl NetNamespace {
     /// Returns [`Error::MissingPrivilege`] on `EPERM`, [`Error::InvalidState`] when the pin
     /// file already exists, or [`Error::Kernel`] at the failing step.
     pub fn create(dir: &Path, name: &str) -> Result<Self, Error> {
+        Self::create_with(dir, name, unshare_and_pin)
+    }
+
+    /// [`Self::create`], with what makes the namespace and mounts it on the pin given by the caller.
+    fn create_with(
+        dir: &Path,
+        name: &str,
+        pin: impl FnOnce(&Path) -> Result<(), Error> + Send + 'static,
+    ) -> Result<Self, Error> {
         fs::create_dir_all(dir).map_err(|error| Error::io(Step::MountNamespace, &error))?;
         let path = dir.join(name);
         OpenOptions::new()
@@ -54,20 +63,24 @@ impl NetNamespace {
                 }
             })?;
         let target = path.clone();
-        let result = thread::Builder::new()
+        thread::Builder::new()
             .name("soma-netd-unshare".to_owned())
-            .spawn(move || unshare_and_pin(&target))
-            .map_err(|error| Error::io(Step::Thread, &error))?
-            .join()
-            .map_err(|_| Error::Kernel {
-                step: Step::Thread,
-                errno: 0,
-            })?;
-        if let Err(error) = result {
-            let _ = fs::remove_file(&path);
-            return Err(error);
-        }
-        Self::open(&path)
+            .spawn(move || pin(&target))
+            .map_err(|error| Error::io(Step::Thread, &error))
+            .and_then(|thread| {
+                thread.join().map_err(|_| Error::Kernel {
+                    step: Step::Thread,
+                    errno: 0,
+                })?
+            })
+            .and_then(|()| Self::open(&path))
+            .inspect_err(|_| {
+                // Whichever step failed, the namespace may be mounted by now. Without the
+                // privilege to mount one, unmounting is refused too and only the file is there.
+                if Self::unpin(&path).is_err() {
+                    let _ = fs::remove_file(&path);
+                }
+            })
     }
 
     /// Opens an existing pinned namespace.
@@ -252,31 +265,4 @@ fn c_path(path: &Path) -> Result<CString, Error> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn listing_a_missing_directory_is_empty_and_unpin_is_idempotent() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let missing = dir.path().join("none");
-        assert!(NetNamespace::list(&missing).expect("list").is_empty());
-        assert_eq!(
-            NetNamespace::unpin(&missing.join("x")).expect("absent"),
-            Unpinned::AlreadyAbsent
-        );
-    }
-
-    #[test]
-    fn creating_without_privilege_fails_typed_and_leaves_no_pin() {
-        if NetNamespace::probe_privilege().is_ok() {
-            return;
-        }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let error = NetNamespace::create(dir.path(), "probe").expect_err("unprivileged");
-        assert_eq!(
-            error,
-            Error::MissingPrivilege("CAP_NET_ADMIN and CAP_SYS_ADMIN")
-        );
-        assert!(NetNamespace::list(dir.path()).expect("list").is_empty());
-    }
-}
+mod tests;

@@ -87,9 +87,6 @@ use crate::{
 
 /// Connections served at once; one more is closed so a flood cannot exhaust threads.
 const MAX_CONNECTIONS: usize = 1024;
-/// Workers that build bundles in parallel; the kernel commit each one waits on is a grace
-/// period, so overlapping them is what makes the refill rate keep up with a burst of claims.
-const PREPARE_WORKERS: usize = 4;
 /// Teardowns allowed to run at once.
 const MAX_TEARDOWNS: usize = 8;
 /// How long the accept loop waits when the process or the host is out of descriptors or
@@ -144,7 +141,7 @@ struct State {
     recovered: Mutex<Endpoints>,
     /// How a claim binds an endpoint the start could not; a test stands in a kernel refusal.
     reserve: endpoints::Bind,
-    /// Set when the listener failed, so every background thread ends and `serve` returns.
+    /// Set when the broker cannot go on, so every background thread ends and `serve` returns.
     stopping: AtomicBool,
 }
 
@@ -246,7 +243,7 @@ impl State {
 ///
 /// # Errors
 ///
-/// Returns the first preparation or listener failure. A listener failure is returned once the
+/// Returns the refusal of a background thread, or a listener failure once the
 /// requests already being served have been answered.
 pub fn serve(
     broker: Broker,
@@ -269,16 +266,9 @@ pub fn serve(
     let listener = ControlListener::bind(socket, authority)?;
     let live = AtomicUsize::new(0);
     std::thread::scope(|scope| {
-        scope.spawn(|| startup::reap(&state.broker, plan));
-        scope.spawn(|| startup::prune_loop(&state, unrestored));
-        for _ in 0..PREPARE_WORKERS {
-            scope.spawn(|| pool::prepare_worker(&state));
-        }
-        if let Some(config) = crate::snapshot::Config::from_env() {
-            let state = &state;
-            scope.spawn(move || {
-                crate::snapshot::run(&state.broker, &config, &|interval| state.pause(interval));
-            });
+        if let Err(error) = startup::background(scope, &state, plan, unrestored) {
+            state.stop();
+            return Err(error);
         }
         loop {
             match listener.accept() {
@@ -287,24 +277,29 @@ pub fn serve(
                         live.fetch_sub(1, Ordering::AcqRel);
                         continue;
                     }
-                    let (state, live, authority) = (&state, &live, listener.authority());
-                    scope.spawn(move || {
+                    let (state, authority) = (&state, listener.authority());
+                    let served = &live;
+                    let serving = std::thread::Builder::new().spawn_scoped(scope, move || {
                         serve_connection(state, authority, &connection, peer);
-                        live.fetch_sub(1, Ordering::AcqRel);
+                        served.fetch_sub(1, Ordering::AcqRel);
                     });
+                    // A host out of threads gives some back, as it does descriptors below. The
+                    // connection is closed with the closure, so its peer sees it was not served.
+                    if let Err(error) = serving {
+                        live.fetch_sub(1, Ordering::AcqRel);
+                        eprintln!(
+                            "soma-netd: a connection was closed for want of a thread: {error}"
+                        );
+                        std::thread::sleep(ACCEPT_BACKOFF);
+                    }
                 }
                 Ok(Accepted::Rejected(_)) => {}
                 // Out of descriptors or buffers: the listener is intact and the connections
                 // already served will give some back, so this is waited out.
                 Err(error) if startup::exhausted(&error) => std::thread::sleep(ACCEPT_BACKOFF),
                 Err(error) => {
-                    // The scope joins every thread, so each of them has to be told to end or
-                    // this would be a live process that answers nobody.
                     eprintln!("soma-netd: the control listener failed, stopping: {error}");
-                    state.stopping.store(true, Ordering::Release);
-                    // Taken and dropped so a worker between its check and its wait is woken.
-                    drop(state.pool());
-                    state.refill.notify_all();
+                    state.stop();
                     break Err(error);
                 }
             }

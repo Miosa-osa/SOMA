@@ -4,7 +4,7 @@ use std::os::fd::{AsFd, OwnedFd};
 
 use sha2::{Digest, Sha256};
 
-use super::{Broker, SterileBundle};
+use super::{Broker, SterileBundle, Unbuilt};
 use crate::{
     BundleId, BundleNames, Cidr, ConntrackZone, Error, HostRuleset, LeasePair, SandboxRuleset,
     derive_macs, link,
@@ -43,15 +43,19 @@ pub(super) fn attempt(
         }),
         Err(error) => {
             drop(namespace);
-            let pin = broker.ns_dir.join(&short);
-            let torn = release::teardown(&names, zone, &pin, None, Vec::new());
-            // What is left of it keeps its addresses, and reconciliation reports it.
-            if torn.complete {
-                broker.set_aside(leases, zone);
-            }
+            let unbuilt = Unbuilt { id, leases, zone };
+            broker.rolled_back(unbuilt, roll_back(broker, &unbuilt));
             Err(error)
         }
     }
+}
+
+/// Tears down what was built of a bundle, and answers whether nothing is left of it.
+pub(crate) fn roll_back(broker: &Broker, bundle: &Unbuilt) -> bool {
+    let short = bundle.id.short_hex();
+    let pin = broker.ns_dir.join(&short);
+    let names = BundleNames::new(&short);
+    release::teardown(&names, bundle.zone, &pin, None, Vec::new()).complete
 }
 
 /// Builds every kernel object of one sterile bundle and returns the TAP descriptor and the

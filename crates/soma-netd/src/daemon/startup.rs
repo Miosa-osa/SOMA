@@ -9,17 +9,24 @@
 //! The ledger's released records are also pruned here, at start and then for as long as the
 //! broker serves.
 
-use std::{collections::BTreeSet, time::Duration};
+use std::{
+    collections::BTreeSet,
+    sync::atomic::Ordering,
+    thread::{Builder, Scope},
+    time::Duration,
+};
 
 use crate::{
-    Broker, BundleNames, Error, Step, ingress, link,
+    Broker, BundleNames, Error, Step,
+    bundle::roll_back,
+    ingress, link,
     namespace::NetNamespace,
     nft,
     reconcile::{MAX_REAP_PER_START, ReapPlan, reap_plan},
     recover::{close, rebind_publications, unrestored::Unrestored},
 };
 
-use super::{State, endpoints::Endpoints};
+use super::{State, endpoints::Endpoints, pool::prepare_worker};
 
 pub(super) mod bases;
 pub(super) use bases::{restore_again, restore_bases};
@@ -38,6 +45,10 @@ const RESTORE_RETRY: Duration = Duration::from_secs(5);
 /// Descriptors a broker at its lease limit needs: a TAP and a namespace for each of 16,384
 /// bundles, their reservations, and its connections.
 const DESCRIPTORS_WANTED: libc::rlim_t = 65_536;
+
+/// Workers that build bundles in parallel; the kernel commit each one waits on is a grace
+/// period, so overlapping them is what makes the refill rate keep up with a burst of claims.
+const PREPARE_WORKERS: usize = 4;
 
 /// Decides which unassigned bundles to reap, before this process builds any of its own.
 ///
@@ -65,8 +76,38 @@ pub(super) fn plan_reap(broker: &Broker) -> ReapPlan {
     }
 }
 
+/// Starts the threads that work beside the listener until the daemon stops.
+///
+/// # Errors
+///
+/// Returns the refusal of a thread. Those started before it are still to be told to stop.
+pub(super) fn background<'scope>(
+    scope: &'scope Scope<'scope, '_>,
+    state: &'scope State,
+    plan: ReapPlan,
+    unrestored: Unrestored,
+) -> Result<(), Error> {
+    let start = |work: Box<dyn FnOnce() + Send + 'scope>| {
+        Builder::new()
+            .spawn_scoped(scope, work)
+            .map(drop)
+            .map_err(|error| Error::io(Step::Thread, &error))
+    };
+    start(Box::new(|| reap(&state.broker, plan)))?;
+    start(Box::new(|| prune_loop(state, unrestored)))?;
+    for _ in 0..PREPARE_WORKERS {
+        start(Box::new(|| prepare_worker(state)))?;
+    }
+    if let Some(config) = crate::snapshot::Config::from_env() {
+        start(Box::new(move || {
+            crate::snapshot::run(&state.broker, &config, &|interval| state.pause(interval));
+        }))?;
+    }
+    Ok(())
+}
+
 /// Removes what `plan` named, up to the per-start limit, and reports what happened.
-pub(super) fn reap(broker: &Broker, plan: ReapPlan) {
+fn reap(broker: &Broker, plan: ReapPlan) {
     let report = plan.execute(broker, MAX_REAP_PER_START);
     eprintln!(
         "soma-netd: start reaped {} unassigned bundle(s); in use [{}]; failed [{}]; deferred {}",
@@ -172,9 +213,10 @@ pub(super) fn raise_descriptor_limit() {
 /// Each pass first gives up the recovered host endpoints of bundles that are released or
 /// already pruned, so a release answered incomplete and never replayed does not keep its port
 /// bound for the life of the process, and binds again the endpoints that have no owner.
+/// It also tries again to remove each bundle that could neither be built nor rolled back.
 /// Between passes, the bundles a start could not put back to their base are tried again, each
 /// while its slot is held.
-pub(super) fn prune_loop(state: &State, mut unrestored: Unrestored) {
+fn prune_loop(state: &State, mut unrestored: Unrestored) {
     loop {
         state
             .recovered()
@@ -183,6 +225,15 @@ pub(super) fn prune_loop(state: &State, mut unrestored: Unrestored) {
             Ok(0) => {}
             Ok(removed) => eprintln!("soma-netd: pruned {removed} released ledger record(s)"),
             Err(error) => eprintln!("soma-netd: WARN: the ledger could not be pruned: {error}"),
+        }
+        let rolled_back = state.broker.roll_back_again(&|bundle| {
+            !state.stopping.load(Ordering::Acquire) && roll_back(&state.broker, bundle)
+        });
+        if rolled_back != (0, 0) {
+            let (gone, left) = rolled_back;
+            eprintln!(
+                "soma-netd: rolled back {gone} bundle(s) that could not be built; {left} left for the next pass"
+            );
         }
         // A bundle the start left open is not left so for a whole prune interval.
         let mut waited = Duration::ZERO;
