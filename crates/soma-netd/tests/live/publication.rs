@@ -7,16 +7,21 @@
 
 use std::{
     net::{Ipv4Addr, SocketAddr, TcpStream},
+    path::Path,
     process::Command,
     time::Duration,
 };
 
-use soma::{DnsPolicy, EgressPolicy, NetworkPolicy, PortPublication};
-use soma_netd::{NetworkIntent, StepResult, activate, broker_owner, release};
+use soma::{
+    DnsPolicy, EgressPolicy, HostBind, HostPort, NetworkPolicy, PortPublication, TransportProtocol,
+};
+use soma_netd::{NetNamespace, NetworkIntent, StepResult, activate, broker_owner, release};
 
 use super::{
-    checks::transfer_tap,
+    checks::{PROBE, transfer_tap},
+    frames::SynOutcome,
     session::{self},
+    world::{self, World},
 };
 
 /// The guest port the stand-in answers on.
@@ -132,4 +137,103 @@ fn publication_tables() -> Vec<String> {
         .filter(|word| word.starts_with("somap_"))
         .map(ToOwned::to_owned)
         .collect()
+}
+
+/// A private network of the host beside its uplink, with one client on it.
+const LAN_HOST: Ipv4Addr = Ipv4Addr::new(192, 168, 77, 1);
+const LAN_CLIENT: Ipv4Addr = Ipv4Addr::new(192, 168, 77, 2);
+
+/// A client whose address the protected set covers is answered, and the guest still cannot open
+/// a connection to that client.
+#[test]
+#[ignore = "requires CAP_NET_ADMIN inside the pinned privileged container"]
+fn a_published_port_answers_a_client_on_a_private_network() {
+    super::require_privilege();
+    let _world = World::build();
+    for args in [
+        "link add lan0 type veth peer name l0 netns soma-world",
+        "addr add 192.168.77.1/24 dev lan0",
+        "link set lan0 up",
+        "-n soma-world addr add 192.168.77.2/24 dev l0",
+        "-n soma-world link set l0 up",
+    ] {
+        run("/usr/sbin/ip", args);
+    }
+    let state = tempfile::tempdir().expect("state dir");
+    let broker = super::broker(state.path(), 16);
+    let publication = PortPublication::new(
+        HostBind::new(Ipv4Addr::UNSPECIFIED.into()).expect("bind"),
+        HostPort::Automatic,
+        SERVICE,
+        TransportProtocol::Tcp,
+    )
+    .expect("publication");
+    let policy = NetworkPolicy::new(
+        EgressPolicy::PublicInternet,
+        DnsPolicy::System,
+        vec![publication],
+    )
+    .expect("policy");
+    let intent = NetworkIntent::admit(&policy, broker.profile()).expect("admitted");
+    let (bundle, instance, operation) = super::ids(0xe5);
+    let sterile = broker.prepare(bundle).expect("prepare");
+    let mut assigned = broker
+        .assign(sterile, instance, operation, &intent, (7, broker_owner()))
+        .map_err(|failure| failure.error)
+        .expect("assign");
+    let endpoint = SocketAddr::from((LAN_HOST, assigned.published()[0].host_port()));
+    let mut guest = transfer_tap(&assigned);
+    let host = session::repaired(*instance.as_bytes(), *operation.as_bytes());
+    let receipt = session::mint(&host, &assigned);
+    activate(&mut assigned, &receipt).expect("activate");
+    assert!(guest.resolve_gateway(CONNECT).is_some(), "gateway ARP");
+
+    let client = std::thread::spawn(move || {
+        NetNamespace::open(Path::new("/var/run/netns/soma-world"))
+            .and_then(|world| world.within(|| Ok(TcpStream::connect_timeout(&endpoint, CONNECT))))
+            .expect("the client's namespace")
+    });
+    assert!(guest.accept_syn(SERVICE, CONNECT).is_some());
+    let connected = client.join().expect("client thread");
+    assert!(connected.is_ok(), "the client is answered: {connected:?}");
+
+    // With the sandbox's own table gone only the host's stands between the guest and the client,
+    // whose kernel would refuse the connection aloud, as it does for the host itself.
+    assigned
+        .bundle()
+        .namespace()
+        .within(|| {
+            let table = format!("delete table inet soma_{}", bundle.short_hex());
+            run("/usr/sbin/nft", &table);
+            Ok(())
+        })
+        .expect("the sandbox table is removed");
+    assert_eq!(
+        guest.tcp_syn(world::PUBLIC_ADDRESS, world::PUBLIC_PORT, PROBE),
+        SynOutcome::SynAck,
+        "the guest's packets reach the host table"
+    );
+    let refused = TcpStream::connect_timeout(&(LAN_CLIENT, SERVICE).into(), PROBE);
+    assert_eq!(
+        refused.expect_err("nothing listens there").kind(),
+        std::io::ErrorKind::ConnectionRefused
+    );
+    assert_eq!(
+        guest.tcp_syn(LAN_CLIENT, SERVICE, PROBE),
+        SynOutcome::Silence,
+        "a connection the guest opens to a private address is dropped by the host"
+    );
+    drop(connected);
+    drop(guest);
+    let _released = release(&broker, assigned);
+    run("/usr/sbin/ip", "link del lan0");
+}
+
+/// Runs one tool with space-separated arguments and requires that it succeeds.
+fn run(tool: &str, args: &str) {
+    let output = Command::new(tool)
+        .args(args.split(' '))
+        .output()
+        .expect("the tool runs");
+    assert!(output.status.success(), "{tool} {args}: {output:?}");
 }
