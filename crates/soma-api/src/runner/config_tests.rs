@@ -83,12 +83,12 @@ fn a_configured_admission_cap_wins() {
 }
 
 #[test]
-fn the_exec_path_defaults_to_shell_free_and_rolls_back_with_one_field() {
+fn the_exec_path_defaults_to_no_login_shell_and_rolls_back_with_one_field() {
     assert!(
         parse(&document())
             .expect("the reference document parses")
             .shell_free_exec,
-        "the shell-free exec path is on unless a host says otherwise"
+        "an exec runs without a login shell unless a host says otherwise"
     );
 
     let mut rolled_back = document();

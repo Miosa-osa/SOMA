@@ -3,7 +3,6 @@
 use std::time::{Instant, SystemTime};
 
 use serde::Serialize;
-use serde_json::Value;
 
 use crate::runner::{
     clock::iso8601_micros,
@@ -71,8 +70,7 @@ impl Runner {
 }
 
 fn timeout(body: &[u8]) -> Option<u64> {
-    let document: Value = serde_json::from_slice(body).ok()?;
-    document
+    crate::document::parse(body)?
         .get("timeout")?
         .as_u64()
         .filter(|seconds| *seconds <= MAX_IDLE_TIMEOUT_SECONDS)

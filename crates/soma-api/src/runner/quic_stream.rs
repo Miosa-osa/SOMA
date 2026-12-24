@@ -3,7 +3,8 @@
 //! `h3` reads a stream through the [`quic::RecvStream`] it is given. This module gives it one
 //! that follows the stream's frames as [`FrameBoundaries`] describes, so that `h3` never meets an
 //! empty DATA frame, never sees a request stream end inside a frame, and never holds more of any
-//! stream than the frame bound.
+//! stream it reads than the frame bound. The two QPACK streams it does not read at all: what they
+//! hold is bounded by the connection's receive window (`QUIC_WINDOW_WITHOUT_A_KEY_BYTES`).
 
 use std::{
     fmt,
@@ -180,10 +181,20 @@ impl<S: quic::RecvStream<Buf = Bytes>> quic::RecvStream for RecvStream<S> {
                 }
                 None => {}
             }
+            // Neither this loop nor the one `h3` calls it in waits while bytes are there.
+            let turn = ready!(tokio::task::coop::poll_proceed(context));
             let refused = match self.frames.next(&mut self.arrived) {
-                Ok(Some(piece)) => return Poll::Ready(Ok(Some(piece))),
+                Ok(Some(piece)) => {
+                    turn.made_progress();
+                    return Poll::Ready(Ok(Some(piece)));
+                }
+                Ok(None) if !self.arrived.is_empty() => {
+                    turn.made_progress();
+                    continue;
+                }
                 Ok(None) => match ready!(self.stream.poll_data(context))? {
                     Some(chunk) => {
+                        turn.made_progress();
                         self.arrived = chunk;
                         continue;
                     }
@@ -194,7 +205,7 @@ impl<S: quic::RecvStream<Buf = Bytes>> quic::RecvStream for RecvStream<S> {
                     None => Code::H3_REQUEST_INCOMPLETE,
                 },
                 Err(Refused::Unframed) => Code::H3_FRAME_ERROR,
-                Err(Refused::TooLong) => Code::H3_EXCESSIVE_LOAD,
+                Err(Refused::TooLong | Refused::TooMany) => Code::H3_EXCESSIVE_LOAD,
             };
             self.refuse(refused);
         }

@@ -33,6 +33,27 @@ That is the only reason the control plane could not give a SOMA sandbox the same
      The worker decodes it through the guest constructor, so a packet that decodes is one the guest carries.
    A host or worker built before this change does not name the new variant or word and refuses it, where an optional field on the old form would have been ignored and the command run without its environment.
    The jailed control packet is one 16 KiB datagram, so a context too large to fit it is refused as a rejected workload before any worker is addressed.
+   Amended on 2026-12-24: the runner's own command line, which contract C2 carries as one string in `exec`, `exec/stream` and the `run` block of a create, is always run by the guest's `/bin/sh -c --`, or by `/bin/sh -lc --` on a host that sets `shell_free_exec` to `false`.
+   Until then a line that looked like plain words ran as its own argument vector, and the runner took a newline for a space, so `cp a b` followed by `rm a` on the next line ran as one `cp` with four operands, and `rm -f a` followed by `touch b` deleted `b`.
+   The runner no longer reads the line, because no line is provably the same without a shell: a shell exports `PWD`, runs a script that has no `#!` line, and reports a missing program in its own words.
+   The `--` keeps the shell from reading a line that begins with `-` or `+` as options of its own.
+   A line of 4097 to 32768 bytes sent without standard input is the one exception to that form, because a guest agent below API level 3 takes no argument over 4096 bytes ([ADR 0051](0051-guest-api-level-and-ranged-files.md)).
+   It travels on standard input, and the same shell reads it with `cat` and evaluates it, with the profile the shell read, the same `$0`, and the null device for standard input.
+   It used to be written to a file in `/tmp` and run by a second shell found through the caller's `PATH`, so it failed with an unwritable `/tmp` or a `PATH` without `sh`, and lost what the profile had not exported.
+   Two differences from a short line are left: the shell names `eval` in some of its own messages, and an image without `cat` answers exit code 126.
+   The setting keeps its name because hosts are configured with it, and it now chooses only whether the shell is a login shell.
+   Callers see these changes for a line of plain words:
+   - A program that is missing is a completed command with exit code 127, and one that cannot be executed is one with exit code 126.
+     Where the line began with an absolute program, the same request was answered `400 EXEC_SPAWN_FAILED` with an `errno`.
+     That code now means that `/bin/sh` itself could not be started, or that the guest could not enter the `cwd` the request names, and its message says so.
+   - An `env` name that is not a shell identifier, which is letters, digits and underscores without a digit first, may be dropped by the guest's shell before the program starts, and no error says so.
+     On a development host `dash` drops `npm.x` and `my-var`, and `bash` keeps them.
+     The runner still accepts such a name, because the shell that decides is the image's own.
+   - A line over 4096 bytes sent with standard input is one argument, so a guest below API level 3 refuses it with `422 GUEST_AGENT_OUTDATED`, where words of at most 4096 bytes each did run there.
+   - A line over 32768 bytes is refused as too large on every guest, where words that each fitted the argument bound were sent.
+   An image without `/bin/sh` runs no runner command, where a line of plain words that began with an absolute program did run there; the platform's file calls and the loopback `commands` route, which takes an argument vector, need no shell.
+   On a development host with `dash`, and not in a guest, the median of 1,500 runs of `uname -s` was about 1.8 ms through `/bin/sh -c`, 1.6 ms through `/usr/bin/env`, 0.85 ms directly and 6.2 ms through a login shell.
+   Nothing was run on KVM.
 5. The Docker and macOS backends refuse a command that carries a context with `Unsupported`.
    Running it without the context would be a different command.
 

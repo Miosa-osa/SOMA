@@ -226,10 +226,11 @@ async fn restore_verifies_the_durable_tenant_after_losing_its_registry() {
     );
 }
 
-/// A release still in flight is not adopted, and the sandbox it may yet leave behind keeps the
-/// lifetime, key and project its entry holds for the start that can adopt it.
+/// A destroy the restart cut off was finished by nobody: the owner's repeat was answered `404`,
+/// and the machine ran on uncounted. Nothing starts on such a sandbox, and the first sweep that
+/// gets its turn ends it, whether or not the owner asks again.
 #[tokio::test]
-async fn a_recovery_keeps_the_ledger_entry_of_a_sandbox_it_could_not_adopt() {
+async fn a_destroy_cut_by_a_restart_is_finished_by_the_next_sweeps() {
     let engine = Arc::new(Engine::default());
     let releasing = SandboxId::mint('3');
     engine
@@ -254,4 +255,46 @@ async fn a_recovery_keeps_the_ledger_entry_of_a_sandbox_it_could_not_adopt() {
     assert!(runner.recover_sandboxes().await);
     assert!(kept.exists(), "the store still holds this sandbox");
     assert!(!ended.exists(), "and no longer holds this one");
+    assert_eq!(runner.sandboxes().live(), 1, "it counts against its tenant");
+    let path = format!("/api/v1/sandboxes/{releasing}");
+    let exec = format!("{path}/exec");
+    let command = r#"{"command":"true"}"#;
+    let refused = call(&runner, http::Method::POST, &exec, command).await;
+    assert_eq!(refused.status, 404);
+
+    engine.destroys_held.store(1, Ordering::SeqCst);
+    runner.reap().await;
+    assert_eq!(runner.sandboxes().live(), 1, "its turn was not free yet");
+    runner.reap().await;
+    assert_eq!(engine.destroys.load(Ordering::SeqCst), 1);
+    assert_eq!(runner.sandboxes().live(), 0);
+    assert!(!kept.exists());
+    let repeated = call(&runner, http::Method::DELETE, &path, "").await;
+    assert_eq!(repeated.status, 200, "the owner's destroy is answered");
+}
+
+/// A recovery can run beside whoever is ending a sandbox: this service once it serves, or another
+/// one on the same state root. Its forced destroy took the record from a suspension that had read
+/// the machine, and replaced the end of a stop.
+#[tokio::test]
+async fn a_sandbox_somebody_is_still_ending_is_left_to_them() {
+    let engine = Arc::new(Engine::default());
+    engine.ending_elsewhere.store(true, Ordering::SeqCst);
+    let ending = SandboxId::mint('3');
+    engine
+        .listed
+        .lock()
+        .expect("listed")
+        .push(SandboxEntry::new(
+            ending.instance_id().expect("instance"),
+            SandboxPhase::Terminating,
+            BackendKind::LinuxKvm,
+            Some(MachineName::parse(format!("t-{TENANT}")).expect("label")),
+            SandboxLiveness::Live,
+        ));
+    let runner = runner(&engine, r#""*""#, "null");
+    assert!(runner.recover_sandboxes().await);
+    runner.reap().await;
+    assert_eq!(engine.destroys.load(Ordering::SeqCst), 0);
+    assert_eq!(runner.sandboxes().live(), 1, "its owner can address it");
 }

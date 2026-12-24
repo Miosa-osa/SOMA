@@ -1,4 +1,5 @@
-//! Checkpoints, suspensions and durable data volumes: the storage half of the facade the handlers drive.
+//! What outlives a machine: its records, checkpoints, suspensions and durable data volumes. It is
+//! the storage half of the facade the handlers drive.
 
 use super::{
     LifecycleOutcome, OwnedVolume, VolumeBinding, VolumeBody, VolumeFailure, VolumeOperation,
@@ -15,6 +16,20 @@ pub trait SandboxStorage {
     /// The default keeps none, and every tenant is then answered alike.
     fn owners(&self) -> Option<&crate::owners::Owners> {
         None
+    }
+
+    /// Whether the end of `instance_id` was begun and nobody is finishing it.
+    ///
+    /// The default cannot tell, and so leaves the sandbox to whoever may be.
+    ///
+    /// # Errors
+    ///
+    /// Returns the facade's typed managed failure when that cannot be read.
+    fn termination_interrupted(
+        &mut self,
+        _instance_id: &soma::InstanceId,
+    ) -> Result<bool, soma::ManagedFailure> {
+        Ok(false)
     }
 
     /// Reads one running sandbox into a sealed Suspension and ends it (ADR 0034).

@@ -248,11 +248,7 @@ impl SandboxFacade for Fake {
     }
 
     fn destroy(&mut self, _: DestroyMachineRequest) -> Result<LifecycleOutcome, ManagedFailure> {
-        let held = &self.0.destroys_held;
-        if held
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-            .is_ok()
-        {
+        if self.0.holds_destroy() {
             return Err(ManagedFailure::StateStore(
                 soma::StateStoreFailureKind::Conflict,
             ));
@@ -268,6 +264,10 @@ struct Inherited;
 impl SandboxStorage for Inherited {}
 
 impl SandboxStorage for Fake {
+    fn termination_interrupted(&mut self, _: &soma::InstanceId) -> Result<bool, ManagedFailure> {
+        Ok(!self.0.ending_elsewhere.load(Ordering::SeqCst))
+    }
+
     fn checkpoint(
         &mut self,
         instance: &soma::InstanceId,

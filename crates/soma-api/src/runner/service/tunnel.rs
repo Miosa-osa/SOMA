@@ -9,17 +9,30 @@
 //!
 //! On success the response carries a [`TunnelHandoff`]: the guest connection, the place the
 //! tunnel holds in the table, and the idle timeout. The transport sends the `101`, takes the
-//! upgraded connection, and pumps bytes until either side closes or the tunnel idles out.
+//! upgraded connection, and pumps bytes until either side closes, the tunnel idles out, or its
+//! key may no longer open it.
+//!
+//! A `101` admits a connection and not one request, so the key is asked about again every second
+//! for as long as the tunnel is open. The question is the one its request answered: is the key in
+//! the table, may its tenant use the runner, and does it still reach this sandbox with the scope a
+//! tunnel needs. A feed that is late or disconnected changes none of that, so it ends no tunnel.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
+
+use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::{
     admission::TurnUse,
-    runner::{keys::Principal, public_wire::PlatformError},
+    runner::{
+        ids::SandboxId,
+        keys::{KeyTable, Principal},
+        public_wire::PlatformError,
+        sandboxes::Reach,
+    },
     tunnel::{Refusal, TunnelSlot, UPGRADE_TOKEN},
 };
 
-use super::{Runner, RunnerRequest, RunnerResponse, Timing, forward};
+use super::{Runner, RunnerRequest, RunnerResponse, Timing, forward, routing::scope::EXEC_SCOPE};
 
 /// A guest connection waiting for the transport to finish the upgrade.
 pub struct TunnelHandoff {
@@ -29,6 +42,16 @@ pub struct TunnelHandoff {
     pub idle: Duration,
     /// Reports traffic as sandbox activity.
     pub touch: Box<dyn Fn() + Send + Sync>,
+    /// Whether the key it was opened with could still open it.
+    pub allowed: Box<dyn Fn() -> bool + Send + Sync>,
+}
+
+impl TunnelHandoff {
+    /// Moves bytes between `client` and the guest until the tunnel ends, and gives its place back.
+    pub async fn run(self, client: impl AsyncRead + AsyncWrite + Unpin) {
+        let _slot = self.slot;
+        crate::tunnel::pump(client, self.guest, self.idle, &*self.touch, &*self.allowed).await;
+    }
 }
 
 impl std::fmt::Debug for TunnelHandoff {
@@ -93,7 +116,10 @@ impl Runner {
             Ok(backend) => backend,
             Err(refused) => return *refused,
         };
-        let slot = match self.tunnels.admit(&id.to_string(), port) {
+        let slot = match self
+            .tunnels
+            .admit(Some(&principal.key.tenant_id), &id.to_string(), port)
+        {
             Ok(slot) => slot,
             Err(refused) => return refusal(Refusal::from(refused)),
         };
@@ -110,13 +136,14 @@ impl Runner {
                 let Ok(guest) = crate::tunnel::into_async(stream) else {
                     return refusal(crate::facade::TunnelFailure::Unavailable.into());
                 };
-                let (sandboxes, touched) = (std::sync::Arc::clone(&self.sandboxes), id);
+                let (sandboxes, touched) = (Arc::clone(&self.sandboxes), id.clone());
                 let mut response = RunnerResponse::new(101, Vec::new());
                 response.tunnel = Some(TunnelHandoff {
                     guest,
                     slot,
                     idle: self.tunnels.policy().idle,
                     touch: Box::new(move || sandboxes.touch(&touched)),
+                    allowed: Box::new(self.still_allowed(request.authorization.as_deref(), id)),
                 });
                 response
             }
@@ -125,6 +152,25 @@ impl Runner {
                 refusal(failure.into())
             }
             Err(_busy) => RunnerResponse::runtime_busy(),
+        }
+    }
+
+    /// Whether the key behind `authorization` could open a tunnel to `id` at the time of asking.
+    fn still_allowed(
+        &self,
+        authorization: Option<&str>,
+        id: SandboxId,
+    ) -> impl Fn() -> bool + Send + Sync + use<> {
+        // The token itself is not kept for as long as the tunnel may live.
+        let hash = KeyTable::hash_of(authorization);
+        let require_stated = self.config.require_key_scopes;
+        let (keys, sandboxes) = (Arc::clone(&self.keys), Arc::clone(&self.sandboxes));
+        move || {
+            hash.and_then(|hash| keys.admit_hash(&hash).ok())
+                .is_some_and(|principal| {
+                    principal.key.scopes.permits(EXEC_SCOPE, require_stated)
+                        && matches!(sandboxes.reach(&id, &principal), Reach::Within(_))
+                })
         }
     }
 }

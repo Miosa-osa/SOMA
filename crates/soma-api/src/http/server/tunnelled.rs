@@ -63,8 +63,9 @@ pub(super) fn serve_tunnel<M, F>(
     // starts.
     let opened = open_facade().and_then(|mut facade| {
         scope::admit(&facade, &route, &tenant)?;
+        let share = (!tenant.is_platform()).then(|| tenant.as_str());
         let slot = tunnels
-            .admit(instance_id.as_str(), port)
+            .admit(share, instance_id.as_str(), port)
             .map_err(|refused| Refusal::from(refused).api_error())?;
         let guest = facade
             .tunnel(instance_id, port)

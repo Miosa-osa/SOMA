@@ -28,4 +28,8 @@ mod tenancy;
 mod timing;
 #[cfg(unix)]
 mod tunnel;
+#[cfg(unix)]
+mod tunnel_client;
+#[cfg(unix)]
+mod tunnel_key;
 mod upload_reset;

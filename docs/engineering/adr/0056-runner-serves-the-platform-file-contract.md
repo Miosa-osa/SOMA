@@ -22,7 +22,9 @@ What was missing was the platform's contract on the runner, and a way to move a 
    The check is on the text, as on the platform; the sandbox boundary remains the machine, and a symbolic link inside it reaches nothing a command in it could not.
 3. Every write but an append to an existing file is published atomically, as the platform's guest daemon publishes one: the bytes fill a temporary sibling (`.soma-write-<random>`), the sibling gets its mode (`0644`, or the requested mode for a file the write creates), and one rename puts it over the target.
    A write that stops part way removes its sibling and leaves the target as it was, also an upload whose client went away.
-   The upload runs to its end without the request, so one whose whole body had arrived is published.
+   Once the request is gone no further transfer is sent and nothing is published, also when the whole body had arrived, and the upload's task goes on only to remove the sibling.
+   A rename that was already on its way to the guest when the client left still publishes the file.
+   As first built the upload ran to its end without the request, so one whose whole body had arrived was published.
    It asks for that removal whatever part of the write failed, also when no byte is known to have reached the sibling.
    As first built, a write whose first transfer failed after the guest had created the sibling, and an empty upload that could not be published, left the sibling behind.
    The removal is one request to the guest, and a guest that does not answer it, or a runner with no worker free to send it, keeps the sibling.
@@ -57,6 +59,8 @@ What was missing was the platform's contract on the runner, and a way to move a 
    Closing it needs the guest to name the file it opened, or to keep it open, which is a change of the guest protocol that is not built.
 5. An upload is streamed.
    For an admitted key the transport hands the body over a bounded channel as it arrives, and does not read it at all until the route takes it, so a refused upload is answered with its body unread and `Expect: 100-continue` holds.
+   The transport looks at the key once to decide this, and answers a request it refuses there and then.
+   As first built the key was looked at again after the body had been left unread, so a key that arrived between the two looks could have had its raw upload published as an empty file and answered `201`; this was found by reading and never seen.
    A streaming multipart reader turns the body into events, and what it holds and what it costs are bounded whatever the body says and however it is cut into pieces.
    Between two pieces it holds less than one delimiter, or the part of one header block that has arrived, which may be 16 KiB.
    Padding after a delimiter is let go as it arrives, no byte is searched twice but the few that could begin what is looked for, and a body of more than 128 parts is refused `400 INVALID_BODY`.
@@ -65,6 +69,9 @@ What was missing was the platform's contract on the runner, and a way to move a 
    A raw upload has no delimiter, so it is published only when its transport says the client ended the body: an HTTP/2 stream reset with `NO_ERROR` is not such an end, and neither is a body that ends short of its declared length.
    The destination must be known when the file part begins: a `path` field after the file part that names another destination is refused.
    An upload moves at most 500 MiB, the platform's bound.
+   A file part that names its file only as `filename*=utf-8''<percent-encoded>` is stored under that name, as `Plug` reads it, and one in another charset or not decodable is refused `400 INVALID_BODY`.
+   A part that also has a plain `filename` is stored under that one, and its `filename*` is not decoded, so it cannot be refused for it.
+   As first built, `filename*` was ignored and the file was stored as `upload`, so two such uploads to one directory replaced each other.
 6. A download is streamed.
    The file is stat'ed first, so a missing path or a directory is refused before a byte is sent and the answer carries `Content-Length`; the bytes then move one transfer at a time while the sandbox is held.
    A stream whose producer stops before its last byte is aborted by the transport (a reset on HTTP/2 and HTTP/3, a closed connection on HTTP/1.1), never ended, so a client never reads part of a file as the whole of it.
@@ -75,7 +82,11 @@ What was missing was the platform's contract on the runner, and a way to move a 
 - A runner sandbox answers the platform's file calls on the runner's own host, with no control-plane hop.
   The control plane's routing (Caddy and the route shim) still has to send those calls to the runner; that work is outside this repository.
 - Known differences from a Firecracker sandbox, each deliberate or forced by what the guest reports: a download is `application/octet-stream` rather than a type guessed from the name; a directory's size is reported as 0; `is_symlink` is always false, because the guest reports a link as neither file nor directory without naming it; a listing that the guest stopped early carries `"truncated": true`; set-user, set-group, and sticky bits are refused rather than set.
-- The runner holds at most one 4 MiB transfer per moving file, and a JSON call at most 32 MiB of contents.
+- An upload holds one 4 MiB transfer and the pieces that wait behind it.
+  A download reads up to four transfers ahead of its client and has one more on its way, and a JSON read answers with up to 32 MiB of contents as JSON text; both are counted among the tenant's unread answers until they have left the process, and a download that finds no room there goes on in pieces of 256 KiB ([ADR 0112](0112-runner-streams-journal-feed-and-intake-bounds.md)).
+  This record first said that the runner holds at most one transfer per moving file, which was never so for a download.
+- A JSON read that finds no room for its answer is refused `429 TENANT_BUSY`.
+- A JSON body of more than 16,384 values is refused `400 INVALID_BODY` before it is parsed.
 - An append waits while another append to a file of the same sandbox runs, and the one running keeps its turn until it has ended, also when its client goes away first.
 - The journal records no file call, as it records no forwarded inspect or terminal call; the paperwork contract is unchanged.
 - `an_upload_whose_request_is_dropped_leaves_no_sibling_in_the_guest` covers both upload routes against a fake guest, and `an_undeclared_upload_reset_without_an_error_does_not_replace_the_file` a raw upload over HTTP/2 and TLS.

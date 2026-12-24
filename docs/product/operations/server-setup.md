@@ -217,10 +217,15 @@ A runner whose limit is below what those connections alone may need writes a war
 A suspended sandbox is sealed under `<state root>/suspensions` with a host key that `soma-api` makes on first use.
 The key is `<state root>/suspensions.key`, so a backup of the whole state root holds what opens the Suspensions in it.
 Set `SOMA_SUSPENSION_KEY_FILE` to an absolute path outside the state root to keep it elsewhere, for the service and for every `soma` command on that state root, and have the disk it is on mounted before the service starts.
-Suspensions sealed under the key in either of the former places can still be resumed.
+The file has to belong to root or to the user the service runs as, and its group and others may have no permission on it, as in mode `0600`; otherwise every suspension is refused and the sandbox runs on.
+Suspensions sealed under the key in either of the former places can still be resumed, and so can those sealed under a key whose file has other permissions.
 Set `SOMA_SUSPENSION_ENCRYPTED_MOUNT` to the name of a device mapping, such as `data` for `/dev/mapper/data`, to refuse suspensions and resumes while the store is not on it.
 Without it nothing checks the disk, and a suspension on a plain disk writes the guest's memory there in the clear before it is sealed.
 Start the service only after the host's clock is synchronised, because a clock that is far ahead expires Suspensions early.
+A Suspension resumes only while the host reports the processor and the features it reported at the suspension, which are the `flags` line and the identity lines of `/proc/cpuinfo`.
+A kernel or microcode update can change that line, and so can a boot parameter that turns a feature off; every Suspension taken before is then answered `409 suspension_other_host`.
+Resume or discard the Suspensions that matter before such an update, or compare the line before and after it.
+One that is refused is kept until it expires, and resumes again when the host is started with the earlier kernel and microcode.
 [ADR 0034](../../engineering/adr/0034-per-sandbox-state-and-suspension.md) says what is checked and what a rollback does.
 
 ## Generations that must be rebuilt to take a volume

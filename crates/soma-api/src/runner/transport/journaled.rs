@@ -1,4 +1,4 @@
-//! The response body every runner answer is sent as.
+//! The response body every runner answer is sent as over HTTP/1.1 and HTTP/2.
 
 use std::{
     io,
@@ -12,8 +12,15 @@ use std::{
 
 use bytes::Bytes;
 use hyper::body::{Body, Frame, SizeHint};
+use tokio::sync::mpsc::Receiver;
 
-use crate::runner::journal::{Entry, Journal};
+use super::stall::Clock;
+use crate::runner::{
+    journal::{Entry, Journal},
+    limits::ANSWER_PIECE_BYTES,
+    service::RunnerResponse,
+    unread::PIECE_COST,
+};
 
 /// A response body that journals its request once the body is gone.
 ///
@@ -23,12 +30,70 @@ use crate::runner::journal::{Entry, Journal};
 ///
 /// A streamed answer (server-sent events, a forwarded response) sends its first bytes, then
 /// every chunk its producer sends, and ends when the producer drops its sender.
+///
+/// Hyper asks for the next piece only once the client has made room for the last one, so an
+/// answer nobody reads stays here. Each piece is told to the clock of what sends the answer,
+/// which gives the answer up when none is taken for too long (see `stall`).
+#[derive(Default)]
 pub struct JournaledBody {
-    pub(super) head: Option<Bytes>,
-    pub(super) stream: Option<tokio::sync::mpsc::Receiver<Bytes>>,
-    pub(super) after: Option<(Journal, Entry)>,
+    head: Bytes,
+    stream: Option<Receiver<Bytes>>,
     /// The producer's word that it sent everything (see `RunnerResponse::complete`).
-    pub(super) complete: Option<Arc<AtomicBool>>,
+    complete: Option<Arc<AtomicBool>>,
+    after: Option<(Journal, Entry)>,
+    clock: Arc<Clock>,
+}
+
+impl JournaledBody {
+    /// Takes the body, or the stream, out of `response`.
+    pub(super) fn new(response: &mut RunnerResponse, after: Option<(Journal, Entry)>) -> Self {
+        Self {
+            head: response.take_body(),
+            stream: response.stream.take(),
+            complete: response.complete.take(),
+            after,
+            clock: Clock::current(),
+        }
+    }
+
+    fn next(&mut self, context: &mut Context<'_>) -> Poll<Option<io::Result<Bytes>>> {
+        while self.head.is_empty() {
+            let Some(stream) = self.stream.as_mut() else {
+                return Poll::Ready(None);
+            };
+            match stream.poll_recv(context) {
+                Poll::Ready(Some(bytes)) => self.head = bytes,
+                // A producer that stopped before its last byte: an error makes hyper abort the
+                // response, a reset on HTTP/2 and a closed connection on HTTP/1.1, where ending it
+                // would hand the client a short body that reads as whole.
+                Poll::Ready(None) if cut_short(self.complete.as_ref()) => {
+                    self.complete = None;
+                    return Poll::Ready(Some(Err(io::Error::other("the body was cut short"))));
+                }
+                Poll::Ready(None) => return Poll::Ready(None),
+                Poll::Pending => {
+                    self.clock.has_none();
+                    return Poll::Pending;
+                }
+            }
+        }
+        self.clock.handed_a_piece();
+        Poll::Ready(Some(Ok(self.head.split_to(piece(self.head.len())))))
+    }
+}
+
+/// How much of `left` bytes is handed over next.
+///
+/// Over HTTP/2 a piece is let go as soon as the client has room for one byte of it, and hyper is
+/// done with an answer whose last piece it has let go, though the rest of that piece waits in
+/// `h2`. So the last byte goes on its own: until there is room for all before it, hyper still has
+/// that one, and the clock runs. Not in a piece that is no longer than what any piece costs.
+fn piece(left: usize) -> usize {
+    if left <= PIECE_COST || left > ANSWER_PIECE_BYTES {
+        left.min(ANSWER_PIECE_BYTES)
+    } else {
+        left - 1
+    }
 }
 
 impl Body for JournaledBody {
@@ -39,40 +104,25 @@ impl Body for JournaledBody {
         mut self: Pin<&mut Self>,
         context: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
-        if let Some(head) = self.head.take().filter(|head| !head.is_empty()) {
-            return Poll::Ready(Some(Ok(Frame::data(head))));
-        }
-        let Some(stream) = self.stream.as_mut() else {
-            return Poll::Ready(None);
-        };
-        match stream.poll_recv(context) {
-            Poll::Ready(Some(bytes)) => Poll::Ready(Some(Ok(Frame::data(bytes)))),
-            // A producer that stopped before its last byte: an error makes hyper abort the
-            // response, a reset on HTTP/2 and a closed connection on HTTP/1.1, where ending it
-            // would hand the client a short body that reads as whole.
-            Poll::Ready(None) if cut_short(self.complete.as_ref()) => {
-                self.complete = None;
-                Poll::Ready(Some(Err(io::Error::other("the body was cut short"))))
-            }
-            Poll::Ready(None) => Poll::Ready(None),
-            Poll::Pending => Poll::Pending,
-        }
+        self.next(context)
+            .map(|piece| piece.map(|piece| piece.map(Frame::data)))
     }
 
     fn is_end_stream(&self) -> bool {
-        self.stream.is_none() && self.head.as_ref().is_none_or(Bytes::is_empty)
+        self.stream.is_none() && self.head.is_empty()
     }
 
     fn size_hint(&self) -> SizeHint {
-        match (&self.stream, &self.head) {
-            (None, head) => SizeHint::with_exact(head.as_ref().map_or(0, |head| head.len() as u64)),
-            (Some(_), _) => SizeHint::default(),
+        match self.stream {
+            None => SizeHint::with_exact(self.head.len() as u64),
+            Some(_) => SizeHint::default(),
         }
     }
 }
 
 impl Drop for JournaledBody {
     fn drop(&mut self) {
+        self.clock.has_none();
         if let Some((journal, entry)) = self.after.take() {
             journal.record(entry);
         }

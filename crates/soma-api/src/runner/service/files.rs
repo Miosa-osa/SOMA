@@ -22,10 +22,17 @@ use crate::{
         ids::SandboxId,
         keys::Principal,
         public_wire::PlatformError,
+        unread::Room,
     },
 };
 
-use super::{Runner, RunnerRequest, RunnerResponse, Timing, forward::unavailable, outcome};
+use super::{
+    Runner, RunnerRequest, RunnerResponse, Timing, forward::unavailable, outcome, routing::Route,
+    turn::unread_answers,
+};
+
+/// The largest body read on the worker that serves its request.
+const PLANNED_IN_PLACE_BYTES: usize = 64 * 1024;
 
 impl Runner {
     pub(super) async fn files(
@@ -54,6 +61,9 @@ impl Runner {
         let Some(instance_id) = id.instance_id() else {
             return RunnerResponse::platform(&PlatformError::sandbox_not_found());
         };
+        if let Err(refused) = self.has_read(principal, Route::Files(raw_id, call)) {
+            return *refused;
+        }
         let backend = match self.admitted_holding(principal, held, &instance_id, TurnUse::Work) {
             Ok(backend) => backend,
             Err(refused) => return *refused,
@@ -78,7 +88,8 @@ impl Runner {
             FileCall::RawUpload => self.raw_upload(held, request, timing).await,
             _ => {
                 let appends = self.sandboxes.appends(&held.id);
-                planned(call, held, request, appends, timing).await
+                let room = self.unread.account(&held.tenant_id).owe(0);
+                planned(call, held, request, (appends, room), timing).await
             }
         }
     }
@@ -91,12 +102,27 @@ impl Runner {
 /// Its turn is held by the call and not by the request, which may go away first.
 async fn planned(
     call: FileCall,
-    held: Hold,
+    mut held: Hold,
     request: &RunnerRequest,
-    appends: Arc<tokio::sync::Mutex<()>>,
+    (appends, mut room): (Arc<tokio::sync::Mutex<()>>, Room),
     timing: &mut Timing,
 ) -> RunnerResponse {
-    let plan = match plan(call, request) {
+    // Reading and decoding a whole file is too long to keep a worker's other requests waiting.
+    let plan = if request.body.len() > PLANNED_IN_PLACE_BYTES {
+        let request = request.clone();
+        // It keeps the call's places to its end, also when the client goes away first.
+        let planned = tokio::task::spawn_blocking(move || (plan(call, &request), held));
+        match planned.await {
+            Ok((plan, back)) => {
+                held = back;
+                plan
+            }
+            Err(_ended) => return RunnerResponse::runtime_busy(),
+        }
+    } else {
+        plan(call, request)
+    };
+    let plan = match plan {
         Ok(plan) => plan,
         Err(error) => return refused(&error),
     };
@@ -111,17 +137,21 @@ async fn planned(
         .backend
         .call(move |facade| {
             let _turn = turn;
-            plan.run(&mut OnFacade {
+            let answer = plan.run(&mut OnFacade {
                 facade,
                 instance_id: &instance_id,
                 caller,
-            })
+                room: Some(&mut room),
+            });
+            (answer, room)
         })
         .await;
     match performed {
-        Ok((outcome, call_timing)) => {
+        Ok(((outcome, room), call_timing)) => {
             timing.call = call_timing;
-            answer(call, outcome)
+            let mut answer = answer(call, outcome);
+            answer.room = Some(room);
+            answer
         }
         Err(_busy) => RunnerResponse::runtime_busy(),
     }
@@ -160,6 +190,7 @@ pub(super) fn stopped(call: FileCall, stop: Stop) -> RunnerResponse {
         // The sandbox itself could not be reached: the same answer every per-sandbox route gives.
         Stop::Failed(failure) => RunnerResponse::platform(&outcome::failure_error(&failure)),
         Stop::PartlyAppended => refused(&FileError::partly_appended()),
+        Stop::NoRoom => RunnerResponse::platform(&unread_answers()),
         Stop::Replaced => refused(&FileError::replaced()),
         Stop::Unexpected => {
             eprintln!(

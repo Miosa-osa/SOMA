@@ -1016,6 +1016,7 @@ crates/soma-netd/src/
   ledger/ports.rs
   ledger/prune.rs
   ledger/record.rs
+  ledger/survey.rs
   link.rs
   listener.rs
   listener/ownership.rs
@@ -1036,6 +1037,7 @@ crates/soma-netd/src/
   transfer/scm.rs
   bin/soma-netd.rs
 crates/soma-netd/tests/
+  client_descriptors.rs
   live_linux.rs
   live/burst.rs
   live/checks.rs
@@ -1052,7 +1054,7 @@ crates/soma-netd/tests/
 `ipam.rs` carves `/30` guest and transit leases from the profile plans without index reuse inside one cleanup generation and derives the locally administered MAC pair from the bundle identity.
 `firewall.rs` renders the per-bundle sandbox and host `inet` tables as text; `nft.rs` is the version 1 mechanism that feeds that text to the pinned `nft` binary and flushes conntrack zones through the pinned `conntrack` binary, and every such invocation runs inside the `soma-supervise` containment so a refused ruleset write, a deadline, a flooded stream, or a wedged descendant ends as a typed failure instead of blocking the single-threaded broker.
 `namespace.rs`, `tap.rs`, `link.rs`, `netlink.rs`, and `sysctl.rs` are the direct syscall mechanisms: `unshare` plus a bind-mounted pin, `TUNSETIFF`, `ifreq` and `rtentry` `ioctl` calls, a minimal `RTM_NEWLINK` and `RTM_DELLINK` encoder, and `/proc/sys/net` writes inside the namespace of a dedicated thread.
-`ledger.rs` is the durable ownership ledger of create-exclusive, synced, hard-linked records, append-only until an assignment is released; `ledger/prune.rs` removes released records after their retention and `ledger/ports.rs` records the host ports a publication resolved, both as [ADR 0083](../adr/0083-network-ledger-retention-and-port-records.md) proposes.
+`ledger.rs` is the durable ownership ledger of create-exclusive, synced, hard-linked records, append-only until an assignment is released; `ledger/survey.rs` reads it as a whole past the records that cannot be read, `ledger/prune.rs` removes released records after their retention and `ledger/ports.rs` records the host ports a publication resolved, both as [ADR 0083](../adr/0083-network-ledger-retention-and-port-records.md) proposes.
 `bundle.rs` prepares sterile bundles and assigns them by recording ownership before any intent-specific kernel change and producing the exact `LaunchNetwork` values.
 `activate.rs` consumes the assignment's single-use activation challenge, requires the `soma-guest` receipt that only a repaired authenticated session mints for this exact Instance, generation, operation, and intent digest, verifies namespace, links, rulesets, and forwarding against the ledger, and only then raises links, installs routes, and enables forwarding; a rejected, replayed, or failed attempt leaves forwarding disabled and the daemon releases the assignment.
 `release.rs` and `reconcile.rs` tear down in the specification order with per-step dispositions and compare ledger intent with kernel reality without removing unowned objects.

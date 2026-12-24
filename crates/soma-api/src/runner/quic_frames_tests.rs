@@ -10,18 +10,19 @@ fn followed(chunks: &[&[u8]]) -> Result<(Vec<Bytes>, bool), Refused> {
     let mut passed = Vec::new();
     for chunk in chunks {
         let mut chunk = Bytes::copy_from_slice(chunk);
-        while let Some(piece) = frames.next(&mut chunk)? {
-            passed.push(piece);
+        while !chunk.is_empty() {
+            passed.extend(frames.next(&mut chunk)?);
         }
     }
     Ok((passed, frames.may_end()))
 }
 
 #[test]
-fn an_empty_data_frame_is_taken_out_and_every_other_frame_comes_whole_however_it_is_split() {
-    // HEADERS(2), DATA(0), DATA(0) with a two-byte length, DATA(3), an unknown frame.
+fn a_frame_that_means_nothing_is_taken_out_and_every_other_comes_whole_however_it_is_split() {
+    // HEADERS(2), DATA(0), DATA(0) with a two-byte length, DATA(3), an unknown frame, and one of
+    // HTTP/2, which `h3` refuses.
     let stream: &[u8] = &[
-        1, 2, 9, 9, 0, 0, 0, 0x40, 0, 0, 3, b'a', b'b', b'c', 0x21, 1, 7,
+        1, 2, 9, 9, 0, 0, 0, 0x40, 0, 0, 3, b'a', b'b', b'c', 0x21, 1, 7, 6, 1, 7,
     ];
     let bytewise: Vec<&[u8]> = stream.chunks(1).collect();
     for (chunks, data) in [
@@ -29,10 +30,31 @@ fn an_empty_data_frame_is_taken_out_and_every_other_frame_comes_whole_however_it
         (&bytewise, &[b"a", b"b", b"c"]),
     ] {
         let (passed, may_end) = followed(chunks).expect("framed");
-        let kept = [&[&[1, 2, 9, 9][..], &[0, 3]], data, &[&[0x21, 1, 7]]].concat();
+        let kept = [&[&[1, 2, 9, 9][..], &[0, 3]], data, &[&[6, 1, 7]]].concat();
         assert_eq!(passed, kept);
         assert!(may_end);
     }
+}
+
+/// Nothing in `h3` waits between them, so a request that is made of them is refused. A body that
+/// has some between its bytes is not, and neither is a control stream, which is followed in turns.
+#[test]
+fn only_so_many_frames_that_mean_nothing_may_follow_each_other_in_a_request() {
+    for frame in [[0x21, 0], [0, 0]] {
+        assert_eq!(followed(&[&frame.repeat(65)]), Err(Refused::TooMany));
+        let body = [frame.repeat(64), vec![0, 1, b'a']].concat().repeat(3);
+        assert_eq!(followed(&[&body]).expect("a body").0.len(), 6);
+    }
+
+    let mut control = FrameBoundaries::unidirectional();
+    let mut chunk = Bytes::from([vec![0], [0x21, 0].repeat(1_000)].concat());
+    assert_eq!(control.next(&mut chunk), Ok(Some(Bytes::from_static(&[0]))));
+    let mut turns = 0;
+    while !chunk.is_empty() {
+        assert_eq!(control.next(&mut chunk), Ok(None));
+        turns += 1;
+    }
+    assert!(turns > 10, "{turns}");
 }
 
 #[test]

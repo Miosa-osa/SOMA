@@ -63,6 +63,7 @@ pub(super) const fn never_asked(stop: &Stop) -> bool {
         | Stop::Refused(_)
         | Stop::Unexpected
         | Stop::PartlyAppended
+        | Stop::NoRoom
         | Stop::Replaced => false,
         // The engine's own record refused the operation before any backend was asked.
         Stop::Failed(_) => true,

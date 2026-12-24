@@ -187,7 +187,7 @@ pub(super) fn readmitted(principal: &Principal, placed: Placement) -> Owner {
 
 /// The text a restore body gives `field`, if it can be read at all.
 fn named(body: &[u8], field: &str) -> Option<String> {
-    let body: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let body = crate::document::parse(body)?;
     Some(body.get(field)?.as_str()?.to_owned())
 }
 

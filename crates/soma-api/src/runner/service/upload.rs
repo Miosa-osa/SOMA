@@ -230,6 +230,7 @@ pub(super) async fn on_guest_with<R: Send + 'static>(
                 facade,
                 instance_id: &instance_id,
                 caller,
+                room: None,
             })
         })
         .await

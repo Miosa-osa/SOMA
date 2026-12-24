@@ -8,8 +8,6 @@
 #
 ./crates/soma-api/src/runner/config.rs 348
 ./crates/soma-api/src/runner/transport.rs 330
-./crates/soma-api/src/tunnel.rs 314
-./crates/soma-api/tests/runner/tunnel.rs 319
 ./crates/soma-api/tests/support/mod.rs 378
 ./crates/soma-generation/src/store.rs 307
 ./crates/soma-kvm/src/snapshot/compatibility/tests.rs 351

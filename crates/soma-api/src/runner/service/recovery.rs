@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use soma::SandboxPhase;
+use soma::{InstanceId, SandboxPhase};
 
 use crate::runner::{idle::Lifetime, ids::SandboxId, sandboxes::Owner};
 
@@ -84,8 +84,29 @@ impl Runner {
         // Sandboxes the store holds and this pass does not adopt: their ledger entries are owed
         // to the start that can.
         let mut owed = std::collections::HashSet::new();
-        let entries = match self.backend.call(|facade| facade.list()).await {
-            Ok((Ok(listing), _)) => {
+        let listed = self.backend.call(|facade| {
+            let listing = facade.list()?;
+            // A stop, a destroy or a suspension of this service or of another one on the same
+            // state root may be under way, so the phase alone does not say who is ending it.
+            let interrupted: std::collections::HashSet<InstanceId> = listing
+                .entries()
+                .iter()
+                .filter(|entry| matches!(entry.phase(), SandboxPhase::Terminating))
+                .map(soma::SandboxEntry::instance_id)
+                .filter(|id| match facade.termination_interrupted(id) {
+                    Ok(interrupted) => interrupted,
+                    Err(failure) => {
+                        let (id, code) = (id.as_str(), failure_code(&failure));
+                        eprintln!("soma-api: runner could not tell who is ending {id}: {code}");
+                        false
+                    }
+                })
+                .cloned()
+                .collect();
+            Ok((listing, interrupted))
+        });
+        let (entries, interrupted) = match listed.await {
+            Ok((Ok((listing, interrupted)), _)) => {
                 if !listing.unreadable().is_empty() {
                     eprintln!(
                         "soma-api: runner recovery skipped {} unreadable record(s): {}",
@@ -99,7 +120,7 @@ impl Runner {
                         .iter()
                         .filter_map(|record| SandboxId::from_instance_id(record.instance_id())),
                 );
-                listing.into_parts().0
+                (listing.into_parts().0, interrupted)
             }
             Ok((Err(failure), _)) => {
                 eprintln!(
@@ -118,12 +139,7 @@ impl Runner {
         for entry in entries {
             // A launch the restart interrupted is adopted too: nothing is left to finish it, so
             // its owner may destroy it and the reaper ends it when its lifetime runs out, which
-            // is what rolls it back. A release in flight is the engine's own to finish: a second
-            // destroy under a new operation conflicts with it, so it is left alone.
-            if matches!(entry.phase(), SandboxPhase::Terminating) {
-                owed.extend(SandboxId::from_instance_id(entry.instance_id()));
-                continue;
-            }
+            // is what rolls it back.
             let (Some(id), Some(tenant)) = (
                 SandboxId::from_instance_id(entry.instance_id()),
                 entry
@@ -147,6 +163,13 @@ impl Runner {
             // moment it can be addressed: this pass can run while the runner serves.
             let unasked = || self.windows.maybe_windowed(&id);
             if self.sandboxes.recover(id.clone(), owner, lifetime, unasked) {
+                // Whoever was ending it is gone, and nothing may start on it any more. It is
+                // overdue, so the reaper's next sweep finishes its end, or its owner's destroy. One
+                // somebody is still ending keeps its lifetime and is left to them: a destroy sent
+                // now would take a suspension's record from it, or replace a finished stop.
+                if interrupted.contains(entry.instance_id()) {
+                    self.sandboxes.fall_due(&id);
+                }
                 adopted.push(id);
             }
         }

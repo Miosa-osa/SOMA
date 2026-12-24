@@ -68,7 +68,7 @@ impl Refusal {
     }
 }
 
-/// Admits one planned command, or says which part of it the machine would refuse.
+/// Admits one command, or says which part of it the machine would refuse.
 ///
 /// The verdict is the machine's: the parts are offered to [`soma_guest::GuestCommand::new`], the
 /// same constructor the guest protocol enforces, so nothing this admits can be refused later. The
@@ -96,8 +96,8 @@ pub(super) fn admit_in(
     timeout_millis: u64,
     context: &soma::CommandContext,
 ) -> Result<(), Refusal> {
-    // The plan only ever yields an absolute program, and the guest execs an absolute path only, so
-    // this arm is a guard on that rather than a case a caller can reach.
+    // The program is always `/bin/sh` and the guest execs an absolute path only, so the first two
+    // arms guard that constant. A NUL byte in the line is a case a caller can reach.
     if program.is_empty()
         || !program.starts_with('/')
         || program.contains('\0')

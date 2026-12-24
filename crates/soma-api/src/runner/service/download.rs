@@ -3,9 +3,11 @@
 //! The file is stat'ed first, so a missing path or a directory is refused before any byte is
 //! sent and the answer can state its length. The bytes then move one transfer at a time, each on
 //! a facade lease of its own, so a slow reader holds no lease while it reads: what it holds is
-//! the sandbox, which is not reaped for being idle while the download runs. A reader that takes
-//! nothing for [`STREAM_STALL_TIMEOUT`] ends the download. A file that shrinks while it is read
-//! ends the body short, and the transport aborts it instead of ending it, so a client never
+//! the sandbox, which is not reaped for being idle while the download runs. A reader slower than
+//! the pace of `Stream::waiting` ends the download. The bytes themselves are counted among the
+//! tenant's unread answers until they have left this process (see `runner::unread`), and a
+//! download that finds no room to read ahead there goes on in shorter transfers. A file that
+//! shrinks while it is read ends the body short, and the transport aborts it instead of ending it, so a client never
 //! takes part of a file for the whole of it; a file that grows is sent at the length it had.
 //! A file that is replaced meanwhile, or rewritten from its start, ends the body short as well,
 //! as far as a second look at its first bytes shows it (see `files::guest::unchanged`): the look
@@ -30,8 +32,8 @@ use crate::runner::{
         plan::required,
     },
     ids::SandboxId,
-    limits::STREAM_STALL_TIMEOUT,
     sandboxes::Sandboxes,
+    unread::{OWN_STREAM_BYTES, Stream},
 };
 
 use super::{
@@ -41,7 +43,7 @@ use super::{
 
 /// The most one facade call reads for a download.
 const TRANSFER: usize = soma::MAX_FILE_BYTES;
-/// Transfers read ahead of a slow client (16 MiB bounded read-ahead).
+/// Transfers queued for a slow client, while its tenant has room for them.
 const READ_AHEAD: usize = 4;
 
 impl Runner {
@@ -67,6 +69,7 @@ impl Runner {
                         facade,
                         instance_id: &instance_id,
                         caller: None,
+                        room: None,
                     },
                     &checked,
                 )
@@ -86,6 +89,10 @@ impl Runner {
         let (sender, stream) = tokio::sync::mpsc::channel(READ_AHEAD);
         let complete = Arc::new(AtomicBool::new(false));
         let reader = Reader {
+            unread: self
+                .unread
+                .account(&held.tenant_id)
+                .stream(OWN_STREAM_BYTES),
             backend: held.backend,
             sandboxes: Arc::clone(&self.sandboxes),
             id: held.id,
@@ -112,6 +119,7 @@ impl Runner {
 
 /// What the task sending one download's bytes owns.
 struct Reader {
+    unread: Stream,
     backend: Backend,
     sandboxes: Arc<Sandboxes>,
     id: SandboxId,
@@ -132,8 +140,13 @@ impl Reader {
         let mut offset = 0_u64;
         let mut first = Vec::new();
         while offset < self.size {
-            let length =
+            let wanted =
                 usize::try_from(self.size - offset).map_or(TRANSFER, |left| left.min(TRANSFER));
+            // A reader that takes nothing gives back nothing, so this wait is one for the reader.
+            let next = self.unread.waiting(self.unread.next(wanted));
+            let Some((length, room)) = next.await else {
+                return false;
+            };
             let (instance_id, path) = (self.instance_id.clone(), self.path.clone());
             let size = self.size;
             let read = self
@@ -143,6 +156,7 @@ impl Reader {
                         facade,
                         instance_id: &instance_id,
                         caller: None,
+                        room: None,
                     };
                     let (bytes, _end) = read_range(guest, &path, offset, length)?;
                     if offset == 0 {
@@ -170,11 +184,8 @@ impl Reader {
             offset = offset.saturating_add(bytes.len() as u64);
             // A reader that stopped taking bytes is gone as far as the sandbox is concerned:
             // waiting on it for ever would hold the sandbox for ever.
-            if sender
-                .send_timeout(Bytes::from(bytes), STREAM_STALL_TIMEOUT)
-                .await
-                .is_err()
-            {
+            let sent = self.unread.waiting(sender.send(room.keep(bytes)));
+            if !matches!(sent.await, Some(Ok(()))) {
                 return false;
             }
         }

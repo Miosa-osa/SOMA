@@ -19,9 +19,15 @@
 //! identifier by the identifier and not by their length: one whose payload is anything else is
 //! refused as well.
 //!
+//! Nor does `h3` ever rest between frames that mean nothing to it. A frame of a type it does not
+//! know is therefore taken out as an empty DATA frame is, and a request stream may carry only
+//! [`MAX_EMPTY_FRAMES`] of the two in a row. A control stream may carry any number, because some
+//! clients send a hint there for every request; it is followed a few at a time, so that whoever
+//! else has work for the thread gets it.
+//!
 //! Only the framing of RFC 9114 sections 6.2 and 7.1 is read: the type of a unidirectional
-//! stream, and for each frame a type, a length, and that many bytes. Every byte other than an
-//! empty DATA frame's header is passed on unchanged and in order.
+//! stream, and for each frame a type, a length, and that many bytes. Every byte of any other frame
+//! is passed on unchanged and in order.
 
 use bytes::{Bytes, BytesMut};
 
@@ -34,6 +40,10 @@ const MAX_FRAME_BYTES: u64 = MAX_HEADER_BYTES as u64;
 /// The longest piece of a DATA payload handed on at once. The transport can hold a whole flow
 /// control window in one piece, and what is queued behind this is counted in pieces.
 const MAX_PIECE_BYTES: usize = 64 * 1024;
+
+/// The most frames without a byte of the body that a request stream may carry in a row, and the
+/// most that any stream is followed past at once.
+const MAX_EMPTY_FRAMES: usize = 64;
 
 /// The unidirectional stream type whose content is frames; every other type `h3` either drops or
 /// never reads.
@@ -56,6 +66,8 @@ pub(crate) enum Refused {
     Unframed,
     /// A frame other than DATA that is longer than [`MAX_FRAME_BYTES`].
     TooLong,
+    /// More than [`MAX_EMPTY_FRAMES`] of them.
+    TooMany,
 }
 
 /// What the next byte of a stream belongs to.
@@ -74,6 +86,8 @@ enum At {
     },
     /// The payload of a DATA frame, with how much of it has not arrived.
     Data(u64),
+    /// The payload of a frame that is taken out, with how much of it has not arrived.
+    Dropped(u64),
     /// A stream that is not made of frames.
     Unframed,
 }
@@ -85,6 +99,10 @@ pub(crate) struct FrameBoundaries {
     /// variable-length integers of eight bytes each.
     header: Vec<u8>,
     at: At,
+    /// Whether this is a request's stream.
+    request: bool,
+    /// The frames taken out since the last byte of a body.
+    dropped: usize,
 }
 
 impl FrameBoundaries {
@@ -93,6 +111,8 @@ impl FrameBoundaries {
         Self {
             header: Vec::new(),
             at: At::Header,
+            request: true,
+            dropped: 0,
         }
     }
 
@@ -101,18 +121,30 @@ impl FrameBoundaries {
         Self {
             header: Vec::new(),
             at: At::StreamType,
+            request: false,
+            dropped: 0,
         }
     }
 
     /// Takes the next piece the stream keeps off the front of `chunk`; `None` once `chunk` is
-    /// used up and what it ended with is still incomplete.
+    /// used up and what it ended with is still incomplete, or once enough has been taken out for
+    /// one call and `chunk` is to be brought again.
     ///
     /// # Errors
     ///
     /// Returns why the stream cannot be followed or a frame of it is not accepted.
     pub(crate) fn next(&mut self, chunk: &mut Bytes) -> Result<Option<Bytes>, Refused> {
-        while !chunk.is_empty() {
+        let mut most = MAX_EMPTY_FRAMES;
+        while !chunk.is_empty() && most > 0 {
             match &mut self.at {
+                At::Dropped(left) => {
+                    let most = usize::try_from(*left).unwrap_or(usize::MAX);
+                    let gone = chunk.split_to(most.min(chunk.len()));
+                    *left = left.saturating_sub(u64::try_from(gone.len()).unwrap_or(u64::MAX));
+                    if *left == 0 {
+                        self.at = At::Header;
+                    }
+                }
                 At::Unframed => return Ok(Some(chunk.split_to(chunk.len().min(MAX_PIECE_BYTES)))),
                 At::Data(left) => {
                     let most = usize::try_from(*left).unwrap_or(usize::MAX);
@@ -156,10 +188,11 @@ impl FrameBoundaries {
                 }
                 At::Header => {
                     self.header.push(chunk.split_to(1)[0]);
-                    if let Some((kind, length)) = header(&self.header)
-                        && let Some(piece) = self.begin(kind, length)?
-                    {
-                        return Ok(Some(piece));
+                    if let Some((kind, length)) = header(&self.header) {
+                        if let Some(piece) = self.begin(kind, length)? {
+                            return Ok(Some(piece));
+                        }
+                        most -= 1;
                     }
                 }
             }
@@ -175,13 +208,19 @@ impl FrameBoundaries {
         }
         if kind == DATA {
             if length == 0 {
-                return Ok(None);
+                return self.take_out(0);
             }
+            self.dropped = 0;
             self.at = At::Data(length);
             return Ok(Some(header.into()));
         }
         if length > MAX_FRAME_BYTES {
             return Err(Refused::TooLong);
+        }
+        // What is above them `h3` has no use for; the ones among them that it does not know are
+        // those of HTTP/2, which it refuses.
+        if kind > MAX_PUSH_ID || matches!(kind, 0x0a..=0x0c) {
+            return self.take_out(length);
         }
         if length == 0 {
             return if holds_what_it_says(kind, &[]) {
@@ -197,6 +236,18 @@ impl FrameBoundaries {
             payload,
             whole: payload + usize::try_from(length).map_err(|_| Refused::TooLong)?,
         };
+        Ok(None)
+    }
+
+    /// Begins a frame of `length` bytes that is not passed on.
+    fn take_out(&mut self, length: u64) -> Result<Option<Bytes>, Refused> {
+        self.dropped = self.dropped.saturating_add(1);
+        if self.request && self.dropped > MAX_EMPTY_FRAMES {
+            return Err(Refused::TooMany);
+        }
+        if length > 0 {
+            self.at = At::Dropped(length);
+        }
         Ok(None)
     }
 

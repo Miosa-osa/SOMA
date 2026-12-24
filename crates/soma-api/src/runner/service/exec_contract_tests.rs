@@ -109,7 +109,7 @@ fn a_twelve_kilobyte_heredoc_is_wrapped_via_stdin_when_stdin_is_empty() {
     let command = exec_command(&heredoc, false, 30_000).expect("admitted");
     assert_eq!(command.executable(), "/bin/sh");
     assert_eq!(command.arguments()[0], "-lc");
-    assert!(command.arguments()[1].len() <= soma_guest::LEVEL_TWO_ARGUMENT_BYTES);
+    assert!(command.arguments()[2].len() <= soma_guest::LEVEL_TWO_ARGUMENT_BYTES);
     assert_eq!(command.context().stdin(), heredoc.as_bytes());
 
     let plain = exec_command(&heredoc, true, 30_000).expect("admitted plain");
@@ -121,7 +121,10 @@ fn a_twelve_kilobyte_heredoc_is_wrapped_via_stdin_when_stdin_is_empty() {
     let with_stdin = soma::CommandContext::new(Vec::new(), None, None, b"keep".to_vec()).unwrap();
     let inline = super::super::command::exec_command_in(&heredoc, true, 30_000, &with_stdin)
         .expect("admitted inline");
-    assert_eq!(inline.arguments(), ["-c".to_owned(), heredoc]);
+    assert_eq!(
+        inline.arguments(),
+        ["-c".to_owned(), "--".to_owned(), heredoc]
+    );
     assert_eq!(inline.context().stdin(), b"keep");
 }
 

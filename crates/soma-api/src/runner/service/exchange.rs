@@ -8,7 +8,11 @@ use std::{
 
 use bytes::Bytes;
 
-use crate::runner::{body::StreamedBody, journal::Entry};
+use crate::runner::{
+    body::StreamedBody,
+    journal::Entry,
+    unread::{Account, Room},
+};
 
 use super::TunnelHandoff;
 
@@ -39,6 +43,9 @@ pub struct RunnerResponse {
     pub status: u16,
     pub headers: Vec<(&'static str, String)>,
     pub body: Vec<u8>,
+    /// What `body` takes of its tenant's unread answers, once the tenant is known. The pieces of
+    /// `stream` carry their own.
+    pub room: Option<Room>,
     /// A body that is still being produced (server-sent events, a forwarded answer); sent
     /// after `body`, chunk by chunk, until the sender is dropped.
     pub stream: Option<tokio::sync::mpsc::Receiver<Bytes>>,
@@ -49,4 +56,24 @@ pub struct RunnerResponse {
     /// is present and unset was cut short, and the transport aborts it instead of ending it, so a
     /// client never reads part of a file as the whole of it.
     pub complete: Option<Arc<AtomicBool>>,
+}
+
+impl RunnerResponse {
+    /// Counts `body` among the unread answers of the tenant it is for.
+    pub(super) fn owed(mut self, account: &Account) -> Self {
+        let bytes = self.body.len();
+        self.room
+            .get_or_insert_with(|| account.owe(0))
+            .settle(bytes);
+        self
+    }
+
+    /// Takes the body out, with its room in the allocation.
+    pub(crate) fn take_body(&mut self) -> Bytes {
+        let body = std::mem::take(&mut self.body);
+        match self.room.take() {
+            Some(room) if !body.is_empty() => room.keep(body),
+            _ => body.into(),
+        }
+    }
 }

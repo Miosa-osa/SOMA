@@ -10,6 +10,13 @@ impl<F: SandboxFacade> SandboxStorage for FacadeLease<F> {
         (**self).owners()
     }
 
+    fn termination_interrupted(
+        &mut self,
+        instance_id: &soma::InstanceId,
+    ) -> Result<bool, soma::ManagedFailure> {
+        self.deref_mut().termination_interrupted(instance_id)
+    }
+
     fn suspend(
         &mut self,
         request: &soma_local::SuspendRequest,

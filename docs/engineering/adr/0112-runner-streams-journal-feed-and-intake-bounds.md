@@ -16,6 +16,8 @@ This record keeps the rest.
 
 - A reader that keeps the stream waiting for the stall limit of 120 seconds, counted over all of its events together, loses the output produced from then on.
   Only time in which the stream's buffer is full counts, so a command that is silent for long costs its reader nothing.
+  What the reader has taken gives none of that time back, unlike a download's below, because a machine's host gives a caller up that has kept it waiting for 150 seconds over one stream, and the sandbox is then lost ([ADR 0049](0049-incremental-command-output.md)).
+  A command writes at most 1 MiB of output on the runner, so a client must take about 9 KiB/s of a command that writes all of it at once.
   As first built, every event had that limit for itself, and a reader that took each one just in time held a finished command for hours.
 - Such a stream no longer ends with `exit`.
   It ends with `event: error` carrying `408 STREAM_OUTPUT_DROPPED`, not retryable, with the command's exit code in `details.exit_code`, or with no closing event when the reader is still not reading.
@@ -99,6 +101,81 @@ Known limits, each following from a line that names nothing, or from a stream th
 
 One bad line for one tenant therefore stops creates for all tenants until the control plane has sent a whole snapshot again.
 
+### What one connection, one key and one tenant make the runner hold
+
+What a client makes this process hold is bounded from its first byte until the last byte of its answer has been acknowledged, written to its connection or dropped, whatever the HTTP version, and whether the body or the answer is whole or streamed; and an answer whose client keeps the pace given below arrives whole.
+Everything a connection can hold before a key is known is bounded for that connection, and everything held for a key is bounded for its tenant or for its connection.
+These are the places that hold bytes whose number a client chooses, and what bounds each.
+
+| What is held | Bound |
+| --- | --- |
+| A header block | 16 KiB decoded for HTTP/2 and HTTP/3; the 64 KiB read buffer for HTTP/1.1 |
+| Received HTTP/2 data that nothing has read | 4 MiB for a stream and 8 MiB for a connection, its flow control windows |
+| Received QUIC stream data that nothing has read, on any stream | 256 KiB for a connection until a request on it has shown an admitted key, and 8 MiB from then on |
+| An HTTP/3 frame other than DATA | 16 KiB, one for each stream, within the stream limits |
+| A body read whole | 256 MiB for all tenants and 64 MiB for one, charged as it arrives |
+| That body as a JSON document | 16,384 values and the length of its text, for as long as it is being read |
+| A streamed upload | 64 pieces waiting, less than one delimiter or one header block of 16 KiB in the multipart reader, and one transfer of 4 MiB, for each call that holds a place |
+| An answer that is ready, until the transport has let it go | its tenant's 128 MiB of unread answers |
+| The pieces of a download and the frames of a forwarded answer | the same 128 MiB, half of which they may read ahead into, and 256 KiB for each stream beyond that |
+| The events of a command stream | the same, with 4 MiB for each stream beyond that |
+| Every allocation of the three rows above, beside its bytes | 1 KiB, counted among the same 128 MiB |
+| An answer's headers | about 1 KiB for a stream, within the stream limits; over HTTP/3 they wait no longer than a piece of the answer does |
+| Bytes `hyper` has copied to write them | about 64 KiB and one piece of 64 KiB for an HTTP/1.1 connection |
+| Unread bytes of a forwarded answer on the link to its owner | the window of that link, below |
+| A tunnel | one buffer of a fixed size for each direction, on the connection it took over, within the tunnels its sandbox may have |
+
+The connections themselves are bounded for the process and for one address, and the streams for one connection.
+The windows are therefore a bound for each connection and not for a tenant: 256 connections from one address with an admitted key may have 8 MiB each on the way, and 256 without a key 256 KiB each over HTTP/3 and 8 MiB each over HTTP/2.
+
+- An answer is counted by its allocation, in `crates/soma-api/src/runner/unread.rs`.
+  Each allocation counts 1 KiB beside its length, for its own bookkeeping and a transport's entry for it.
+  Without that an event of a command that writes one byte at a time counted 36 bytes and took several hundred.
+  The 1 KiB is an estimate from the types that are kept, and not a measurement.
+  The room it takes travels with the bytes and is given back when the last holder of them drops them, be that this code, `hyper`, `h2` or `quinn`.
+  As first built an answer was counted by nothing: the place of its call was given back when the call ended, so a client that asked for 32 MiB files again and again on one connection and read nothing had each answer kept, and a download kept up to five transfers of 4 MiB for each stream.
+- A tenant whose unread answers come to 128 MiB is refused its next call that may be answered at length with `429 TENANT_BUSY`, before anything is done for it.
+  Those are a command, a listing of its sandboxes or of a directory, a read or a download of a file, and the forwarded file and terminal calls.
+  Such a call is looked at again when it takes its place, because it may have waited since.
+  Every other call is served, because its answer is a few fields: among them are the ones that extend a sandbox, end it and shut its network.
+  Their answers are counted, and what a client can leave unread of them is bounded by its connections and the streams of each, not for its tenant.
+  As this was first built only a destroy was served, and an egress close was let in and then refused, so one client that did not read cost its tenant's other clients the calls that keep their sandboxes alive.
+  A refused call on a sandbox of the runner that refuses it still starts the sandbox's idle time again.
+  One refused before it is forwarded does not reach the owner and does not; an extension is served there too.
+- An answer that is already made is counted whatever the tenant holds, and never dropped for want of room, because its command has run.
+  So a tenant can come to 128 MiB, one answer more, and the answers of the calls it then had running, whose number is bounded by its places.
+  A JSON read of a whole file does stop when there is no room for the next of its transfers, because nothing is lost by it.
+  While it is answered it also holds the file beside its JSON text, which is up to six times as long for a file of control characters.
+- A stream without room to read ahead goes on in pieces of at most 256 KiB, each read once the one before has been let go.
+  A command stream goes on in as many as fit 4 MiB, because its output has one time limit in all and must not spend it on what the tenant's other clients leave unread.
+  So the tenant's other streams make a download slower and never end it.
+- The producer of a download or of a forwarded answer waits for its client for 120 seconds, and each byte the client takes gives back its part of that at 4 MiB for the whole.
+  A client must therefore take about 35 KiB/s, whatever the length of the pieces and however many were on their way before the one that is waited for.
+  As first built each wait had 120 seconds for itself, so a stream that went on in small pieces had to have up to 16 MiB before them taken in one wait, and a client at 100 KiB/s lost its download.
+- There is no bound on the unread answers of all tenants together, because one that one tenant could fill would be a way to stop the others.
+  The number of tenants with a key on a runner times the bound above is what a host must be sized for.
+- An answer waits 240 seconds for its client to take the next 64 KiB of it, or its headers, on every transport, and what is left of it is then dropped and its stream reset, or its connection closed on HTTP/1.1.
+  A client that takes 64 KiB in that time gets the whole of an answer that was ready when it was sent, which is every answer but a download, a command stream and a forwarded one; those have the limits of their producers as well.
+  `hyper` holds one piece of an answer while it waits for room and asks for nothing more, so the clock is not in the body but beside what sends it (`crates/soma-api/src/runner/transport/stall.rs`): the future of an HTTP/2 stream, or an HTTP/1.1 connection, is dropped when it runs out.
+  As first built the clock emptied the body, which `hyper` did not look at again, so the stream and up to 64 KiB of the answer stayed for as long as the connection.
+  What such a client can still keep over HTTP/2 is the end of an answer that `h2` was given and the client's window has no room for: 1 KiB for a stream, or up to 4 MiB if the client takes back room it had given.
+  Over HTTP/3 it is up to 8 MiB for a connection that it has room for and does not acknowledge.
+  Both are counted for its tenant and end with the connection.
+  The limit is twice the one a producer waits, so that a producer that is still there ends its own stream first and says why.
+  Time in which the answer waits for its producer does not count, so a silent command costs its client nothing.
+- A connection over TCP whose socket has taken no byte of what is being written to it for 300 seconds is closed, also when requests on it are not finished and whatever its client sends meanwhile.
+  The socket is watched below TLS, because TLS takes up to 64 KiB into a buffer of its own as if it had been sent.
+  As first built such a connection was only asked to end, and waited for the client that did not read; then it was closed unless its client sent a frame now and then, or the rest of the answer fitted that buffer.
+- `h3` 0.0.8 stores the two QPACK streams a client opens and never reads them, and bytes sent behind a gap on any stream stay with `quinn`.
+  With the connection window at 8 MiB from the start, a client without a key could therefore make the runner hold about 9 MB for each connection.
+  The window is now 256 KiB until a request with an admitted key arrives, and is raised then.
+
+The parsed form of a JSON body is bounded by counting its values before it is parsed.
+A list of empty objects took about 95 times its own length as a document, on the worker that serves other requests.
+A body of more than 16,384 values is refused as one that is not JSON is, with the code each route already has for that, and the arguments of a file call with a body over 64 KiB are read and decoded on a thread of their own.
+
+These figures are bounds by design and by a reading of the source of the libraries, and not measurements.
+
 ### What the intake holds
 
 - Request bodies that the runner reads whole are charged to a budget of 256 MiB, of which one tenant may hold 64 MiB.
@@ -110,6 +187,9 @@ One bad line for one tenant therefore stops creates for all tenants until the co
   That is so before the headers, for the header block and inside a body that is read whole; inside a streamed upload the refusal ends the body, which is answered as an interrupted one, and in a request that is answered from its headers alone the frame is not read.
   `h3` 0.0.8 keeps such a frame until all of it has arrived, whatever length it declares and before any key is looked at, so as first built a client with no key could make the runner hold as much as it cared to send.
   The runner now gathers these frames itself and hands `h3` only whole ones, and DATA in pieces of at most 64 KiB.
+- An HTTP/3 frame of a type `h3` does not know is taken out as an empty DATA frame is, because `h3` follows such frames one after the other without ever yielding, before any key is looked at.
+  A request stream with more than 64 of the two in a row is reset with `H3_EXCESSIVE_LOAD`; a DATA frame with content starts the count again.
+  A control stream may carry any number of unknown frames, because some clients send a priority there for each request, and gives way to other work every 64 of them.
 - An encoded header block over 16 KiB is therefore reset, where it was answered `431`; one that is within the limit and decodes to more is still answered `431`.
 - A frame that `h3` reads by its content and whose length does not match that content is refused with `H3_FRAME_ERROR`, because `h3` would wait past its end.
 - The headers of an HTTP/3 request must arrive within 30 seconds, as those of an HTTP/1.1 request must, or its stream is reset with `H3_REQUEST_INCOMPLETE`.
@@ -162,7 +242,7 @@ Each time a slow reader takes a frame, the owner is granted that many bytes and 
 - At most 32 MiB of unread bytes are therefore in flight from one owner.
   What `h2` keeps for each frame comes on top, and is what its budget stands for: up to 16 MiB for a call whose output arrives in frames of one byte, and about 0.4 MiB for one with unread events of 34 bytes.
   Each answer also keeps up to 17 frames of at most 16 KiB in the relay, and what the public listener has buffered for it, which is up to 4 MiB on HTTP/2.
-  All of that but one frame stays until the client's own stream ends, also after the stall limit below has freed the call's place, so the 512 calls do not bound it.
+  Those are counted among the unread answers of the caller's tenant until they have been let go, also after the stall limit below has freed the call's place.
 - The price is a TCP and mutual TLS handshake for a call that finds no idle connection: the first ones, those of a burst, and one after each answer that was given up.
   An owner closes a connection that was idle for 300 seconds, as before.
 - It is also paid in descriptors: up to 512 for each owner on the runner that forwards, and up to 512 for each forwarding runner on the owner, where one connection had carried them all.
@@ -171,15 +251,15 @@ Each time a slow reader takes a frame, the owner is granted that many bytes and 
 - A starting runner on Linux therefore raises its soft `RLIMIT_NOFILE` to the hard limit, as the network broker does.
   Its connections may need `max_connections` and 1024 for each configured peer, which is 17,408 with the default of 16,384 and one peer, and its machines, tunnels and files need more on top.
   When the limit stays below what the connections may need, the runner writes a warning and starts: the hard limit is the operator's to raise.
-- An answer may wait for its client for 120 seconds, added up over all of its frames, and has the whole limit again for each 4 MiB the client has taken.
-  This is the floor the owner holds a download to, so a large file may take as long as it needs and a client that takes a little now and then may not.
+- An answer may wait for its client for 120 seconds, added up over all of its frames, and each byte the client takes gives back its part of that, the whole of it for 4 MiB.
+  This is the pace the owner holds a download to, so a large file may take as long as it needs and a client that takes a little now and then may not.
 - Past the limit the stream to the owner is reset and the client's answer is cut short.
   The owner takes that as a client that left: a download ends, and a command runs to its end and is journaled with status 200, where one stalled at the owner itself is journaled with 408.
 
 The code is in `crates/soma-api/src/runner/peers.rs`, `crates/soma-api/src/runner/peers/relay.rs`, `crates/soma-api/src/runner/limits.rs` and `crates/soma-api/src/runner/descriptors.rs`.
 Two limits remain.
 A caller past the 512 calls one owner is sent at once waits until one of them ends, whichever tenants they belong to.
-A client connection whose client stopped reading keeps its own place under the listener's connection limits until the client closes it, because a connection that is shut down for being idle still waits for its requests, and a silent command may run for 24 hours.
+A client connection with nothing left to write to its client keeps its own place under the listener's connection limits while a request on it is not finished, because a connection that is shut down for being idle still waits for its requests, and a silent command may run for 24 hours.
 
 An owner's answer whose HTTP/2 stream was reset with `NO_ERROR` is passed on as cut short; before, it reached the client as a complete body.
 The same rule holds for a request body the public listener reads whole, which is then refused before its route runs.
@@ -243,6 +323,11 @@ A sandbox the ledger does not know is recovered with no project, so its checkpoi
 - `feed_age_ms` in `/healthz` is now the time since the key table was last current, so it grows during a long snapshot and after a lost line, where any line used to reset it.
 - A control plane that sends no heartbeat, or no snapshot, has its creates refused, where a stream of changes used to be enough.
 - A tenant that sends many large bodies at once receives `429 runtime_busy` while other tenants are served.
+- A tenant that leaves 128 MiB of answers unread receives `429 TENANT_BUSY` on its calls that may be answered at length until it reads or closes some.
+  The code is one these routes already sent, and the runner's public routes carry no API version, so it is not gated.
+- A client that takes less than 64 KiB of an answer in 240 seconds has the answer cut short, where it was kept for as long as the connection lasted.
+  A download or a forwarded answer is cut short sooner, at less than about 35 KiB/s.
+- A JSON body of more than 16,384 values is refused, where it was served.
 - A QUIC client pays one more round trip on its first connection.
 - A caller that read `404 CHECKPOINT_NOT_FOUND` from a sandbox-scoped checkpoint delete as "gone" was wrong whenever the forward had failed; it now receives `421` and sends the delete to the owner.
 - Up to five minutes after a checkpoint leaves the host by another road, the runner's index still names it; a delete or a fork of it in that time is answered by the host, which says it is not there.
@@ -276,6 +361,14 @@ The authors of the changes reported these tests as passing against a fake facade
   The first holds 64 unread streams of large frames, 64 of 34-byte events and one of 1-byte frames, and the second gives up 300 downloads while the owner is sending; both failed on the shared connection.
   `a_reader_is_held_to_a_pace_and_not_to_each_frame_or_to_the_whole_answer` covers the pace on a paused clock.
   Neither ran between two real runners.
+- `a_tenant_is_refused_new_calls_while_it_leaves_its_answers_unread` and `downloads_nobody_reads_stop_reading_ahead_and_are_whole_when_they_are_read` in `crates/soma-api/src/runner/service/unread_tests.rs` cover the unread answers of a tenant against a fake guest.
+  `a_tenant_with_its_answers_unread_keeps_its_sandboxes_and_may_end_them` beside them covers the calls such a tenant is still served, and `a_slow_reader_gets_all_of_its_download_whatever_its_tenant_leaves_unread` the pace of a download on a paused clock.
+- `an_answer_nobody_takes_is_reset_and_its_connection_serves_on`, `a_connection_that_takes_nothing_is_closed_whatever_its_client_sends` and `an_answer_whose_headers_nobody_takes_is_given_up_over_http3` in `crates/soma-api/src/runner/service/taken_tests.rs` cover the 240 and the 300 seconds.
+  The first two run real HTTP/2 and TLS between two tasks on a paused clock, and the third runs QUIC on loopback with a clock moved forward.
+  The 240 seconds over HTTP/1.1 have no test.
+  `no_stream_makes_the_runner_keep_what_a_frame_declares` also covers the QUIC window before and after a key, and the frames that mean nothing.
+  `a_body_of_more_values_than_any_route_reads_is_refused_unparsed` covers the values of a JSON body.
+  How long `h2` and `quinn` keep an answer's bytes after its last piece was given to them was read in their source and has no test.
 - `a_started_runner_may_use_every_descriptor_its_host_allows` in `crates/soma-api/tests/runner/descriptors.rs` covers the descriptor limit.
   Running a runner out of descriptors was not tried, and neither was the warning.
 - `a_command_the_owner_took_and_never_answered_is_not_sent_to_the_owner_again` also covers the checkpoint delete under another runner's sandbox for a forward the owner never answered, and `a_delete_under_another_runners_sandbox_is_misdirected_not_missing` covers it for a forward that was not sent.

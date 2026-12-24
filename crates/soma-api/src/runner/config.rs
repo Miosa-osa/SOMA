@@ -48,10 +48,12 @@ pub struct RunnerConfig {
     /// The most creates this host runs at once before answering `runtime_busy`.
     #[serde(default)]
     pub admission: Option<usize>,
-    /// Run each exec without a login shell, and as its own argv when it needs no shell at all.
+    /// Run each exec as `/bin/sh -c <command>`, without a login shell.
     ///
     /// Default on. Set `false` to restore `/bin/sh -lc <command>` for every exec, which is the
     /// one-field rollback for the exec path: flipping it needs no code change and no reinstall.
+    /// Every command line runs in a shell either way; the name is from when some did not, and
+    /// stays because hosts are configured with it.
     #[serde(default = "default_shell_free_exec")]
     pub shell_free_exec: bool,
     /// Refuse every call of a key whose feed record states no `scopes`.

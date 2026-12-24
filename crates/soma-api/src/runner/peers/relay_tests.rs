@@ -19,12 +19,13 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use tokio::sync::mpsc;
 
-use super::{PIECE, relay};
+use super::relay;
 use crate::runner::{
     config::PeersConfig,
     limits::{MAX_STREAMS_PER_CONNECTION, PEER_STREAM_WINDOW_BYTES, STREAM_STALL_TIMEOUT},
     peers::{Forwarded, Peers},
     service::{RunnerRequest, RunnerResponse},
+    unread::Stream,
 };
 
 /// What the owner was asked to produce.
@@ -155,7 +156,7 @@ async fn ask(peers: &Peers, path: &str) -> RunnerResponse {
         content_type: None,
         streamed: None,
     };
-    match peers.forward('a', &request).await {
+    match peers.forward('a', &request, Stream::alone()).await {
         Forwarded::Answered(response) => *response,
         Forwarded::NotSent | Forwarded::Unanswered => panic!("the owner answers"),
     }
@@ -281,7 +282,7 @@ async fn paced(count: usize, size: usize, pace: Duration) -> (bool, Duration) {
         }
     });
     let body = Frames::new(count, size, &Arc::default());
-    let whole = relay(body, &sender, STREAM_STALL_TIMEOUT).await;
+    let whole = relay(body, &sender, &Stream::alone()).await;
     (whole, began.elapsed())
 }
 
@@ -293,7 +294,7 @@ async fn a_reader_is_held_to_a_pace_and_not_to_each_frame_or_to_the_whole_answer
     assert!(took <= STREAM_STALL_TIMEOUT * 2, "{took:?}");
 
     // A file of eight pieces, each taken within the limit and all of them together far past it.
-    let (whole, took) = paced(32, PIECE / 4, STREAM_STALL_TIMEOUT / 6).await;
+    let (whole, took) = paced(32, soma::MAX_FILE_BYTES / 4, STREAM_STALL_TIMEOUT / 6).await;
     assert!(whole);
     assert!(took > STREAM_STALL_TIMEOUT * 4, "{took:?}");
 }

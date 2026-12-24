@@ -31,10 +31,13 @@ use crate::{
     envelope::ApiError,
     http::{request::Request, server::admit::turn_use},
     route::resolve,
-    runner::{backend::Backend, keys::Principal, public_wire::PlatformError, sandboxes::Held},
+    runner::{
+        backend::Backend, ids::SandboxId, keys::Principal, public_wire::PlatformError,
+        sandboxes::Held,
+    },
 };
 
-use super::{Runner, RunnerResponse};
+use super::{Runner, RunnerResponse, routing::Route};
 
 /// How long a caller refused for its sandbox's share is told to wait: about one short call.
 const SANDBOX_RETRY_MS: u64 = 200;
@@ -42,6 +45,27 @@ const SANDBOX_RETRY_MS: u64 = 200;
 const TENANT_RETRY_MS: u64 = 1_000;
 
 impl Runner {
+    /// Refuses a call that may be answered at length while its tenant has its share of answers
+    /// unread.
+    ///
+    /// Asked when a request is let in and again right before it is admitted: it may have waited
+    /// for its sandbox in between, and its tenant's others been answered meanwhile. What the
+    /// calls then running answer is bounded by their places.
+    pub(super) fn has_read(
+        &self,
+        principal: &Principal,
+        route: Route<'_>,
+    ) -> Result<(), Box<RunnerResponse>> {
+        if !route.answers_at_length() || !self.unread.account(&principal.key.tenant_id).full() {
+            return Ok(());
+        }
+        // The caller is using the sandbox all the same, so it does not count as idle.
+        if let Some(id) = route.sandbox_id().and_then(SandboxId::parse) {
+            drop(self.sandboxes.hold(&id, principal));
+        }
+        Err(Box::new(RunnerResponse::platform(&unread_answers())))
+    }
+
     /// The backend one turn-taking call of `principal`'s tenant at `instance` is made on, or the
     /// refusal it is answered with before any facade is leased.
     ///
@@ -123,6 +147,18 @@ fn over_share(busy: &ApiError) -> PlatformError {
         )
         .with_retry_after_ms(TENANT_RETRY_MS)
     }
+}
+
+/// The platform error for a call of a tenant whose unread answers fill its share.
+pub(super) fn unread_answers() -> PlatformError {
+    PlatformError::new(
+        429,
+        "TENANT_BUSY",
+        "this tenant has as many bytes of unread answers on this runner as it may; read or close \
+         them, then retry",
+        true,
+    )
+    .with_retry_after_ms(TENANT_RETRY_MS)
 }
 
 #[cfg(test)]

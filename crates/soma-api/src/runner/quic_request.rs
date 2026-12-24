@@ -3,11 +3,16 @@
 //! `h3_quinn` accepts a request's stream as well, but keeps what `quinn` knows of its client: a
 //! client that gives up on a request it has sent whole says so by stopping the answer, and
 //! `h3_quinn` tells of that only once the answer is written. An accepted stream therefore comes
-//! with its [`ClientLeft`], and with two halves that do for `h3` what `h3_quinn`'s do.
+//! with its [`Client`], and with two halves that do for `h3` what `h3_quinn`'s do.
+//!
+//! `h3` shows the half it writes to only borrowed bytes, which `quinn` would have to copy and keep
+//! until the client has acknowledged them. The sender therefore also leaves each piece in the
+//! stream's [`Piece`], and `quinn` is given that one: what it keeps is then the answer's own
+//! allocation, counted as unread for as long as it is kept (see `runner::unread`).
 
 use std::{
     pin::{Pin, pin},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
     task::{Context, Poll, ready},
 };
 
@@ -19,6 +24,30 @@ use quinn::{ConnectionError, ReadError, VarInt, WriteError};
 /// over. It also ends when the client has all of the answer.
 pub(crate) type ClientLeft = Pin<Box<dyn Future<Output = ()> + Send>>;
 
+/// What whoever serves a request needs of the stream it came on, beside what `h3` gives.
+pub(crate) struct Client {
+    pub(crate) left: ClientLeft,
+    pub(crate) piece: Piece,
+}
+
+/// The piece of an answer that `h3` is being given to send.
+#[derive(Clone, Default)]
+pub(crate) struct Piece(Arc<Mutex<Bytes>>);
+
+impl Piece {
+    pub(crate) fn set(&self, piece: Bytes) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = piece;
+    }
+
+    /// `borrowed` as the part of the piece it is; `None` for bytes from anywhere else.
+    fn part(&self, borrowed: &[u8]) -> Option<Bytes> {
+        let piece = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (all, part) = (piece.as_ptr_range(), borrowed.as_ptr_range());
+        let within = !borrowed.is_empty() && all.start <= part.start && part.end <= all.end;
+        within.then(|| piece.slice_ref(borrowed))
+    }
+}
+
 /// The wait for a connection's next request stream.
 pub(super) type Accepting =
     Pin<Box<dyn Future<Output = Result<Accepted, ConnectionErrorIncoming>> + Send>>;
@@ -27,7 +56,7 @@ pub(super) type Accepting =
 pub(super) struct Accepted {
     pub(super) send: SendStream,
     pub(super) recv: RecvStream,
-    pub(super) client_left: ClientLeft,
+    pub(super) client: Client,
 }
 
 /// Waits for the next stream a client opens for a request.
@@ -35,15 +64,20 @@ pub(super) fn accepting(connection: quinn::Connection) -> Accepting {
     Box::pin(async move {
         let (send, recv) = connection.accept_bi().await.map_err(connection_error)?;
         let stopped = send.stopped();
+        let piece = Piece::default();
         Ok(Accepted {
             send: SendStream {
                 stream: send,
                 writing: None,
+                piece: piece.clone(),
             },
             recv: RecvStream(recv),
-            client_left: Box::pin(async move {
-                let _why = stopped.await;
-            }),
+            client: Client {
+                left: Box::pin(async move {
+                    let _why = stopped.await;
+                }),
+                piece,
+            },
         })
     })
 }
@@ -52,14 +86,22 @@ pub(super) fn accepting(connection: quinn::Connection) -> Accepting {
 pub(crate) struct SendStream {
     stream: quinn::SendStream,
     writing: Option<WriteBuf<Bytes>>,
+    piece: Piece,
 }
 
 impl quic::SendStream<Bytes> for SendStream {
     fn poll_ready(&mut self, context: &mut Context<'_>) -> Poll<Result<(), StreamErrorIncoming>> {
         if let Some(data) = self.writing.as_mut() {
             while data.has_remaining() {
-                let written = Pin::new(&mut self.stream).poll_write(context, data.chunk());
-                data.advance(ready!(written).map_err(write_error)?);
+                let written = if let Some(part) = self.piece.part(data.chunk()) {
+                    // The future holds nothing between two polls, as the one in `poll_data`.
+                    let mut parts = [part];
+                    ready!(pin!(self.stream.write_chunks(&mut parts)).poll(context))
+                        .map(|written| written.bytes)
+                } else {
+                    ready!(Pin::new(&mut self.stream).poll_write(context, data.chunk()))
+                };
+                data.advance(written.map_err(write_error)?);
             }
         }
         self.writing = None;
@@ -163,5 +205,24 @@ fn write_error(error: WriteError) -> StreamErrorIncoming {
             connection_error: connection_error(error),
         },
         error => unknown(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bytes::Bytes;
+
+    use super::Piece;
+
+    /// `h3` shows the payload it was given and, before it, a frame header of its own.
+    #[test]
+    fn what_is_written_of_a_piece_is_its_own_allocation_and_nothing_else_is() {
+        let (piece, sent) = (Piece::default(), Bytes::from(vec![7_u8; 100]));
+        assert_eq!(piece.part(&sent), None);
+        piece.set(sent.clone());
+        let part = piece.part(&sent[40..]).expect("the rest of the piece");
+        assert_eq!((part.as_ptr(), part.len()), (sent[40..].as_ptr(), 60));
+        assert_eq!(piece.part(&[0, 100]), None);
+        assert_eq!(piece.part(&[]), None);
     }
 }

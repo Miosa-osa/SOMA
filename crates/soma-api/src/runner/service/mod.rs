@@ -64,6 +64,8 @@ mod stream;
 #[cfg(test)]
 mod stream_tests;
 #[cfg(test)]
+mod taken_tests;
+#[cfg(test)]
 mod tests;
 mod timing;
 #[cfg(test)]
@@ -72,6 +74,8 @@ mod transfer_bounds_tests;
 mod transfer_tests;
 mod tunnel;
 mod turn;
+#[cfg(test)]
+mod unread_tests;
 mod upload;
 #[cfg(test)]
 mod upload_dropped_tests;
@@ -85,18 +89,19 @@ use crate::runner::{
     backend::Backend,
     config::RunnerConfig,
     journal::Journal,
-    keys::{KeyTable, Refusal},
+    keys::KeyTable,
     ledger::Ledger,
     peers::Peers,
     public_wire::{self, PlatformError},
     rate_limit::RateLimiter,
     sandboxes::Sandboxes,
+    unread::Unread,
     windows::Windows,
 };
 use crate::tunnel::TunnelTable;
 
 pub use exchange::{RunnerRequest, RunnerResponse};
-pub use intake::{BodyRoom, Unkept};
+pub use intake::{BodyRoom, Intake, Unkept};
 pub use tunnel::TunnelHandoff;
 
 use checkpoint::CheckpointIndex;
@@ -125,6 +130,7 @@ pub struct Runner {
     journal: Journal,
     admission: Arc<tokio::sync::Semaphore>,
     bodies: Arc<intake::Budget>,
+    unread: Arc<Unread>,
     image: OciImage,
     peers: Option<Peers>,
     tunnels: Arc<TunnelTable>,
@@ -152,6 +158,7 @@ impl Runner {
         Self {
             admission: Arc::new(tokio::sync::Semaphore::new(config.admission())),
             bodies: intake::Budget::new(),
+            unread: Arc::default(),
             keys: Arc::new(KeyTable::new()),
             sandboxes: Arc::new(sandboxes),
             checkpoints: Arc::default(),
@@ -211,9 +218,7 @@ impl Runner {
         let started = Instant::now();
         let principal = match self.keys.admit(request.authorization.as_deref()) {
             Ok(principal) => principal,
-            Err(Refusal::Unauthorized) => return RunnerResponse::refusal(401, "unauthorized"),
-            Err(Refusal::Forbidden) => return RunnerResponse::refusal(403, "forbidden"),
-            Err(Refusal::NotLoaded) => return RunnerResponse::feed_stale(),
+            Err(refusal) => return intake::unadmitted(refusal),
         };
         let limit = principal
             .key
@@ -225,14 +230,18 @@ impl Runner {
         if let Err(refused) = self.route_scoped(&principal, route) {
             return *refused;
         }
+        let unread = self.unread.account(&principal.key.tenant_id);
+        if let Err(refused) = self.has_read(&principal, route) {
+            return *refused;
+        }
         timing.auth = started.elapsed();
-        if let Some(forwarded) = self.forward_to_owner(route, request).await {
+        if let Some(forwarded) = self.forward_to_owner(&principal, route, request).await {
             return forwarded;
         }
         if self.awaits_recovery(route) {
             return RunnerResponse::runtime_busy();
         }
-        match route {
+        let answered = match route {
             Route::Create => self.create(&principal, &request.body, timing).await,
             Route::Get(id) => self.get_sandbox(&principal, id, timing).await,
             Route::Pause(id) => self.pause(&principal, id, &request.body, timing).await,
@@ -271,7 +280,8 @@ impl Runner {
                     .await
             }
             Route::Health | Route::NotFound => RunnerResponse::refusal(404, "not_found"),
-        }
+        };
+        answered.owed(&unread)
     }
 
     fn health(&self) -> RunnerResponse {

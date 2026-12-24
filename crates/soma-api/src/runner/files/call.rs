@@ -54,6 +54,11 @@ impl FileCall {
         }
     }
 
+    /// Whether its answer is as long as what the guest holds, and not a few fields.
+    pub(crate) const fn answers_at_length(self) -> bool {
+        matches!(self, Self::List | Self::Read | Self::Download)
+    }
+
     /// Resolves the segments after `<id>/fs` or `<id>/files`, or `None` for no platform route.
     pub(crate) fn resolve(method: &http::Method, prefix: &str, rest: &[&str]) -> Option<Self> {
         let files = prefix == "files";

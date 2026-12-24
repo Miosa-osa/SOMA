@@ -37,7 +37,7 @@ impl PolledRead {
         let Ok(Route::Terminal(_, TerminalOperation::Read)) = resolve(request) else {
             return None;
         };
-        let mut body: serde_json::Value = serde_json::from_slice(&request.body).ok()?;
+        let mut body = crate::document::parse(&request.body)?;
         let wait = body.get("wait_ms")?.as_u64()?;
         if wait == 0 || wait > u64::from(soma::MAX_PTY_WAIT_MILLIS) {
             return None;

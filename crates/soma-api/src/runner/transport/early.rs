@@ -73,6 +73,7 @@ pub(crate) fn payload_too_large() -> RunnerResponse {
             "auth;dur=0.000,pool;dur=0.000,exec;dur=0.000".to_owned(),
         )],
         body: public_wire::refusal("payload_too_large"),
+        room: None,
         stream: None,
         journal: None,
         tunnel: None,

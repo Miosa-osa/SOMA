@@ -12,6 +12,13 @@ impl SandboxStorage for LocalFacade {
         Some(&self.owners)
     }
 
+    fn termination_interrupted(
+        &mut self,
+        instance_id: &soma::InstanceId,
+    ) -> Result<bool, soma::ManagedFailure> {
+        self.runtime.termination_interrupted(instance_id)
+    }
+
     fn suspend(
         &mut self,
         request: &soma_local::SuspendRequest,

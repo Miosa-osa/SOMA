@@ -84,7 +84,8 @@ pub(super) fn run_failure_error(kind: RunFailureKind) -> PlatformError {
         RunFailureKind::SpawnFailed { errno } => alive(
             400,
             "EXEC_SPAWN_FAILED",
-            "the program could not be started, so no process ran; the sandbox is still running",
+            "the sandbox's /bin/sh could not be started, or could not enter the working directory \
+             the command names, so no process ran; the sandbox is still running",
             serde_json::json!({"errno": errno}),
         ),
         // The machine refused the one command, or the runtime did for it; the engine kept both.

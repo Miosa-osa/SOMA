@@ -155,9 +155,9 @@ async fn a_restore_or_a_fork_waits_for_the_recovery_and_a_refused_one_costs_no_l
     while runner.sandboxes().awaits_recovery(&ending) {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
-    assert_eq!(runner.sandboxes().live(), 3, "the live ones were adopted");
-    // The one still ending is not adopted, and a refused restore of it is not its end.
-    assert_eq!(restore(&ending).await.status, 400);
+    assert_eq!(runner.sandboxes().live(), 4, "all of them were adopted");
+    // The one still ending is only ever destroyed, and a refused restore of it is not its end.
+    assert_eq!(restore(&ending).await.status, 404);
     assert!(entry(&ending).exists());
 }
 

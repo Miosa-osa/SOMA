@@ -109,6 +109,30 @@ fn a_part_without_a_form_name_or_with_endless_headers_is_refused() {
     assert_eq!(reader.feed(b"--XyZjunk", &mut events), Err(Malformed));
 }
 
+/// As `Plug` has it: the plain name wins, and the other one is UTF-8 or refused.
+#[test]
+fn a_file_named_only_by_an_extended_parameter_keeps_its_name() {
+    let named = |parameters: &str| {
+        let part = format!(
+            "--XyZ\r\nContent-Disposition: form-data; name=\"file\"; {parameters}\r\n\r\nx\r\n--XyZ--"
+        );
+        parts(part.as_bytes(), 7).map(|mut parts| parts.remove(0).1)
+    };
+    let name = |name: &str| Ok(Some(name.to_owned()));
+    assert_eq!(
+        named("filename*=UTF-8''na%C3%AFve+1.txt"),
+        name("na\u{ef}ve+1.txt")
+    );
+    assert_eq!(named("filename*=utf-8'en'b.txt"), name("b.txt"));
+    for ignored in ["utf-8''b", "iso-8859-1'en'b", "utf-8''%ff"] {
+        let both = format!("filename*={ignored}; filename=a");
+        assert_eq!(named(&both), name("a"), "{both}");
+    }
+    for refused in ["iso-8859-1''a", "utf-8''%zz", "utf-8''%ff", "a.txt"] {
+        assert_eq!(named(&format!("filename*={refused}")), Err(Malformed));
+    }
+}
+
 #[test]
 fn a_body_that_stops_before_its_closing_delimiter_is_not_finished() {
     let body = body(&[("file", Some("a"), b"abc")]);

@@ -435,7 +435,22 @@ projections become part of the stable compatibility surface with the same schema
 The per-tenant fingerprint key is one more key with a lifecycle, and it must live where a guest escape
 cannot reach it, which means in the Host Runtime and not in the VMM process.
 
-Nothing here is implemented.
+Nothing here is implemented in the Host Runtime.
+The public runner of `soma-api`, which authenticates its own callers, follows two of these rules for guest-port tunnels, the one kind of connection it hands over after a single admission:
+
+- An open tunnel asks every second whether its key could still open it: the key is in the runner's table, its tenant may use the runner, and it reaches the sandbox with `sandboxes:exec`.
+  When it could not, the tunnel is closed, so a revocation ends it within about a second of reaching the runner.
+  Only a revocation or a completed snapshot takes a key out of that table, so a feed that is late or disconnected ends no tunnel.
+  As first built nothing was asked after the `101`, and the tunnel's own traffic kept the sandbox from idling, so only a deadline, a destroy or the tenant's suspension ended it.
+- One tenant holds at most three quarters of the tunnels a process may hold, the share it has of the workers.
+  As first built 256 sandboxes of one tenant could take all of them.
+  The loopback listener applies the same share, except to the platform's own identity, which acts for every tenant.
+
+The runner also takes tunnel traffic as use of the sandbox each time bytes are passed on, in either direction, so the idle timer runs from the last of them.
+As first built it did so every 15 seconds, so a sandbox with a shorter idle timeout was ended while its tunnel was in use.
+A command stream, a transfer or any other request in progress is not ended by a revocation.
+`a_tunnel_ends_when_its_key_is_revoked_and_not_when_the_feed_is_lost` and `one_tenant_leaves_a_quarter_of_the_places_to_the_others` cover the two against a fake facade; nothing was run on KVM.
+
 The capability status is Designed, and it stays Designed until the gates below have retained evidence
 on a named host profile.
 

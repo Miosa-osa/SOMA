@@ -1,139 +1,149 @@
-//! The exec classifier: which commands keep a shell and which run as their own argv.
+//! Every exec command line means what the guest's shell says it means.
 
 use super::super::command::exec_command;
-use super::{ENV, Plan, SHELL, plan};
+use super::LONG_LINE_READER;
 
-/// A command that runs without a shell, with the program the guest execs first.
-fn direct(command: &str) -> (&str, Vec<&str>) {
-    match plan(command, true) {
-        Plan::Direct { program, arguments } => (program, arguments),
-        other => panic!("{command} must run without a shell, got {other:?}"),
+/// Lines that hold one thing each that a reading of the line outside a shell can get wrong.
+const LINES: &[&str] = &[
+    "",
+    "   ",
+    "node -v",
+    "/usr/local/bin/node --version",
+    "./run.sh now",
+    // Whitespace: a newline ends a command, a carriage return and a no-break space are part of
+    // a word, and only a space and a tab separate words.
+    "cp a b\nrm a",
+    "rm -f a\ntouch b",
+    "ls\n",
+    "ls a\rb",
+    "ls a\tb",
+    "ls a\u{b}b\u{c}c",
+    "ls a\u{a0}b\u{2028}c",
+    // Words a shell acts on itself.
+    "FOO=bar node -v",
+    "cd /workspace",
+    "echo hello",
+    "if true",
+    "ls ~",
+    "node -v # version",
+    "ll /workspace",
+    "logout",
+    "-x",
+    "+x",
+    // Syntax.
+    "ls -1A '/workspace'",
+    "echo $HOME",
+    "rm -rf /tmp/*",
+    "cat a > b",
+];
+
+#[test]
+fn every_line_reaches_the_shell_as_it_was_sent() {
+    for (shell_free_exec, flag) in [(true, "-c"), (false, "-lc")] {
+        for line in LINES {
+            let command = exec_command(line, shell_free_exec, 30_000).expect("command");
+            assert_eq!(command.executable(), "/bin/sh", "{line:?}");
+            assert_eq!(
+                command.arguments(),
+                &[flag.to_owned(), "--".to_owned(), (*line).to_owned()][..],
+                "{line:?}"
+            );
+        }
+        // The one exception: an older guest takes no argument this long.
+        let line = format!("echo {}\n", "x".repeat(4_096));
+        let command = exec_command(&line, shell_free_exec, 30_000).expect("command");
+        assert_eq!(command.executable(), "/bin/sh");
+        assert_eq!(command.arguments(), [flag, "--", LONG_LINE_READER]);
+        assert_eq!(command.context().stdin(), line.as_bytes());
     }
 }
 
-/// A command a shell must interpret, when the shell-free path is on.
-fn shelled(command: &str) -> &str {
-    match plan(command, true) {
-        Plan::PlainShell(text) => text,
-        other => panic!("{command} must keep the shell, got {other:?}"),
+/// The same property seen from what the line does, run by this host's own shell.
+#[cfg(unix)]
+#[test]
+fn a_line_does_what_a_shell_would_do_with_it() {
+    use std::io::Write as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::process::Stdio;
+
+    let root = std::env::temp_dir().join(format!("soma-shell-{}", std::process::id()));
+    std::fs::create_dir_all(&root).expect("directory");
+    let root = root.canonicalize().expect("root");
+    let script = root.join("script");
+    std::fs::write(&script, "echo script $1\n").expect("script");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    std::fs::write(root.join("a"), "a\n").expect("file");
+
+    let run_with = |line: &str, path: &str| {
+        let command = exec_command(line, true, 30_000).expect("command");
+        let stdin = command.context().stdin();
+        let mut child = std::process::Command::new(command.executable())
+            .args(command.arguments())
+            .env_clear()
+            .env("PATH", path)
+            .current_dir(&root)
+            .stdin(if stdin.is_empty() {
+                Stdio::null()
+            } else {
+                Stdio::piped()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the command starts");
+        if let Some(mut pipe) = child.stdin.take() {
+            pipe.write_all(stdin).expect("the line is sent");
+        }
+        let output = child.wait_with_output().expect("the command runs");
+        (
+            output.status.code(),
+            String::from_utf8(output.stdout).expect("text"),
+        )
+    };
+    let run = |line: &str| run_with(line, "/usr/bin:/bin");
+    let ended = |code: i32, stdout: &str| (Some(code), stdout.to_owned());
+
+    assert_eq!(run("cp a b\nrm a\nls"), ended(0, "b\nscript\n"));
+    assert_eq!(run("rm -f b\ntouch c\nls"), ended(0, "c\nscript\n"));
+    assert_eq!(run("basename x\u{a0}y"), ended(0, "x\u{a0}y\n"));
+    assert_eq!(run("basename x\ry"), ended(0, "x\ry\n"));
+    // A script with no `#!` line runs, and a program finds the directory it runs in.
+    let named = script.to_str().expect("path");
+    assert_eq!(run(&format!("{named} hi")), ended(0, "script hi\n"));
+    assert_eq!(
+        run("printenv PWD"),
+        ended(0, &format!("{}\n", root.display()))
+    );
+    assert_eq!(run("/no/such/program").0, Some(127));
+    assert_eq!(run("./c").0, Some(126));
+    assert_eq!(run("no-such-program").0, Some(127));
+    // The shell takes none of its own options from the line.
+    assert_eq!(run("-x").0, Some(127));
+    assert_eq!(run("+x").0, Some(127));
+
+    // A line too long for an older guest's argument does what the short one does.
+    for line in [
+        "echo \"$0\"",
+        "exit 7",
+        "echo a\nexit 3",
+        "echo a\n)",
+        "cat; echo \"$?\"",
+        "cat <<E\n$HOME \\\\ 'q'\nE",
+        "+x",
+        "set | grep -c '^__soma_line='",
+    ] {
+        let long = format!("{line}\n#{}", "x".repeat(4_096));
+        assert_eq!(run(&long), run(line), "{line:?}");
     }
-}
-
-#[test]
-fn an_exec_no_longer_runs_under_a_login_shell() {
-    // A word list runs as its own argv, with the lookup program resolving a bare name.
-    let direct = exec_command("node -v", true, 30_000).expect("command");
-    assert_eq!(direct.executable(), ENV);
+    // The newlines it ends with are part of it, and it needs nothing from the caller's `PATH`.
+    let word = "x".repeat(4_096);
     assert_eq!(
-        direct.arguments(),
-        &["node".to_owned(), "-v".to_owned()][..]
+        run_with(&format!("cat <<E\n{word}\n\n\n"), "/usr/bin:/bin"),
+        ended(0, &format!("{word}\n\n\n"))
     );
-    assert!(!direct.arguments().contains(&"-l".to_owned()));
-
-    // A command a shell must interpret keeps one, but not the login shell.
-    let shelled = exec_command("echo $HOME", true, 30_000).expect("command");
-    assert_eq!(shelled.executable(), SHELL);
     assert_eq!(
-        shelled.arguments(),
-        &["-c".to_owned(), "echo $HOME".to_owned()][..]
+        run_with(&format!("echo {word}"), "/no/such/path"),
+        ended(0, &format!("{word}\n"))
     );
-    assert!(!shelled.arguments().contains(&"-l".to_owned()));
-
-    // The rollback flag restores the fast lane's argv exactly.
-    let rolled_back = exec_command("node -v", false, 30_000).expect("command");
-    assert_eq!(rolled_back.executable(), SHELL);
-    assert_eq!(
-        rolled_back.arguments(),
-        &["-lc".to_owned(), "node -v".to_owned()][..]
-    );
-}
-
-#[test]
-fn a_word_list_runs_as_its_own_argv() {
-    // The headline case: a bare name needs the PATH lookup a shell would do, and the lookup
-    // program performs exactly that without adding a process.
-    assert_eq!(direct("node -v"), (ENV, vec!["node", "-v"]));
-    assert_eq!(direct("npm install"), (ENV, vec!["npm", "install"]));
-    assert_eq!(direct("git status"), (ENV, vec!["git", "status"]));
-    assert_eq!(
-        direct("ls -1A /workspace"),
-        (ENV, vec!["ls", "-1A", "/workspace"])
-    );
-    // An absolute program needs no lookup at all.
-    assert_eq!(
-        direct("/usr/local/bin/node --version"),
-        ("/usr/local/bin/node", vec!["--version"])
-    );
-    assert_eq!(direct("/bin/echo hi"), ("/bin/echo", vec!["hi"]));
-    // A relative path with a slash is exec'd as it is; a shell would do the same.
-    assert_eq!(direct("./run.sh now"), (ENV, vec!["./run.sh", "now"]));
-}
-
-#[test]
-fn quotes_globs_and_expansions_keep_the_shell() {
-    // The single quotes are the shell's, and dropping them would change the argument.
-    assert_eq!(shelled("ls -1A '/workspace'"), "ls -1A '/workspace'");
-    assert_eq!(shelled(r#"echo "hello world""#), r#"echo "hello world""#);
-    assert_eq!(shelled("echo $HOME"), "echo $HOME");
-    assert_eq!(shelled("echo ${HOME}"), "echo ${HOME}");
-    assert_eq!(shelled("ls ~"), "ls ~");
-    assert_eq!(shelled("rm -rf /tmp/*"), "rm -rf /tmp/*");
-    assert_eq!(shelled("ls ?.txt"), "ls ?.txt");
-    assert_eq!(shelled("ls file[12]"), "ls file[12]");
-    assert_eq!(shelled("ls | wc -l"), "ls | wc -l");
-    assert_eq!(shelled("make && make test"), "make && make test");
-    assert_eq!(shelled("cat a > b"), "cat a > b");
-    assert_eq!(shelled("node -v # version"), "node -v # version");
-    assert_eq!(shelled("printf '%s\\n' hi"), "printf '%s\\n' hi");
-    assert_eq!(
-        shelled("node --experimental-x=1 -e 1"),
-        "node --experimental-x=1 -e 1"
-    );
-}
-
-#[test]
-fn an_assignment_prefix_keeps_the_shell() {
-    // `FOO=bar cmd` is a shell assignment, not an argv; `=` is what excludes it.
-    assert_eq!(shelled("FOO=bar node -v"), "FOO=bar node -v");
-    assert_eq!(shelled("PATH=/usr/bin ls"), "PATH=/usr/bin ls");
-}
-
-#[test]
-fn a_shell_builtin_keeps_the_shell() {
-    // `cd` has no external program, so running it directly would be a different act.
-    assert_eq!(shelled("cd /workspace"), "cd /workspace");
-    assert_eq!(shelled("true"), "true");
-    assert_eq!(shelled("export PATH"), "export PATH");
-    assert_eq!(shelled("echo hello"), "echo hello");
-    assert_eq!(shelled("test -f /etc/hosts"), "test -f /etc/hosts");
-    assert_eq!(shelled(": nothing"), ": nothing");
-    assert_eq!(shelled("wait"), "wait");
-    // A leading dash is an option to whatever runs the command, never a program name.
-    assert_eq!(shelled("-x"), "-x");
-}
-
-#[test]
-fn an_empty_command_keeps_the_shell() {
-    assert_eq!(shelled(""), "");
-    assert_eq!(shelled("   "), "   ");
-}
-
-#[test]
-fn the_rollback_flag_restores_the_login_shell() {
-    for command in ["node -v", "/bin/echo hi", "echo $HOME", "cd /tmp"] {
-        assert_eq!(
-            plan(command, false),
-            Plan::LoginShell(command),
-            "{command} must be a login shell when the flag is off"
-        );
-        assert!(
-            !matches!(plan(command, false), Plan::Direct { .. }),
-            "{command} must never run directly when the flag is off"
-        );
-    }
-    // With the flag on, a shell command is the plain shell and never the login shell.
-    assert!(
-        !matches!(plan("echo $HOME", true), Plan::LoginShell(_)),
-        "the login shell only comes back with the flag off"
-    );
+    std::fs::remove_dir_all(&root).expect("cleaned");
 }

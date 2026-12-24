@@ -7,9 +7,10 @@ use std::{
 use bytes::Bytes;
 use hyper::body::Incoming;
 use hyper_util::{
-    rt::{TokioExecutor, TokioIo, TokioTimer},
+    rt::{TokioIo, TokioTimer},
     server::conn::auto,
 };
+use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::runner::{
     body::{self, StreamedBody},
@@ -20,16 +21,18 @@ use crate::runner::{
         IDLE_CHECK, IDLE_TIMEOUT, IdleIo, MAX_HEADER_BYTES, MAX_HTTP1_BUFFER_BYTES,
         MAX_STREAMS_PER_CONNECTION, PerIp, Place, TLS_HANDSHAKE_TIMEOUT,
     },
-    service::{Runner, RunnerRequest, RunnerResponse, TunnelHandoff},
+    service::{Intake, Runner, RunnerRequest, RunnerResponse, TunnelHandoff},
     tls::CertificateStore,
 };
 use crate::tunnel;
 
 mod early;
 pub(crate) mod journaled;
+mod stall;
 
 pub(crate) use early::{payload_too_large, request_timeout, unkept};
 pub use journaled::JournaledBody;
+use stall::{Streams, unless_stalled};
 
 const CONTENT_TYPE: &str = "application/json; charset=utf-8";
 
@@ -67,48 +70,55 @@ pub async fn serve_tcp(
             if stream.set_nodelay(true).is_err() {
                 return;
             }
-            let Ok(Ok(stream)) =
-                tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, tls.accept(stream)).await
-            else {
-                return;
-            };
-            let activity = Activity::new();
-            serve_http(
-                TokioIo::new(IdleIo::new(stream, &activity)),
-                &activity,
-                runner,
-                Some(place),
-            )
-            .await;
+            serve_tls(stream, &tls, runner, Some(place)).await;
         });
     }
 }
 
-/// Serves HTTP/1.1 or HTTP/2 on one established connection until it closes or goes idle.
+/// Serves HTTP/1.1 or HTTP/2 over TLS on one new connection until it closes or goes idle.
 ///
 /// An idle connection is shut down gracefully: requests in flight (a long command, say) still
-/// finish, and no new one is accepted.
+/// finish, and no new one is accepted. One whose socket has taken nothing of what is being
+/// written to it for as long is closed at once, whatever its client sends meanwhile: nobody is
+/// left to finish anything for. So the socket is what is watched, below TLS, which takes bytes
+/// into a buffer of its own that the client may never let go of.
 ///
 /// `place` is the connection's place under the public listener's caps. A connection without one
 /// is on the private listener: its requests come from other runners and are never forwarded
 /// again.
-pub async fn serve_http<I>(
-    io: I,
-    activity: &Activity,
+pub(crate) async fn serve_tls<S>(
+    stream: S,
+    tls: &tokio_rustls::TlsAcceptor,
     runner: Arc<Runner>,
     place: Option<Arc<Place>>,
 ) where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let activity = Activity::new();
+    let accepting = tls.accept(IdleIo::new(stream, &activity));
+    let Ok(Ok(stream)) = tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, accepting).await else {
+        return;
+    };
+    // On HTTP/1.1 the connection itself sends its answers, one after the other.
+    let connection = serve_http(TokioIo::new(stream), &activity, runner, place);
+    unless_stalled(connection).await;
+}
+
+async fn serve_http<I>(io: I, activity: &Activity, runner: Arc<Runner>, place: Option<Arc<Place>>)
+where
     I: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
 {
     let service = hyper::service::service_fn(move |request: http::Request<Incoming>| {
         let (runner, place) = (Arc::clone(&runner), place.clone());
         async move { Ok::<_, Infallible>(respond(&runner, request, place).await) }
     });
-    let mut builder = auto::Builder::new(TokioExecutor::new());
+    let mut builder = auto::Builder::new(Streams);
     builder
         .http1()
         .timer(TokioTimer::new())
         .header_read_timeout(HEADER_READ_TIMEOUT)
+        // Written from the one buffer that `max_buf_size` bounds, not from a list of answers.
+        .writev(false)
         .max_buf_size(MAX_HTTP1_BUFFER_BYTES);
     // Explicit 4 MiB / 8 MiB initial windows instead of hyper's `adaptive_window(true)`
     // because hyper resets initial windows to 64 KiB when adaptive mode is enabled, which stalls
@@ -125,14 +135,16 @@ pub async fn serve_http<I>(
     let connection = builder.serve_connection_with_upgrades(io, service);
     tokio::pin!(connection);
     let mut check = tokio::time::interval(IDLE_CHECK);
+    let mut ending = false;
     loop {
         tokio::select! {
             _closed = connection.as_mut() => return,
             _tick = check.tick() => {
-                if activity.idle_for() >= IDLE_TIMEOUT {
-                    connection.as_mut().graceful_shutdown();
-                    let _closed = connection.as_mut().await;
+                if activity.blocked_for() >= IDLE_TIMEOUT {
                     return;
+                }
+                if activity.idle_for() >= IDLE_TIMEOUT && !std::mem::replace(&mut ending, true) {
+                    connection.as_mut().graceful_shutdown();
                 }
             }
         }
@@ -158,30 +170,34 @@ async fn respond(
     let (path, key) = (parts.uri.path(), authorization.as_deref());
     // An upload is handed on as it arrives; every other body is read whole first.
     let mut room = None;
-    let (body, streamed) = if let Some(limit) = runner.streamed_limit(&parts.method, path, key) {
-        let (sender, streamed) = StreamedBody::channel();
-        tokio::spawn(body::pump_hyper(body, parts.version, sender, limit));
-        (Bytes::new(), Some(streamed))
-    } else {
-        let limit = runner.body_limit(&parts.method, path, key);
-        let declared = hyper::body::Body::size_hint(&body);
-        if limit == 0 || declared.upper() == Some(0) {
-            // Answered from its headers: a request the runner refuses whatever its body says,
-            // or one that has no body. Nothing is read and nothing is held.
-            (Bytes::new(), None)
-        } else if declared.lower() > limit as u64 {
-            return encode_hyper(payload_too_large(), None);
-        } else {
-            // Room is taken as the body arrives, not for what the headers declare.
-            let mut held = runner.body_room(key);
-            let read = early::read_whole(body, parts.version, limit, &mut held);
-            match tokio::time::timeout(BODY_READ_TIMEOUT, read).await {
-                Ok(Ok(collected)) => {
-                    room = Some(held);
-                    (collected, None)
+    let (body, streamed) = match runner.intake(&parts.method, path, key) {
+        // Refused, or a health check: the body is not read, and nothing is held.
+        Intake::Answered(response) => return encode_hyper(*response, None),
+        Intake::Streamed(limit) => {
+            let (sender, streamed) = StreamedBody::channel();
+            tokio::spawn(body::pump_hyper(body, parts.version, sender, limit));
+            (Bytes::new(), Some(streamed))
+        }
+        Intake::Whole {
+            limit,
+            room: mut held,
+        } => {
+            let declared = hyper::body::Body::size_hint(&body);
+            if declared.upper() == Some(0) {
+                (Bytes::new(), None)
+            } else if declared.lower() > limit as u64 {
+                return encode_hyper(payload_too_large(), None);
+            } else {
+                // Room is taken as the body arrives, not for what the headers declare.
+                let read = early::read_whole(body, parts.version, limit, &mut held);
+                match tokio::time::timeout(BODY_READ_TIMEOUT, read).await {
+                    Ok(Ok(collected)) => {
+                        room = Some(held);
+                        (collected, None)
+                    }
+                    Ok(Err(refused)) => return encode_hyper(*refused, None),
+                    Err(_) => return encode_hyper(request_timeout(), None),
                 }
-                Ok(Err(refused)) => return encode_hyper(*refused, None),
-                Err(_) => return encode_hyper(request_timeout(), None),
             }
         }
     };
@@ -224,23 +240,11 @@ fn switch_protocols(
 ) -> http::Response<JournaledBody> {
     tokio::spawn(async move {
         let _place = place;
-        let TunnelHandoff {
-            guest,
-            slot,
-            idle,
-            touch,
-        } = handoff;
         if let Ok(upgraded) = on_upgrade.await {
-            tunnel::pump(TokioIo::new(upgraded), guest, idle, &*touch).await;
+            handoff.run(TokioIo::new(upgraded)).await;
         }
-        drop(slot);
     });
-    let mut response = http::Response::new(JournaledBody {
-        head: None,
-        stream: None,
-        after: None,
-        complete: None,
-    });
+    let mut response = http::Response::new(JournaledBody::default());
     *response.status_mut() = http::StatusCode::SWITCHING_PROTOCOLS;
     let headers = response.headers_mut();
     headers.insert(
@@ -264,12 +268,7 @@ fn encode_hyper(
             .take()
             .map(|entry| (journal.clone(), entry))
     });
-    let mut built = http::Response::new(JournaledBody {
-        head: Some(Bytes::from(std::mem::take(&mut response.body))),
-        stream: response.stream.take(),
-        after,
-        complete: response.complete.take(),
-    });
+    let mut built = http::Response::new(JournaledBody::new(&mut response, after));
     *built.status_mut() = http::StatusCode::from_u16(response.status)
         .unwrap_or(http::StatusCode::INTERNAL_SERVER_ERROR);
     apply_headers(built.headers_mut(), &response.headers);

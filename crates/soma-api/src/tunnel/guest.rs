@@ -72,6 +72,7 @@ pub fn pump<C>(
     GuestStream { never }: AsyncGuest,
     _idle: std::time::Duration,
     _touch: impl Fn(),
+    _allowed: impl Fn() -> bool,
 ) -> std::future::Ready<()> {
     match never {}
 }

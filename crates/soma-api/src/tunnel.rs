@@ -8,7 +8,7 @@
 //!
 //! - which ports may be asked for ([`TunnelPolicy::ports`], enforced here and again by the
 //!   broker, so a widened list here cannot reach a port the broker was not configured for),
-//! - how many tunnels one sandbox and one process may hold at once ([`TunnelTable`]),
+//! - how many tunnels one sandbox, one tenant and one process may hold at once ([`TunnelTable`]),
 //! - how long an idle tunnel lives,
 //! - how each failure is named to the caller ([`Refusal`]),
 //! - and the two byte pumps, one for the blocking loopback server and one for the runner's
@@ -18,24 +18,21 @@
 //! `GET`, answered `101` with the same two headers. After the `101` the connection is the guest
 //! port, byte for byte, with half-close honoured in both directions.
 
-use std::{
-    collections::HashMap,
-    ops::RangeInclusive,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{ops::RangeInclusive, time::Duration};
 
 use crate::{envelope::ApiError, facade::TunnelFailure};
 
 mod guest;
 #[cfg(unix)]
 mod pump;
+mod table;
 
 pub use guest::{AsyncGuest, GuestStream, into_async};
 #[cfg(not(unix))]
 pub use guest::{pump, pump_blocking};
 #[cfg(unix)]
 pub use pump::{pump, pump_blocking};
+pub use table::{TunnelSlot, TunnelTable};
 
 /// The `Upgrade` token a tunnel request names and its `101` repeats.
 pub const UPGRADE_TOKEN: &str = "soma-tunnel";
@@ -169,7 +166,7 @@ impl From<Refused> for Refusal {
                 status: 429,
                 code: "tunnel_limit",
                 public_code: "TUNNEL_LIMIT",
-                message: "this sandbox or host holds as many tunnels as it allows",
+                message: "this sandbox, tenant or host holds as many tunnels as it may",
                 retryable: true,
             },
         }
@@ -209,89 +206,6 @@ impl From<TunnelFailure> for Refusal {
                 retryable: true,
             },
         }
-    }
-}
-
-/// Counts open tunnels per sandbox and in total, and enforces the policy.
-#[derive(Debug)]
-pub struct TunnelTable {
-    policy: TunnelPolicy,
-    state: Mutex<TableState>,
-}
-
-#[derive(Debug, Default)]
-struct TableState {
-    per_sandbox: HashMap<String, usize>,
-    total: usize,
-}
-
-impl TunnelTable {
-    #[must_use]
-    pub fn new(policy: TunnelPolicy) -> Arc<Self> {
-        Arc::new(Self {
-            policy,
-            state: Mutex::new(TableState::default()),
-        })
-    }
-
-    #[must_use]
-    pub const fn policy(&self) -> &TunnelPolicy {
-        &self.policy
-    }
-
-    /// Takes a place for one tunnel to `port` of sandbox `key`, or says why not.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Refused::PortNotAllowed`] for a port outside the policy and
-    /// [`Refused::Limit`] when the sandbox or the process is full.
-    pub fn admit(self: &Arc<Self>, key: &str, port: u16) -> Result<TunnelSlot, Refused> {
-        if !self.policy.permits(port) {
-            return Err(Refused::PortNotAllowed);
-        }
-        let mut state = self.lock();
-        let held = state.per_sandbox.get(key).copied().unwrap_or(0);
-        if held >= self.policy.per_sandbox || state.total >= self.policy.total {
-            return Err(Refused::Limit);
-        }
-        state.per_sandbox.insert(key.to_owned(), held + 1);
-        state.total += 1;
-        Ok(TunnelSlot {
-            table: Arc::clone(self),
-            key: key.to_owned(),
-        })
-    }
-
-    /// Tunnels `key` holds now.
-    #[must_use]
-    pub fn open_for(&self, key: &str) -> usize {
-        self.lock().per_sandbox.get(key).copied().unwrap_or(0)
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, TableState> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-}
-
-/// One tunnel's place in the table; dropping it gives the place back.
-#[derive(Debug)]
-pub struct TunnelSlot {
-    table: Arc<TunnelTable>,
-    key: String,
-}
-
-impl Drop for TunnelSlot {
-    fn drop(&mut self) {
-        let mut state = self.table.lock();
-        if let Some(held) = state.per_sandbox.get_mut(&self.key) {
-            *held = held.saturating_sub(1);
-            if *held == 0 {
-                state.per_sandbox.remove(&self.key);
-            }
-        }
-        state.total = state.total.saturating_sub(1);
     }
 }
 

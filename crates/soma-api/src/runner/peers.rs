@@ -21,27 +21,28 @@ use std::{
     collections::HashMap,
     io,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
 
-use bytes::Bytes;
 use http_body_util::Full;
-use hyper::client::conn::http2::SendRequest;
-use hyper_util::rt::TokioIo;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 
 use crate::runner::{
     config::{ControlPlaneConfig, PeersConfig},
     control_plane::Client,
-    limits::{Activity, IdleIo, PEER_CALLS, STREAM_STALL_TIMEOUT, TLS_HANDSHAKE_TIMEOUT},
+    limits::{PEER_CALLS, STREAM_STALL_TIMEOUT},
     service::{Runner, RunnerRequest, RunnerResponse},
-    transport::serve_http,
+    transport::serve_tls,
+    unread::Stream,
 };
 
+mod idle;
 mod relay;
+
+use idle::{Idle, Link};
 
 /// How long reaching a peer may take before it counts as unreachable.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -73,7 +74,7 @@ pub enum Forwarded {
 /// The other runners of the region, by host tag.
 pub struct Peers {
     peers: HashMap<char, Peer>,
-    /// How long an answer waits for its reader: see [`relay::relay`].
+    /// How long an answer waits for its reader over each piece it takes.
     stall: Duration,
 }
 
@@ -83,12 +84,6 @@ struct Peer {
     /// A place for each call this peer is sent at once.
     places: Arc<tokio::sync::Semaphore>,
 }
-
-type Link = SendRequest<Full<Bytes>>;
-
-/// The links to one peer that carry no call.
-#[derive(Clone, Default)]
-struct Idle(Arc<Mutex<Vec<Link>>>);
 
 impl Peers {
     /// Builds a client for every configured peer; no connection is opened yet.
@@ -122,7 +117,14 @@ impl Peers {
     }
 
     /// Passes `request` to the runner holding `tag` and says what became of it.
-    pub async fn forward(&self, tag: char, request: &RunnerRequest) -> Forwarded {
+    ///
+    /// What the answer has on its way to its reader is counted by `unread`.
+    pub(crate) async fn forward(
+        &self,
+        tag: char,
+        request: &RunnerRequest,
+        unread: Stream,
+    ) -> Forwarded {
         let Some(peer) = self.peers.get(&tag) else {
             return Forwarded::NotSent;
         };
@@ -168,10 +170,10 @@ impl Peers {
         // short on this hop too, so the client sees the failure instead of a short body.
         let complete = Arc::new(AtomicBool::new(false));
         let ended = Arc::clone(&complete);
-        let (stall, idle) = (self.stall, peer.idle.clone());
+        let (unread, idle) = (unread.held_to(self.stall), peer.idle.clone());
         tokio::spawn(async move {
             let _place = place;
-            if relay::relay(body, &sender, stall).await {
+            if relay::relay(body, &sender, &unread).await {
                 idle.put(link);
                 ended.store(true, Ordering::Release);
             }
@@ -180,6 +182,7 @@ impl Peers {
             status,
             headers,
             body: Vec::new(),
+            room: None,
             stream: Some(stream),
             journal: None,
             tunnel: None,
@@ -198,28 +201,6 @@ impl Peer {
             .await
             .ok()?
             .ok()
-    }
-}
-
-impl Idle {
-    /// The link used last, so the ones a burst opened go unused and the owner closes them.
-    fn take(&self) -> Option<Link> {
-        let mut links = self.lock();
-        std::iter::from_fn(|| links.pop()).find(|link| !link.is_closed())
-    }
-
-    fn put(&self, link: Link) {
-        let mut links = self.lock();
-        links.retain(|link| !link.is_closed());
-        links.push(link);
-    }
-
-    fn clear(&self) {
-        self.lock().clear();
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Link>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -276,19 +257,7 @@ pub async fn serve_private(
         };
         let (tls, runner) = (tls.clone(), Arc::clone(&runner));
         tokio::spawn(async move {
-            let Ok(Ok(stream)) =
-                tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, tls.accept(stream)).await
-            else {
-                return;
-            };
-            let activity = Activity::new();
-            serve_http(
-                TokioIo::new(IdleIo::new(stream, &activity)),
-                &activity,
-                runner,
-                None,
-            )
-            .await;
+            serve_tls(stream, &tls, runner, None).await;
         });
     }
 }

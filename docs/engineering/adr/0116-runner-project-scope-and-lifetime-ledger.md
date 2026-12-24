@@ -43,7 +43,7 @@ The state store keeps no project, so there is nothing else to ask, and a restore
 - A sandbox recovered with no entry gets the runner's default idle timeout, no key and no project, and owes its tenant's lifetime cap from its first recovery.
   `cap_pending` keeps that debt across a second restart, until the tenant's policy has arrived.
 - An entry is removed when its sandbox ends, and a recovery removes the entries of sandboxes the registry does not hold.
-  A recovery keeps the entry of a sandbox the state store still lists but that it did not adopt, which is a record it could not read or a release still in flight.
+  A recovery keeps the entry of a sandbox whose record is there and could not be read.
 - An entry that would be longer than 4096 bytes is not written, and the refusal is reported on standard error.
   Before, it was written and then read back as no entry.
 - When an entry cannot be written, because it is too long or the write failed, any earlier entry for that sandbox is removed.
@@ -74,6 +74,22 @@ Before, it ran while the machine was built, and a sandbox whose launch took long
 
 A tenant lifetime cap, a request timeout or an idle timeout too large to add to the clock counts as no deadline of that kind.
 Before, the addition could panic the reaper.
+
+### A destroy a restart cut off
+
+The runner finishes it.
+A sandbox whose record says that it is being ended is recovered as every other, with its owner and counted against its tenant.
+Its hard deadline is moved to that moment when nobody is ending it any more, which `Engine::termination_interrupted` answers: whoever ends a sandbox holds its turn until the end is recorded, so a sandbox that is ending while its turn is free was left by a process that died or by a caller that gave up.
+Nothing starts on it, as on any sandbox past its deadline, and every sweep sends the runner's own destroy until one has ended it, whether or not its owner asks again.
+A destroy finishes any interrupted end, so this ends a sandbox whose stop, or whose suspension over the loopback listener, was cut off as well; one that published checkpoints is recorded as stopped and keeps them (ADR 0105).
+A sandbox whose turn is held is left to the holder, which is a request to the loopback listener of this service, once it serves, or of another service on the same state root.
+It keeps its own lifetime, and the engine refuses what conflicts with the end that is under way.
+If the holder dies, the sandbox ends with that lifetime, by its owner's destroy or after the next restart.
+As first built the phase alone decided, and the runner's destroy could take the record from a live suspension, whose state was then lost, or replace the end of a live stop.
+A stop or a destroy that ends commands writes its record a moment before it asks for the turn, and one that is met in that moment still counts as cut off.
+The journal line of such an end is an `expire` with the reason `timeout`, unless the owner's own destroy ended it.
+As first built the recovery left such a record alone, on the reading that a second destroy conflicts with the first.
+That had not been true since a destroy may finish an interrupted one: the owner was answered `404`, no sweep looked at the record, and a machine whose release had not reached its host ran on, uncounted, until its idle limit.
 
 ### When a held sandbox ends
 
@@ -145,7 +161,9 @@ The authors of the later changes reported these tests as passing against the sam
 - `a_restore_of_a_sandbox_with_no_entry_is_on_record_while_it_is_under_way` covers the entry written before the launch.
 - `nothing_starts_on_a_sandbox_past_its_hard_deadline_but_its_destroy` and `an_overdue_sandbox_is_not_found_to_extend_restore_and_fork` cover the passed deadline.
   The second also covers a restore of a claimed sandbox and a fork onto one, before the deadline.
-- `a_recovery_keeps_the_ledger_entry_of_a_sandbox_it_could_not_adopt` and `a_prune_keeps_the_entries_a_recovery_says_are_still_owed` cover the kept entries, for a release in flight only; the fake cannot list an unreadable record.
+- `a_prune_keeps_the_entries_a_recovery_says_are_still_owed` covers the kept entries at the registry only; the fake cannot list an unreadable record.
+- `a_destroy_cut_by_a_restart_is_finished_by_the_next_sweeps` covers a destroy a restart cut off, one whose turn is not free at the first sweep included.
+- `a_sandbox_somebody_is_still_ending_is_left_to_them` covers one that is not cut off.
 - `an_entry_too_long_to_read_back_is_not_written` covers the refused write and the removal of the earlier entry.
 - `a_recovery_does_not_adopt_a_sandbox_this_process_created_and_gave_up` and `a_lifetime_too_long_to_count_is_one_that_never_ends` cover the last two rules.
 

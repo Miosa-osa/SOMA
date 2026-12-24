@@ -2,8 +2,10 @@
 
 use crate::runner::{
     ids::SandboxId,
+    keys::Principal,
     peers::{Forwarded, Peers},
     public_wire::PlatformError,
+    unread::OWN_STREAM_BYTES,
 };
 
 use super::{Runner, RunnerRequest, RunnerResponse, routing::Route};
@@ -25,6 +27,7 @@ impl Runner {
     /// operation of its own, so one sent again after the owner had started it would run twice.
     pub(super) async fn forward_to_owner(
         &self,
+        principal: &Principal,
         route: Route<'_>,
         request: &RunnerRequest,
     ) -> Option<RunnerResponse> {
@@ -43,7 +46,9 @@ impl Runner {
             return None;
         }
         let runner_url = self.runner_url(tag);
-        let response = match self.peers.as_ref()?.forward(tag, request).await {
+        let unread = self.unread.account(&principal.key.tenant_id);
+        let unread = unread.stream(OWN_STREAM_BYTES);
+        let response = match self.peers.as_ref()?.forward(tag, request, unread).await {
             Forwarded::Answered(response) => *response,
             Forwarded::NotSent => return None,
             Forwarded::Unanswered if request.method.is_idempotent() => return None,

@@ -13,6 +13,8 @@
 //! header, and a body that ends before its closing delimiter is refused rather than taken as
 //! complete.
 
+use super::disposition::disposition;
+
 /// The longest header block one part may carry.
 const MAX_PART_HEADER_BYTES: usize = 16 * 1024;
 /// The most parts one body may have. An upload uses two of them.
@@ -193,83 +195,6 @@ impl Multipart {
         }
         Ok(true)
     }
-}
-
-/// The form name and filename one part's header block gives it.
-fn disposition(block: &str) -> Option<(String, Option<String>)> {
-    let line = block.split("\r\n").find_map(|line| {
-        let (name, value) = line.split_once(':')?;
-        name.trim()
-            .eq_ignore_ascii_case("content-disposition")
-            .then_some(value)
-    })?;
-    let mut parameters = split_parameters(line).into_iter();
-    if !parameters.next()?.eq_ignore_ascii_case("form-data") {
-        return None;
-    }
-    let (mut name, mut filename) = (None, None);
-    for parameter in parameters {
-        let Some((key, value)) = parameter.split_once('=') else {
-            continue;
-        };
-        let value = unquote(value.trim());
-        match key.trim().to_ascii_lowercase().as_str() {
-            "name" => name = Some(value),
-            "filename" => filename = Some(value),
-            _ => {}
-        }
-    }
-    Some((name?, filename))
-}
-
-/// Splits a header value on `;` outside quoted strings.
-fn split_parameters(value: &str) -> Vec<String> {
-    let mut parameters = vec![String::new()];
-    let (mut quoted, mut escaped) = (false, false);
-    for character in value.chars() {
-        let current = parameters.last_mut().expect("never empty");
-        match character {
-            _ if escaped => {
-                current.push(character);
-                escaped = false;
-            }
-            '\\' if quoted => {
-                current.push(character);
-                escaped = true;
-            }
-            '"' => {
-                current.push(character);
-                quoted = !quoted;
-            }
-            ';' if !quoted => parameters.push(String::new()),
-            _ => current.push(character),
-        }
-    }
-    parameters
-        .iter()
-        .map(|part| part.trim().to_owned())
-        .collect()
-}
-
-/// A token as it is, or a quoted string without its quotes and escapes.
-fn unquote(value: &str) -> String {
-    let Some(inner) = value
-        .strip_prefix('"')
-        .and_then(|rest| rest.strip_suffix('"'))
-    else {
-        return value.to_owned();
-    };
-    let mut text = String::with_capacity(inner.len());
-    let mut escaped = false;
-    for character in inner.chars() {
-        if escaped || character != '\\' {
-            text.push(character);
-            escaped = false;
-        } else {
-            escaped = true;
-        }
-    }
-    text
 }
 
 /// The first position of `needle`, found by scanning for its first byte, which in a file body is

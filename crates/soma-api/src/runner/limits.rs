@@ -3,18 +3,14 @@
 
 use std::{
     collections::HashMap,
-    io,
     net::IpAddr,
-    pin::Pin,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
-    task::{Context, Poll},
-    time::{Duration, Instant},
+    sync::{Arc, Mutex},
+    time::Duration,
 };
 
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+mod activity;
+
+pub use activity::{Activity, IdleIo};
 
 /// A connection with no bytes moving either way for this long is closed once its in-flight
 /// requests finish; 300 s avoids mid-run GOAWAY collisions during sustained bursts.
@@ -26,15 +22,21 @@ pub const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// A request body must arrive within this once its headers have.
 pub const BODY_READ_TIMEOUT: Duration = Duration::from_secs(30);
-/// How long a streamed answer waits for its reader to take the next piece.
+/// How long a streamed answer waits for its reader over each 4 MiB the reader takes (see
+/// `Stream::waiting` in `unread`).
 ///
 /// The output of one command's stream has this once, over all of its events together.
 ///
 /// The producer of a download or a command's events holds its sandbox, and a command's also a
-/// facade lease and a blocking thread, for as long as it waits. A reader that takes nothing for
-/// this long is treated as gone. One piece is at most a 4 MiB transfer, so this is a floor of
+/// facade lease and a blocking thread, for as long as it waits. This is a floor of
 /// about 35 KiB/s on a download, not a limit on how long a download may take.
 pub const STREAM_STALL_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long an answer waits for its client to take the next [`ANSWER_PIECE_BYTES`] of it before
+/// what is left of it is dropped. Longer than a producer waits, so that a producer that is still
+/// there ends its own stream and says why.
+pub const ANSWER_STALL_TIMEOUT: Duration = STREAM_STALL_TIMEOUT.saturating_mul(2);
+/// The most of an answer handed to a transport at once.
+pub const ANSWER_PIECE_BYTES: usize = 64 * 1024;
 /// The largest HTTP/1.1 read buffer, which bounds the request line and headers.
 pub const MAX_HTTP1_BUFFER_BYTES: usize = 64 * 1024;
 /// The largest decoded header block on HTTP/2 and HTTP/3, and the largest HTTP/3 frame other than
@@ -72,6 +74,10 @@ pub const PEER_CALLS: usize = 512;
 pub const QUIC_STREAM_WINDOW_BYTES: u32 = 4 * 1024 * 1024;
 /// QUIC connection-level receive and send window (8 MiB) for HTTP/3 transfers.
 pub const QUIC_CONNECTION_WINDOW_BYTES: u32 = 8 * 1024 * 1024;
+/// That receive window until a request on the connection has shown an admitted key (256 KiB). It
+/// covers what nothing reads: the two QPACK streams `h3` 0.0.8 only stores, and bytes sent behind
+/// a gap on any stream.
+pub const QUIC_WINDOW_WITHOUT_A_KEY_BYTES: u32 = 256 * 1024;
 /// The default for connections one client IP may hold, TCP and QUIC together.
 pub const DEFAULT_CONNECTIONS_PER_IP: usize = 256;
 
@@ -160,88 +166,6 @@ impl Drop for IpSlot {
                 open.remove(&self.ip);
             }
         }
-    }
-}
-
-/// When a connection last moved a byte.
-#[derive(Debug)]
-pub struct Activity {
-    started: Instant,
-    last_millis: AtomicU64,
-}
-
-impl Activity {
-    #[must_use]
-    pub fn new() -> Arc<Self> {
-        Arc::new(Self {
-            started: Instant::now(),
-            last_millis: AtomicU64::new(0),
-        })
-    }
-
-    fn stamp(&self) {
-        let millis = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        self.last_millis.store(millis, Ordering::Relaxed);
-    }
-
-    /// How long no byte has moved.
-    #[must_use]
-    pub fn idle_for(&self) -> Duration {
-        let last = Duration::from_millis(self.last_millis.load(Ordering::Relaxed));
-        self.started.elapsed().saturating_sub(last)
-    }
-}
-
-/// A stream that records its activity, so an idle connection can be found and closed.
-pub struct IdleIo<T> {
-    inner: T,
-    activity: Arc<Activity>,
-}
-
-impl<T> IdleIo<T> {
-    pub fn new(inner: T, activity: &Arc<Activity>) -> Self {
-        activity.stamp();
-        Self {
-            inner,
-            activity: Arc::clone(activity),
-        }
-    }
-}
-
-impl<T: AsyncRead + Unpin> AsyncRead for IdleIo<T> {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        context: &mut Context<'_>,
-        buffer: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        let before = buffer.filled().len();
-        let polled = Pin::new(&mut self.inner).poll_read(context, buffer);
-        if buffer.filled().len() > before {
-            self.activity.stamp();
-        }
-        polled
-    }
-}
-
-impl<T: AsyncWrite + Unpin> AsyncWrite for IdleIo<T> {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        context: &mut Context<'_>,
-        bytes: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        let polled = Pin::new(&mut self.inner).poll_write(context, bytes);
-        if matches!(polled, Poll::Ready(Ok(written)) if written > 0) {
-            self.activity.stamp();
-        }
-        polled
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_flush(context)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_shutdown(context)
     }
 }
 

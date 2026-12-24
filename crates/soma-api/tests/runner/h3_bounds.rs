@@ -53,6 +53,27 @@ async fn no_stream_makes_the_runner_keep_what_a_frame_declares() {
     create_when_ready(address, "").await;
     let filler = vec![0_u8; 64 * 1024];
 
+    // What nothing reads: the stream of a QPACK encoder. A key is what gives it a larger window.
+    let unread = [vec![2], vec![0; 1024 * 1024]].concat();
+    for keyed in [false, true] {
+        let (_endpoint, connection) = quic(address).await;
+        let mut request = connection.open_bi().await.expect("stream");
+        if keyed {
+            let sent = request.0.write_all(&create_headers(None)).await;
+            sent.expect("the headers with a key");
+        }
+        let mut encoder = connection.open_uni().await.expect("stream");
+        let mut taken = 0;
+        while taken < unread.len()
+            && let Ok(more) =
+                tokio::time::timeout(Duration::from_secs(2), encoder.write(&unread[taken..])).await
+        {
+            taken += more.expect("the encoder stream");
+        }
+        let all = taken == unread.len();
+        assert!(all == keyed && (keyed || taken <= 256 * 1024), "{taken}");
+    }
+
     // Before any key is looked at: a header block, and a frame of a type nobody knows. Then after
     // the headers of a request that is let in, between and behind the frames of its body.
     let (_endpoint, connection) = quic(address).await;
@@ -64,6 +85,13 @@ async fn no_stream_makes_the_runner_keep_what_a_frame_declares() {
         ("an endless unknown frame", endless(0x21), EXCESSIVE_LOAD),
         ("an endless frame in a body", in_a_body, EXCESSIVE_LOAD),
         ("a frame without its content", short, FRAME_ERROR),
+        // What follows is the filler, which is empty DATA frames.
+        (
+            "unknown empty frames",
+            [0x21, 0].repeat(100),
+            EXCESSIVE_LOAD,
+        ),
+        ("empty DATA frames", create_headers(None), EXCESSIVE_LOAD),
     ] {
         let (mut send, mut recv) = connection.open_bi().await.expect("stream");
         send.write_all(&start).await.expect("the frame's header");

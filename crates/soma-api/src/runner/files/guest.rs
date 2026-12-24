@@ -17,7 +17,7 @@ use soma::{
     InstanceId, ManagedFailure,
 };
 
-use crate::facade::SandboxFacade;
+use crate::{facade::SandboxFacade, runner::unread::Room};
 
 use super::path::GuestPath;
 
@@ -38,6 +38,11 @@ pub(crate) trait GuestFiles {
     /// Performs what comes next also when whoever asked for the call has gone away: stopping
     /// there would leave something half done.
     fn to_the_end(&mut self) {}
+
+    /// Takes room for `bytes` more of what the call will answer with; `false` when there is none.
+    fn room(&mut self, _bytes: usize) -> bool {
+        true
+    }
 }
 
 /// One sandbox's guest, reached through the facade the runner leased for this call.
@@ -47,6 +52,9 @@ pub(crate) struct OnFacade<'a> {
     /// Whoever the call is for. Once it is gone no further operation is sent, so a save its
     /// client gave up on does not land on a newer one.
     pub(crate) caller: Option<FileCaller>,
+    /// What the call's answer takes of its tenant's unread ones, for a call that reads a whole
+    /// file into it.
+    pub(crate) room: Option<&'a mut Room>,
 }
 
 impl GuestFiles for OnFacade<'_> {
@@ -71,6 +79,10 @@ impl GuestFiles for OnFacade<'_> {
     fn to_the_end(&mut self) {
         self.caller = None;
     }
+
+    fn room(&mut self, bytes: usize) -> bool {
+        self.room.as_mut().is_none_or(|room| room.grow(bytes))
+    }
 }
 
 /// Why a file call stopped before it finished.
@@ -88,6 +100,8 @@ pub(crate) enum Stop {
     /// The file was replaced, or rewritten from its start, while it was read, so what was read
     /// may be part of each.
     Replaced,
+    /// The tenant has as many unread answers here as it may, and this would be more.
+    NoRoom,
 }
 
 /// What a stat reports.

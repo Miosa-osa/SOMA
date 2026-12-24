@@ -106,6 +106,11 @@ impl Clock {
         }
     }
 
+    /// Sets the hard deadline to `now`, whatever it was.
+    pub const fn fall_due(&mut self, now: Instant) {
+        self.hard_deadline = Some(now);
+    }
+
     /// Whether a deadline no activity can move has passed: the sandbox ends whoever is still
     /// using it.
     #[must_use]

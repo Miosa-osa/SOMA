@@ -15,7 +15,7 @@ use crate::runner::{
 };
 
 use super::{
-    RunnerRequest,
+    Intake, RunnerRequest,
     flow_tests::{Engine, body_of, call, created_id, runner},
 };
 
@@ -193,26 +193,26 @@ async fn raw_binary_upload_streams_directly_without_multipart() {
     assert_eq!(created.status, 201);
     let id = created_id(&created);
 
-    // Verify streamed_limit activates for PUT /fs/raw when authorized.
     let auth = format!("Bearer {TOKEN}");
-    assert!(
-        runner
-            .streamed_limit(
-                &http::Method::PUT,
-                &format!("/api/v1/sandboxes/{id}/fs/raw"),
-                Some(&auth),
-            )
-            .is_some()
-    );
-    assert!(
-        runner
-            .streamed_limit(
-                &http::Method::PUT,
-                &format!("/api/v1/sandboxes/{id}/fs/raw"),
-                None,
-            )
-            .is_none()
-    );
+    let raw = format!("/api/v1/sandboxes/{id}/fs/raw");
+    assert!(matches!(
+        runner.intake(&http::Method::PUT, &raw, Some(&auth)),
+        Intake::Streamed(_)
+    ));
+    // Without an admitted key the answer comes with the decision to leave the body unread, so
+    // nothing asks about the key again and takes the unread body for an empty file.
+    for key in [None, Some("Bearer msk_unknown")] {
+        let Intake::Answered(refused) = runner.intake(&http::Method::PUT, &raw, key) else {
+            panic!("an unadmitted upload must be answered with its body unread");
+        };
+        assert_eq!(refused.status, 401);
+        assert!(
+            refused
+                .headers
+                .iter()
+                .any(|(name, _)| *name == "server-timing")
+        );
+    }
 
     let raw_req =
         |query: Option<&str>, body: Bytes, streamed: Option<StreamedBody>| RunnerRequest {

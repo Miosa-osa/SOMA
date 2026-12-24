@@ -5,11 +5,14 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::{Value, json};
 use soma_local::EgressSetFailure;
 
-use crate::runner::{
-    clock::iso8601_micros,
-    ids::SandboxId,
-    public_wire::PlatformError,
-    windows::{MAX_WINDOW, Window, valid_window_id},
+use crate::{
+    document,
+    runner::{
+        clock::iso8601_micros,
+        ids::SandboxId,
+        public_wire::PlatformError,
+        windows::{MAX_WINDOW, Window, valid_window_id},
+    },
 };
 
 /// A window request, after validation.
@@ -21,9 +24,7 @@ pub(super) struct OpenRequest {
 
 pub(super) fn parse_open(body: &[u8]) -> Result<OpenRequest, PlatformError> {
     let invalid = |field: &str, detail: &str| PlatformError::invalid_param(field, detail);
-    let document: Value = serde_json::from_slice(body)
-        .map_err(|_| invalid("body", "the body must be a JSON object"))?;
-    let Value::Object(fields) = document else {
+    let Some(Value::Object(fields)) = document::parse(body) else {
         return Err(invalid("body", "the body must be a JSON object"));
     };
     if let Some(unknown) = fields

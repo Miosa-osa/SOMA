@@ -84,6 +84,9 @@ Create requires `sandboxes:create`, and also `sandboxes:exec` when it carries a 
 Exec, exec stream, tunnel, every file call that is not a read, and the forwarded `filesystem` and `terminal` calls require `sandboxes:exec`.
 List, get, `network`, reading `resources`, and the file calls list, read, stat and download require `sandboxes:read`.
 Every other route requires `sandboxes:write`.
+An open tunnel is held to its key as a new one is: about a second after the runner learns that the key was revoked, lost `sandboxes:exec` or the sandbox's project, or belongs to a tenant that may no longer use the runner, the tunnel is closed.
+A key feed that is late or disconnected closes none.
+Before, a tunnel stayed open for as long as its sandbox ran ([ADR 0035](../../engineering/adr/0035-tenancy-metering-and-observability.md)).
 
 A create's `project_id` must be a hyphenated UUID, and anything else receives `400 INVALID_PARAM`.
 A key scoped to one entry that names no project has its sandbox placed in that entry, which confines the sandbox to the keys whose scope holds it.
@@ -324,6 +327,9 @@ The discards and the destroy are not one transaction: a destroy refused after th
 A checkpoint published between the discards and the release is kept and named in `retained_checkpoints`; repeat the request to discard it as well.
 A destroy that kept checkpoints may be repeated with the same `operation_id` and `discard_checkpoints` true, and a new `operation_id` is accepted as well (ADR 0104).
 A destroy that was interrupted part way is finished by any later destroy of the sandbox, whether or not a checkpoint was published before or since.
+On the public runner nobody has to send one: a runner that restarts ends such a sandbox itself, counts it against its tenant until then, and answers its owner's `DELETE`; every other call that would use the sandbox itself is answered `404`, while a fork from one of its published checkpoints and the discard of one are still served ([ADR 0116](../../engineering/adr/0116-runner-project-scope-and-lifetime-ledger.md)).
+A sandbox that another request is still ending when the runner recovers it is left to that request and keeps its own lifetime.
+Before, that `DELETE` was answered `404` as well while the machine could still run.
 Before, one that was interrupted was refused with `409 state_conflict` every time once the sandbox had a checkpoint, until its checkpoints were discarded.
 
 ## Discard a consumed checkpoint
@@ -415,6 +421,9 @@ No record holds the field, so it covers only the machine the request starts.
 A restore, a fork or a resume that leaves it out returns the machine to the 30 minute idle ceiling, whatever its create asked for, so a caller that keeps a sandbox alive states the field on each of them.
 A sandbox with a volume that is stopped and started again by a create is kept only when that create states the field, and it may state it whether or not the first create did.
 A guest that reboots is started again by the same machine host and stays kept, on a new root disk of its Generation.
+Its network is asked for again, also after the host's network profile was changed while it ran.
+If the host's network broker cannot give it one at that moment, a sandbox whose create asked for a network is not started again: it reads `stopped` with the reason `machine_lost`, and a workspace that is not a volume is deleted.
+One whose create stated no egress is started again without a network, and no answer says so ([ADR 0083](../../engineering/adr/0083-network-ledger-retention-and-port-records.md)).
 A guest that reboots is one asked to by `reboot`, `shutdown -r` or a signal to its init.
 A machine that resets for any other reason is not started again and reads `stopped` with the reason `machine_lost`: its guest kernel crashed, an exchange with its guest failed, or a program made the `reboot` system call itself instead of asking init.
 A sandbox that was restored, forked or resumed is not started again, because its saved disk would be missing: its host releases the machine, and the sandbox reads `stopped` with the reason `machine_lost` ([ADR 0090](../../engineering/adr/0090-keep-alive-required-preparation-and-prewarm-revision.md)).
@@ -467,7 +476,9 @@ An unknown key, an unknown `egress` word, and `windowed` beside any other egress
 A create that named a network states it back in `result.network` as `egress`, and `windowed` set to `true` when it was asked for.
 A host that cannot serve the network refuses the launch, so the member is never present for a network that is not in force.
 A launch that asked for a network and failed because the host's network broker could not do its own work is refused with `503 backend_unavailable`, and with `503 capacity_exhausted` when the broker has no address left.
-Earlier builds of the loopback listener answered both as a rejected workload, a `400` that blamed the request ([ADR 0083](../../engineering/adr/0083-network-ledger-retention-and-port-records.md)).
+The first is also the answer while the host and its broker are configured with different network profiles, which an operator has to correct, and when the host process had no descriptor left to ask the broker with.
+Earlier builds launched under the first of these and answered the second with `501 unsupported_backend`.
+Earlier builds of the loopback listener answered the other failures of the broker and an exhausted pool as a rejected workload, a `400` that blamed the request ([ADR 0083](../../engineering/adr/0083-network-ledger-retention-and-port-records.md)).
 A runner create that waits for its sandbox and named a network only the broker can give answers the first with `409 egress_unavailable`, which is not retryable, and the second with the retryable `503 SOMA_FAST_LANE_UNAVAILABLE`.
 Earlier builds of the runner answered the `409` to both, so only the answer of a broker with no address left has changed there.
 A runner create that answers before its launch is done reports either failure as `503 SOMA_FAST_LANE_UNAVAILABLE` to the calls that follow it.
@@ -564,7 +575,8 @@ The caller has nothing to do for it: the service asks the host again when it ret
 The machine host that can name what is owed leaves by itself after ten minutes, so by the first of those requests it has usually left, and what it could not release may then stay on the host ([ADR 0096](../../engineering/adr/0096-egress-windows-on-the-loopback-listener.md)).
 A stop or a `DELETE` of the sandbox asks at once, and fails while the host does not confirm.
 A create, a resume or a fork into the same identity asks as well, which can take up to 120 seconds, and while the host does not confirm it is answered `409 operation_in_progress`, or `409 state_conflict` when the request states no API version from 1.18 on.
-The record of a suspended sandbox with published checkpoints is kept until they are discarded, so its owner can still list and discard them ([ADR 0055](../../engineering/adr/0055-release-terminal-machine-records.md)).
+The record of a suspended sandbox with published checkpoints, and of one whose command took its machine down, is kept until they are discarded, so its owner can still list and discard them ([ADR 0055](../../engineering/adr/0055-release-terminal-machine-records.md)).
+A create that takes the identity of such a sandbox and fails does not change that, and a `DELETE` after it keeps the checkpoints as that of any sandbox that has some; before, the owner could be forgotten and the checkpoints stayed on the host.
 A sandbox that cannot be suspended is answered `501 unsupported_backend` and runs on: one in a jail, one that was cold booted or launched from a checkpoint, one that is paused, one created with `network.windowed`, one whose guest does not give back the memory it was resized to above what it started with, and one whose Generation declares a volume, whether or not its launch named one ([ADR 0034](../../engineering/adr/0034-per-sandbox-state-and-suspension.md)).
 A sandbox created with `network.windowed` was suspended before, and what resumed from it could not open an egress window.
 That still holds for a sandbox whose machine host was started by such an earlier build, until the sandbox is launched again.
@@ -579,13 +591,15 @@ A caller that left `operation_id` out cannot repeat it, because the service draw
 A repeat, or any other suspension of the same sandbox, sent to the same service while the first request is still at work is refused at once, as a suspension that could not get the sandbox is under [Limits a caller can meet](#limits-a-caller-can-meet).
 When the first request went to another service on the same host, the repeat may wait for the sandbox's machine host before it is refused.
 A repeat of a Suspension that expired answers `410 suspension_expired`, and one of a Suspension that is no longer held answers `500 suspension_store_failed`, which says `retryable` true although no repeat changes it.
+A host that cannot store what it read of the sandbox tries again for about five seconds, and a failure that lasts longer answers `500 suspension_store_failed` with the sandbox and its state lost ([ADR 0034](../../engineering/adr/0034-per-sandbox-state-and-suspension.md)).
 A host whose suspension store has no usable key of its own refuses a suspension with the same code before it ends the sandbox, which runs on.
 A host that requires an encrypted disk for that store refuses a suspension, and a resume, in the same way while the store is on another; the Suspension is kept.
-So does one that cannot read its processor's description, and one whose store has less free than twice the sandbox's memory and storage together ([ADR 0034](../../engineering/adr/0034-per-sandbox-state-and-suspension.md)).
+So does one whose key file can be read or written by its group or by others or belongs to another user, one that cannot read its processor's description, and one whose store has less free than twice the sandbox's memory and storage together ([ADR 0034](../../engineering/adr/0034-per-sandbox-state-and-suspension.md)).
 
 `POST /v1/suspensions/{suspension}/resume` starts one sandbox from a Suspension, once ([ADR 0105](../../engineering/adr/0105-bounded-termination-waits-and-launch-settlement.md)).
 The `operation_id` and `instance_id` of another launch, a resume of another Suspension included, are refused with `409 state_conflict`, and the Suspension is kept.
 A resume that the host could not carry out, for example because its disk is full, answers `500 suspension_store_failed`, and the Suspension is kept and can be resumed again.
+A resume on a host that reports another processor than at the suspension answers `409 suspension_other_host`, also when a kernel or microcode update changed what the same processor reports, and the Suspension is kept ([ADR 0034](../../engineering/adr/0034-per-sandbox-state-and-suspension.md)).
 A Suspension with a sealed member that does not verify or is missing is destroyed instead, and answers the same code once and `404 suspension_not_found` after that.
 One whose header or own key is damaged is kept and answers `500 suspension_store_failed` to every resume, which says `retryable` true although no repeat changes it.
 Its owner can discard it when only the key is damaged, and it is destroyed when it expires.
@@ -624,7 +638,8 @@ An entry whose `generation.id` is present and cannot be read is listed and refus
 ## Filesystem calls
 
 Every `filesystem` route takes a JSON body with an absolute `path` and answers `200` with one document.
-A cause the guest reported is in the document's `refusal`, one of `not_found`, `denied`, `wrong_kind`, `already_exists`, `not_empty`, `too_large`, `unsupported` and `failed`, and the operation did not happen.
+A cause the guest reported is in the document's `refusal`, one of `not_found`, `denied`, `wrong_kind`, `already_exists`, `not_empty`, `too_large`, `unsupported` and `failed`.
+A refused operation did not happen, with three exceptions that take several steps in the guest and may have done some of them: a `filesystem/remove` with `recursive` true may have removed part of the tree, a `filesystem/write` without `atomic` may have created or partly written the file, and a `filesystem/mkdir` may have made some of the parents, or the directory without its `mode`.
 A refusal is final for the same request: the guest was reached and declined.
 `failed` is every cause the guest does not name, a full filesystem among them.
 `filesystem/remove` with `recursive` true takes as long as the tree is large, up to one hour, and the sandbox serves nothing else meanwhile, as during a command.
@@ -641,6 +656,7 @@ Since 1.18 ([ADR 0087](../../engineering/adr/0087-paged-listings-directory-modes
 
 - `filesystem/list` accepts `offset`, the number of entries to skip.
   One listing carries at most 1024 entries, and fewer when names are long.
+  A Generation whose guest agent is below API level 2 does not shorten it: there a directory of long names ends the sandbox, until the Generation is rebuilt ([ADR 0106](../../engineering/adr/0106-a-command-ends-when-its-group-lets-go-of-its-output.md)).
   When `more_entries` is true the document carries `next_offset`, and the caller sends it as `offset` to continue, until `more_entries` is false.
   The offset counts entries in the guest kernel's order, so a directory that changes between two listings can repeat an entry or miss one.
 - `filesystem/mkdir` accepts `parents`, which defaults to true, and `mode`, an integer within `0o777`.
@@ -670,7 +686,11 @@ Commands, filesystem calls and terminal calls wait for one turn at their sandbox
 A read of one sandbox, a pause, a resume, a checkpoint, an egress open or close and the dial of a tunnel take no turn, but each asks the sandbox's machine host, which answers one request at a time, so behind a running command each waits on a worker as those calls do and is counted with them.
 So do `GET` and `PATCH .../resources` and `GET` and `PUT .../autosize`, which are counted the same way.
 A volume attach, detach and destroy are counted at the sandbox their body names, and a volume read at the volume it names.
-A tunnel is counted only while its guest port is being dialled, not for as long as it stays open.
+A tunnel is counted there only while its guest port is being dialled, not for as long as it stays open.
+Open tunnels have limits of their own, by default 16 for one sandbox and 4096 for the service, and one tenant may hold three quarters of the service's across its sandboxes; the platform's own requests on the loopback listener are held to no such share.
+One beyond any of the three is answered the retryable `429 tunnel_limit`, `TUNNEL_LIMIT` on the public runner.
+Before, one tenant could hold them all ([ADR 0035](../../engineering/adr/0035-tenancy-metering-and-observability.md)).
+On the public runner traffic through a tunnel restarts the sandbox's idle timer each time bytes are passed on, in either direction; before, it counted only every 15 seconds, so a sandbox with a shorter idle timeout ended with its tunnel in use.
 One sandbox may have an eighth of the service's workers in flight, or four when that is more, and never the whole pool unless it is one worker; beyond that it answers `429 sandbox_busy`.
 One tenant may hold three quarters of the workers across its sandboxes, beyond which it receives `503 runtime_busy`.
 A stop, a suspension and a destroy are counted apart from those, so each reaches a sandbox that has its share of them waiting.
@@ -689,6 +709,18 @@ So are the restore and the fork past the hard deadline, and for the ten minutes 
 Before, a claimed sandbox did not refuse a held call, an extension, a restore or a fork: each went on, and could be answered as served on a sandbox that was then destroyed.
 A runner call beyond its sandbox's share is answered `429 SANDBOX_BUSY` and one beyond its tenant's share `429 TENANT_BUSY`, before any worker is taken; both are retryable and carry `retry_after_ms`.
 A place on the runner is held until the call it was taken for has ended, whether or not its caller is still connected.
+A tenant that has left 128 MiB of answers unread on one runner is answered the same `429 TENANT_BUSY`, before anything is done for it, until its clients have read or closed some of them, for every call that may be answered at length: a command, a listing of its sandboxes or of a directory, a read or a download of a file, and the forwarded `filesystem` and `terminal` calls.
+Every other call is served, an extension, a read of the sandbox's state, a destroy and an egress close among them.
+Such a refusal still starts the idle time of a sandbox on that runner again.
+A read of a whole file through `fs/read` that finds no room for its contents is answered so too.
+An answer already made is not dropped for that, and a download goes on in smaller pieces ([ADR 0112](../../engineering/adr/0112-runner-streams-journal-feed-and-intake-bounds.md)).
+A client must take the headers and then each 64 KiB of any runner answer, or what is left of it, within 240 seconds.
+It must take a download, and an answer forwarded from another runner, at about 35 KiB/s: such an answer may wait for it for 120 seconds in all over each 4 MiB it takes.
+The output of one `exec/stream` may wait for it for 120 seconds in all; output after that is dropped, and the stream ends with the `error` event `STREAM_OUTPUT_DROPPED` in place of `exit`, or with no closing event.
+Past the first two limits the answer is cut short: the stream is reset on HTTP/2 and HTTP/3, and the connection is closed on HTTP/1.1.
+A connection over TCP whose client takes nothing of what is being written to it for 300 seconds is closed.
+Time spent waiting for a command that writes nothing does not count.
+A JSON body of more than 16,384 values is refused by the public runner as a body that is not JSON.
 A stop, a suspension or a destroy waits at most 30 seconds for another operation, most often a running command, to let go of its sandbox, and then receives `429 turn_busy`.
 `turn_busy` on these three routes is sent to a request that states `soma-api-version` 1.18 or later; a request that states an earlier version, or none, receives `500 state_store_failure` with `retryable` true, which is what the same conflict answered before 1.18.
 A stop so refused changed nothing, and a suspension so refused ended nothing but may leave the sandbox with less memory, as [Suspend a sandbox and resume it](#suspend-a-sandbox-and-resume-it) says; a destroy so refused has already closed the sandbox to new commands, or claimed the launch it waited behind, and the same destroy sent again finishes it.
@@ -701,18 +733,33 @@ A stop, a suspension and a live volume detach wait until the guest has written w
 A caller that sets a timeout of its own on these routes gives them longer than that.
 Before, a stop gave the guest 5 seconds to write it, a suspension 5 and a detach 10, and the sandbox was ended with the rest unwritten.
 A `DELETE` does not wait for it, whether or not the sandbox keeps published checkpoints, so a caller that needs the last writes on a durable volume stops the sandbox first.
+A stop resumes a paused sandbox so that its guest can write them, and its workload runs again until the guest has.
+Before, a paused sandbox was stopped as it was and what its guest had not written was lost; one held by a machine host of an earlier build still is, so its caller resumes it before the stop.
 A live attach or detach that found a virtual CPU or a disk of the host slow to stop is refused, and the sandbox keeps the workspace it had.
 A connection beyond the service's connection limit receives `503 connection_limit`.
 These refusals are all retryable.
 
+The public runner runs the command line of `exec`, `exec/stream` and a create's `run` with the sandbox's own `/bin/sh`, exactly as it was sent ([ADR 0048](../../engineering/adr/0048-command-context-reaches-the-runner-and-the-facade.md)).
+Before, a line of plain words ran without a shell, and a newline in it was taken for a space, so two commands on two lines ran as one.
+A missing program is therefore a completed command with exit code 127, and one that cannot be executed is one with exit code 126.
+Before, a line of plain words that began with an absolute program was answered `400 EXEC_SPAWN_FAILED` with `details.errno` for either.
+That code now means that the sandbox has no usable `/bin/sh`, or that the `cwd` the request names could not be entered.
+An image without `/bin/sh` runs no such command line.
+An `env` name that is not a shell identifier, which is letters, digits and underscores without a digit first, may be dropped by the sandbox's shell without an error, where a line of plain words used to pass it on.
+A line over 4096 bytes sent without `stdin` reaches the shell on standard input, where it is read with the sandbox's `cat`; an image without `cat` answers such a line with exit code 126.
+A line over 4096 bytes sent with `stdin` is refused `422 GUEST_AGENT_OUTDATED` by a sandbox whose guest agent is below API level 3, and a line over 32768 bytes is refused as too large by every sandbox; before, a line of plain words was held to those bounds word by word.
+
 The public runner refuses an HTTP/3 request whose body is not the one it declared (ADR 0103).
 A body that ends inside a DATA frame, or whose length differs from the request's `Content-Length`, is not served: its stream is reset with `H3_REQUEST_INCOMPLETE` or `H3_MESSAGE_ERROR`, and a streamed upload is refused as interrupted.
 A DATA frame with no payload carries no meaning and does not end a body.
+Neither does a frame of an unknown type, and a request stream with more than 64 of the two in a row is reset with `H3_EXCESSIVE_LOAD`.
 Any other HTTP/3 frame may have 16 KiB of payload: a request stream with a longer one before its headers, as its header block or inside a body the runner reads whole is reset with `H3_EXCESSIVE_LOAD`, and a connection whose control stream carries one is closed ([ADR 0112](../../engineering/adr/0112-runner-streams-journal-feed-and-intake-bounds.md)).
 Inside a streamed upload such a frame ends the body, which is refused as interrupted, and in a request the runner answers from its headers alone it is not read.
 Before, such a header block was answered `431`, as one that decodes to more than 16 KiB still is.
 The headers of an HTTP/3 request must arrive within 30 seconds, or its stream is reset with `H3_REQUEST_INCOMPLETE`.
 A connection on which 1,024 streams ended without a request takes no more requests: the client receives a GOAWAY, later streams are reset with `H3_REQUEST_REJECTED` and may be sent again on another connection, and requests the runner had begun to serve are still answered.
+A file part that gives its name only as `filename*=utf-8''<percent-encoded>` is stored under that name; before, it was stored as `upload`.
+One that also has a plain `filename` is stored under that one, and its `filename*` is not looked at.
 A multipart upload of more than 128 parts is refused `400 INVALID_BODY` ([ADR 0056](../../engineering/adr/0056-runner-serves-the-platform-file-contract.md)).
 HTTP/1.1 and HTTP/2 requests are held to their `Content-Length` by the HTTP library.
 An HTTP/2 body whose stream is reset, with `NO_ERROR` too, is not taken for a whole one, whether or not its length was declared: a streamed upload is then discarded and the file it names stays as it was.

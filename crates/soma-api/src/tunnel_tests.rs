@@ -28,45 +28,6 @@ fn the_default_policy_is_the_browsers_two_ports() {
 }
 
 #[test]
-fn a_table_refuses_a_port_outside_the_policy_before_counting_it() {
-    let table = TunnelTable::new(TunnelPolicy::default());
-    assert_eq!(table.admit("a", 22).unwrap_err(), Refused::PortNotAllowed);
-    assert_eq!(table.open_for("a"), 0);
-}
-
-#[test]
-fn a_table_holds_each_sandbox_and_the_process_to_their_limits() {
-    let table = TunnelTable::new(TunnelPolicy {
-        per_sandbox: 2,
-        total: 3,
-        ..TunnelPolicy::default()
-    });
-    let a1 = table.admit("a", 9223).expect("first");
-    let _a2 = table.admit("a", 9224).expect("second");
-    assert_eq!(table.admit("a", 9223).unwrap_err(), Refused::Limit);
-    let _b1 = table
-        .admit("b", 9223)
-        .expect("another sandbox has its own count");
-    assert_eq!(
-        table.admit("c", 9223).unwrap_err(),
-        Refused::Limit,
-        "the process is full"
-    );
-    drop(a1);
-    assert_eq!(table.open_for("a"), 1);
-    let _c1 = table.admit("c", 9223).expect("a freed place is reusable");
-}
-
-#[test]
-fn a_dropped_slot_forgets_an_empty_sandbox() {
-    let table = TunnelTable::new(TunnelPolicy::default());
-    drop(table.admit("a", 9223).expect("slot"));
-    assert_eq!(table.open_for("a"), 0);
-    assert!(table.lock().per_sandbox.is_empty());
-    assert_eq!(table.lock().total, 0);
-}
-
-#[test]
 fn the_upgrade_needs_both_headers() {
     assert!(asks_for_upgrade(Some("Upgrade"), Some("soma-tunnel")));
     assert!(asks_for_upgrade(

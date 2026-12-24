@@ -11,7 +11,10 @@ use crate::{
     tenant::{PLATFORM_TENANT, TENANT_HEADER},
 };
 
-use super::{Runner, RunnerResponse, Timing, outcome, routing::Forward};
+use super::{
+    Runner, RunnerResponse, Timing, outcome,
+    routing::{Forward, Route},
+};
 
 impl Runner {
     /// Serves one forwarded route for a sandbox the caller's tenant owns.
@@ -60,6 +63,9 @@ impl Runner {
             body.to_vec(),
         );
         // Counted exactly as the loopback listener counts the same request, before any facade.
+        if let Err(refused) = self.has_read(principal, Route::Forward(route)) {
+            return *refused;
+        }
         let backend = match self.admitted_for(principal, held, &request) {
             Ok(backend) => backend,
             Err(refused) => return *refused,

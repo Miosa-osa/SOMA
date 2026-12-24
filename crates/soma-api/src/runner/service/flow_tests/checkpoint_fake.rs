@@ -16,6 +16,13 @@ fn stored(instance: &soma::InstanceId, checkpoint: &soma::OperationId) -> String
 }
 
 impl Engine {
+    /// Whether the next destroy finds its sandbox's turn held; each answer uses one of them up.
+    pub(super) fn holds_destroy(&self) -> bool {
+        self.destroys_held
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+    }
+
     /// Holds a launch, a restore or a fork before its machine is built, so a test can watch what
     /// the runner answers while one is still in flight.
     pub(super) fn hold_launch(&self) {

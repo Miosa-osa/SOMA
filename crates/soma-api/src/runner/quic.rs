@@ -16,17 +16,16 @@ use crate::runner::{
     limits::{
         BODY_READ_TIMEOUT, IDLE_TIMEOUT, MAX_CLIENT_STREAMS_PER_CONNECTION, MAX_HEADER_BYTES,
         MAX_STREAMS_PER_CONNECTION, MAX_STREAMS_WITHOUT_A_REQUEST, PerIp, Place,
-        QUIC_CONNECTION_WINDOW_BYTES, QUIC_STREAM_WINDOW_BYTES, TLS_HANDSHAKE_TIMEOUT,
+        QUIC_CONNECTION_WINDOW_BYTES, QUIC_STREAM_WINDOW_BYTES, QUIC_WINDOW_WITHOUT_A_KEY_BYTES,
+        TLS_HANDSHAKE_TIMEOUT,
     },
+    quic_answer::answer,
     quic_connection,
-    quic_request::{ClientLeft, SendStream},
+    quic_request::Client,
     quic_stream,
-    service::{BodyRoom, Runner, RunnerRequest, RunnerResponse},
+    service::{BodyRoom, Intake, Runner, RunnerRequest, RunnerResponse},
     tls::CertificateStore,
-    transport::{
-        apply_headers, authorization, journaled::cut_short, payload_too_large, request_timeout,
-        unkept,
-    },
+    transport::{authorization, payload_too_large, request_timeout, unkept},
 };
 
 /// Binds the HTTP/3 endpoint on the public address.
@@ -48,7 +47,7 @@ pub fn bind_quic(
     // Nothing reads a datagram, so none is accepted to be kept.
     transport.datagram_receive_buffer_size(None);
     transport.stream_receive_window(QUIC_STREAM_WINDOW_BYTES.into());
-    transport.receive_window(QUIC_CONNECTION_WINDOW_BYTES.into());
+    transport.receive_window(QUIC_WINDOW_WITHOUT_A_KEY_BYTES.into());
     transport.send_window(u64::from(QUIC_CONNECTION_WINDOW_BYTES));
     transport.max_idle_timeout(Some(IDLE_TIMEOUT.try_into().map_err(io::Error::other)?));
     server.transport_config(Arc::new(transport));
@@ -90,6 +89,7 @@ pub async fn serve_quic(
             else {
                 return;
             };
+            let quic = connection.clone();
             let connection = quic_connection::Connection::new(connection);
             let last_accepted = connection.last_accepted();
             let Ok(mut connection) = h3::server::builder()
@@ -112,7 +112,7 @@ pub async fn serve_quic(
                         .reset(h3::error::Code::H3_REQUEST_REJECTED.value());
                     continue;
                 }
-                let client_left = last_accepted.take();
+                let (client, quic) = (last_accepted.take(), quic.clone());
                 let runner = Arc::clone(&runner);
                 let without_a_request = Arc::clone(&without_a_request);
                 tokio::spawn(async move {
@@ -121,8 +121,13 @@ pub async fn serve_quic(
                     // headers may take, and `quic_frames` how much of them may arrive.
                     match resolver.resolve_request().await {
                         Ok((request, stream)) => {
-                            let served =
-                                serve_h3_request(request, stream, client_left, received, &runner);
+                            let served = serve_h3_request(
+                                request,
+                                stream,
+                                (client, &quic),
+                                received,
+                                &runner,
+                            );
                             let _answered = served.await;
                         }
                         // Headers that were read whole and are too long, or are no request, have
@@ -147,7 +152,7 @@ pub async fn serve_quic(
 async fn serve_h3_request(
     request: http::Request<()>,
     stream: h3::server::RequestStream<quic_stream::BidiStream, Bytes>,
-    client_left: ClientLeft,
+    (client, quic): (Client, &quinn::Connection),
     received: Instant,
     runner: &Runner,
 ) -> Result<(), h3::error::StreamError> {
@@ -164,22 +169,29 @@ async fn serve_h3_request(
         .headers()
         .get(http::header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok()?.parse::<usize>().ok());
-    let read = if let Some(limit) = runner.streamed_limit(method, path, key) {
-        let (sender, streamed) = StreamedBody::channel();
-        let declared = declared.and_then(|declared| u64::try_from(declared).ok());
-        tokio::spawn(body::pump_h3(incoming, sender, limit, declared));
-        Some(Ok((Bytes::new(), Some(streamed))))
-    } else {
-        let limit = runner.body_limit(method, path, key);
-        if limit == 0 || declared == Some(0) {
-            // Answered from its headers: a request the runner refuses whatever its body says,
-            // or one that has no body. Nothing is read and nothing is held.
-            Some(Ok((Bytes::new(), None)))
-        } else if declared.is_some_and(|declared| declared > limit) {
+    let intake = runner.intake(method, path, key);
+    if !matches!(intake, Intake::Answered(_)) {
+        // Whoever holds a key may have as much on the way as its uploads need.
+        quic.set_receive_window(QUIC_CONNECTION_WINDOW_BYTES.into());
+    }
+    let read = match intake {
+        // Refused, or a health check: the body is not read, and nothing is held.
+        Intake::Answered(response) => Some(Err(*response)),
+        Intake::Streamed(limit) => {
+            let (sender, streamed) = StreamedBody::channel();
+            let declared = declared.and_then(|declared| u64::try_from(declared).ok());
+            tokio::spawn(body::pump_h3(incoming, sender, limit, declared));
+            Some(Ok((Bytes::new(), Some(streamed))))
+        }
+        Intake::Whole { .. } if declared == Some(0) => Some(Ok((Bytes::new(), None))),
+        Intake::Whole { limit, .. } if declared.is_some_and(|declared| declared > limit) => {
             Some(Err(payload_too_large()))
-        } else {
+        }
+        Intake::Whole {
+            limit,
+            room: mut held,
+        } => {
             // Room is taken as the body arrives, not for what the headers declare.
-            let mut held = runner.body_room(key);
             let read = read_body(&mut incoming, limit, &mut held);
             match tokio::time::timeout(BODY_READ_TIMEOUT, read).await {
                 // HTTP/3 frames a body without its `Content-Length`, so a body of another
@@ -227,7 +239,7 @@ async fn serve_h3_request(
             // has to reach its end does so without it.
             tokio::select! {
                 response = handled => response,
-                () = client_left => return Ok(()),
+                () = client.left => return Ok(()),
             }
         }
         Some(Err(refused)) => refused,
@@ -235,47 +247,7 @@ async fn serve_h3_request(
     };
     // The body's room in the budget is held for as long as the request held the body.
     drop(room);
-    answer(&mut stream, response, runner).await
-}
-
-/// Sends the runner's answer, and journals the request once it is out.
-async fn answer(
-    stream: &mut h3::server::RequestStream<SendStream, Bytes>,
-    mut response: RunnerResponse,
-    runner: &Runner,
-) -> Result<(), h3::error::StreamError> {
-    let mut head = http::Response::new(());
-    *head.status_mut() = http::StatusCode::from_u16(response.status)
-        .unwrap_or(http::StatusCode::INTERNAL_SERVER_ERROR);
-    apply_headers(head.headers_mut(), &response.headers);
-    let entry = response.journal.take();
-    let body = Bytes::from(std::mem::take(&mut response.body));
-    let mut rest = response.stream.take();
-    let complete = response.complete.take();
-    let sent = async {
-        stream.send_response(head).await?;
-        if !body.is_empty() || rest.is_none() {
-            stream.send_data(body).await?;
-        }
-        if let Some(rest) = rest.as_mut() {
-            while let Some(chunk) = rest.recv().await {
-                stream.send_data(chunk).await?;
-            }
-        }
-        // A stream its producer cut short is reset rather than finished, as on TCP.
-        if cut_short(complete.as_ref()) {
-            stream.stop_stream(h3::error::Code::H3_INTERNAL_ERROR);
-            return Ok(());
-        }
-        stream.finish().await
-    }
-    .await;
-    // Journaled once the answer is out, or once sending it failed: as on TCP, the request was
-    // served either way.
-    if let Some(entry) = entry {
-        runner.journal().record(entry);
-    }
-    sent
+    answer(&mut stream, response, &client.piece, runner).await
 }
 
 /// Reads a request body up to the cap, charging `room` for each piece as it arrives; a body that

@@ -23,7 +23,7 @@ pub(super) use answer::{Ran, ran};
 
 use super::{
     Runner, RunnerResponse, Timing, detached, entry, exec_contract, millis, outcome,
-    params::ExecParams, refused_sandbox, shell, with_journal,
+    params::ExecParams, refused_sandbox, routing::Route, shell, with_journal,
 };
 
 /// A command that passed every check and now holds its sandbox's lifecycle slot.
@@ -149,7 +149,10 @@ impl Runner {
         let admitted = id
             .instance_id()
             .ok_or_else(unaddressed)
-            .and_then(|instance| self.admitted(principal, &instance, TurnUse::Work));
+            .and_then(|instance| {
+                self.has_read(principal, Route::Exec(id.as_str()))?;
+                self.admitted(principal, &instance, TurnUse::Work)
+            });
         let backend = match admitted {
             Ok(backend) => backend,
             Err(refused) => {
@@ -185,7 +188,7 @@ pub(super) fn command_entry(
     entry
 }
 
-/// One command's argv, chosen by [`shell::plan`] and admitted by the machine's exec contract.
+/// One command line as the guest's shell is given it, admitted by the machine's exec contract.
 #[cfg(test)]
 pub(super) fn exec_command(
     text: &str,
@@ -200,7 +203,7 @@ pub(super) fn exec_command(
     )
 }
 
-/// Builds one runner command, wrapping scripts above 4096 bytes via stdin when stdin is empty.
+/// Builds one runner command, sending a line above 4096 bytes on stdin when stdin is empty.
 pub(super) fn exec_command_in(
     text: &str,
     shell_free_exec: bool,
@@ -208,24 +211,16 @@ pub(super) fn exec_command_in(
     context: &CommandContext,
 ) -> Result<DirectCommand, PlatformError> {
     let wrapped_context;
-    let (program, arguments, effective_context) = if shell::should_wrap_via_stdin(text, context) {
-        let flag = if shell_free_exec { "-c" } else { "-lc" };
+    let (line, effective_context) = if shell::should_wrap_via_stdin(text, context) {
         wrapped_context = shell::context_with_script_stdin(context, text).ok_or_else(|| {
             PlatformError::invalid_param("command", "the command is not one this runner can send")
         })?;
-        (
-            shell::SHELL,
-            vec![flag, shell::LONG_COMMAND_WRAPPER],
-            &wrapped_context,
-        )
+        (shell::LONG_LINE_READER, &wrapped_context)
     } else {
-        let (program, arguments) = match shell::plan(text, shell_free_exec) {
-            shell::Plan::LoginShell(command) => (shell::SHELL, vec!["-lc", command]),
-            shell::Plan::PlainShell(command) => (shell::SHELL, vec!["-c", command]),
-            shell::Plan::Direct { program, arguments } => (program, arguments),
-        };
-        (program, arguments, context)
+        (text, context)
     };
+    // Without the `--` a shell reads a line that begins with `-` or `+` as options of its own.
+    let (program, arguments) = (shell::SHELL, [shell::flag(shell_free_exec), "--", line]);
     exec_contract::admit_in(program, &arguments, timeout_millis, effective_context)
         .map_err(exec_contract::Refusal::error)?;
     let unbuildable =

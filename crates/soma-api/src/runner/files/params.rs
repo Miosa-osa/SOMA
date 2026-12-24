@@ -9,12 +9,14 @@
 
 use serde_json::{Map, Value};
 
+use crate::document;
+
 /// Why the parameters could not be read at all.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ParamsRefused {
     /// The query string is not valid percent-encoded UTF-8 text.
     Query,
-    /// The body is present and is not one JSON object.
+    /// The body is present and is not one JSON object, or holds more values than one may.
     Body,
 }
 
@@ -41,8 +43,8 @@ impl Params {
             fields.insert(name, Value::String(value));
         }
         if body.iter().any(|byte| !byte.is_ascii_whitespace()) {
-            match serde_json::from_slice::<Value>(body) {
-                Ok(Value::Object(object)) => fields.extend(object),
+            match document::parse(body) {
+                Some(Value::Object(object)) => fields.extend(object),
                 _ => return Err(ParamsRefused::Body),
             }
         }
@@ -92,7 +94,7 @@ impl Params {
 }
 
 /// Decodes one query component: `+` is a space and `%XX` is the byte it names.
-fn decode(component: &str) -> Option<String> {
+pub(super) fn decode(component: &str) -> Option<String> {
     let bytes = component.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut index = 0;

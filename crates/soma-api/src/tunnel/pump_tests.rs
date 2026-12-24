@@ -16,7 +16,14 @@ async fn the_last_bytes_of_a_message_reach_a_client_whose_end_buffers() {
     let (mut guest, guest_end) = tokio::net::UnixStream::pair().expect("pair");
     let tunnel = tokio::spawn(async move {
         let client_end = tokio::io::BufStream::new(client_end);
-        pump(client_end, guest_end, Duration::from_secs(30), || {}).await;
+        pump(
+            client_end,
+            guest_end,
+            Duration::from_secs(30),
+            || {},
+            || true,
+        )
+        .await;
     });
     guest.write_all(b"ready").await.expect("guest writes");
     let mut got = [0_u8; 5];
@@ -25,6 +32,37 @@ async fn the_last_bytes_of_a_message_reach_a_client_whose_end_buffers() {
         .expect("the message arrives while the tunnel is open")
         .expect("read");
     assert_eq!(&got, b"ready");
+    tunnel.abort();
+}
+
+/// Bytes that go unreported leave the sandbox's idle timer behind the traffic, so a sandbox with a
+/// short idle timeout can be ended with its tunnel in use.
+#[tokio::test]
+async fn every_message_is_reported_however_soon_it_follows_the_last() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let (mut client, client_end) = tokio::io::duplex(1024);
+    let (mut guest, guest_end) = tokio::net::UnixStream::pair().expect("pair");
+    let (report, mut reported) = tokio::sync::mpsc::unbounded_channel();
+    let tunnel = tokio::spawn(async move {
+        let touch = || {
+            let _heard = report.send(());
+        };
+        pump(
+            client_end,
+            guest_end,
+            Duration::from_secs(30),
+            touch,
+            || true,
+        )
+        .await;
+    });
+    for message in ["the first bytes", "a message right after them", "the last"] {
+        guest.write_all(b"x").await.expect("guest writes");
+        client.read_exact(&mut [0_u8]).await.expect("it arrives");
+        tokio::time::timeout(Duration::from_secs(5), reported.recv())
+            .await
+            .expect(message);
+    }
     tunnel.abort();
 }
 

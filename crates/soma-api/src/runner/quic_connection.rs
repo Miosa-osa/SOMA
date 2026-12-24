@@ -18,7 +18,7 @@ use h3::{
 
 use crate::runner::{
     quic_frames::FrameBoundaries,
-    quic_request::{Accepting, ClientLeft, accepting},
+    quic_request::{Accepting, Client, Piece, accepting},
     quic_stream::{BidiStream, RecvStream},
 };
 
@@ -31,21 +31,24 @@ pub(crate) struct Connection {
     last_accepted: LastAccepted,
 }
 
-/// Whether the client of the request stream accepted last is gone, for whoever serves it.
+/// The client of the request stream accepted last, for whoever serves it.
 ///
 /// `h3` hands a request on without the stream it came on, but it hands on the one it has just
 /// accepted, before it accepts another.
 #[derive(Clone, Default)]
-pub(crate) struct LastAccepted(Arc<Mutex<Option<ClientLeft>>>);
+pub(crate) struct LastAccepted(Arc<Mutex<Option<Client>>>);
 
 impl LastAccepted {
-    fn held(&self) -> MutexGuard<'_, Option<ClientLeft>> {
+    fn held(&self) -> MutexGuard<'_, Option<Client>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(crate) fn take(&self) -> ClientLeft {
+    pub(crate) fn take(&self) -> Client {
         let last = self.held().take();
-        last.unwrap_or_else(|| Box::pin(std::future::pending()))
+        last.unwrap_or_else(|| Client {
+            left: Box::pin(std::future::pending()),
+            piece: Piece::default(),
+        })
     }
 }
 
@@ -92,7 +95,7 @@ impl quic::Connection<Bytes> for Connection {
         let accepted = ready!(accepting.as_mut().poll(context));
         self.accepting = None;
         let accepted = accepted?;
-        *self.last_accepted.held() = Some(accepted.client_left);
+        *self.last_accepted.held() = Some(accepted.client);
         Poll::Ready(Ok(BidiStream::new(accepted.send, accepted.recv)))
     }
 

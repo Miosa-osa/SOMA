@@ -52,7 +52,7 @@ Three questions decided the design.
    A new API process finds a surviving machine the same way the old one did.
    After it reports `Ready::Launched` the host never uses its standard output or the handoff socket again, so nothing ties it to its parent.
 3. What does the runner do with a recovered sandbox?
-   `recover_sandboxes` lists the durable store and re-adopts each Active or Executing entry whose machine name carries the tenant label the runner wrote at create.
+   `recover_sandboxes` lists the durable store and re-adopts each entry whose machine name carries the tenant label the runner wrote at create.
    An entry without the label was not created through the runner and stays unreachable through it.
    Its creation time is not recorded, so a recovered sandbox gets the runner's default idle timeout.
    The listing must succeed for any of this to run, which is why a failed launch's unreadable receipt mattered (SOMA PR #65).

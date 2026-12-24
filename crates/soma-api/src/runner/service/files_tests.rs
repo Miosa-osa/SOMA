@@ -6,7 +6,7 @@ use std::sync::Arc;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 use super::{
-    Runner,
+    Intake, Runner,
     flow_tests::{Engine, body_of, call, created_id, runner},
 };
 use crate::runner::{files::MAX_JSON_WRITE_BODY_BYTES, ids::SandboxId, keys::tests::TOKEN};
@@ -231,24 +231,20 @@ async fn only_an_admitted_json_write_may_carry_a_large_body() {
     let write = on(id.as_str(), "fs/write");
     let bearer = format!("Bearer {TOKEN}");
 
-    assert_eq!(
-        runner.body_limit(&http::Method::POST, &write, Some(&bearer)),
-        MAX_JSON_WRITE_BODY_BYTES
-    );
-    assert_eq!(
-        runner.body_limit(&http::Method::POST, &write, Some("Bearer msk_unknown")),
-        0,
-        "an unadmitted request is refused from its headers, with no body read"
-    );
-    assert_eq!(
-        runner.body_limit(&http::Method::POST, "/api/v1/nowhere", Some(&bearer)),
-        0,
-        "and so is a route that does not exist"
-    );
-    assert_eq!(
-        runner.body_limit(&http::Method::POST, &on(id.as_str(), "exec"), Some(&bearer)),
-        super::MAX_BODY_BYTES
-    );
+    let (post, nowhere) = (http::Method::POST, "/api/v1/nowhere");
+    let whole = |path: &str| match runner.intake(&post, path, Some(&bearer)) {
+        Intake::Whole { limit, .. } => limit,
+        other => panic!("{path} must be read whole, got {other:?}"),
+    };
+    let answered = |path: &str, key: &str| match runner.intake(&post, path, Some(key)) {
+        Intake::Answered(response) => response.status,
+        other => panic!("{path} must be answered with no body read, got {other:?}"),
+    };
+
+    assert_eq!(whole(&write), MAX_JSON_WRITE_BODY_BYTES);
+    assert_eq!(whole(&on(id.as_str(), "exec")), super::MAX_BODY_BYTES);
+    assert_eq!(answered(&write, "Bearer msk_unknown"), 401);
+    assert_eq!(answered(nowhere, &bearer), 404);
 }
 
 /// Each append finds where the file ends, or that there is none, before it writes.

@@ -144,6 +144,15 @@ impl Sandboxes {
         true
     }
 
+    /// Moves the hard deadline of a sandbox to now: only a destroy is taken for it from here on,
+    /// and every sweep tries to end it until one has.
+    pub(in crate::runner) fn fall_due(&self, id: &SandboxId) {
+        if let Some(record) = self.lock().get_mut(id) {
+            record.clock.fall_due(Instant::now());
+        }
+        self.settle(id);
+    }
+
     /// Whether `id` may be a sandbox of the previous run that is still to be recovered.
     ///
     /// Recorded for a restore first, it would be passed over by the recovery, which has its key,
@@ -180,8 +189,8 @@ impl Sandboxes {
     /// name.
     ///
     /// `owed` is the sandboxes the state store still has but a recovery could not adopt: a
-    /// record it could not read, a release still in flight. Their entries are kept, because the
-    /// start that can read them again needs the deadline, key and project they hold.
+    /// record it could not read. Their entries are kept, because the start that can read them
+    /// again needs the deadline, key and project they hold.
     pub fn prune_ledger(&self, owed: &HashSet<SandboxId>) {
         if let Some(ledger) = &self.ledger {
             ledger.prune(|id| owed.contains(id) || self.lock().contains_key(id));

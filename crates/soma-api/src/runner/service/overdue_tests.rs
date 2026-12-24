@@ -98,4 +98,11 @@ async fn an_overdue_sandbox_is_not_found_to_extend_restore_and_fork() {
     assert!(engine.restore_names.lock().expect("names").is_empty());
     not_found(&post("/fork", fork).await, "a fork onto the overdue copy");
     assert_eq!(engine.forks.load(Ordering::SeqCst), 1);
+
+    // The checkpoint outlives its source, and is still forked and discarded.
+    let elsewhere = format!(r#"{{"checkpoint_id":"{checkpoint}"}}"#);
+    assert_eq!(post("/fork", elsewhere).await.status, 200);
+    let discard = format!("{path}/checkpoints/{checkpoint}");
+    let discarded = call(&runner, http::Method::DELETE, &discard, "").await;
+    assert_eq!(discarded.status, 200);
 }

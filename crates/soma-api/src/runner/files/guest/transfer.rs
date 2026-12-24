@@ -71,6 +71,9 @@ pub(crate) fn read_whole(
                 if bytes.len() > cap {
                     return Err(Stop::Refused(FileRefusal::TooLarge));
                 }
+                if !guest.room(bytes.len()) {
+                    return Err(Stop::NoRoom);
+                }
                 // Its beginning cannot be read again alone, so all of it is.
                 if bytes.len() > RECORD
                     && !read_at_once(guest, path)?.starts_with(beginning(&bytes))
@@ -83,6 +86,9 @@ pub(crate) fn read_whole(
         };
         if contents.len().saturating_add(bytes.len()) > cap {
             return Err(Stop::Refused(FileRefusal::TooLarge));
+        }
+        if !guest.room(bytes.len()) {
+            return Err(Stop::NoRoom);
         }
         let empty = bytes.is_empty();
         contents.extend_from_slice(&bytes);

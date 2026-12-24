@@ -3,8 +3,9 @@ use std::fmt;
 use serde_json::Value;
 use soma::{Capabilities, CpuTier, DirectCommand, MachineShape, OciImage};
 
-use crate::runner::{
-    config::LaunchConfig, idle::MAX_IDLE_TIMEOUT_SECONDS, public_wire::PlatformError,
+use crate::{
+    document,
+    runner::{config::LaunchConfig, idle::MAX_IDLE_TIMEOUT_SECONDS, public_wire::PlatformError},
 };
 
 mod exec;
@@ -253,8 +254,8 @@ fn object(body: &[u8]) -> Result<serde_json::Map<String, Value>, PlatformError> 
     if body.iter().all(u8::is_ascii_whitespace) {
         return Ok(serde_json::Map::new());
     }
-    match serde_json::from_slice(body) {
-        Ok(Value::Object(map)) => Ok(map),
+    match document::parse(body) {
+        Some(Value::Object(map)) => Ok(map),
         _ => Err(PlatformError::new(
             400,
             "INVALID_JSON",

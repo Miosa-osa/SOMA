@@ -22,7 +22,7 @@ use std::{sync::Arc, time::Duration, time::Instant};
 
 use bytes::Bytes;
 use serde::Serialize;
-use tokio::sync::mpsc::{self, error::SendTimeoutError};
+use tokio::{sync::mpsc, time::timeout};
 
 use crate::runner::{
     backend::{Backend, Busy},
@@ -31,6 +31,7 @@ use crate::runner::{
     limits,
     public_wire::PlatformError,
     sandboxes::Sandboxes,
+    unread::{OWN_COMMAND_BYTES, Stream},
 };
 
 mod split;
@@ -49,8 +50,10 @@ use super::{
 const KEEPALIVE: Duration = Duration::from_secs(10);
 /// Events buffered for a slow reader before the producer waits.
 const STREAM_BUFFER: usize = 16;
-/// How long the output of one stream waits for its reader, over all of its events. The tests stall a reader on purpose, so they wait
-/// a fraction of a second for what a deployment waits two minutes for.
+/// How long the output of one stream waits for its reader, over all of its events. It cannot be
+/// given more for what the reader has taken: the machine's host gives a caller up that has kept it
+/// waiting for two and a half minutes in all, and the sandbox is then lost (ADR 0049). The tests
+/// stall a reader on purpose, so they wait a fraction of a second for it.
 const STREAM_STALL_TIMEOUT: Duration = if cfg!(test) {
     Duration::from_millis(200)
 } else {
@@ -111,6 +114,10 @@ impl Runner {
             sandboxes: Arc::clone(&self.sandboxes),
             journal: self.journal.clone(),
             sender,
+            unread: self
+                .unread
+                .account(&principal.key.tenant_id)
+                .stream(OWN_COMMAND_BYTES),
         };
         let principal = principal.clone();
         tokio::spawn(async move {
@@ -135,6 +142,8 @@ struct Run {
     sandboxes: Arc<Sandboxes>,
     journal: Journal,
     sender: mpsc::Sender<Bytes>,
+    /// What the events take of the tenant's unread answers.
+    unread: Stream,
 }
 
 impl Run {
@@ -145,7 +154,7 @@ impl Run {
         id: &crate::runner::ids::SandboxId,
         request: soma::ExecuteMachineRequest,
     ) -> (u16, Option<i32>) {
-        let events = self.sender.clone();
+        let (events, unread) = (self.sender.clone(), self.unread.clone());
         let runtime = tokio::runtime::Handle::current();
         let call = self.backend.call(move |facade| {
             let (mut stdout, mut stderr) = (Utf8Splitter::default(), Utf8Splitter::default());
@@ -160,17 +169,22 @@ impl Run {
                     return;
                 }
                 let data = crate::runner::public_wire::encode(&Text { text: &text });
-                // The command runs on a blocking thread, so waiting for a slow reader here is
-                // backpressure on the guest exchange. A reader that has kept it waiting for the stall
-                // limit is gone: the command runs on to its own end and its output is dropped,
-                // instead of this thread, its lease and the sandbox waiting on the reader. The
+                // Waiting for a slow reader here holds this blocking thread, its lease and the
+                // sandbox's turn, and not the guest: the machine's process reads the guest on and
+                // holds the untaken output, up to the command's allowance (ADR 0049). A reader
+                // that has kept it waiting for the stall limit is gone: the command runs on to its
+                // own end and its output is dropped, instead of all that waiting on the reader. The
                 // drop is reported with the result, so the stream cannot end as a whole one.
                 let began = Instant::now();
-                let sent = events.send_timeout(frame(name, &data), left);
-                stopped = match runtime.block_on(sent) {
-                    Ok(()) => None,
-                    Err(SendTimeoutError::Timeout(_)) => Some(true),
-                    Err(SendTimeoutError::Closed(_)) => Some(false),
+                let event = frame(name, &data);
+                let sent = async {
+                    let (_, room) = unread.next(event.len()).await;
+                    events.send(room.keep(event)).await
+                };
+                stopped = match runtime.block_on(async { timeout(left, sent).await }) {
+                    Ok(Ok(())) => None,
+                    Err(_elapsed) => Some(true),
+                    Ok(Err(_closed)) => Some(false),
                 };
                 left = left.saturating_sub(began.elapsed());
             };

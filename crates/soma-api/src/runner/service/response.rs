@@ -11,6 +11,7 @@ impl RunnerResponse {
             status,
             headers: Vec::new(),
             body,
+            room: None,
             stream: None,
             journal: None,
             tunnel: None,

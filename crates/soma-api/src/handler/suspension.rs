@@ -247,7 +247,8 @@ fn refusal(failure: &SuspensionFailure) -> ApiError {
         SuspensionFailure::OtherHost => ApiError::new(
             409,
             "suspension_other_host",
-            "the suspension was taken on a host with another processor and cannot resume here",
+            "the suspension was taken on another processor, or on this one before a kernel or \
+             microcode update changed what it reports, and cannot resume here as it is now",
             false,
         ),
         SuspensionFailure::NoImage => ApiError::invalid(

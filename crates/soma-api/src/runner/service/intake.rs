@@ -6,12 +6,20 @@
 //! answered from its headers, and nobody can make this process hold bytes just by sending them.
 //! An admitted caller's bodies are bounded one by one, and together by a budget, so that many
 //! connections each within their own bound still cannot hold more than the budget at once.
+//!
+//! What is decided is one value, from one look at the key. A request whose body is not read is
+//! answered here and goes no further, so a key that arrives a moment later cannot turn an unread
+//! body into an empty one: an upload would have published an empty file for it.
 
-use crate::runner::files::{self, FileCall};
+use crate::runner::{
+    files::{self, FileCall},
+    keys::Refusal,
+};
 
 use super::{
-    MAX_BODY_BYTES, Runner,
+    MAX_BODY_BYTES, Runner, RunnerResponse,
     routing::{Route, route},
+    timing::Timing,
 };
 
 mod budget;
@@ -19,64 +27,64 @@ mod budget;
 pub(super) use budget::Budget;
 pub use budget::{BodyRoom, Unkept};
 
+/// What the transport does with one request's body.
+#[derive(Debug)]
+pub enum Intake {
+    /// Leaves it unread and sends this answer; the runner is not asked again.
+    Answered(Box<RunnerResponse>),
+    /// Hands it on as it arrives, up to this many bytes.
+    Streamed(u64),
+    /// Reads it whole first, up to `limit` bytes, charging `room` as they arrive
+    /// ([`BodyRoom::keep`]). The transport keeps the room for as long as it holds the body.
+    Whole { limit: usize, room: BodyRoom },
+}
+
 impl Runner {
-    /// The most body bytes the transport reads for this request before handing it on; `0` is a
-    /// request answered from its headers, whose body is not read at all.
+    /// Decides what the transport does with this request's body, before any of it is read.
     ///
     /// Every admitted request takes the loopback service's bound, except a JSON file write: that
-    /// one carries a file of up to the route's own bound as base64. The key is checked before
-    /// any allowance is granted, because the body is read before the request is dispatched, and
-    /// a bound anyone could claim would let anyone make this process buffer it.
+    /// one carries a file of up to the route's own bound as base64. An upload is streamed. The
+    /// key is checked before any allowance is granted, because a bound anyone could claim would
+    /// let anyone make this process buffer it.
     #[must_use]
-    pub fn body_limit(
-        &self,
-        method: &http::Method,
-        path: &str,
-        authorization: Option<&str>,
-    ) -> usize {
+    pub fn intake(&self, method: &http::Method, path: &str, authorization: Option<&str>) -> Intake {
         let route = route(method, path);
-        if matches!(route, Route::Health | Route::NotFound)
-            || self.keys.admit(authorization).is_err()
-        {
-            return 0;
-        }
+        let answered = |response: RunnerResponse| {
+            Intake::Answered(Box::new(
+                response.header("server-timing", Timing::default().header()),
+            ))
+        };
         match route {
+            Route::Health => return answered(self.health()),
+            Route::NotFound => return answered(RunnerResponse::refusal(404, "not_found")),
+            _ => {}
+        }
+        let principal = match self.keys.admit(authorization) {
+            Ok(principal) => principal,
+            Err(refusal) => return answered(unadmitted(refusal)),
+        };
+        let limit = match route {
+            Route::Files(_, FileCall::Upload) => {
+                return Intake::Streamed(files::MAX_UPLOAD_BODY_BYTES);
+            }
+            Route::Files(_, FileCall::RawUpload) => {
+                return Intake::Streamed(files::MAX_UPLOAD_FILE_BYTES);
+            }
             Route::Files(_, FileCall::Write) => files::MAX_JSON_WRITE_BODY_BYTES,
             _ => MAX_BODY_BYTES,
+        };
+        Intake::Whole {
+            limit,
+            room: self.bodies.room(Some(principal.key.tenant_id.clone())),
         }
     }
+}
 
-    /// The most bytes a body handed on as it arrives may carry, or `None` for a request whose
-    /// body is read whole first.
-    ///
-    /// Only an upload from an admitted key is streamed, for the reason [`Self::body_limit`]
-    /// gives: an unadmitted one is refused unauthorized with its body unread.
-    #[must_use]
-    pub fn streamed_limit(
-        &self,
-        method: &http::Method,
-        path: &str,
-        authorization: Option<&str>,
-    ) -> Option<u64> {
-        match route(method, path) {
-            Route::Files(_, FileCall::Upload) if self.keys.admit(authorization).is_ok() => {
-                Some(files::MAX_UPLOAD_BODY_BYTES)
-            }
-            Route::Files(_, FileCall::RawUpload) if self.keys.admit(authorization).is_ok() => {
-                Some(files::MAX_UPLOAD_FILE_BYTES)
-            }
-            _ => None,
-        }
-    }
-
-    /// Empty room in the body budget for one request, charged to the tenant its key belongs to
-    /// as the body's bytes arrive ([`BodyRoom::keep`]).
-    ///
-    /// The caller keeps the room for as long as it holds the body.
-    #[must_use]
-    pub fn body_room(&self, authorization: Option<&str>) -> BodyRoom {
-        let tenant = self.keys.admit(authorization).ok();
-        self.bodies
-            .room(tenant.map(|principal| principal.key.tenant_id.clone()))
+/// The answer to a request whose key the table does not admit.
+pub(super) fn unadmitted(refusal: Refusal) -> RunnerResponse {
+    match refusal {
+        Refusal::Unauthorized => RunnerResponse::refusal(401, "unauthorized"),
+        Refusal::Forbidden => RunnerResponse::refusal(403, "forbidden"),
+        Refusal::NotLoaded => RunnerResponse::feed_stale(),
     }
 }

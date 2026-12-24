@@ -159,13 +159,29 @@ impl KeyTable {
     /// [`Refusal::NotLoaded`] for a well-formed token the table lacks before any snapshot has ended,
     /// and [`Refusal::Forbidden`] for a known key whose tenant may not use the runner.
     pub fn admit(&self, authorization: Option<&str>) -> Result<Principal, Refusal> {
-        let token = authorization
-            .and_then(|value| value.strip_prefix("Bearer "))
-            .filter(|token| token.starts_with("msk_"))
-            .ok_or(Refusal::Unauthorized)?;
-        let hash: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+        self.admit_hash(&Self::hash_of(authorization).ok_or(Refusal::Unauthorized)?)
+    }
+
+    /// The hash the table knows a well-formed token of an `Authorization` header value by.
+    #[must_use]
+    pub fn hash_of(authorization: Option<&str>) -> Option<[u8; 32]> {
+        let token = authorization?.strip_prefix("Bearer ")?;
+        token
+            .starts_with("msk_")
+            .then(|| Sha256::digest(token.as_bytes()).into())
+    }
+
+    /// [`Self::admit`] for a caller that keeps the hash of its token and not the token.
+    ///
+    /// A key admitted once is taken out of the table only by its revoke, or by a completed
+    /// snapshot that no longer lists it. A feed that is late or away takes none out.
+    ///
+    /// # Errors
+    ///
+    /// Returns what [`Self::admit`] does.
+    pub fn admit_hash(&self, hash: &[u8; 32]) -> Result<Principal, Refusal> {
         let state = self.read();
-        let joined = state.live.keys.get(&hash).cloned();
+        let joined = state.live.keys.get(hash).cloned();
         let joined = joined.ok_or(if state.basis == Basis::Unloaded {
             Refusal::NotLoaded
         } else {

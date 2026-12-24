@@ -21,8 +21,6 @@ const CHUNK: usize = 16 * 1024;
 const POLL: Duration = Duration::from_secs(1);
 /// How long an ended tunnel waits for each end to accept its close.
 const CLOSE_GRACE: Duration = Duration::from_secs(5);
-/// How often traffic is reported as sandbox activity.
-const TOUCH_EVERY: Duration = Duration::from_secs(15);
 
 // ---------------------------------------------------------------------------------------------
 // Blocking pump (the loopback face)
@@ -48,10 +46,14 @@ pub fn pump_blocking(client: &TcpStream, guest: &UnixStream, idle: Duration) {
     let stop = Arc::new(AtomicBool::new(false));
     let upstream = {
         let (clock, stop) = (Arc::clone(&clock), Arc::clone(&stop));
-        thread::spawn(move || {
+        thread::Builder::new().spawn(move || {
             copy_blocking(&mut client_read, &mut guest_write, &clock, &stop, idle);
             let _ignored = guest_write.shutdown(Shutdown::Write);
         })
+    };
+    // A host with no thread to give ends this tunnel, and not the service.
+    let Ok(upstream) = upstream else {
+        return;
     };
     copy_blocking(&mut guest_read, &mut client_write, &clock, &stop, idle);
     // The guest ended its side, so nothing the client sends can be answered: the tunnel is over,
@@ -163,10 +165,17 @@ impl Clock {
 // ---------------------------------------------------------------------------------------------
 
 /// Pumps bytes between `client` and `guest` until both directions end, one errors, or `idle`
-/// passes with no bytes moving. `touch` is called while bytes move, at most every
-/// `TOUCH_EVERY` (15 s), so a busy tunnel keeps its sandbox from idling out.
-pub async fn pump<C>(client: C, guest: tokio::net::UnixStream, idle: Duration, touch: impl Fn())
-where
+/// passes with no bytes moving. `touch` is called each time bytes were passed on, so the sandbox's
+/// idle timer runs from the last of them: a report left out would let the timer run ahead of the
+/// traffic. It must be cheap. `allowed` is asked every second, whether or not bytes move, and the tunnel ends
+/// once it answers no.
+pub async fn pump<C>(
+    client: C,
+    guest: tokio::net::UnixStream,
+    idle: Duration,
+    touch: impl Fn(),
+    allowed: impl Fn() -> bool,
+) where
     C: AsyncRead + AsyncWrite + Unpin,
 {
     let clock = Clock::new();
@@ -178,7 +187,7 @@ where
         let watchdog = async {
             loop {
                 tokio::time::sleep(POLL).await;
-                if clock.idle_for() >= idle {
+                if clock.idle_for() >= idle || !allowed() {
                     return;
                 }
             }
@@ -209,7 +218,6 @@ where
     W: AsyncWrite + Unpin,
 {
     let mut buffer = vec![0_u8; CHUNK];
-    let mut touched = Instant::now();
     loop {
         match from.read(&mut buffer).await {
             Ok(0) | Err(_) => break,
@@ -220,10 +228,7 @@ where
                     return;
                 }
                 clock.mark();
-                if touched.elapsed() >= TOUCH_EVERY {
-                    touch();
-                    touched = Instant::now();
-                }
+                touch();
             }
         }
     }
