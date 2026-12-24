@@ -80,11 +80,8 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                     Err(ManagedFailure::State(ManagedStateError::OperationConflict))
                 }
             }
-            DurablePhase::Terminal {
-                operation_id: existing_operation,
-                ..
-            } if existing_operation == *operation_id => {
-                Err(ManagedFailure::State(ManagedStateError::OperationConflict))
+            phase @ DurablePhase::Terminal { .. } if ended_under(&phase, operation_id) => {
+                self.admit_reused_identity(revision, instance_id, mode, phase)
             }
             // A destroyed Instance is gone, which is also what inspecting it answers. Recording a
             // stop over the destroy would make it read as one that can be started again.
@@ -148,6 +145,35 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             DurablePhase::Terminating { .. } => {
                 Err(ManagedFailure::State(ManagedStateError::OperationConflict))
             }
+        }
+    }
+
+    /// Admits a request whose identity already names a different operation that ended the Instance.
+    ///
+    /// A host that keeps an Instance's checkpoints answers its destroy with a stop under the
+    /// destroy's own identity (`MachineDestroy::from_stop`). Once the checkpoints are gone the same
+    /// destroy is repeated, and it finishes here instead of conflicting with the stop it was
+    /// recorded as, which no repeat could ever get past (ADR 0104). Any other reuse conflicts.
+    fn admit_reused_identity(
+        &self,
+        revision: crate::StateRevision,
+        instance_id: &crate::InstanceId,
+        mode: TerminationMode,
+        phase: DurablePhase,
+    ) -> Result<TerminationAdmission, ManagedFailure> {
+        match phase {
+            DurablePhase::Terminal {
+                operation: crate::OperationKind::Stop,
+                basis,
+                receipt,
+                ..
+            } if matches!(mode, TerminationMode::Forced)
+                && receipt.cleanup().is_complete()
+                && matches!(receipt.terminal_status(), crate::TerminalStatus::Stopped) =>
+            {
+                self.admit_ended_destroy(revision, instance_id, mode, *basis)
+            }
+            _ => Err(ManagedFailure::State(ManagedStateError::OperationConflict)),
         }
     }
 
@@ -219,6 +245,11 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             fingerprint,
         }))
     }
+}
+
+/// Whether `phase` is the end of the Instance recorded under `operation_id`.
+fn ended_under(phase: &DurablePhase, operation_id: &crate::OperationId) -> bool {
+    matches!(phase, DurablePhase::Terminal { operation_id: existing, .. } if existing == operation_id)
 }
 
 /// A destroy of a launch left launching rolls it back; any other request waits for recovery.

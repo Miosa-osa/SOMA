@@ -36,6 +36,7 @@ pub(crate) fn launch(
     machine_name: Option<&MachineName>,
     shape: &MachineShape,
     windowed: bool,
+    eco_cpu: bool,
 ) -> RequestFingerprint {
     let mut encoder = CanonicalHash::new(b"soma.managed-launch.v2");
     workload_fields(&mut encoder, workload);
@@ -48,7 +49,34 @@ pub(crate) fn launch(
     if windowed {
         encoder.field(b"windowed_egress", b"1");
     }
+    // The eco CPU tier joins the digest the same way (ADR 0101), so a create replayed with the
+    // tier added or removed is a different request and is refused, never answered as the launch
+    // that ran. The dedicated tier is left out: launches recorded before this field carry no
+    // tier, and a stopped workspace restarts only under the fingerprint it first launched with.
+    if eco_cpu {
+        encoder.field(b"cpu_tier", b"eco");
+    }
     encoder.finish()
+}
+
+/// The fingerprint of a launch that asked the host to keep its machine (ADR 0102).
+///
+/// Derived only for a launch that sets the option, so every fingerprint recorded before the
+/// option existed, and every launch without it, is unchanged. A replay that adds or drops the
+/// option is then a different request and is never answered as the launch that ran.
+pub(crate) fn kept_alive(launch: &RequestFingerprint) -> RequestFingerprint {
+    let mut encoder = CanonicalHash::new(b"soma.managed-kept-alive.v1");
+    encoder.field(b"launch", launch.as_str().as_bytes());
+    encoder.finish()
+}
+
+/// Whether `recorded` is the launch `launch` names, asked to be kept alive or not.
+///
+/// A stopped machine starts again, and a checkpoint is restored, under the launch it was
+/// allocated as; whether that launch or this one asked to be kept alive does not change which
+/// launch it is.
+pub(crate) fn names_launch(recorded: &RequestFingerprint, launch: &RequestFingerprint) -> bool {
+    recorded == launch || recorded == &kept_alive(launch)
 }
 
 pub(crate) fn workspace(launch: &RequestFingerprint, volume_id: &[u8; 16]) -> RequestFingerprint {

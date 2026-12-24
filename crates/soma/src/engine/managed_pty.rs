@@ -13,8 +13,10 @@
 
 use crate::{
     Backend, InstanceId, ManagedStateError, OperationId, PtyAnswer, PtyObservation, PtyOperation,
-    StateStore,
+    StateStore, StateStoreFailureKind,
 };
+
+use std::time::Duration;
 
 use super::{Engine, ManagedFailure};
 
@@ -26,6 +28,10 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
     /// Returns typed state or durable-store failures, and a backend failure when the operation
     /// could not be performed at all. A cause the guest reported is not an error here: it comes
     /// back as [`PtyAnswer::Refused`], because the guest was reached and declined.
+    ///
+    /// A request that bounds its wait for the turn (see [`PtyMachineRequest::within`]) fails with
+    /// the durable store's `Conflict` when another operation still held the machine as the wait
+    /// ended. The machine was not addressed, so the same request may simply be sent again.
     #[allow(
         clippy::needless_pass_by_value,
         reason = "the use-case boundary takes ownership of its immutable request"
@@ -34,7 +40,14 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         &mut self,
         request: PtyMachineRequest,
     ) -> Result<MachinePty, ManagedFailure> {
-        let _turn = self.take_turn(&request.instance_id)?;
+        let _turn = match request.turn_wait {
+            None => self.take_turn(&request.instance_id)?,
+            Some(wait) => self
+                .state
+                .turn_within(&request.instance_id, wait)
+                .map_err(super::managed_state::store_failure)?
+                .ok_or(ManagedFailure::StateStore(StateStoreFailureKind::Conflict))?,
+        };
         self.admit_operation(&request.instance_id)?;
         let observation = self
             .backend
@@ -95,9 +108,26 @@ pub struct PtyMachineRequest {
     pub(super) operation_id: OperationId,
     pub(super) instance_id: InstanceId,
     pub(super) operation: PtyOperation,
+    pub(super) turn_wait: Option<Duration>,
 }
 
 impl PtyMachineRequest {
+    /// The same request, giving up when the machine's turn is not free within `wait`.
+    ///
+    /// Without this a terminal operation waits for as long as the command, file or terminal
+    /// operation ahead of it takes, which for a command can be minutes.
+    #[must_use]
+    pub const fn within(mut self, wait: Duration) -> Self {
+        self.turn_wait = Some(wait);
+        self
+    }
+
+    /// Longest this request waits for the machine's turn, or `None` to wait without a bound.
+    #[must_use]
+    pub const fn turn_wait(&self) -> Option<Duration> {
+        self.turn_wait
+    }
+
     /// The operation this request carries.
     #[must_use]
     pub const fn operation(&self) -> &PtyOperation {
@@ -114,6 +144,7 @@ impl PtyMachineRequest {
             operation_id,
             instance_id,
             operation,
+            turn_wait: None,
         }
     }
 }

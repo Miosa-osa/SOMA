@@ -3,7 +3,11 @@ mod failure;
 mod fork;
 mod managed;
 mod receipt;
+mod recorded;
 mod recovery;
+mod settled;
+
+pub use settled::LaunchSettlement;
 
 use crate::{
     Backend, CleanupEvidence, Milestone, MilestoneKind, StateStore, TerminalStatus,

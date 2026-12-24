@@ -14,84 +14,16 @@
 //! bytes of a file one call will hold in host memory.
 
 mod answer;
+mod path;
 
 pub use answer::{FileAnswer, FileEntry, FileKind, FileMetadata, FileObservation, FileRefusal};
+pub use path::{MAX_GUEST_PATH_BYTES, PathRejected, check_guest_path};
 
 use core::fmt;
 
 use serde::{Deserialize, Serialize};
 
 use crate::{InstanceId, OperationId};
-
-/// Largest guest path this protocol will carry.
-///
-/// The value belongs to the guest protocol, which checks it again on the way in and is the
-/// authority on it. It is restated here because this crate is below the protocol crate and a
-/// surface has to be able to refuse an inadmissible path before it reaches the wire. The two are
-/// held equal by a test in `soma-local`, which depends on both.
-pub const MAX_GUEST_PATH_BYTES: usize = 4096;
-
-/// Why a path cannot be carried to a guest at all.
-///
-/// This is not a filesystem outcome. A path of this shape is one the protocol will not encode, so
-/// it never becomes an operation the guest declines; it is refused where the request is built.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PathRejected {
-    /// The path is empty.
-    Empty,
-    /// The path is longer than [`MAX_GUEST_PATH_BYTES`].
-    TooLong,
-    /// The path does not begin at the guest's root.
-    Relative,
-    /// The path carries a nul byte, which no guest path may.
-    InteriorNul,
-}
-
-impl PathRejected {
-    /// A sentence naming what is wrong, for a surface to report.
-    #[must_use]
-    pub const fn message(self) -> &'static str {
-        match self {
-            Self::Empty => "the path is empty",
-            Self::TooLong => "the path is longer than the guest protocol carries",
-            Self::Relative => "the path must be absolute, beginning at the guest's root",
-            Self::InteriorNul => "the path carries a nul byte",
-        }
-    }
-}
-
-/// Refuses a path the guest protocol will not carry.
-///
-/// A request built with one of these would not reach the guest as a filesystem request at all:
-/// the guest rejects it while decoding, which is a protocol fault and ends the session. So a
-/// caller that named such a path would destroy its own sandbox instead of being told no. The
-/// guest still performs this check itself; this one exists so the answer is a refusal.
-///
-/// What is admissible beyond this shape is the guest's decision and is taken inside the guest.
-/// Nothing here resolves, normalises, or approves a path.
-///
-/// # Errors
-///
-/// Returns the shape rule the path breaks.
-pub const fn check_guest_path(path: &[u8]) -> Result<(), PathRejected> {
-    if path.is_empty() {
-        return Err(PathRejected::Empty);
-    }
-    if path.len() > MAX_GUEST_PATH_BYTES {
-        return Err(PathRejected::TooLong);
-    }
-    if path[0] != b'/' {
-        return Err(PathRejected::Relative);
-    }
-    let mut index = 0;
-    while index < path.len() {
-        if path[index] == 0 {
-            return Err(PathRejected::InteriorNul);
-        }
-        index += 1;
-    }
-    Ok(())
-}
 
 /// Largest number of bytes one read or write through this facade will move.
 ///
@@ -192,6 +124,43 @@ pub enum FileOperation {
         /// The permission bits to apply.
         mode: u32,
     },
+    /// Lists the directory at `path` after skipping its first `offset` entries (ADR 0087).
+    ///
+    /// One listing carries a bounded number of entries and says whether more remain, so a caller
+    /// reads a large directory by asking again from where the last listing ended. The order is
+    /// the guest kernel's, which holds for a directory nothing changes meanwhile.
+    /// It is its own operation, not a field of [`Self::ReadDirectory`], so a process built
+    /// before it refuses it instead of answering the first page again.
+    ReadDirectoryFrom {
+        /// Absolute guest path.
+        path: Vec<u8>,
+        /// How many entries to skip.
+        offset: u32,
+    },
+    /// Creates the directory at `path` with a stated mode, or without making its parents
+    /// (ADR 0087).
+    ///
+    /// A mode needs guest API level 2, and applies to a directory this operation creates: one
+    /// that already exists keeps its mode, and parents made on the way get the guest's default.
+    MakeDirectoryWith {
+        /// Absolute guest path.
+        path: Vec<u8>,
+        /// Whether missing parents are created and an existing directory is success.
+        parents: bool,
+        /// The permission bits the new directory gets, within `0o777`.
+        mode: Option<u32>,
+    },
+    /// Replaces the file at `path` with exactly `bytes` in one step (ADR 0087).
+    ///
+    /// The bytes fill a hidden sibling that is then renamed over the target, so a reader sees the
+    /// old file or the new one and never a mixture, and a transfer that stops part way leaves the
+    /// target as it was. Needs guest API level 2.
+    Replace {
+        /// Absolute guest path.
+        path: Vec<u8>,
+        /// The exact contents the file ends up with.
+        bytes: Vec<u8>,
+    },
 }
 
 impl FileOperation {
@@ -209,7 +178,10 @@ impl FileOperation {
             | Self::Rename { path, .. }
             | Self::ReadRange { path, .. }
             | Self::WriteRange { path, .. }
-            | Self::SetMode { path, .. } => path,
+            | Self::SetMode { path, .. }
+            | Self::ReadDirectoryFrom { path, .. }
+            | Self::MakeDirectoryWith { path, .. }
+            | Self::Replace { path, .. } => path,
         }
     }
 
@@ -218,9 +190,9 @@ impl FileOperation {
     pub const fn name(&self) -> &'static str {
         match self {
             Self::Read { .. } => "read",
-            Self::Write { .. } => "write",
-            Self::MakeDirectory { .. } => "mkdir",
-            Self::ReadDirectory { .. } => "list",
+            Self::Write { .. } | Self::Replace { .. } => "write",
+            Self::MakeDirectory { .. } | Self::MakeDirectoryWith { .. } => "mkdir",
+            Self::ReadDirectory { .. } | Self::ReadDirectoryFrom { .. } => "list",
             Self::Exists { .. } => "exists",
             Self::Remove { .. } => "remove",
             Self::Stat { .. } => "stat",
@@ -246,7 +218,9 @@ impl fmt::Debug for FileOperation {
             self.path().len()
         )?;
         match self {
-            Self::Write { bytes, .. } | Self::WriteRange { bytes, .. } => {
+            Self::Write { bytes, .. }
+            | Self::WriteRange { bytes, .. }
+            | Self::Replace { bytes, .. } => {
                 write!(formatter, ", contents: {} bytes }}", bytes.len())
             }
             Self::Rename { to, .. } => write!(formatter, ", to: {} bytes }}", to.len()),

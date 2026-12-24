@@ -1,5 +1,9 @@
+mod cpu_share;
+mod ending;
+mod launch_options;
 mod outcomes;
 
+pub use ending::{DestroyMachineRequest, StopMachineRequest};
 pub use outcomes::{
     MachineDestroy, MachineExecution, MachineInspection, MachineLaunch, MachineStop,
 };
@@ -23,6 +27,9 @@ pub struct LaunchMachineRequest {
     pub(super) ephemeral_writeback: bool,
     pub(super) huge_pages: bool,
     pub(super) dedicated_cpu: bool,
+    pub(super) eco_cpu: bool,
+    pub(super) keep_alive: bool,
+    pub(super) require_prepared: bool,
 }
 
 /// The durable volume one Instance's machine binds, as the host resolved it.
@@ -71,6 +78,9 @@ impl LaunchMachineRequest {
             ephemeral_writeback: false,
             huge_pages: false,
             dedicated_cpu: false,
+            eco_cpu: false,
+            keep_alive: false,
+            require_prepared: false,
         }
     }
 
@@ -213,12 +223,6 @@ impl ExecuteMachineRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StopMachineRequest {
-    pub(super) operation_id: OperationId,
-    pub(super) instance_id: InstanceId,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InspectMachineRequest {
     pub(super) operation_id: OperationId,
     pub(super) instance_id: InstanceId,
@@ -237,50 +241,5 @@ impl InspectMachineRequest {
     #[must_use]
     pub const fn instance_id(&self) -> &InstanceId {
         &self.instance_id
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DestroyMachineRequest {
-    pub(super) operation_id: OperationId,
-    pub(super) instance_id: InstanceId,
-}
-
-impl DestroyMachineRequest {
-    #[must_use]
-    pub const fn new(operation_id: OperationId, instance_id: InstanceId) -> Self {
-        Self {
-            operation_id,
-            instance_id,
-        }
-    }
-
-    /// The Instance this destroy ends.
-    #[must_use]
-    pub const fn instance_id(&self) -> &InstanceId {
-        &self.instance_id
-    }
-
-    /// The caller operation id identifying this destroy request.
-    #[must_use]
-    pub const fn operation_id(&self) -> &OperationId {
-        &self.operation_id
-    }
-}
-
-impl StopMachineRequest {
-    /// The operation this stop belongs to, which is the idempotency key a stop also carries to
-    /// the volume transactions it drives.
-    #[must_use]
-    pub const fn operation_id(&self) -> &OperationId {
-        &self.operation_id
-    }
-
-    #[must_use]
-    pub const fn new(operation_id: OperationId, instance_id: InstanceId) -> Self {
-        Self {
-            operation_id,
-            instance_id,
-        }
     }
 }

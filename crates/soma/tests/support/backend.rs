@@ -44,7 +44,14 @@ impl Backend for TestBackend {
     type PreparedWorkload = ();
 
     fn kind(&self) -> BackendKind {
+        if self.mode == Mode::OtherBackend {
+            return BackendKind::DockerContainer;
+        }
         BackendKind::MacosVirtualization
+    }
+
+    fn delivers_command_context(&self) -> bool {
+        self.mode != Mode::Unsupported
     }
 
     fn resolve(
@@ -121,6 +128,13 @@ impl Backend for TestBackend {
                 25,
             ));
         }
+        // Every machine here is built on demand, so one that must be prepared is refused.
+        if request.require_prepared() {
+            return Err(BackendFailure::new(
+                BackendFailureKind::PreparedPoolShort,
+                25,
+            ));
+        }
         let effective_shape = soma::EffectiveShape::fully_observed(request.shape());
         let effective_network = if self.mode == Mode::UnverifiedNetworkDenial {
             soma::EffectiveNetwork::unavailable(soma::ObservationUnavailable::NotVerified)
@@ -165,7 +179,7 @@ impl Backend for TestBackend {
         let refusal = match mode {
             Mode::WorkloadRejected => Some(BackendFailureKind::WorkloadRejected),
             Mode::GuestAgentOutdated => Some(BackendFailureKind::GuestAgentOutdated),
-            Mode::Unsupported => Some(BackendFailureKind::Unsupported),
+            Mode::Unsupported | Mode::SessionLost => Some(BackendFailureKind::Unsupported),
             _ => None,
         };
         if let Some(kind) = refusal {

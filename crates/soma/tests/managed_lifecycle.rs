@@ -254,3 +254,32 @@ fn a_destroy_that_stopped_part_way_is_finished_by_a_later_destroy() {
         ["resolve", "launch", "cleanup", "cleanup"]
     );
 }
+
+/// A host that keeps a sandbox's checkpoints records its destroy as a stop under the destroy's
+/// identity, and the caller repeats that destroy once the checkpoints are discarded (ADR 0104).
+#[test]
+fn a_destroy_recorded_as_a_stop_is_finished_by_its_own_repeat() {
+    let (backend, calls) = TestBackend::new(Mode::Happy);
+    let mut engine = Engine::new(backend);
+    let instance = launch(&mut engine);
+    engine
+        .stop_machine(StopMachineRequest::new(operation('5'), instance.clone()))
+        .expect("the destroy that kept checkpoints is recorded as a stop");
+    let request = DestroyMachineRequest::new(operation('5'), instance);
+
+    let destroyed = engine
+        .destroy_machine(request.clone())
+        .expect("the repeat finishes the destroy instead of conflicting for good");
+    let replay = engine.destroy_machine(request).expect("destroy replay");
+
+    assert_eq!(
+        destroyed.receipt().terminal_status(),
+        &TerminalStatus::Destroyed
+    );
+    assert_eq!(destroyed, replay);
+    assert_eq!(
+        *calls.lock().expect("call log poisoned"),
+        ["resolve", "launch", "cleanup"],
+        "the stop already released the machine, so nothing is cleaned twice"
+    );
+}

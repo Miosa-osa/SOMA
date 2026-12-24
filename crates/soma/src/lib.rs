@@ -24,11 +24,12 @@ pub use backend::{
 };
 pub use engine::{
     DestroyMachineRequest, Engine, ExecuteMachineRequest, FailurePhase, FileMachineRequest,
-    InspectMachineRequest, LaunchMachineRequest, MachineDestroy, MachineExecution, MachineFile,
-    MachineInspection, MachineLaunch, MachineListing, MachinePty, MachineRelease, MachineStop,
-    MachineSuspend, ManagedFailure, ManagedStateError, PtyMachineRequest, ReplayEvidence,
-    RunFailure, RunFailureKind, RunOutcome, SandboxEntry, SandboxPhase, StopMachineRequest,
-    SuspendMachineRequest, TerminalCensus, UnreadableRecord, VolumeAttachment,
+    InspectMachineRequest, LaunchMachineRequest, LaunchSettlement, MachineDestroy,
+    MachineExecution, MachineFile, MachineInspection, MachineLaunch, MachineListing, MachinePty,
+    MachineRelease, MachineStop, MachineSuspend, ManagedFailure, ManagedStateError,
+    PtyMachineRequest, ReplayEvidence, RunFailure, RunFailureKind, RunOutcome, SandboxEntry,
+    SandboxPhase, StopMachineRequest, SuspendMachineRequest, TerminalCensus, UnreadableRecord,
+    VolumeAttachment,
 };
 pub use evidence::{
     AssignedAddress, BackendKind, CleanupDisposition, CleanupEvidence, CleanupMethod,

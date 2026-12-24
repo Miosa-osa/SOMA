@@ -113,6 +113,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         self.replace_machine(admission.revision, &next).map(|_| ())
     }
 
+    /// Releases the machine of a command nobody is running any more, and records how it ended.
     pub(in crate::engine) fn recover_interrupted_execution(
         &mut self,
         revision: crate::StateRevision,
@@ -121,6 +122,11 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         operation_id: crate::OperationId,
         request_fingerprint: crate::RequestFingerprint,
     ) -> ManagedFailure {
+        // The record names the backend that holds the machine. Another one would be asked to
+        // release a machine it never had, and its answer would end the record all the same.
+        if active.backend() != self.backend.kind() {
+            return ManagedFailure::StateStore(crate::StateStoreFailureKind::Corrupt);
+        }
         let mut milestones = vec![crate::Milestone::new(crate::MilestoneKind::Accepted, 0)];
         let cleanup = self.perform_cleanup(
             &operation_id,

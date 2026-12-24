@@ -3,6 +3,7 @@ mod claim;
 mod mode;
 mod never_launched;
 mod receipt;
+mod turn;
 
 use std::path::Path;
 
@@ -28,7 +29,8 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
     /// Gracefully stops an exact managed Instance and retains an exact replay receipt.
     ///
     /// A command the Instance is running finishes first, so this waits as long as that command's
-    /// own time limit allows. A caller that cannot wait destroys the Instance instead.
+    /// own time limit allows, or as long as [`Self::bound_termination_wait`] says. A caller that
+    /// cannot wait asks for [`StopMachineRequest::ending_commands`], or destroys the Instance.
     ///
     /// # Errors
     ///
@@ -40,7 +42,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         self.terminate_machine(
             request.operation_id,
             &request.instance_id,
-            TerminationMode::Graceful,
+            (TerminationMode::Graceful, request.ends_commands),
             None,
         )
         .map(|receipt| MachineStop { receipt })
@@ -48,7 +50,9 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
 
     /// Force-destroys an exact managed Instance and retains an exact replay receipt.
     ///
-    /// A command the Instance is running is ended rather than waited for.
+    /// A command the Instance is running is not waited for: the backend is asked to release the
+    /// machine under it. Whether that ends the command at once is the backend's to say; see the
+    /// `claim` module for the one that cannot.
     ///
     /// # Errors
     ///
@@ -60,7 +64,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         self.terminate_machine(
             request.operation_id,
             &request.instance_id,
-            TerminationMode::Forced,
+            (TerminationMode::Forced, true),
             None,
         )
         .map(|receipt| MachineDestroy { receipt })
@@ -81,7 +85,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         self.terminate_machine(
             request.operation_id.clone(),
             &request.instance_id,
-            TerminationMode::Suspend,
+            (TerminationMode::Suspend, false),
             Some(&request.staging),
         )
         .map(|receipt| MachineSuspend { receipt })
@@ -91,15 +95,15 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         &mut self,
         operation_id: crate::OperationId,
         instance_id: &crate::InstanceId,
-        mode: TerminationMode,
+        (mode, ends_commands): (TerminationMode, bool),
         staging: Option<&Path>,
     ) -> Result<crate::ExecutionReceipt, ManagedFailure> {
-        if matches!(mode, TerminationMode::Forced) {
-            self.claim_for_destroy(&operation_id, instance_id)?;
+        if ends_commands {
+            self.claim_without_the_turn(&operation_id, instance_id, mode)?;
         }
         // Held to the end, like a command holds it. A live command or termination finishes before
         // this one reads the record, so a record found mid-operation was left by a dead process.
-        let _turn = self.take_turn(instance_id)?;
+        let _turn = self.termination_turn(instance_id)?;
         let admission = match self.admit_termination(&operation_id, instance_id, mode)? {
             TerminationAdmission::Proceed(admission) => admission,
             TerminationAdmission::Replay(receipt) => return Ok(receipt),

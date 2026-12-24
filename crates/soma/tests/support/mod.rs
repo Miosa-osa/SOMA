@@ -26,8 +26,13 @@ pub enum Mode {
     WorkloadRejected,
     /// The guest's agent cannot decode the command, so it was refused with nothing sent.
     GuestAgentOutdated,
-    /// The backend cannot deliver the command at all, so the machine was never addressed.
+    /// The backend delivers no command context, and refuses the command as unsupported.
     Unsupported,
+    /// The backend delivers command contexts, and still answers the command as unsupported: its
+    /// machine can no longer be served.
+    SessionLost,
+    /// A healthy backend of another kind than the one that launched the machines in the store.
+    OtherBackend,
     /// The guest agent could not start the program, so no process ever ran.
     SpawnFailed,
     Timeout,

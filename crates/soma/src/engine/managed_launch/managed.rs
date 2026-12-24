@@ -1,5 +1,7 @@
 //! Launch a managed machine: admit it, launch it on the backend, and record its receipt.
 
+use crate::{Observation, PreparationClass};
+
 use super::{
     Backend, CleanupEvidence, DurableMachine, DurablePhase, Engine, FailurePhase, LaunchAdmission,
     LaunchIntent, LaunchMachineRequest, LockedLaunch, MachineLaunch, ManagedFailure, ManagedLaunch,
@@ -68,6 +70,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             request.machine_name.as_ref(),
             &request.shape,
             request.windowed,
+            request.eco_cpu,
         );
         let unbound_fingerprint = fingerprint;
         let fingerprint = match &locked {
@@ -93,6 +96,14 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             }
             None => unbound_fingerprint.clone(),
         };
+        // What a stopped machine was allocated as does not say whether it was kept alive, so the
+        // start of one is matched against the launch before the option joins it.
+        let allocation = fingerprint;
+        let fingerprint = if request.keep_alive {
+            crate::fingerprint::kept_alive(&allocation)
+        } else {
+            allocation.clone()
+        };
         let intent = LaunchIntent {
             operation_id: request.operation_id.clone(),
             machine_name: request.machine_name.clone(),
@@ -116,7 +127,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             Some(LockedLaunch::Workspace(_)) => self.admit_workspace_start(
                 request,
                 &intent,
-                &unbound_fingerprint,
+                [&allocation, &unbound_fingerprint],
                 resolved_at,
                 &mut milestones,
             )?,
@@ -124,6 +135,15 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         };
         let (revision, prior_stop) = match admission {
             LaunchAdmission::Proceed(revision, prior_stop) => (revision, prior_stop),
+            // A repeat that now requires a prepared machine is not answered with a machine that
+            // was restored on demand: the launch that ran is not the launch this request asks for.
+            LaunchAdmission::Replay(receipt)
+                if request.require_prepared
+                    && receipt.preparation()
+                        != &Observation::Observed(PreparationClass::PreparedWorker) =>
+            {
+                return Err(ManagedFailure::State(ManagedStateError::OperationConflict));
+            }
             LaunchAdmission::Replay(receipt) => return Ok(MachineLaunch { receipt: *receipt }),
         };
 
@@ -141,7 +161,10 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         .with_resume(request.resume.as_deref())
         .with_ephemeral_writeback(request.ephemeral_writeback)
         .with_huge_pages(request.huge_pages)
-        .with_dedicated_cpu(request.dedicated_cpu);
+        .with_dedicated_cpu(request.dedicated_cpu)
+        .with_eco_cpu(request.eco_cpu)
+        .with_keep_alive(request.keep_alive)
+        .with_require_prepared(request.require_prepared);
         let recovery_checkpoint = match &locked {
             Some(LockedLaunch::Checkpoint {
                 checkpoint,

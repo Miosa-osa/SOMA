@@ -5,7 +5,7 @@ mod receipt;
 
 use crate::{
     Backend, BackendFailureKind, CleanupEvidence, CommandStatus, Milestone, MilestoneKind,
-    Observation, SandboxLiveness, StateStore,
+    Observation, StateStore,
 };
 
 use super::{
@@ -160,12 +160,13 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
     /// the machine was never addressed. Every other backend failure is either one the machine was
     /// in the middle of or one whose state nobody observed, and an unknown machine is released.
     ///
-    /// `Unsupported` says two things. For a command that carries a context (environment, working
-    /// directory, user, standard input) it is a backend that cannot deliver one, decided before
-    /// the machine is addressed. A bare command is one every backend carries, so there, or when
-    /// the backend reports the machine gone, it means the machine can no longer be served.
+    /// `Unsupported` says two things, and the backend says which. A backend that cannot deliver a
+    /// command's context (environment, working directory, user, standard input) refuses a command
+    /// that carries one before the machine is addressed. Any other `Unsupported` means the
+    /// machine can no longer be served: a bare command is one every backend carries, and a
+    /// backend that delivers contexts does not refuse a command for having one.
     fn refusal_disposition(
-        &mut self,
+        &self,
         request: &ExecuteMachineRequest,
         kind: BackendFailureKind,
     ) -> CommandDisposition {
@@ -176,7 +177,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             | BackendFailureKind::SandboxPaused => CommandDisposition::RefusedBeforeRun,
             BackendFailureKind::Unsupported
                 if !request.command.context().is_empty()
-                    && self.backend.liveness(&request.instance_id) != SandboxLiveness::Absent =>
+                    && !self.backend.delivers_command_context() =>
             {
                 CommandDisposition::RefusedBeforeRun
             }

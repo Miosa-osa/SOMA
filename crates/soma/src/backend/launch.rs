@@ -20,6 +20,9 @@ pub struct LaunchRequest<'a, P> {
     ephemeral_writeback: bool,
     huge_pages: bool,
     dedicated_cpu: bool,
+    eco_cpu: bool,
+    keep_alive: bool,
+    require_prepared: bool,
 }
 
 impl<'a, P> LaunchRequest<'a, P> {
@@ -42,7 +45,37 @@ impl<'a, P> LaunchRequest<'a, P> {
             ephemeral_writeback: false,
             huge_pages: false,
             dedicated_cpu: false,
+            eco_cpu: false,
+            keep_alive: false,
+            require_prepared: false,
         }
+    }
+
+    /// This request with the host asked not to end the machine for idleness (ADR 0090).
+    #[must_use]
+    pub const fn with_keep_alive(mut self, keep_alive: bool) -> Self {
+        self.keep_alive = keep_alive;
+        self
+    }
+
+    /// Whether the machine must outlive the idle ceiling of the process that holds it.
+    #[must_use]
+    pub const fn keep_alive(&self) -> bool {
+        self.keep_alive
+    }
+
+    /// This request refused unless a prepared machine serves it (ADR 0090).
+    #[must_use]
+    pub const fn with_require_prepared(mut self, require_prepared: bool) -> Self {
+        self.require_prepared = require_prepared;
+        self
+    }
+
+    /// Whether the backend must refuse with [`crate::BackendFailureKind::PreparedPoolShort`]
+    /// instead of building a machine on demand.
+    #[must_use]
+    pub const fn require_prepared(&self) -> bool {
+        self.require_prepared
     }
 
     /// This request resuming the decrypted Suspension in `resume` (ADR 0034).
@@ -122,6 +155,19 @@ impl<'a, P> LaunchRequest<'a, P> {
     #[must_use]
     pub const fn dedicated_cpu(&self) -> bool {
         self.dedicated_cpu
+    }
+
+    /// Gives the machine half the fair CPU share of its allocation under contention (ADR 0092).
+    #[must_use]
+    pub const fn with_eco_cpu(mut self, eco: bool) -> Self {
+        self.eco_cpu = eco;
+        self
+    }
+
+    /// Whether the launch requested the reduced fair CPU share.
+    #[must_use]
+    pub const fn eco_cpu(&self) -> bool {
+        self.eco_cpu
     }
 
     #[must_use]

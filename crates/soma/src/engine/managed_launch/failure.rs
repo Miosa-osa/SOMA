@@ -1,12 +1,27 @@
-use crate::{Backend, CleanupReason, Milestone, OperationKind, StateStore, TerminalStatus};
+use crate::{
+    Backend, BackendFailureKind, CleanupReason, Milestone, OperationKind, StateStore,
+    TerminalStatus,
+};
 
 use crate::engine::{
-    Engine, LaunchMachineRequest, ManagedFailure, RunFailureKind,
+    Engine, FailurePhase, LaunchMachineRequest, ManagedFailure, RunFailureKind,
     machine_state::{DurableMachine, DurablePhase, LaunchIntent, TerminalBasis},
     managed_receipt::{ManagedLaunch, operation_failure},
+    managed_state::store_failure,
 };
 
 use super::receipt::{launch_receipt, store_operation_failure};
+
+/// Whether a launch was refused for want of a prepared machine, before a machine was built.
+const fn built_nothing(kind: RunFailureKind) -> bool {
+    matches!(
+        kind,
+        RunFailureKind::Backend {
+            phase: FailurePhase::Launch,
+            kind: BackendFailureKind::PreparedPoolShort | BackendFailureKind::PreparedNotOffered,
+        }
+    )
+}
 
 impl<B: Backend, S: StateStore> Engine<B, S> {
     pub(super) fn reconcile_checkpoint_launch(
@@ -60,7 +75,14 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             cleanup.evidence,
             TerminalStatus::Failed,
         );
-        if cleanup.complete && self.reconcile_checkpoint_launch(&intent, request, checkpoint) {
+        if cleanup.complete && prior_stop.is_none() && built_nothing(kind) {
+            // Nothing was built and nothing is left, so no record is kept for the refusal: the
+            // same operation is admitted again, with the requirement or without it (ADR 0102).
+            if let Err(failure) = self.state.release(&request.instance_id, revision) {
+                return store_operation_failure(&store_failure(failure), receipt);
+            }
+        } else if cleanup.complete && self.reconcile_checkpoint_launch(&intent, request, checkpoint)
+        {
             let terminal = prior_stop.map_or_else(
                 || {
                     let mut terminal =

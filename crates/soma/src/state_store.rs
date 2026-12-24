@@ -209,6 +209,25 @@ pub trait StateStore: Send {
     ///
     /// Returns a typed failure when the store cannot take the turn at all.
     fn turn(&self, instance_id: &InstanceId) -> Result<InstanceTurn, StateStoreFailure>;
+
+    /// Takes the turn like [`Self::turn`], but gives up once it has waited `wait` for it.
+    ///
+    /// `None` says another caller still held the turn when the wait ended, so nothing was taken
+    /// and the machine was not addressed. A zero `wait` asks once and does not wait at all.
+    ///
+    /// A store that cannot bound the wait keeps this default, which waits as `turn` does and
+    /// never answers `None`; a caller that needs the bound uses a store that overrides it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed failure when the store cannot take the turn at all.
+    fn turn_within(
+        &self,
+        instance_id: &InstanceId,
+        _wait: std::time::Duration,
+    ) -> Result<Option<InstanceTurn>, StateStoreFailure> {
+        self.turn(instance_id).map(Some)
+    }
 }
 
 /// One caller's turn at addressing an Instance's machine, held until it is dropped.

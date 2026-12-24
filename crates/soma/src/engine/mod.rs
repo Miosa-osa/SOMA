@@ -21,6 +21,7 @@ mod run_types;
 
 pub use managed::{ManagedFailure, ManagedStateError, ReplayEvidence};
 pub use managed_file::{FileMachineRequest, MachineFile};
+pub use managed_launch::LaunchSettlement;
 pub use managed_list::{MachineListing, SandboxEntry, SandboxPhase, UnreadableRecord};
 pub use managed_pty::{MachinePty, PtyMachineRequest};
 pub use managed_release::{MachineRelease, TerminalCensus};
@@ -35,22 +36,25 @@ pub use run_types::{FailurePhase, RunFailure, RunFailureKind, RunOutcome};
 pub struct Engine<B, S = MemoryStateStore> {
     backend: B,
     state: S,
+    /// How long a stop, a destroy or a suspension waits for the Instance turn; `None` waits for it.
+    termination_wait: Option<std::time::Duration>,
 }
 
 impl<B> Engine<B, MemoryStateStore> {
     #[must_use]
     pub fn new(backend: B) -> Self {
-        Self {
-            backend,
-            state: MemoryStateStore::new(),
-        }
+        Self::with_state_store(backend, MemoryStateStore::new())
     }
 }
 
 impl<B, S> Engine<B, S> {
     #[must_use]
     pub const fn with_state_store(backend: B, state: S) -> Self {
-        Self { backend, state }
+        Self {
+            backend,
+            state,
+            termination_wait: None,
+        }
     }
 
     /// The backend this engine drives, for a caller that asks it about a capability before any

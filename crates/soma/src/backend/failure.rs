@@ -17,6 +17,15 @@ pub enum BackendFailureKind {
     /// Apart from [`Self::WorkloadRejected`], which is a request no host would run, so a caller
     /// places this one elsewhere instead of fixing the request.
     CapacityExhausted,
+    /// The launch required a prepared machine and none was ready for its shape, so nothing was
+    /// built. Another host, or this one once its pool refills, may serve it.
+    PreparedPoolShort,
+    /// The launch required a prepared machine and this backend never serves this request from
+    /// one, whatever its pool holds, so nothing was built and asking this host again is no help.
+    ///
+    /// Apart from [`Self::PreparedPoolShort`], which a refilled pool clears: a backend that keeps
+    /// no prepared machines, or a request it always restores on demand, answers this instead.
+    PreparedNotOffered,
     /// The resident checkpoint cannot be restored on this host profile.
     CheckpointIncompatible,
     /// The sandbox's guest agent cannot decode this command (an argument longer than it carries),

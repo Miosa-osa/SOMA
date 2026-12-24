@@ -1,6 +1,6 @@
 use soma::{
-    DestroyMachineRequest, Engine, ManagedFailure, ManagedStateError, StopMachineRequest,
-    TerminalStatus,
+    DestroyMachineRequest, Engine, ManagedFailure, ManagedStateError, RunFailureKind,
+    StopMachineRequest, TerminalStatus,
 };
 
 use crate::{
@@ -63,6 +63,48 @@ fn interrupted_execute_is_cleaned_and_never_run_twice() {
             .expect_err("cleaned machine remains terminal"),
         ManagedFailure::State(ManagedStateError::MachineStopped)
     );
+    assert_eq!(
+        *calls.lock().expect("call log poisoned"),
+        ["resolve", "launch", "execute", "cleanup"]
+    );
+}
+
+/// A stop that finds a command its process abandoned reports the interruption once, and the
+/// identical stop then succeeds: the command line and the MCP server both tell a caller to send
+/// that stop again, which is true only while this holds.
+#[test]
+fn a_stop_that_finds_an_interrupted_command_succeeds_when_sent_again() {
+    let (backend, calls) = TestBackend::new(Mode::Happy);
+    let store = FailingCasStore::new([3]);
+    let instance = instance();
+    let mut first = Engine::with_state_store(backend.clone(), store.clone());
+    first
+        .launch_machine(launch_request(operation('1'), instance.clone()))
+        .expect("launch");
+    assert!(
+        first
+            .execute_machine(execute_request(operation('4'), instance.clone()))
+            .is_err(),
+        "the command's outcome is never recorded"
+    );
+    drop(first);
+
+    let stop = StopMachineRequest::new(operation('5'), instance);
+    let mut restarted = Engine::with_state_store(backend, store);
+    match restarted.stop_machine(stop.clone()) {
+        Err(ManagedFailure::Operation(failure)) => {
+            assert_eq!(failure.kind(), RunFailureKind::Interrupted);
+        }
+        other => panic!("the first stop reports the interrupted command, got {other:?}"),
+    }
+    let stopped = restarted
+        .stop_machine(stop.clone())
+        .expect("the identical stop finds the machine already cleaned up");
+    assert_eq!(
+        stopped.receipt().terminal_status(),
+        &TerminalStatus::Stopped
+    );
+    assert_eq!(restarted.stop_machine(stop).expect("exact replay"), stopped);
     assert_eq!(
         *calls.lock().expect("call log poisoned"),
         ["resolve", "launch", "execute", "cleanup"]

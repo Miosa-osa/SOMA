@@ -135,7 +135,7 @@ fn fingerprints(policy: &NetworkPolicy) -> (RequestFingerprint, RequestFingerpri
     let limits = ExecutionLimits::new(30_000, 1_024).expect("limits");
     (
         run(&workload, &instance, None, &shape, &command, &limits),
-        launch(&workload, &instance, None, &shape, false),
+        launch(&workload, &instance, None, &shape, false, false),
     )
 }
 
@@ -194,11 +194,36 @@ fn a_windowed_launch_is_a_different_request_and_an_ordinary_one_is_unchanged() {
     let instance = InstanceId::new("22222222222222222222222222222222").expect("instance");
     let shape = MachineShape::new(1, 1_024, 10_240).expect("shape");
 
-    let ordinary = launch(&workload, &instance, None, &shape, false);
-    let windowed = launch(&workload, &instance, None, &shape, true);
+    let ordinary = launch(&workload, &instance, None, &shape, false, false);
+    let windowed = launch(&workload, &instance, None, &shape, true, false);
 
     // A replay of a launch with the window flipped must not be answered as the same operation.
     assert_ne!(ordinary, windowed);
-    assert_eq!(ordinary, launch(&workload, &instance, None, &shape, false));
-    assert_eq!(windowed, launch(&workload, &instance, None, &shape, true));
+    assert_eq!(
+        ordinary,
+        launch(&workload, &instance, None, &shape, false, false)
+    );
+    assert_eq!(
+        windowed,
+        launch(&workload, &instance, None, &shape, true, false)
+    );
+}
+
+#[test]
+fn an_eco_launch_is_a_different_request_and_the_other_tiers_are_unchanged() {
+    let workload = WorkloadIdentity::new(
+        OciDigest::parse(format!("sha256:{}", "a".repeat(64))).expect("digest"),
+        OciPlatform::linux_amd64(),
+        Some(GenerationId::new(format!("sha256:{}", "b".repeat(64))).expect("generation")),
+    );
+    let instance = InstanceId::new("22222222222222222222222222222222").expect("instance");
+    let shape = MachineShape::new(1, 1_024, 10_240).expect("shape");
+
+    let shared = launch(&workload, &instance, None, &shape, false, false);
+    let eco = launch(&workload, &instance, None, &shape, false, true);
+
+    // A replay of a launch with the tier added or removed must not be answered as the launch
+    // that ran, and a launch that names no eco tier keeps the fingerprint it always had.
+    assert_ne!(shared, eco);
+    assert_eq!(eco, launch(&workload, &instance, None, &shape, false, true));
 }

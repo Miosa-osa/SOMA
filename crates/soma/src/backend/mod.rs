@@ -187,6 +187,17 @@ pub trait Backend: Send {
     /// because the operation was performed and the guest declined it.
     fn pty(&mut self, request: PtyRequest<'_>) -> Result<PtyObservation, BackendFailure>;
 
+    /// Whether this backend delivers a command's context: its environment, working directory,
+    /// user and standard input.
+    ///
+    /// A backend that does not answers `false`, and refuses a command that carries one as
+    /// [`BackendFailureKind::Unsupported`] before it addresses the machine, so the engine keeps
+    /// the sandbox. From a backend that does deliver one, the same failure says the machine can
+    /// no longer be served, whatever the command carried, and the sandbox is released.
+    fn delivers_command_context(&self) -> bool {
+        true
+    }
+
     /// Reports whether anything is still serving one exact Instance.
     ///
     /// This is a probe rather than a lifecycle operation: it runs nothing in the guest, changes

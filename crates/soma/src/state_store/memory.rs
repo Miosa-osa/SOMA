@@ -122,6 +122,27 @@ impl StateStore for MemoryStateStore {
             instance_id: instance_id.clone(),
         }))
     }
+
+    fn turn_within(
+        &self,
+        instance_id: &InstanceId,
+        wait: std::time::Duration,
+    ) -> Result<Option<InstanceTurn>, StateStoreFailure> {
+        let held = self.turns.held.lock().map_err(|_| unavailable())?;
+        let (mut held, _timed_out) = self
+            .turns
+            .returned
+            .wait_timeout_while(held, wait, |held| held.contains(instance_id))
+            .map_err(|_| unavailable())?;
+        if held.contains(instance_id) {
+            return Ok(None);
+        }
+        held.insert(instance_id.clone());
+        Ok(Some(InstanceTurn::new(HeldTurn {
+            turns: Arc::clone(&self.turns),
+            instance_id: instance_id.clone(),
+        })))
+    }
 }
 
 const fn conflict() -> StateStoreFailure {

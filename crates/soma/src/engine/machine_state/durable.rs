@@ -89,13 +89,17 @@ impl DurableMachine {
                 Some(&source.owner),
                 &intent.requested_shape,
                 false,
+                // A restore names no tier and launches as shared.
+                false,
             );
             return source.backend == intent.backend
                 && Some(&source.generation) == intent.workload.generation_id()
                 && Some(&source.owner) == intent.machine_name.as_ref()
                 && source.checkpoint != intent.operation_id
-                && crate::fingerprint::restore(&expected, &source.checkpoint)
-                    == intent.request_fingerprint;
+                && crate::fingerprint::names_launch(
+                    &intent.request_fingerprint,
+                    &crate::fingerprint::restore(&expected, &source.checkpoint),
+                );
         }
         self.stopped_source(intent).is_some()
     }

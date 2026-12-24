@@ -1,0 +1,67 @@
+//! The requests that end an Instance: a stop and a destroy.
+
+use crate::{InstanceId, OperationId};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StopMachineRequest {
+    pub(in crate::engine) operation_id: OperationId,
+    pub(in crate::engine) instance_id: InstanceId,
+    pub(in crate::engine) ends_commands: bool,
+}
+
+impl StopMachineRequest {
+    #[must_use]
+    pub const fn new(operation_id: OperationId, instance_id: InstanceId) -> Self {
+        Self {
+            operation_id,
+            instance_id,
+            ends_commands: false,
+        }
+    }
+
+    /// The same stop, ending a command the Instance is running instead of waiting for it.
+    ///
+    /// It is what a destroy does to a running command, recorded as a stop: the host that keeps
+    /// an Instance's checkpoints answers its destroy this way, and a destroy must not wait for a
+    /// command that may run for a day.
+    #[must_use]
+    pub const fn ending_commands(mut self) -> Self {
+        self.ends_commands = true;
+        self
+    }
+
+    /// The operation this stop belongs to, which is the idempotency key a stop also carries to
+    /// the volume transactions it drives.
+    #[must_use]
+    pub const fn operation_id(&self) -> &OperationId {
+        &self.operation_id
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DestroyMachineRequest {
+    pub(in crate::engine) operation_id: OperationId,
+    pub(in crate::engine) instance_id: InstanceId,
+}
+
+impl DestroyMachineRequest {
+    #[must_use]
+    pub const fn new(operation_id: OperationId, instance_id: InstanceId) -> Self {
+        Self {
+            operation_id,
+            instance_id,
+        }
+    }
+
+    /// The Instance this destroy ends.
+    #[must_use]
+    pub const fn instance_id(&self) -> &InstanceId {
+        &self.instance_id
+    }
+
+    /// The caller operation id identifying this destroy request.
+    #[must_use]
+    pub const fn operation_id(&self) -> &OperationId {
+        &self.operation_id
+    }
+}

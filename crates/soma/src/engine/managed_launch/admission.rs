@@ -22,7 +22,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         &mut self,
         request: &LaunchMachineRequest,
         intent: &LaunchIntent,
-        legacy_fingerprint: &crate::RequestFingerprint,
+        allocations: [&crate::RequestFingerprint; 2],
         resolved_at: u64,
         milestones: &mut Vec<Milestone>,
     ) -> Result<LaunchAdmission, ManagedFailure> {
@@ -37,8 +37,12 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 let Some(active) = stored.machine.stopped_source(intent) else {
                     return Err(ManagedFailure::State(ManagedStateError::OperationConflict));
                 };
+                // Bound to its volume, or as recorded before a start was; kept alive or not.
                 let allocation = active.launch_receipt.request_fingerprint();
-                if allocation != &intent.request_fingerprint && allocation != legacy_fingerprint {
+                if !allocations
+                    .iter()
+                    .any(|launch| crate::fingerprint::names_launch(allocation, launch))
+                {
                     return Err(ManagedFailure::State(ManagedStateError::OperationConflict));
                 }
                 self.admit_restore(request, intent, None, resolved_at, milestones)

@@ -60,6 +60,10 @@ pub(super) fn answer_for(
         | FileOperation::SetMode { .. }
         | FileOperation::ReadRange { .. }
         | FileOperation::WriteRange { .. } => level_two_answer(files, operation),
+        // This flat fixture plays a backend that offers none of the ADR 0087 operations.
+        FileOperation::ReadDirectoryFrom { .. }
+        | FileOperation::MakeDirectoryWith { .. }
+        | FileOperation::Replace { .. } => FileAnswer::Refused(FileRefusal::Unsupported),
     }
 }
 
