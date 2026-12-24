@@ -22,6 +22,23 @@ fn may_have_run(admitted: Admitted) -> Admitted {
 }
 
 impl<B: Backend, S: StateStore> Engine<B, S> {
+    /// Tells the backend that the record holds the machine a same-Instance restore made.
+    fn tell_recorded(
+        &mut self,
+        intent: &LaunchIntent,
+        request: &LaunchMachineRequest,
+        checkpoint: Option<&crate::OperationId>,
+    ) {
+        if let Some(checkpoint) = checkpoint {
+            self.backend.checkpoint_launch_recorded(
+                &request.instance_id,
+                &intent.operation_id,
+                checkpoint,
+                intent.workload.generation_id(),
+            );
+        }
+    }
+
     #[allow(
         clippy::too_many_lines,
         reason = "fresh launch and restore share the write-ahead transaction"
@@ -88,14 +105,16 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             backend: self.backend.kind(),
             request_fingerprint: fingerprint.clone(),
         };
-        // Held to the answer, so a destroy never reads a record this launch is still serving.
-        let restores = matches!(
-            &locked,
+        let recovery_checkpoint = match &locked {
             Some(LockedLaunch::Checkpoint {
+                checkpoint,
                 fork_source: None,
                 ..
-            })
-        );
+            }) => Some(*checkpoint),
+            _ => None,
+        };
+        // Held to the answer, so a destroy never reads a record this launch is still serving.
+        let restores = recovery_checkpoint.is_some();
         let (_turn, admission) = match self.launch_turn(request, &intent, restores)? {
             Err(answer) => (None, answer),
             Ok(turn) => {
@@ -134,7 +153,11 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             {
                 return Err(ManagedFailure::State(ManagedStateError::OperationConflict));
             }
-            LaunchAdmission::Replay(receipt) => return Ok(MachineLaunch { receipt: *receipt }),
+            LaunchAdmission::Replay(receipt) => {
+                // Also here: the attempt that recorded it may have ended before it said so.
+                self.tell_recorded(&intent, request, recovery_checkpoint);
+                return Ok(MachineLaunch { receipt: *receipt });
+            }
         };
 
         let backend_request = crate::LaunchRequest::new(
@@ -154,14 +177,6 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         .with_cpu_tier(request.cpu_tier)
         .with_keep_alive(request.keep_alive)
         .with_require_prepared(request.require_prepared);
-        let recovery_checkpoint = match &locked {
-            Some(LockedLaunch::Checkpoint {
-                checkpoint,
-                fork_source: None,
-                ..
-            }) => Some(*checkpoint),
-            _ => None,
-        };
         let observation = match locked {
             Some(LockedLaunch::Checkpoint {
                 checkpoint,
@@ -259,6 +274,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 RunFailureKind::LaunchClaimed,
             ));
         }
+        self.tell_recorded(&intent, request, recovery_checkpoint);
         Ok(MachineLaunch { receipt })
     }
 }

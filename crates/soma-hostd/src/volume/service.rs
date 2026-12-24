@@ -5,6 +5,8 @@
 //! policy testable without a kernel, and a second adapter can carry the same semantics without
 //! speaking this socket.
 
+mod recovery;
+
 use std::path::PathBuf;
 
 use crate::{GenerationId, InstanceId, OperationId, RequestFingerprint, VolumeId};
@@ -13,6 +15,11 @@ use super::error::VolumeError;
 use super::readiness::StoreReadiness;
 use super::repair::RepairReceipt;
 use super::sidecar::{VolumeSidecar, VolumeState};
+
+pub use recovery::{
+    CheckpointVolumeBinding, CheckpointVolumeRequest, WorkspaceImportRequest,
+    WorkspaceRestoreRequest,
+};
 
 /// The device a Step A volume is bound to, in the order the machine contract names its disks.
 pub const VOLUME_DEVICE: &str = "vdc";
@@ -47,55 +54,6 @@ pub struct DetachRequest {
     pub volume: VolumeId,
     /// The fingerprint of this request under the operation.
     pub fingerprint: RequestFingerprint,
-}
-
-/// A broker-authorized copy of a saved volume into a distinct recovery Instance.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct CheckpointVolumeRequest {
-    /// The Instance that owns the captured workspace.
-    pub source: InstanceId,
-    /// The new Instance that will own the independent recovery workspace.
-    pub destination: InstanceId,
-    /// The checkpoint containing the source disk.
-    pub checkpoint: OperationId,
-    /// The certified Generation used by both Instances.
-    pub generation: GenerationId,
-    /// The block digest certified by the checkpoint manifest.
-    pub digest: RequestFingerprint,
-}
-
-/// A broker-authorized replacement of the already-owned workspace of a stopped Instance.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct WorkspaceRestoreRequest {
-    /// The checkpoint and its verified block digest.
-    pub checkpoint: CheckpointVolumeRequest,
-    /// The idempotency key of this restore, distinct from the checkpoint capture.
-    pub operation: OperationId,
-    /// The original workspace named by the restore authorization.
-    pub volume: VolumeId,
-}
-
-/// A broker-authorized workspace import into an empty destination volume.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct WorkspaceImportRequest {
-    /// The Instance whose backup contains the disk.
-    pub source: InstanceId,
-    /// The checkpoint containing the source disk.
-    pub checkpoint: OperationId,
-    /// The block digest certified by the backup receipt.
-    pub digest: RequestFingerprint,
-    /// The destination Instance, volume, tenant, and Generation.
-    pub destination: AttachRequest,
-}
-
-/// A verified writable copy of the checkpoint disk, before assigning it to the guest.
-pub struct CheckpointVolumeBinding {
-    /// The recovery volume's identity.
-    pub volume: VolumeId,
-    /// The independent backing file on the encrypted data mount.
-    pub path: PathBuf,
-    /// The class in GiB.
-    pub size_class_gib: u32,
 }
 
 /// The outcome of one attach.
@@ -239,6 +197,37 @@ pub trait VolumeStore {
     /// # Errors
     /// Refuses a changed intent, unexpected volume revision, or a live worker.
     fn recovery_reconcile(&self, _request: &WorkspaceRestoreRequest) -> Result<(), VolumeError> {
+        Err(VolumeError::Missing("workspace recovery is unavailable"))
+    }
+
+    /// Reverts whatever an unanswered restore of this Instance left, named by its operation alone.
+    ///
+    /// It is [`Self::recovery_reconcile`] for a caller that can no longer state the checkpoint,
+    /// because the checkpoint was discarded. The caller holds the Instance turn, has confirmed
+    /// worker teardown, and has a record that says the operation was never answered.
+    ///
+    /// # Errors
+    /// Refuses an unexpected volume revision or a live worker.
+    fn recovery_settle(
+        &self,
+        _instance: InstanceId,
+        _operation: OperationId,
+    ) -> Result<(), VolumeError> {
+        Err(VolumeError::Missing("workspace recovery is unavailable"))
+    }
+
+    /// Notes that the restore under `operation` was answered: its previous disk is superseded.
+    ///
+    /// The caller has recorded the restored machine durably. Nothing reverts the restore after
+    /// this, and one that never hears of it keeps its previous disk.
+    ///
+    /// # Errors
+    /// Refuses a restore that was never published, or whose volume has left this Instance.
+    fn recovery_answered(
+        &self,
+        _instance: InstanceId,
+        _operation: OperationId,
+    ) -> Result<(), VolumeError> {
         Err(VolumeError::Missing("workspace recovery is unavailable"))
     }
 

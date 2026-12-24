@@ -64,7 +64,8 @@ macro_rules! fixed_id {
             /// Returns [`IdError::Hex`] for a text of the wrong length or with a character that
             /// is not hexadecimal, and [`IdError::Zero`] for the all-zero value.
             pub fn from_hex(text: &str) -> Result<Self, IdError> {
-                if text.len() != $len * 2 {
+                // Only then can two bytes be cut out as text, and `+f` is not taken for a byte.
+                if text.len() != $len * 2 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
                     return Err(IdError::Hex($label));
                 }
                 let mut bytes = [0_u8; $len];
@@ -208,10 +209,11 @@ mod tests {
         assert_eq!(VolumeId::from_hex(&id.hex()), Ok(id));
         assert_eq!(VolumeId::from_hex(&id.hex().to_uppercase()), Ok(id));
         assert_eq!(VolumeId::from_hex("ab"), Err(IdError::Hex("volume")));
-        assert_eq!(
-            VolumeId::from_hex(&"zz".repeat(16)),
-            Err(IdError::Hex("volume"))
-        );
+        // As long as an identity in bytes, and not to be cut into pairs of them.
+        let unaligned = format!("a{}b", "é".repeat(15));
+        for text in ["zz".repeat(16), "+f".repeat(16), unaligned] {
+            assert_eq!(VolumeId::from_hex(&text), Err(IdError::Hex("volume")));
+        }
         assert_eq!(
             VolumeId::from_hex(&"0".repeat(32)),
             Err(IdError::Zero("volume"))

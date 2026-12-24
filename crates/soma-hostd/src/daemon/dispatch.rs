@@ -121,14 +121,18 @@ pub fn handle<L: WorkerLauncher, R: ResourceBroker, V: VolumeStore>(
         Request::WorkspaceRestorePublish(request) => {
             volume_attached(volumes.recovery_publish(&request))
         }
-        Request::WorkspaceRestoreAbort(request) => match volumes.recovery_abort(&request) {
-            Ok(()) => Reply::Released { complete: true },
-            Err(error) => Reply::Failed(failure_code(volume_failure_code(&error))),
-        },
-        Request::WorkspaceRestoreReconcile(request) => match volumes.recovery_reconcile(&request) {
-            Ok(()) => Reply::Released { complete: true },
-            Err(error) => Reply::Failed(failure_code(volume_failure_code(&error))),
-        },
+        Request::WorkspaceRestoreAbort(request) => settled(volumes.recovery_abort(&request)),
+        Request::WorkspaceRestoreReconcile(request) => {
+            settled(volumes.recovery_reconcile(&request))
+        }
+        Request::WorkspaceRestoreSettle {
+            instance,
+            operation,
+        } => settled(volumes.recovery_settle(instance, operation)),
+        Request::WorkspaceRestoreAnswered {
+            instance,
+            operation,
+        } => settled(volumes.recovery_answered(instance, operation)),
         Request::VolumeOwned { instance } => match volumes.owned(instance) {
             Ok(owned) => Reply::VolumeOwned {
                 volume: owned.volume,
@@ -152,6 +156,13 @@ pub fn handle<L: WorkerLauncher, R: ResourceBroker, V: VolumeStore>(
             },
             Err(error) => Reply::Failed(failure_code(volume_failure_code(&error))),
         },
+    }
+}
+
+fn settled(result: Result<(), crate::VolumeError>) -> Reply {
+    match result {
+        Ok(()) => Reply::Released { complete: true },
+        Err(error) => Reply::Failed(failure_code(volume_failure_code(&error))),
     }
 }
 

@@ -13,7 +13,7 @@
 
 use std::fs::OpenOptions;
 use std::os::unix::fs::OpenOptionsExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use soma::{BackendFailureKind, InstanceId, OperationId, VolumeAttachment};
 use soma_generation::generation_manifest::PersistenceBinding;
@@ -105,8 +105,17 @@ pub(super) fn clone_from_checkpoint(
     }
     let dest_path = path(destination);
     if let Some(directory) = dest_path.parent() {
-        std::fs::create_dir_all(directory).map_err(unavailable)?;
+        std::fs::create_dir_all(directory).map_err(unwritten)?;
     }
+    if let Err(refused) = copy_to(&mut saved, &dest_path) {
+        let _ = std::fs::remove_file(&dest_path);
+        return Err(refused);
+    }
+    let id = super::identity::instance_bytes(destination)?;
+    Ok(VolumeAttachment::new(id, dest_path))
+}
+
+fn copy_to(saved: &mut std::fs::File, path: &Path) -> Result<(), BackendFailureKind> {
     let mut dest = OpenOptions::new()
         .create(true)
         .truncate(true)
@@ -114,14 +123,23 @@ pub(super) fn clone_from_checkpoint(
         .write(true)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
-        .open(&dest_path)
-        .map_err(unavailable)?;
-    if super::boot::head::copy_template(&mut saved, &mut dest).is_err() {
-        let _ = std::fs::remove_file(&dest_path);
-        return Err(BackendFailureKind::Unavailable);
+        .open(path)
+        .map_err(unwritten)?;
+    super::boot::head::copy_template(saved, &mut dest).map_err(unwritten)
+}
+
+/// A copy that ran out of room says so, as a copy the volume store refuses for that reason does.
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "the signature `Result::map_err` hands an error to"
+)]
+fn unwritten(error: std::io::Error) -> BackendFailureKind {
+    use std::io::ErrorKind;
+
+    match error.kind() {
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => BackendFailureKind::CapacityExhausted,
+        _ => BackendFailureKind::Unavailable,
     }
-    let id = super::identity::instance_bytes(destination)?;
-    Ok(VolumeAttachment::new(id, dest_path))
 }
 
 /// Removes `instance`'s scratch disk, if it has one.
@@ -143,7 +161,7 @@ fn path(instance: &InstanceId) -> PathBuf {
 mod tests {
     use soma::InstanceId;
 
-    use super::{Guard, LaunchExtras, current, exists, path, remove, resolve};
+    use super::{Guard, LaunchExtras, copy_to, current, exists, path, remove, resolve};
     use crate::backend::kvm::lifecycle::LaunchTuning;
 
     /// A launch keeps the scratch disk it names, which is how a restart names its own, and no
@@ -183,6 +201,21 @@ mod tests {
             assert_eq!(volume, named);
             assert!(!exists(&id), "the machine does not stand on it");
         }
+    }
+
+    /// It was answered as a host that can never serve the restore, which is not retried.
+    #[test]
+    fn a_copy_that_runs_out_of_room_says_that_the_host_is_full() {
+        let mut saved = tempfile::tempfile().expect("a saved disk");
+        std::io::Write::write_all(&mut saved, &[7; 4096]).expect("written");
+        assert_eq!(
+            copy_to(&mut saved, std::path::Path::new("/dev/full")),
+            Err(soma::BackendFailureKind::CapacityExhausted)
+        );
+        assert_eq!(
+            copy_to(&mut saved, std::path::Path::new("/dev/null/disk")),
+            Err(soma::BackendFailureKind::Unavailable)
+        );
     }
 
     #[test]

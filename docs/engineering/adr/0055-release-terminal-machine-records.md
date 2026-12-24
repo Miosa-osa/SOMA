@@ -31,6 +31,8 @@ The loopback service accepts a caller's operation and Instance identities, so a 
    The sweep asks only once the record is due, and the machine host that can name what is owed leaves by itself after ten minutes, so the sweep's first request usually finds no host, which reads as nothing held ([ADR 0096](0096-egress-windows-on-the-loopback-listener.md)).
    Asking earlier needs a request apart from the release of the record, which the engine does not offer.
    The record of an Instance that a stop, a suspension or a failed command ended is kept while the Instance has published checkpoints, because the service forgets the owner with the record and no tenant could then name the checkpoints to discard them.
+   `Engine::checkpoint_owner` answers the tenant such a record names, whatever ended the Instance, and the public runner asks it before it discards a checkpoint it has no index entry for.
+   As first built the runner asked `Engine::restore_owner`, which answers nothing for a suspended Instance or a failed launch because neither can be restored or forked from, so their tenant was told `404`.
    A create over the record a suspension or a command left is not refused for them.
    If it then fails, the record of that failed launch is kept for them in turn, and one refused before anything was built puts the record it replaced back ([ADR 0102](0102-required-preparation-refusals-and-keep-alive-on-relaunch.md)).
    The backend is asked by the Instance alone (`Backend::retains_stopped_checkpoint`), because the failed launch may name another Generation than the checkpoints do; the method took the Generation before, and an implementation outside this repository has to drop the parameter.

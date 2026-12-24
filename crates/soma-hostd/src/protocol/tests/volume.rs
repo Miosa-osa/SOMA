@@ -185,3 +185,26 @@ fn a_volume_store_read_round_trips_and_keeps_an_unmeasured_root_apart_from_a_ful
     flagged[1] |= 0b100;
     assert_eq!(Reply::decode(&flagged), Err(ProtocolError("reply")));
 }
+
+#[test]
+fn a_restore_is_settled_or_answered_by_its_instance_and_operation_and_nothing_else() {
+    let (instance, operation) = (
+        InstanceId::new([1; 16]).unwrap(),
+        OperationId::new([2; 16]).unwrap(),
+    );
+    let settle = Request::WorkspaceRestoreSettle {
+        instance,
+        operation,
+    };
+    let answered = Request::WorkspaceRestoreAnswered {
+        instance,
+        operation,
+    };
+    for (code, request) in [(25, settle), (26, answered)] {
+        let encoded = request.encode();
+        assert_eq!((encoded[0], encoded.len()), (code, 33));
+        assert_eq!(Request::decode(&encoded), Ok(request));
+        assert!(Request::decode(&encoded[..32]).is_err());
+        assert!(Request::decode(&[encoded.as_slice(), &[0]].concat()).is_err());
+    }
+}

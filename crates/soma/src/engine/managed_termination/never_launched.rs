@@ -15,7 +15,7 @@ use crate::{
 };
 
 use crate::engine::{
-    Engine, ManagedFailure, ManagedStateError, RunFailureKind,
+    Engine, FailurePhase, ManagedFailure, ManagedStateError, RunFailureKind,
     machine_state::{DurableMachine, DurablePhase, LaunchIntent, TerminalBasis},
     managed_receipt::{ManagedLaunch, ManagedReceipt, managed_receipt, operation_failure},
 };
@@ -98,7 +98,26 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 evidence,
             ));
         }
-        let terminal = if complete {
+        let mut owed = None;
+        if complete && prior.is_some() {
+            // After this no record names the start, and its repeat, which would have reconciled
+            // what it staged, is refused. So the record is what a reversal that was not answered
+            // is asked again from, and the destroy is refused until it is. One the store will not
+            // do does not keep the sandbox (ADR 0063).
+            let settled = self
+                .backend
+                .settle_checkpoint_launch(instance_id, &intent.operation_id);
+            if let Err(failure) = settled
+                && failure.kind() == crate::BackendFailureKind::VolumeBusy
+            {
+                owed = Some(RunFailureKind::Backend {
+                    phase: FailurePhase::Cleanup,
+                    kind: failure.kind(),
+                });
+            }
+        }
+        let ended = complete && owed.is_none();
+        let terminal = if ended {
             TerminalStatus::Destroyed
         } else {
             TerminalStatus::Failed
@@ -112,11 +131,13 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             terminal,
             evidence,
         );
-        if !complete {
-            // The half-built machine is still owned, so the record stays launching and a later
-            // destroy retries the rollback.
+        if !ended {
+            // The half-built machine is still owned, or its volume still holds what the start
+            // left, so the record stays launching and a later destroy retries both.
             return Err(ManagedFailure::operation(operation_failure(
-                failure_kind.unwrap_or(RunFailureKind::CleanupIncomplete),
+                failure_kind
+                    .or(owed)
+                    .unwrap_or(RunFailureKind::CleanupIncomplete),
                 receipt,
                 None,
             )));

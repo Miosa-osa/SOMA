@@ -1,10 +1,12 @@
 use soma::{
-    Capabilities, Engine, LaunchMachineRequest, MachineName, MachineShape, ManagedFailure,
-    ManagedStateError, MemoryStateStore, OciImage, StopMachineRequest,
+    Capabilities, Engine, InstanceId, LaunchMachineRequest, MachineName, MachineShape,
+    ManagedFailure, ManagedStateError, MemoryStateStore, OciImage, SandboxPhase, StateRecord,
+    StateStore as _, StopMachineRequest, VolumeAttachment,
 };
 
 use crate::{
-    fixtures::{instance, operation},
+    fixtures::{FailingCasStore, instance, operation},
+    settlement::{request, stopped},
     support::{Mode, TestBackend},
 };
 
@@ -56,4 +58,41 @@ fn a_stopped_instance_restores_with_the_shape_its_record_holds() {
             &operation('a'),
         )
         .expect("the recorded shape restores");
+}
+
+/// Whoever opens a volume makes an unfinished restore of its sandbox impossible to undo, so the
+/// record has to tell one from a start on the present disk, which is repeated under its volume.
+#[test]
+fn only_an_unfinished_restore_reads_as_one() {
+    let volume = [7; 16];
+    let store = FailingCasStore::new([5]);
+    stopped(&store);
+    let (backend, _) = TestBackend::new(Mode::Happy);
+    let mut engine = Engine::with_state_store(backend, store);
+    assert_eq!(engine.unfinished_restores(&volume), Ok(Vec::new()));
+    engine
+        .restore_machine(request('3'), &operation('a'))
+        .expect_err("the restore is left unfinished");
+    assert_eq!(engine.unfinished_restore(&instance(), &volume), Ok(true));
+    assert_eq!(engine.unfinished_restores(&volume), Ok(vec![instance()]));
+
+    let mut store = MemoryStateStore::new();
+    stopped(&store);
+    let (backend, _) = TestBackend::new(Mode::RollbackIncomplete);
+    let mut engine = Engine::with_state_store(backend, store.clone());
+    engine
+        .launch_machine(
+            request('3')
+                .with_keep_alive(true)
+                .with_volume(VolumeAttachment::new(volume, "/volumes/7")),
+        )
+        .expect_err("the start is left unfinished");
+    let phase = engine.list_machines().expect("listed")[0].phase();
+    assert_eq!(phase, SandboxPhase::Launching);
+    assert_eq!(engine.unfinished_restore(&instance(), &volume), Ok(false));
+
+    let unreadable = StateRecord::from_bytes(b"not a machine record".to_vec()).expect("record");
+    let named = InstanceId::new("0b".repeat(16)).expect("identity");
+    store.create(&named, unreadable).expect("written");
+    assert_eq!(engine.unfinished_restores(&volume), Ok(vec![named]));
 }

@@ -9,9 +9,11 @@ use std::{
 
 use sha2::{Digest as _, Sha256};
 
+mod boot;
 mod file;
 mod intent;
 mod interruption;
+mod superseded;
 mod swap;
 mod undo;
 
@@ -83,8 +85,12 @@ impl DirectoryVolumes {
             )?;
         } else {
             self.require_unstaged_workspace(owner.volume)?;
+            let superseded = self.retire_superseded_restores(owner.volume, request.operation)?;
             drop(original_file);
             drop(state);
+            // Unlinked outside the turn, which every volume waits for, and before the copy asks
+            // for its room.
+            drop(superseded);
             let pending = self.stage_copy(
                 archive()?,
                 owner.size_class_gib,
@@ -98,6 +104,7 @@ impl DirectoryVolumes {
                 transition: owner.last_transition_nanos,
             };
             pending.write(INTENT, &intent.encode())?;
+            boot::stamp(&pending)?;
             let state = self.turn(&[request.volume], &[request.checkpoint.source])?;
             if owned_volume(state.values(), request.checkpoint.source)? != &owner {
                 return Err(VolumeError::ChangedIntent);

@@ -32,6 +32,21 @@ pub trait SandboxStorage {
         Ok(false)
     }
 
+    /// The recorded label under which a sandbox's checkpoints may be discarded, also of one that
+    /// ended and that nothing can be restored over.
+    ///
+    /// The default knows none, and so lets nobody discard one it is asked about.
+    ///
+    /// # Errors
+    ///
+    /// Returns a storage failure if ownership could not be verified.
+    fn checkpoint_owner(
+        &mut self,
+        _instance: &soma::InstanceId,
+    ) -> Result<Option<soma::MachineName>, soma::ManagedFailure> {
+        Ok(None)
+    }
+
     /// Reads one running sandbox into a sealed Suspension and ends it (ADR 0034).
     ///
     /// The default refuses as unsupported, which leaves the sandbox running.
@@ -218,6 +233,22 @@ pub trait SandboxStorage {
         _limit: Option<std::time::Duration>,
     ) -> Result<Option<OwnedVolume>, VolumeFailure> {
         Ok(None)
+    }
+
+    /// Whether an unfinished restore of `instance` may have replaced the disk of `volume`, asked
+    /// before the volume is opened: opening it makes that restore impossible to undo.
+    ///
+    /// The default knows of none, as a facade that restores nothing does.
+    ///
+    /// # Errors
+    ///
+    /// Returns the durable-store failure when the sandbox's record cannot be read.
+    fn unfinished_restore(
+        &mut self,
+        _instance: &soma::InstanceId,
+        _volume: &[u8; 16],
+    ) -> Result<bool, soma::ManagedFailure> {
+        Ok(false)
     }
 
     /// Opens the volume attached to one Instance, for the launch that binds a machine to it.

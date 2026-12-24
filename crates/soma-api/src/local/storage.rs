@@ -8,6 +8,13 @@ use crate::facade::{
 use crate::owners::Owners;
 
 impl SandboxStorage for LocalFacade {
+    fn checkpoint_owner(
+        &mut self,
+        instance: &soma::InstanceId,
+    ) -> Result<Option<soma::MachineName>, soma::ManagedFailure> {
+        self.runtime.checkpoint_owner(instance)
+    }
+
     fn owners(&self) -> Option<&Owners> {
         Some(&self.owners)
     }
@@ -107,6 +114,14 @@ impl SandboxStorage for LocalFacade {
             .commit_checkpoint_import(owner, receipt, stage, absent)
     }
 
+    fn unfinished_restore(
+        &mut self,
+        instance: &soma::InstanceId,
+        volume: &[u8; 16],
+    ) -> Result<bool, soma::ManagedFailure> {
+        self.runtime.unfinished_restore(instance, volume)
+    }
+
     /// The volume store lives in the host daemon, so this forwards to the control socket and
     /// reports the missing capability when no socket is configured.
     fn volume_binding(&mut self, instance: &str) -> Result<VolumeBinding, VolumeFailure> {
@@ -128,9 +143,13 @@ impl SandboxStorage for LocalFacade {
     ) -> Result<VolumeReport, VolumeFailure> {
         if matches!(operation, VolumeOperation::Attach | VolumeOperation::Detach)
             && self.volumes.configured()
-            && let Some(report) = self.live_workspace(operation, body)?
         {
-            return Ok(report);
+            if let Some(report) = self.live_workspace(operation, body)? {
+                return Ok(report);
+            }
+            if operation == VolumeOperation::Attach {
+                self.leaves_no_restore_undone(body)?;
+            }
         }
         self.volumes.call(operation, body)
     }

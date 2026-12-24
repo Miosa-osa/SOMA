@@ -4,8 +4,8 @@
 //! made over it destroyed the Suspension of a resume that never produced a machine.
 
 use soma::{
-    DestroyMachineRequest, Engine, LaunchMachineRequest, LaunchSettlement, MachineName, StateStore,
-    StopMachineRequest,
+    BackendFailureKind, DestroyMachineRequest, Engine, FailurePhase, LaunchMachineRequest,
+    LaunchSettlement, MachineName, ManagedFailure, RunFailureKind, StateStore, StopMachineRequest,
 };
 
 use crate::{
@@ -50,6 +50,45 @@ fn a_failed_launch_over_a_stopped_record_is_not_read_as_having_run() {
     // The stopped record is back, and it is of the first launch alone.
     assert_eq!(settlement(&mut engine, '3'), LaunchSettlement::Unsettled);
     assert_eq!(settlement(&mut engine, '1'), LaunchSettlement::Ran);
+}
+
+/// The record was replaced first, and a volume store that could not say that nothing had been
+/// staged then kept the sandbox unfinished, so its good checkpoints were out of reach.
+#[test]
+fn a_restore_of_a_checkpoint_that_is_gone_leaves_the_stopped_record_alone() {
+    let mut store = soma::MemoryStateStore::new();
+    stopped(&store);
+    let before = store.load(&instance()).expect("readable").expect("stopped");
+    let (backend, calls) = TestBackend::new(Mode::CheckpointGone);
+    let mut engine = Engine::with_state_store(backend, store.clone());
+    let refused = engine
+        .restore_machine(request('3'), &operation('a'))
+        .expect_err("the checkpoint is not there");
+    let ManagedFailure::Operation(refused) = refused else {
+        panic!("it is answered as the launch would answer it");
+    };
+    assert_eq!(
+        refused.kind(),
+        RunFailureKind::Backend {
+            phase: FailurePhase::Launch,
+            kind: BackendFailureKind::WorkloadRejected
+        }
+    );
+    assert_eq!(*calls.lock().expect("calls"), ["resolve"]);
+    assert_eq!(
+        store.load(&instance()).expect("readable").expect("stopped"),
+        before
+    );
+
+    let (backend, calls) = TestBackend::new(Mode::Happy);
+    let mut engine = Engine::with_state_store(backend, store);
+    for _ in 0..2 {
+        engine
+            .restore_machine(request('4'), &operation('b'))
+            .expect("another checkpoint is restored, and replayed");
+    }
+    let calls = calls.lock().expect("calls");
+    assert_eq!(calls.iter().filter(|call| **call == "recorded").count(), 2);
 }
 
 /// The backend built and ran the machine, and only the write that would have published it

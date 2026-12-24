@@ -19,7 +19,7 @@ mod stage;
 pub(super) use attestation::{stamps_hold, vouch_head};
 pub(crate) use discard::{discard_checkpoint, finish_discards};
 use read::{read_bounded, read_published, read_staged};
-pub(super) use restore::{RestoreArtifacts, restore_artifacts};
+pub(super) use restore::{RestoreArtifacts, refused, restore_artifacts};
 use stage::Stage;
 pub(crate) use stage::sweep_captures;
 

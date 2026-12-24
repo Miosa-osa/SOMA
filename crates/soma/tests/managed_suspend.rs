@@ -7,6 +7,8 @@ mod owed;
 #[path = "managed_suspend/replaced.rs"]
 mod replaced;
 mod support;
+#[path = "managed_suspend/waiting.rs"]
+mod waiting;
 
 use std::{
     collections::VecDeque,
@@ -23,8 +25,8 @@ use soma::{
     ExecutionLimits, ExecutionRequest, FileObservation, FileRequest, InspectionObservation,
     InspectionRequest, InstanceId, LaunchMachineRequest, LaunchObservation, LaunchRequest,
     MachineShape, ManagedFailure, ManagedStateError, OciImage, OperationId, PtyObservation,
-    PtyRequest, ResolutionObservation, ResolutionRequest, SandboxLiveness, StopMachineRequest,
-    SuspendMachineRequest, SuspendObservation, SuspendRequest, TerminalStatus,
+    PtyRequest, ResolutionObservation, ResolutionRequest, SandboxLiveness, StateStore,
+    StopMachineRequest, SuspendMachineRequest, SuspendObservation, SuspendRequest, TerminalStatus,
 };
 use support::{Mode, TestBackend};
 
@@ -33,6 +35,8 @@ use support::{Mode, TestBackend};
 struct Capturing {
     inner: TestBackend,
     fails: Option<BackendFailureKind>,
+    /// The process ends while the suspension waits for the machine to serve it.
+    dies_waiting: bool,
     /// How the next cleanups end, before any that succeeds.
     releases: VecDeque<Release>,
     /// Whether the Instance has published checkpoints on this host.
@@ -106,9 +110,12 @@ impl Backend for Capturing {
         request: SuspendRequest<'_>,
     ) -> Result<SuspendObservation, BackendFailure> {
         assert_eq!(request.staging(), Path::new("/staging"));
+        assert!(!self.dies_waiting, "the process died waiting");
         if let Some(kind) = self.fails {
             return Err(BackendFailure::new(kind, 0));
         }
+        let begun = request.begin();
+        begun.map_err(|kind| BackendFailure::new(kind, 0))?;
         Ok(SuspendObservation::Suspended)
     }
 }
@@ -117,7 +124,9 @@ fn operation(digit: char) -> OperationId {
     OperationId::new(digit.to_string().repeat(32)).expect("operation")
 }
 
-fn launch<B: Backend<PreparedWorkload = ()>>(engine: &mut Engine<B>) -> InstanceId {
+fn launch<B: Backend<PreparedWorkload = ()>, S: StateStore>(
+    engine: &mut Engine<B, S>,
+) -> InstanceId {
     let instance = InstanceId::new("22222222222222222222222222222222").expect("instance");
     engine
         .launch_machine(LaunchMachineRequest::new(
@@ -179,6 +188,7 @@ fn a_suspended_instance_ends_with_a_replayable_suspended_receipt() {
     let mut engine = Engine::new(Capturing {
         inner: backend,
         fails: None,
+        dies_waiting: false,
         checkpoints: Arc::default(),
         releases: VecDeque::new(),
     });
@@ -222,6 +232,7 @@ fn a_suspension_whose_turn_never_came_leaves_the_instance_running() {
     let mut engine = Engine::new(Capturing {
         inner: backend,
         fails: Some(BackendFailureKind::MachineBusy),
+        dies_waiting: false,
         checkpoints: Arc::default(),
         releases: VecDeque::new(),
     });
@@ -255,6 +266,7 @@ fn an_instance_whose_suspension_failed_can_still_be_stopped() {
     let mut engine = Engine::new(Capturing {
         inner: backend,
         fails: Some(BackendFailureKind::Unavailable),
+        dies_waiting: false,
         checkpoints: Arc::default(),
         releases: VecDeque::new(),
     });

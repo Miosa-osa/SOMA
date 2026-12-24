@@ -6,12 +6,12 @@ use std::sync::{
 };
 
 use soma::{
-    DestroyMachineRequest, Engine, LaunchMachineRequest, MachineRelease, MachineShape, OciImage,
-    TerminalStatus,
+    DestroyMachineRequest, Engine, InstanceId, LaunchMachineRequest, MachineName, MachineRelease,
+    MachineShape, OciImage, TerminalStatus,
 };
 
 use super::{
-    Capturing, launch, operation,
+    Capturing, operation,
     support::{Mode, TestBackend},
     suspend,
 };
@@ -28,16 +28,15 @@ fn a_create_that_fails_over_a_kept_record_keeps_the_instance() {
         let backend = Capturing {
             inner,
             fails: None,
+            dies_waiting: false,
             checkpoints: Arc::clone(&checkpoints),
             releases: std::collections::VecDeque::new(),
         };
         Engine::with_state_store(backend, store.clone())
     };
     let mut engine = over(healthy);
-    let instance = launch(&mut engine);
-    let suspended = engine
-        .suspend_machine(&suspend(&instance, '5'))
-        .expect("suspended");
+    let instance = InstanceId::new("2".repeat(32)).expect("instance");
+    let owner = MachineName::parse("tenant-a").expect("owner");
     let create = |digit| {
         LaunchMachineRequest::new(
             operation(digit),
@@ -45,7 +44,16 @@ fn a_create_that_fails_over_a_kept_record_keeps_the_instance() {
             OciImage::parse("node:22").expect("image"),
             MachineShape::new(1, 1_024, 8_192).expect("shape"),
         )
+        .with_name(owner.clone())
     };
+    engine.launch_machine(create('1')).expect("launch");
+    let suspended = engine
+        .suspend_machine(&suspend(&instance, '5'))
+        .expect("suspended");
+    // Its checkpoints are its owner's to discard, and nothing is restored over it.
+    let recorded = Ok(Some(owner.clone()));
+    assert_eq!(engine.restore_owner(&instance), Ok(None));
+    assert_eq!(engine.checkpoint_owner(&instance), recorded);
 
     // Refused before anything was built: the record is as it was.
     engine
@@ -61,6 +69,7 @@ fn a_create_that_fails_over_a_kept_record_keeps_the_instance() {
         .launch_machine(create('8'))
         .expect_err("the launch fails after its record is written");
     assert_eq!(failing.release_machine(&instance), Ok(MachineRelease::Kept));
+    assert_eq!(failing.checkpoint_owner(&instance), recorded);
     // Nor does a destroy of it end what still has checkpoints.
     let destroy = || DestroyMachineRequest::new(operation('9'), instance.clone());
     for (kept, status, release) in [

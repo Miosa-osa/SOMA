@@ -112,6 +112,16 @@ impl LocalRuntime {
         self.engine.restore_owner(instance)
     }
 
+    /// Reads the ownership label under which an Instance's checkpoints may be discarded.
+    /// # Errors
+    /// Returns the durable-store failure if the record cannot be read.
+    pub fn checkpoint_owner(
+        &mut self,
+        instance: &soma::InstanceId,
+    ) -> Result<Option<soma::MachineName>, ManagedFailure> {
+        self.engine.checkpoint_owner(instance)
+    }
+
     /// Reads the shape a possibly restorable Instance was launched with.
     /// # Errors
     /// Returns the durable-store failure if the record cannot be read.

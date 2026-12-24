@@ -16,16 +16,26 @@ pub(super) struct Intent {
 }
 
 impl Intent {
+    /// The intent recorded at `path`, for the request with this fingerprint and no other.
     pub(super) fn read(path: &Path, fingerprint: [u8; 32]) -> Result<Self, VolumeError> {
+        let recorded = Self::recorded(path)?;
+        if recorded.fingerprint == fingerprint {
+            Ok(recorded)
+        } else {
+            Err(VolumeError::ChangedIntent)
+        }
+    }
+
+    /// The intent recorded at `path`, whichever request it is of.
+    pub(super) fn recorded(path: &Path) -> Result<Self, VolumeError> {
         let mut bytes = [0; INTENT_BYTES];
         let mut file = private_file(&path.join(INTENT), false)?;
         file.read_exact(&mut bytes).map_err(|_| IO_FAILURE)?;
         if file.metadata().map_err(|_| IO_FAILURE)?.len() != INTENT_BYTES as u64 {
             return Err(IO_FAILURE);
         }
-        if bytes[..32] != fingerprint {
-            return Err(VolumeError::ChangedIntent);
-        }
+        let mut fingerprint = [0; 32];
+        fingerprint.copy_from_slice(&bytes[..32]);
         let word = |offset| {
             let mut bytes_at = [0; 8];
             bytes_at.copy_from_slice(&bytes[offset..offset + 8]);

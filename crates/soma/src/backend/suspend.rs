@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use crate::{InstanceId, OperationId};
+use crate::{BackendFailureKind, InstanceId, OperationId};
 
 /// One exact Instance to suspend, and where its plaintext members are staged.
 #[derive(Clone, Copy)]
@@ -11,6 +11,7 @@ pub struct SuspendRequest<'a> {
     operation_id: &'a OperationId,
     instance_id: &'a InstanceId,
     staging: &'a Path,
+    begin: &'a dyn Fn() -> bool,
 }
 
 impl<'a> SuspendRequest<'a> {
@@ -18,11 +19,29 @@ impl<'a> SuspendRequest<'a> {
         operation_id: &'a OperationId,
         instance_id: &'a InstanceId,
         staging: &'a Path,
+        begin: &'a dyn Fn() -> bool,
     ) -> Self {
         Self {
             operation_id,
             instance_id,
             staging,
+            begin,
+        }
+    }
+
+    /// Records that the Instance is being suspended. A backend calls it once nothing is left to
+    /// wait for and before it asks the machine for anything, so that a process that dies while a
+    /// suspension only waits leaves the record of a machine that runs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendFailureKind::MachineBusy`], which the backend answers with nothing asked,
+    /// when that could not be recorded: the store failed, or a destroy took the Instance.
+    pub fn begin(&self) -> Result<(), BackendFailureKind> {
+        if (self.begin)() {
+            Ok(())
+        } else {
+            Err(BackendFailureKind::MachineBusy)
         }
     }
 

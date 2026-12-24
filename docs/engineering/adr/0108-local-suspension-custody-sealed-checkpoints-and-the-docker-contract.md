@@ -74,6 +74,7 @@ What a capture would refuse for how the machine is built or sized is therefore r
 - A machine that holds plugged memory, or was offered memory its guest has not plugged yet, is refused and runs on.
   The loopback API asks for the boot size first, also when nothing is plugged, so an offer the guest never took is withdrawn and does not refuse every suspension.
   When the sandbox was not suspended after all, it asks for the earlier size, which can take as long as a live grow.
+  A restart of the service before that leaves it at its boot size until its owner resizes it.
   A memory size the owner asked the same service for meanwhile is asked for instead, unless the host refused it: the host may have served it before the boot size, which then took it away.
   One that arrives while the size is given back is asked for once more.
   Automatic sizing rests while the suspension is at work and its range is not touched, so what the owner sets meanwhile stands and a restart of the service in between does not lose it.

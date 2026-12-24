@@ -4,9 +4,10 @@ use std::{any::Any, path::PathBuf};
 
 use soma::{
     Backend, BackendFailure, BackendFailureKind, BackendKind, CleanupObservation, CleanupRequest,
-    CommandObservation, ExecutionRequest, FileObservation, FileRequest, InspectionObservation,
-    InspectionRequest, InstanceId, LaunchObservation, LaunchRequest, PtyObservation, PtyRequest,
-    ResolutionObservation, ResolutionRequest, SandboxLiveness,
+    CommandObservation, ExecutionRequest, FileObservation, FileRequest, GenerationId,
+    InspectionObservation, InspectionRequest, InstanceId, LaunchObservation, LaunchRequest,
+    OperationId, PtyObservation, PtyRequest, ResolutionObservation, ResolutionRequest,
+    SandboxLiveness,
 };
 
 use crate::{LocalFailure, LocalFailureKind};
@@ -19,6 +20,7 @@ use super::kvm;
 use super::macos;
 use super::selection::resolve_selection;
 mod open;
+mod storage;
 
 pub(crate) enum LocalBackend {
     Docker(docker::DockerBackend),
@@ -109,7 +111,7 @@ impl Backend for LocalBackend {
     fn launch_checkpoint(
         &mut self,
         request: LaunchRequest<'_, Self::PreparedWorkload>,
-        checkpoint: &soma::OperationId,
+        checkpoint: &OperationId,
         fork_source: Option<&InstanceId>,
         lease: &(dyn Any + Send),
     ) -> Result<LaunchObservation, BackendFailure> {
@@ -131,32 +133,45 @@ impl Backend for LocalBackend {
         Err(BackendFailure::new(BackendFailureKind::Unsupported, 0))
     }
 
+    fn check_checkpoint(
+        &self,
+        instance: &InstanceId,
+        checkpoint: &OperationId,
+        generation: Option<&GenerationId>,
+    ) -> Result<(), BackendFailure> {
+        self.openable_checkpoint(instance, checkpoint, generation)
+    }
+
     fn reconcile_checkpoint_launch(
         &mut self,
         instance: &InstanceId,
-        operation: &soma::OperationId,
-        checkpoint: &soma::OperationId,
-        generation: Option<&soma::GenerationId>,
+        operation: &OperationId,
+        checkpoint: &OperationId,
+        generation: Option<&GenerationId>,
     ) -> Result<(), BackendFailure> {
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-        if matches!(self, Self::Kvm(_)) {
-            let generation =
-                generation.ok_or(BackendFailure::new(BackendFailureKind::WorkloadRejected, 0))?;
-            return kvm::reconcile_checkpoint_launch(instance, operation, checkpoint, generation)
-                .map_err(|kind| BackendFailure::new(kind, 0));
-        }
-        let _ = (instance, operation, checkpoint, generation);
-        Ok(())
+        self.reconciled_launch(instance, operation, checkpoint, generation)
+    }
+
+    fn settle_checkpoint_launch(
+        &mut self,
+        instance: &InstanceId,
+        operation: &OperationId,
+    ) -> Result<(), BackendFailure> {
+        self.settled_launch(instance, operation)
+    }
+
+    fn checkpoint_launch_recorded(
+        &mut self,
+        instance: &InstanceId,
+        operation: &OperationId,
+        checkpoint: &OperationId,
+        generation: Option<&GenerationId>,
+    ) {
+        self.recorded_launch(instance, operation, checkpoint, generation);
     }
 
     fn retains_stopped_checkpoint(&self, instance: &InstanceId) -> Result<bool, BackendFailure> {
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-        if matches!(self, Self::Kvm(_)) {
-            return kvm::has_published(instance)
-                .map_err(|_| BackendFailure::new(BackendFailureKind::Unavailable, 0));
-        }
-        let _ = instance;
-        Ok(false)
+        self.holds_published(instance)
     }
 
     /// Only the KVM backend delivers a command's environment, working directory, user, and

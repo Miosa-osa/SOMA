@@ -4,7 +4,7 @@ use std::{
     fs::{File, OpenOptions},
     num::NonZeroU64,
     os::unix::fs::OpenOptionsExt as _,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use soma::BackendFailureKind;
@@ -14,8 +14,12 @@ use soma_hostd::{
     volume::{CheckpointVolumeRequest, VolumeState, WorkspaceRestoreRequest},
 };
 
+mod revert;
+
 use super::jailed::Launching;
 use crate::CheckpointVolumeReceipt;
+
+pub(in crate::backend) use revert::{check, reconcile, recorded, settle};
 
 pub(super) fn open(
     launch: &Launching<'_>,
@@ -34,10 +38,7 @@ pub(super) fn open(
     Ok((Some(file), Some(capacity)))
 }
 
-pub(super) fn open_locked(
-    path: &std::path::Path,
-    capacity: NonZeroU64,
-) -> Result<File, BackendFailureKind> {
+pub(super) fn open_locked(path: &Path, capacity: NonZeroU64) -> Result<File, BackendFailureKind> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -227,38 +228,6 @@ fn workspace_request(
         operation: soma_hostd::OperationId::from_hex(operation.as_str()).map_err(|_| rejected)?,
         volume: VolumeId::from_hex(volume_id).map_err(|_| rejected)?,
     })
-}
-
-pub(in crate::backend) fn reconcile(
-    instance: &soma::InstanceId,
-    operation: &soma::OperationId,
-    checkpoint: &soma::OperationId,
-    generation: &soma::GenerationId,
-) -> Result<(), BackendFailureKind> {
-    let unavailable = BackendFailureKind::Unavailable;
-    let artifacts = match super::checkpoint::restore_artifacts(instance, generation, checkpoint) {
-        Ok(artifacts) => artifacts,
-        Err(crate::CheckpointFailure::Unsupported | crate::CheckpointFailure::NotFound) => {
-            return Ok(());
-        }
-        Err(_) => return Err(unavailable),
-    };
-    let Some(receipt) = artifacts
-        .volume
-        .filter(|receipt| receipt.volume_id.is_some())
-    else {
-        // Legacy and ephemeral checkpoints never stage a same-instance workspace.
-        return Ok(());
-    };
-    let binding = volume_checkpoint(instance, instance, checkpoint, generation, &receipt)?;
-    let request =
-        Request::WorkspaceRestoreReconcile(workspace_request(binding, operation, &receipt)?);
-    let socket =
-        PathBuf::from(std::env::var_os(super::runtime::SOCKET_VARIABLE).ok_or(unavailable)?);
-    match HostClient::connect(&socket).and_then(|client| client.call(&request)) {
-        Ok(Reply::Released { complete: true }) => Ok(()),
-        _ => Err(unavailable),
-    }
 }
 
 #[cfg(test)]

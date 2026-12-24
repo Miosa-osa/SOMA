@@ -56,8 +56,18 @@ fn a_seal_whose_names_were_not_synced_is_settled_by_its_next_attempt() {
     let (keys, away) = (store.join("records/keys"), store.join("away"));
 
     let sealed = thread::scope(|scope| {
-        let sealing = scope
-            .spawn(|| suspensions.seal(id, &staging, &request, (suspended.receipt(), profile)));
+        let sealing = scope.spawn(|| {
+            // The keys are back only once an attempt has failed without them.
+            let between = |_| {
+                assert!(
+                    store.join(id.hex()).exists(),
+                    "the member files were sealed"
+                );
+                fs::rename(&away, &keys).expect("back, after one failure");
+            };
+            let machine = (suspended.receipt(), profile);
+            suspensions.seal_waiting(id, &staging, &request, machine, between)
+        });
         let mut writer = fs::OpenOptions::new()
             .write(true)
             .open(&memory)
@@ -65,11 +75,6 @@ fn a_seal_whose_names_were_not_synced_is_settled_by_its_next_attempt() {
         fs::rename(&keys, &away).expect("moved");
         writer.write_all(b"member").expect("written");
         drop(writer);
-        while !store.join(id.hex()).exists() {
-            thread::sleep(Duration::from_millis(5));
-        }
-        thread::sleep(Duration::from_millis(200));
-        fs::rename(&away, &keys).expect("back");
         sealing.join().expect("joined")
     })
     .expect("sealed after all");

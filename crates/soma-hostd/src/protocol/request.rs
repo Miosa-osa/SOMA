@@ -5,61 +5,15 @@
 //! the lifecycle contract of ADR 0031: they name an Instance, never a worker, so a client can
 //! address a Machine it did not create and could not name a host resource if it tried.
 
+mod launch;
 mod volumes;
 
-use soma_netd::NetworkIntent;
-
-use super::{CLAIM_HEADER, MAX_FRAME, ProtocolError, array};
+use super::{MAX_FRAME, ProtocolError, array};
 use crate::volume::{CheckpointVolumeRequest, WorkspaceImportRequest, WorkspaceRestoreRequest};
-use crate::{InstanceId, LaunchMaterialHandle, OperationId, VolumeId, WorkerId};
+use crate::{InstanceId, OperationId, VolumeId, WorkerId};
 
+pub use launch::LaunchFrame;
 pub use volumes::{AttachFrame, DetachFrame};
-
-/// Everything one Launch or Claim binds to.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct LaunchFrame {
-    /// The operation.
-    pub operation: OperationId,
-    /// The Instance.
-    pub instance: InstanceId,
-    /// The vsock CID.
-    pub vsock_cid: u32,
-    /// Nanoseconds the Instance may live.
-    pub deadline_nanos: u64,
-    /// The sealed launch material.
-    pub launch_material: LaunchMaterialHandle,
-    /// The admitted network intent.
-    pub intent: NetworkIntent,
-}
-
-impl LaunchFrame {
-    pub(super) fn encode_into(&self, out: &mut Vec<u8>) {
-        out.extend_from_slice(self.operation.as_bytes());
-        out.extend_from_slice(self.instance.as_bytes());
-        out.extend_from_slice(&self.vsock_cid.to_be_bytes());
-        out.extend_from_slice(&self.deadline_nanos.to_be_bytes());
-        out.extend_from_slice(self.launch_material.as_bytes());
-        out.extend_from_slice(&self.intent.encode());
-    }
-
-    pub(super) fn decode(bytes: &[u8]) -> Result<Self, ProtocolError> {
-        if bytes.len() <= CLAIM_HEADER {
-            return Err(ProtocolError("request"));
-        }
-        Ok(Self {
-            operation: OperationId::new(array(&bytes[1..17]))
-                .map_err(|_| ProtocolError("operation"))?,
-            instance: InstanceId::new(array(&bytes[17..33]))
-                .map_err(|_| ProtocolError("instance"))?,
-            vsock_cid: u32::from_be_bytes(array(&bytes[33..37])),
-            deadline_nanos: u64::from_be_bytes(array(&bytes[37..45])),
-            launch_material: LaunchMaterialHandle::new(array(&bytes[45..77]))
-                .map_err(|_| ProtocolError("launch material"))?,
-            intent: NetworkIntent::decode(&bytes[CLAIM_HEADER..])
-                .map_err(|_| ProtocolError("intent"))?,
-        })
-    }
-}
 
 /// One client request.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -142,6 +96,22 @@ pub enum Request {
     WorkspaceImport(WorkspaceImportRequest),
     /// Read whether the volume store would accept a new volume; an older daemon answers `Protocol`.
     VolumeStoreRead,
+    /// Reverts the unanswered restore of an Instance whose checkpoint is gone, so that nobody can
+    /// state it; an older daemon answers `Protocol`.
+    WorkspaceRestoreSettle {
+        /// The Instance.
+        instance: InstanceId,
+        /// The operation of the restore.
+        operation: OperationId,
+    },
+    /// Says the broker's record holds the machine a published restore made, so the disk it
+    /// replaced is superseded; an older daemon answers `Protocol` and removes nothing.
+    WorkspaceRestoreAnswered {
+        /// The Instance.
+        instance: InstanceId,
+        /// The operation of the restore.
+        operation: OperationId,
+    },
 }
 
 impl Request {
@@ -154,12 +124,12 @@ impl Request {
                 out.push(1);
                 frame.encode_into(&mut out);
             }
-            Self::Release { worker } => {
-                out.push(2);
-                out.extend_from_slice(worker.as_bytes());
-            }
-            Self::Inspect { worker } => {
-                out.push(3);
+            Self::Release { worker } | Self::Inspect { worker } => {
+                out.push(if matches!(self, Self::Release { .. }) {
+                    2
+                } else {
+                    3
+                });
                 out.extend_from_slice(worker.as_bytes());
             }
             Self::Reconcile => out.push(4),
@@ -234,6 +204,14 @@ impl Request {
                 volumes::encode_import(frame, &mut out);
             }
             Self::VolumeStoreRead => out.push(24),
+            Self::WorkspaceRestoreSettle {
+                instance,
+                operation,
+            } => volumes::encode_operation(25, *instance, *operation, &mut out),
+            Self::WorkspaceRestoreAnswered {
+                instance,
+                operation,
+            } => volumes::encode_operation(26, *instance, *operation, &mut out),
             Self::VolumeCloneCheckpoint(frame) => {
                 out.push(15);
                 volumes::encode_checkpoint(frame, &mut out);
@@ -254,6 +232,8 @@ impl Request {
         let worker = || WorkerId::new(array(&bytes[1..17])).map_err(|_| ProtocolError("worker"));
         let instance =
             || InstanceId::new(array(&bytes[1..17])).map_err(|_| ProtocolError("instance"));
+        let operation =
+            || OperationId::new(array(&bytes[17..33])).map_err(|_| ProtocolError("operation"));
         match (bytes[0], bytes.len()) {
             (1, _) => LaunchFrame::decode(bytes).map(Self::Claim),
             (2, 17) => Ok(Self::Release { worker: worker()? }),
@@ -294,6 +274,14 @@ impl Request {
             (22, _) => volumes::decode_restore(bytes).map(Self::WorkspaceRestoreReconcile),
             (23, _) => volumes::decode_import(bytes).map(Self::WorkspaceImport),
             (24, 1) => Ok(Self::VolumeStoreRead),
+            (25, 33) => Ok(Self::WorkspaceRestoreSettle {
+                instance: instance()?,
+                operation: operation()?,
+            }),
+            (26, 33) => Ok(Self::WorkspaceRestoreAnswered {
+                instance: instance()?,
+                operation: operation()?,
+            }),
             _ => Err(ProtocolError("request")),
         }
     }

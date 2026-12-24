@@ -5,11 +5,10 @@ use std::sync::{
 };
 
 use soma::{
-    Backend, BackendFailure, BackendFailureKind, BackendKind, CleanupEvidence, CleanupMethod,
-    CleanupObservation, CleanupReason, CleanupTimes, CommandObservation, CommandStatus,
-    CommandTimes, FileObservation, GenerationId, InstanceId, IsolationClass, LaunchObservation,
-    LaunchTimes, OciDigest, OciPlatform, PreparationClass, PtyObservation, ResolutionObservation,
-    SandboxLiveness, WorkloadIdentity,
+    Backend, BackendFailure, BackendFailureKind, BackendKind, CleanupEvidence, CleanupObservation,
+    CleanupTimes, CommandObservation, CommandStatus, CommandTimes, FileObservation, InstanceId,
+    IsolationClass, LaunchObservation, LaunchTimes, PreparationClass, PtyObservation,
+    ResolutionObservation, SandboxLiveness,
 };
 
 use super::{CallGate, Mode, observed_network, terminal};
@@ -17,6 +16,7 @@ use super::{CallGate, Mode, observed_network, terminal};
 mod filesystem;
 mod fixture;
 use filesystem::answer_for;
+use fixture::{cleanup_method, workload};
 
 /// A flat guest filesystem shared with every clone of one backend.
 type SharedFiles = Arc<Mutex<BTreeMap<Vec<u8>, Vec<u8>>>>;
@@ -96,6 +96,33 @@ impl Backend for TestBackend {
         _instance: &InstanceId,
     ) -> Result<Box<dyn std::any::Any + Send>, BackendFailure> {
         Ok(Box::new(()))
+    }
+
+    fn settle_checkpoint_launch(
+        &mut self,
+        _instance: &InstanceId,
+        _operation: &soma::OperationId,
+    ) -> Result<(), BackendFailure> {
+        self.settled()
+    }
+
+    fn check_checkpoint(
+        &self,
+        _instance: &InstanceId,
+        _checkpoint: &soma::OperationId,
+        _generation: Option<&soma::GenerationId>,
+    ) -> Result<(), BackendFailure> {
+        self.checkpoint_checked()
+    }
+
+    fn checkpoint_launch_recorded(
+        &mut self,
+        _instance: &InstanceId,
+        _operation: &soma::OperationId,
+        _checkpoint: &soma::OperationId,
+        _generation: Option<&soma::GenerationId>,
+    ) {
+        self.record("recorded");
     }
 
     fn launch_checkpoint(
@@ -183,9 +210,7 @@ impl Backend for TestBackend {
             Mode::Unsupported | Mode::SessionLost => Some(BackendFailureKind::Unsupported),
             _ => None,
         };
-        if let Some(kind) = refusal {
-            return Err(BackendFailure::new(kind, 55));
-        }
+        refusal.map_or(Ok(()), |kind| Err(BackendFailure::new(kind, 55)))?;
         let status = match mode {
             Mode::Timeout => CommandStatus::TimedOut,
             Mode::CombinedOutputOverflow | Mode::OutputLimit => CommandStatus::OutputLimitExceeded,
@@ -241,40 +266,24 @@ impl Backend for TestBackend {
         ))
     }
 
+    /// Refuses as a machine host does, once it was asked.
+    fn suspend(
+        &mut self,
+        request: soma::SuspendRequest<'_>,
+    ) -> Result<soma::SuspendObservation, BackendFailure> {
+        let begun = request.begin();
+        begun.map_err(|kind| BackendFailure::new(kind, 0))?;
+        Ok(soma::SuspendObservation::Refused)
+    }
+
     fn cleanup(
         &mut self,
         request: soma::CleanupRequest<'_>,
     ) -> Result<CleanupObservation, BackendFailure> {
         self.record("cleanup");
-        if let Some(gate) = &self.cleanup_gate {
-            gate.block_backend();
-        }
-        if matches!(
-            self.mode,
-            Mode::CleanupFailure | Mode::CleanupFailureTimeRegression
-        ) || (self.mode == Mode::CleanupFailsOnce && self.count("cleanup") == 1)
-        {
-            let occurred_at = if self.mode == Mode::CleanupFailureTimeRegression {
-                35
-            } else {
-                75
-            };
-            return Err(BackendFailure::new(
-                BackendFailureKind::CleanupFailure,
-                occurred_at,
-            ));
-        }
-        let method = match request.reason() {
-            CleanupReason::GracefulStop if self.mode == Mode::GracefulFallback => {
-                CleanupMethod::GracefulThenForced
-            }
-            CleanupReason::GracefulStop => CleanupMethod::Graceful,
-            CleanupReason::RunCompleted
-            | CleanupReason::Rollback
-            | CleanupReason::ForcedDestroy
-            | CleanupReason::UncertainCommandTermination
-            | CleanupReason::Suspended => CleanupMethod::Forced,
-        };
+        self.cleanup_gate.iter().for_each(CallGate::block_backend);
+        self.cleanup_failure()?;
+        let method = cleanup_method(self.mode, request.reason());
         let evidence = if self.mode == Mode::RollbackIncomplete {
             CleanupEvidence::incomplete_owned_machine()
         } else {
@@ -287,13 +296,4 @@ impl Backend for TestBackend {
             CleanupTimes::new(70, 80),
         ))
     }
-}
-
-fn workload() -> WorkloadIdentity {
-    WorkloadIdentity::new(
-        OciDigest::parse("sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
-            .expect("valid digest"),
-        OciPlatform::linux_arm64(),
-        Some(GenerationId::new(format!("sha256:{}", "3".repeat(64))).expect("valid generation")),
-    )
 }

@@ -114,6 +114,11 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         {
             return Err(ManagedFailure::State(ManagedStateError::OperationConflict));
         }
+        if let Some(refused) = checkpoint.and_then(|checkpoint| {
+            self.unusable_checkpoint(request, intent, checkpoint, resolved_at, milestones)
+        }) {
+            return Err(refused);
+        }
         let pending = DurableMachine::restoring(
             request.instance_id.clone(),
             intent.clone(),

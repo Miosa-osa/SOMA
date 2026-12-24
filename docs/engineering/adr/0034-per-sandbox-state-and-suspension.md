@@ -248,6 +248,21 @@ Where this cut differs from the decision and the gates below, stated so nobody r
 - A paused machine is refused and stays paused.
   [ADR 0108](0108-local-suspension-custody-sealed-checkpoints-and-the-docker-contract.md) records how these refusals are made and what happened before.
 - A jailed machine refuses.
+- The record says that the sandbox is being suspended only once the backend is about to touch the machine.
+  `SuspendRequest` carries that write, and an implementation of `Backend::suspend` calls `SuspendRequest::begin` when its machine is free for it and before it asks the guest anything, and touches nothing when the call fails.
+  The local machine host serves one caller at a time, and the call is made between the moment it turns to this one and the request.
+  A service that stops while a suspension waits for that turn leaves the record active and the sandbox running, and the sandbox is listed as active meanwhile.
+  The loopback API has by then asked a resized sandbox for its starting memory, and only the request that asked knows the earlier size.
+  So a sandbox kept that way may be left at its starting memory, and nothing gives it the earlier size until its owner asks for it.
+  As first built the record was written before the wait, so the next start ended a sandbox whose guest was untouched.
+  A service that stops after the write still costs the sandbox, because the next one cannot tell whether the guest was read.
+  The write uses the thirty seconds a host waits for a call it has turned to, and a store on a slow disk can take longer.
+  A write that took 15 seconds or more is therefore followed by no call: the suspension is answered as one whose turn never came, and the record goes back to active.
+  As first built the call was sent whatever the write had taken, to a host that might have stopped listening, and the sandbox was ended for an outcome nobody saw.
+  A destroy, or a stop that ends commands, that takes the record during the wait wins: the suspension sends nothing and fails with the store's `Conflict`.
+  A write the store answered as failed may have published its record all the same.
+  The engine then finds the suspension's own record where it expected the active one, and puts it back to active; as first built it answered `Conflict` and the record stayed.
+  `a_suspension_whose_process_died_waiting_for_the_machine_leaves_it_running`, `a_suspension_begins_when_its_turn_has_come_and_is_not_sent_when_it_cannot`, `a_suspension_whose_beginning_outlasts_the_host_was_never_asked` and `a_suspension_whose_record_was_published_by_a_failed_write_leaves_the_instance_running` cover this against stand-ins; nothing was run on KVM.
 - A seal that fails after the Instance has ended is `SuspensionFailure::Unsealed`, and `SuspensionFailure::Store` now means only that the store could not be read or written.
   Both were `Store`, so the service could not tell a sandbox that runs on from one that has ended; it still answers both `500 suspension_store_failed`.
   The seal is tried again first, because the staged members are all that is left of the sandbox.

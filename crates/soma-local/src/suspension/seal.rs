@@ -32,7 +32,19 @@ impl Suspensions {
         id: SuspensionId,
         staging: &Plaintext,
         request: &SuspendRequest,
+        machine: (&ExecutionReceipt, HostProfileDigest),
+    ) -> Result<Suspended, SuspensionFailure> {
+        self.seal_waiting(id, staging, request, machine, thread::sleep)
+    }
+
+    /// [`Self::seal`] with what it does between a failed attempt and the next.
+    pub(crate) fn seal_waiting(
+        &self,
+        id: SuspensionId,
+        staging: &Plaintext,
+        request: &SuspendRequest,
         (receipt, host_profile): (&ExecutionReceipt, HostProfileDigest),
+        mut wait: impl FnMut(Duration),
     ) -> Result<Suspended, SuspensionFailure> {
         let mut attempt = self.seal_once(id, staging, request, (receipt, host_profile));
         let (failed, mut pause) = (Instant::now(), Duration::from_millis(100));
@@ -49,7 +61,7 @@ impl Suspensions {
                 "soma: the seal of suspension {} is tried again: {error:?}",
                 id.hex()
             );
-            thread::sleep(pause.min(left));
+            wait(pause.min(left));
             pause *= 2;
             attempt = if named {
                 self.sealed(id, request, receipt, now_unix())

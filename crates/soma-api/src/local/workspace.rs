@@ -28,6 +28,34 @@ impl LocalFacade {
         }
     }
 
+    /// Refuses an attach that would take a volume from a sandbox whose unfinished restore replaced
+    /// its disk: once another sandbox has had the volume, nothing puts that disk back.
+    ///
+    /// A record that cannot be read may be of such a restore. Either kind is rare, and only the
+    /// host daemon says whether its sandbox owns this volume, so it is asked about those alone.
+    pub(super) fn leaves_no_restore_undone(
+        &mut self,
+        body: &VolumeBody,
+    ) -> Result<(), VolumeFailure> {
+        let volume = soma_hostd::VolumeId::from_hex(&body.volume_id)
+            .map_err(|_| VolumeFailure::Malformed)?;
+        let unfinished = self
+            .runtime
+            .unfinished_restores(volume.as_bytes())
+            .map_err(|_| VolumeFailure::Transport)?;
+        for instance in unfinished {
+            if self
+                .volumes
+                .owned(instance.as_str(), None)?
+                .is_some_and(|owned| owned.volume == volume.hex())
+            {
+                let busy = soma_hostd::FailureCode::VolumeBusy;
+                return Err(VolumeFailure::Refused(soma_hostd::failure_code(busy)));
+            }
+        }
+        Ok(())
+    }
+
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     fn change_while_running(
         &self,
@@ -97,7 +125,7 @@ fn running(state: &Result<soma::MachineState, ManagedFailure>) -> Result<bool, V
 mod tests {
     use soma::{MachineState, ManagedFailure, ManagedStateError};
 
-    use super::running;
+    use super::{VolumeFailure, running};
 
     #[test]
     fn a_stopped_or_absent_sandbox_takes_the_offline_volume_operation() {
@@ -116,8 +144,19 @@ mod tests {
         );
     }
 
+    /// So a stop, a detach by name and a kept destroy send the store no detach over a restore that
+    /// was cut off.
+    #[test]
+    fn an_unfinished_launch_takes_no_volume_operation() {
+        let unfinished = Err(ManagedFailure::State(ManagedStateError::RecoveryRequired));
+        assert_eq!(running(&unfinished), Err(VolumeFailure::RequiresStopped));
+    }
+
     #[test]
     fn a_running_sandbox_takes_the_live_operation() {
         assert_eq!(running(&Ok(MachineState::Ready)), Ok(true));
     }
 }
+
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod moved_tests;

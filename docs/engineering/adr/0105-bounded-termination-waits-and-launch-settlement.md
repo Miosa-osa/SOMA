@@ -78,6 +78,10 @@ A stop finishes it only when it was launched over a stopped record or an importe
 An imported recovery has no such stop, so the receipt is made for the request: a stop under its own operation, whose launch and network were `not_reached`, which the receipt contract now accepts of a stop as it did of a destroy.
 As first built that termination was refused with `ManagedStateError::MachineStopped`, a destroy that keeps the imported checkpoint included, however often it was sent.
 The same start sent again then reconciles what it staged, puts the earlier record back and is refused with `ManagedStateError::OperationConflict`.
+That needs the volume of a restore already published to the volume store to be as the restore left it.
+The API leaves it so: after such a stop or destroy it detaches nothing, because the record is still launching, and the stop of a sandbox with a volume is therefore answered `409 volume_requires_stopped_sandbox`.
+As first built a create that names the volume, or an attach that moved it to another Instance, opened it all the same, and the start sent again then answered `RecoveryRequired` for good.
+Both are now refused from the record first; [ADR 0063](0063-portable-resident-recovery.md) says how, and lists what can still make the reconciliation impossible.
 A stop of a marked create answers `ManagedStateError::RecoveryRequired`, as it does of any launch left unfinished, and a destroy ends it.
 
 What these answers do not promise is in Limits.
@@ -136,6 +140,13 @@ The limits:
 - A capture of a machine whose create never published its record keeps its files the same way.
   A start over a stopped record is not such a create: the Instance is kept, as above.
 - A kept Instance whose record stays launching is no source of a fork until the same start sent again has put the earlier record back.
+  A start whose storage cannot be reconciled ([ADR 0063](0063-portable-resident-recovery.md)) never does, and such an Instance is ended by a destroy after its checkpoints are discarded.
+- A destroy that keeps nothing over such a record asks the backend to revert what the start staged, through `Backend::settle_checkpoint_launch`, a new trait method whose default does nothing.
+  Its failure as `VolumeBusy`, which says that the same call may succeed later, fails the destroy and leaves the record launching, so the destroy sent again, or the runner's reaper, asks once more.
+  Any other failure is one the store would repeat, and does not fail the destroy.
+  As first built no failure did, and the record that could have asked again was replaced.
+- A restore whose checkpoint cannot be opened is refused before the stopped record is replaced (`Backend::check_checkpoint`), so it leaves nothing to settle.
+  `Backend::checkpoint_launch_recorded` tells the backend that a same-Instance restore is recorded as running; the default of both does nothing.
 - An imported recovery that nothing was launched over holds no machine, and a stop or a destroy of it is refused with `ManagedStateError::MachineStopped`, as before.
 
 ### A backend says whether it delivers a command's context

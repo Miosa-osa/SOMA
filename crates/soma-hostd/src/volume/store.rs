@@ -145,6 +145,8 @@ impl DirectoryVolumes {
             operations: Mutex::new(BTreeMap::new()),
         };
         store.resume_destroys();
+        #[cfg(target_os = "linux")]
+        store.discard_stages_of_earlier_boots();
         store.report_unreadable(&unreadable);
         Ok(store)
     }

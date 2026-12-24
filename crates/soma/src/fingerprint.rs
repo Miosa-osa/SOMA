@@ -194,7 +194,7 @@ use network::network_fields;
 
 mod network;
 mod resumed;
-pub(crate) use resumed::{names_resume, resume};
+pub(crate) use resumed::{names_resume, names_workspace, resume};
 
 fn shape_fields(encoder: &mut CanonicalHash, shape: &MachineShape) {
     encoder.u64(b"vcpu_count", u64::from(shape.vcpu_count()));

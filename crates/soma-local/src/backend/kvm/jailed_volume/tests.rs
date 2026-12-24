@@ -39,3 +39,53 @@ fn a_copy_the_store_refuses_says_whether_the_host_is_full_or_busy() {
         assert_eq!(staged.err(), Some(kind));
     }
 }
+
+/// A destroy asks again after `VolumeBusy` and ends the sandbox after anything else, so an answer
+/// that cannot change must not read as one that can, nor one that can as final.
+#[test]
+fn a_restore_is_settled_only_by_a_store_that_says_so_and_asked_again_while_it_may_yet() {
+    let instance = soma::InstanceId::new("1".repeat(32)).expect("instance");
+    let operation = soma::OperationId::new("2".repeat(32)).expect("operation");
+    let directory = tempfile::tempdir().expect("directory");
+    let (again, last) = (
+        BackendFailureKind::VolumeBusy,
+        BackendFailureKind::Unavailable,
+    );
+    for (name, reply, answer) in [
+        (
+            "old",
+            Reply::Failed(FailureCode::Protocol as u16),
+            Err(last),
+        ),
+        (
+            "moved",
+            Reply::Failed(FailureCode::Conflict as u16),
+            Err(last),
+        ),
+        (
+            "busy",
+            Reply::Failed(FailureCode::VolumeBusy as u16),
+            Err(again),
+        ),
+        (
+            "off",
+            Reply::Failed(FailureCode::VolumeEncryption as u16),
+            Err(again),
+        ),
+        (
+            "unwritten",
+            Reply::Failed(FailureCode::Ledger as u16),
+            Err(again),
+        ),
+        ("new", Reply::Released { complete: true }, Ok(())),
+    ] {
+        let socket = directory.path().join(name);
+        falls_silent(&socket, vec![reply], Duration::ZERO);
+        assert_eq!(revert::settle_at(&socket, &instance, &operation), answer);
+    }
+    let nobody = directory.path().join("nobody");
+    assert_eq!(
+        revert::settle_at(&nobody, &instance, &operation),
+        Err(again)
+    );
+}

@@ -77,6 +77,10 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             return Ok(TerminationAdmission::Owed(stored));
         }
         match stored.machine.phase {
+            // Recorded once the machine's turn has come ([`crate::SuspendRequest::begin`]).
+            DurablePhase::Active { active } if matches!(mode, TerminationMode::Suspend) => self
+                .termination_context(revision, instance_id, mode, active)
+                .map(TerminationAdmission::Proceed),
             DurablePhase::Active { active } => {
                 self.begin_termination(revision, operation_id, instance_id, mode, active)
             }
@@ -86,23 +90,13 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 operation_id: existing_operation,
                 request_fingerprint,
             } if operation == mode.operation() && existing_operation == *operation_id => {
-                let expected = mode.fingerprint(
-                    active.workload().ok_or(ManagedFailure::StateStore(
-                        crate::StateStoreFailureKind::Corrupt,
-                    ))?,
-                    instance_id,
-                );
-                if expected != request_fingerprint {
-                    return Err(ManagedFailure::State(ManagedStateError::OperationConflict));
-                }
                 // The repeat asks the backend to release the machine, so it is the backend that
                 // launched it or none.
-                ensure_backend(&active, self.backend.kind())?;
-                Ok(TerminationAdmission::Proceed(TerminationContext {
-                    revision,
-                    active: *active,
-                    fingerprint: request_fingerprint,
-                }))
+                let context = self.termination_context(revision, instance_id, mode, active)?;
+                if context.fingerprint != request_fingerprint {
+                    return Err(ManagedFailure::State(ManagedStateError::OperationConflict));
+                }
+                Ok(TerminationAdmission::Proceed(context))
             }
             DurablePhase::Terminal {
                 operation,
@@ -221,26 +215,29 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         mode: TerminationMode,
         active: Box<ActiveMachine>,
     ) -> Result<TerminationAdmission, ManagedFailure> {
+        let mut context = self.termination_context(revision, instance_id, mode, active)?;
+        let terminating = context.terminating(operation_id, instance_id, mode);
+        context.revision = self.replace_machine(revision, &terminating)?;
+        Ok(TerminationAdmission::Proceed(context))
+    }
+
+    fn termination_context(
+        &self,
+        revision: crate::StateRevision,
+        instance_id: &crate::InstanceId,
+        mode: TerminationMode,
+        active: Box<ActiveMachine>,
+    ) -> Result<TerminationContext, ManagedFailure> {
         ensure_backend(&active, self.backend.kind())?;
         let workload = active.workload().ok_or(ManagedFailure::StateStore(
             crate::StateStoreFailureKind::Corrupt,
         ))?;
         let fingerprint = mode.fingerprint(workload, instance_id);
-        let terminating = durable_with_phase(
-            instance_id,
-            DurablePhase::Terminating {
-                active: active.clone(),
-                operation: mode.operation(),
-                operation_id: operation_id.clone(),
-                request_fingerprint: fingerprint.clone(),
-            },
-        );
-        let revision = self.replace_machine(revision, &terminating)?;
-        Ok(TerminationAdmission::Proceed(TerminationContext {
+        Ok(TerminationContext {
             revision,
             active: *active,
             fingerprint,
-        }))
+        })
     }
 }
 
@@ -269,16 +266,8 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 }));
             }
         };
-        ensure_backend(&active, self.backend.kind())?;
-        let workload = active.workload().ok_or(ManagedFailure::StateStore(
-            crate::StateStoreFailureKind::Corrupt,
-        ))?;
-        let fingerprint = mode.fingerprint(workload, instance_id);
-        Ok(TerminationAdmission::AlreadyEnded(TerminationContext {
-            revision,
-            active: *active,
-            fingerprint,
-        }))
+        self.termination_context(revision, instance_id, mode, active)
+            .map(TerminationAdmission::AlreadyEnded)
     }
 }
 
@@ -287,12 +276,22 @@ fn ended_under(phase: &DurablePhase, operation_id: &crate::OperationId) -> bool 
     matches!(phase, DurablePhase::Terminal { operation_id: existing, .. } if existing == operation_id)
 }
 
-fn durable_with_phase(instance_id: &crate::InstanceId, phase: DurablePhase) -> DurableMachine {
-    let launch = match &phase {
-        DurablePhase::Terminating { active, .. } => active.launch_receipt.clone(),
-        _ => unreachable!(),
-    };
-    let mut machine = DurableMachine::active(instance_id.clone(), launch);
-    machine.phase = phase;
-    machine
+impl TerminationContext {
+    /// The record that says `operation_id` is ending the machine.
+    pub(super) fn terminating(
+        &self,
+        operation_id: &crate::OperationId,
+        instance_id: &crate::InstanceId,
+        mode: TerminationMode,
+    ) -> DurableMachine {
+        let launch = self.active.launch_receipt.clone();
+        let mut machine = DurableMachine::active(instance_id.clone(), launch);
+        machine.phase = DurablePhase::Terminating {
+            active: Box::new(self.active.clone()),
+            operation: mode.operation(),
+            operation_id: operation_id.clone(),
+            request_fingerprint: self.fingerprint.clone(),
+        };
+        machine
+    }
 }

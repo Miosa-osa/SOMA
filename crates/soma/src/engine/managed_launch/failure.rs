@@ -1,6 +1,6 @@
 use crate::{
-    Backend, BackendFailureKind, CleanupReason, Milestone, OperationKind, StateStore,
-    TerminalStatus,
+    Backend, BackendFailure, BackendFailureKind, CleanupReason, Milestone, OperationKind,
+    StateStore, TerminalStatus,
 };
 
 use crate::engine::{
@@ -8,6 +8,7 @@ use crate::engine::{
     machine_state::{DurableMachine, DurablePhase, LaunchIntent, TerminalBasis},
     managed_receipt::{ManagedLaunch, operation_failure},
     managed_state::{is_store_conflict, store_failure},
+    run_evidence::append_failure,
 };
 
 use super::{
@@ -43,6 +44,51 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 )
                 .is_ok()
         })
+    }
+
+    /// The refusal of a restore whose checkpoint cannot be opened, or `None` when it can.
+    ///
+    /// It is the failure the launch itself would answer. Asked before the stopped record is
+    /// replaced, it leaves nothing to reconcile for a restore that names a checkpoint that is not
+    /// there: nothing was staged, and no store has to be there to say so.
+    pub(super) fn unusable_checkpoint(
+        &self,
+        request: &LaunchMachineRequest,
+        intent: &LaunchIntent,
+        checkpoint: &crate::OperationId,
+        resolved_at: u64,
+        milestones: &[Milestone],
+    ) -> Option<ManagedFailure> {
+        let kind = self
+            .backend
+            .check_checkpoint(
+                &request.instance_id,
+                checkpoint,
+                intent.workload.generation_id(),
+            )
+            .err()?
+            .kind();
+        let mut milestones = milestones.to_vec();
+        append_failure(&mut milestones, BackendFailure::new(kind, resolved_at));
+        let receipt = launch_receipt(
+            request,
+            intent.request_fingerprint.clone(),
+            crate::WorkloadEvidence::Resolved {
+                identity: intent.workload.clone(),
+            },
+            self.backend.kind(),
+            ManagedLaunch::NotReached,
+            milestones,
+            crate::CleanupEvidence::not_owned(),
+            TerminalStatus::Failed,
+        );
+        let kind = RunFailureKind::Backend {
+            phase: FailurePhase::Launch,
+            kind,
+        };
+        Some(ManagedFailure::operation(operation_failure(
+            kind, receipt, None,
+        )))
     }
 
     /// Rolls a failed launch back and records its end.

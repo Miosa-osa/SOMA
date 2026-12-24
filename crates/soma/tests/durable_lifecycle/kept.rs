@@ -1,9 +1,9 @@
 //! The destroy of an Instance that something was published from, on a host that keeps it then.
 
 use soma::{
-    DestroyMachineRequest, Engine, ExecutionReceipt, GenerationId, InspectMachineRequest,
-    MachineName, MachineState, ManagedFailure, MemoryStateStore, StateStoreFailureKind,
-    StopMachineRequest, TerminalStatus,
+    BackendFailureKind, DestroyMachineRequest, Engine, ExecutionReceipt, FailurePhase,
+    GenerationId, InspectMachineRequest, MachineName, MachineState, ManagedFailure,
+    MemoryStateStore, RunFailureKind, StateStoreFailureKind, StopMachineRequest, TerminalStatus,
 };
 
 use crate::{
@@ -145,6 +145,51 @@ fn a_kept_instance_left_launching_over_its_stop_can_be_destroyed() {
     engine
         .restore_machine(request('3'), &operation('a'))
         .expect_err("the start sent again brings no machine back under the destroy");
+}
+
+/// Its repeat is what reconciles what a start staged. Once the Instance is destroyed no repeat is
+/// admitted, and the volume of a start that was cut off stayed busy for good.
+#[test]
+fn a_destroy_that_keeps_nothing_settles_the_start_it_ends() {
+    let store = FailingCasStore::new([5]);
+    stopped(&store);
+    let (backend, calls) = TestBackend::new(Mode::VolumeStoreAway);
+    let mut engine = Engine::with_state_store(backend, store);
+    engine
+        .restore_machine(request('3'), &operation('a'))
+        .expect_err("the start is left unfinished");
+    let settles = || {
+        let calls = calls.lock().expect("calls");
+        calls.iter().filter(|call| **call == "settle").count()
+    };
+
+    engine
+        .destroy_machine_unless_kept(destroy('5'), || Ok(true))
+        .expect("it is kept");
+    assert_eq!(settles(), 0, "the same start sent again still does it");
+
+    // The store is away. Only this record can ask it again, so the destroy is not recorded.
+    let away = engine
+        .destroy_machine_unless_kept(destroy('5'), || Ok(false))
+        .expect_err("what the start left is still on the volume");
+    let ManagedFailure::Operation(away) = away else {
+        panic!("a failed destroy has a receipt");
+    };
+    assert_eq!(
+        away.kind(),
+        RunFailureKind::Backend {
+            phase: FailurePhase::Cleanup,
+            kind: BackendFailureKind::VolumeBusy
+        }
+    );
+    assert_eq!(settles(), 1);
+
+    // It refuses for good now, which does not keep the sandbox.
+    let gone = engine
+        .destroy_machine_unless_kept(destroy('5'), || Ok(false))
+        .expect("nothing is kept any more");
+    assert_eq!(gone.receipt().terminal_status(), &TerminalStatus::Destroyed);
+    assert_eq!(settles(), 2);
 }
 
 /// The host of a start whose process died can be alive, and a capture asks it without a turn. What

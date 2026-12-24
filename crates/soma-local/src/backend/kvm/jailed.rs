@@ -148,11 +148,7 @@ impl Jailed {
             .checkpoint
             .map(|(source, checkpoint)| {
                 super::checkpoint::restore_artifacts(source, &launching.prepared.id, checkpoint)
-                    .map_err(|error| match error {
-                        crate::CheckpointFailure::NotFound => BackendFailureKind::WorkloadRejected,
-                        crate::CheckpointFailure::Unsupported => BackendFailureKind::Unsupported,
-                        _ => BackendFailureKind::Unavailable,
-                    })
+                    .map_err(super::checkpoint::refused)
             })
             .transpose()?;
         if let Some(artifacts) = checkpoint.as_ref() {

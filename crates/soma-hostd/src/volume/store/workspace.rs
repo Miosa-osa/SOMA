@@ -1,6 +1,11 @@
 //! Stores the workspace ownership checks around a live handoff.
 
-use std::{collections::BTreeMap, fs, io::ErrorKind};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
 
 use super::{
     AttachOutcome, AttachRequest, DetachRequest, DirectoryVolumes, VOLUME_DEVICE, VOLUME_FILE,
@@ -9,31 +14,52 @@ use super::{
 };
 use crate::{OperationId, VolumeId, volume::VolumeBinding};
 
+const UNREADABLE: VolumeError =
+    VolumeError::Ledger("workspace restore staging could not be checked");
+
+/// Whether a restore still holds the replacement it staged, which publishing one moves away.
+pub(super) fn holds_stage(restore: &Path) -> Result<bool, VolumeError> {
+    match fs::symlink_metadata(restore.join(VOLUME_FILE)) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(UNREADABLE),
+    }
+}
+
 impl DirectoryVolumes {
     /// Rejects another mutation while a staged replacement can still be opened by its worker.
     /// Callers hold the store's index. A published operation has no staged volume file.
     pub(super) fn require_unstaged_workspace(&self, volume: VolumeId) -> Result<(), VolumeError> {
-        let unavailable = VolumeError::Ledger("workspace restore staging could not be checked");
-        for entry in fs::read_dir(self.directory(volume)).map_err(|_| unavailable.clone())? {
-            let entry = entry.map_err(|_| unavailable.clone())?;
-            let name = entry.file_name();
-            let is_restore = name.to_str().is_some_and(|name| {
-                name.strip_prefix(WORKSPACE_RESTORE_PREFIX)
-                    .is_some_and(|id| OperationId::from_hex(id).is_ok())
-            });
-            if !is_restore {
-                continue;
-            }
-            if !entry.file_type().map_err(|_| unavailable.clone())?.is_dir() {
-                return Err(unavailable);
-            }
-            match fs::symlink_metadata(entry.path().join(VOLUME_FILE)) {
-                Err(error) if error.kind() == ErrorKind::NotFound => {}
-                Ok(_) => return Err(VolumeError::Busy("a workspace restore is staged")),
-                Err(_) => return Err(unavailable),
+        for (_, restore) in self.workspace_restores(volume)? {
+            if holds_stage(&restore)? {
+                return Err(VolumeError::Busy("a workspace restore is staged"));
             }
         }
         Ok(())
+    }
+
+    /// The directory of every restore that was staged on this volume and is not in its history.
+    pub(super) fn workspace_restores(
+        &self,
+        volume: VolumeId,
+    ) -> Result<Vec<(OperationId, PathBuf)>, VolumeError> {
+        let mut restores = Vec::new();
+        for entry in fs::read_dir(self.directory(volume)).map_err(|_| UNREADABLE)? {
+            let entry = entry.map_err(|_| UNREADABLE)?;
+            let name = entry.file_name();
+            let Some(operation) = name
+                .to_str()
+                .and_then(|name| name.strip_prefix(WORKSPACE_RESTORE_PREFIX))
+                .and_then(|id| OperationId::from_hex(id).ok())
+            else {
+                continue;
+            };
+            if !entry.file_type().map_err(|_| UNREADABLE)?.is_dir() {
+                return Err(UNREADABLE);
+            }
+            restores.push((operation, entry.path()));
+        }
+        Ok(restores)
     }
 
     pub(super) fn stage_workspace(
@@ -47,9 +73,17 @@ impl DirectoryVolumes {
         self.require_unstaged_workspace(existing.volume)?;
         let path = self.file(existing.volume);
         require_unlocked(&path)?;
-        let repair = state
-            .check(self, existing.volume, existing.instance)
-            .repair(&path)?;
+        let check = state.check(self, existing.volume, existing.instance);
+        let repair = check.repair(&path)?;
+        // The guest writes this file before the attachment is committed. From here on no revision
+        // an interrupted restore recorded may still describe the volume, or its reconciliation
+        // would take those writes for the restore's own.
+        let handed_out = VolumeSidecar {
+            last_transition_nanos: now_nanos(),
+            ..existing.clone()
+        };
+        self.write_sidecar(&handed_out)?;
+        check.record(handed_out)?;
         Ok(VolumeBinding {
             volume: existing.volume,
             path,

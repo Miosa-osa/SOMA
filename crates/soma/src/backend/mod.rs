@@ -88,6 +88,20 @@ pub trait Backend: Send {
         ))
     }
 
+    /// Whether a checkpoint can be opened, asked before the record a restore replaces is changed.
+    ///
+    /// The caller holds the restore lease until the launch ends, so what is answered stays true.
+    /// # Errors
+    /// Returns what the launch would refuse such a checkpoint with. Nothing was changed.
+    fn check_checkpoint(
+        &self,
+        _instance: &InstanceId,
+        _checkpoint: &crate::OperationId,
+        _generation: Option<&crate::GenerationId>,
+    ) -> Result<(), BackendFailure> {
+        Ok(())
+    }
+
     /// Launches from a published checkpoint.
     ///
     /// A source Instance denotes a fork into the requested destination; its absence denotes
@@ -120,6 +134,35 @@ pub trait Backend: Send {
         _generation: Option<&crate::GenerationId>,
     ) -> Result<(), BackendFailure> {
         Ok(())
+    }
+
+    /// Reverts backend storage a same-Instance checkpoint launch left, when its Instance is
+    /// destroyed and no repeat of that launch will reconcile it.
+    ///
+    /// The checkpoint may be gone already, so only the operation names the launch. The caller
+    /// holds the Instance turn, which a launch holds until it answers, and has confirmed worker
+    /// teardown. An operation that staged nothing succeeds.
+    /// # Errors
+    /// Returns [`BackendFailureKind::VolumeBusy`] when the same call may succeed later: the
+    /// destroy is then refused and its record kept, so that it is asked again. Any other failure
+    /// is final, and the Instance is destroyed with something left.
+    fn settle_checkpoint_launch(
+        &mut self,
+        _instance: &InstanceId,
+        _operation: &crate::OperationId,
+    ) -> Result<(), BackendFailure> {
+        Ok(())
+    }
+
+    /// Says that a same-Instance checkpoint launch is recorded as running, so what its storage
+    /// replaced is superseded. A backend that never hears of it keeps that.
+    fn checkpoint_launch_recorded(
+        &mut self,
+        _instance: &InstanceId,
+        _operation: &crate::OperationId,
+        _checkpoint: &crate::OperationId,
+        _generation: Option<&crate::GenerationId>,
+    ) {
     }
 
     /// Whether checkpoints this ended Instance published, of whatever Generation, are still held.
@@ -225,7 +268,8 @@ pub trait Backend: Send {
     /// Reads one exact Instance into a Suspension's staging directory and ends it (ADR 0034).
     ///
     /// The default refuses with nothing done, which is what every backend that cannot capture a
-    /// running machine answers; the Instance keeps running.
+    /// running machine answers; the Instance keeps running. One that can calls
+    /// [`SuspendRequest::begin`] before it asks the machine for anything.
     ///
     /// # Errors
     ///

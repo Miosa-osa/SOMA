@@ -113,6 +113,14 @@ impl SandboxStorage for FakeFacade {
         Ok(())
     }
 
+    fn unfinished_restore(
+        &mut self,
+        _instance: &soma::InstanceId,
+        _volume: &[u8; 16],
+    ) -> Result<bool, ManagedFailure> {
+        Ok(self.checkpoints.unfinished_restore)
+    }
+
     fn volume_binding(
         &mut self,
         instance: &str,

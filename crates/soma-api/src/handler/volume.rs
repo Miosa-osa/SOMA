@@ -4,8 +4,11 @@
 //! decision it makes is one rule, stated once, and it is the rule that keeps a launch from
 //! writing a disk the caller did not name.
 
+use soma::{ManagedFailure, ManagedStateError};
+
 use crate::envelope::ApiError;
 use crate::facade::{SandboxFacade, VolumeFailure};
+use crate::failure::managed_error;
 use crate::owners::Resource;
 use crate::report::VolumeReady;
 use crate::tenant::TenantId;
@@ -18,22 +21,36 @@ use super::scope;
 /// # Errors
 ///
 /// Returns the host's typed refusal, or a conflict when the caller named a volume the host does
-/// not have attached to this Instance.
+/// not have attached to this Instance, or when a restore of the Instance is unfinished.
 pub(super) fn binding<F: SandboxFacade + ?Sized>(
     facade: &mut F,
     instance: &soma::InstanceId,
     named: &str,
 ) -> Result<(soma::VolumeAttachment, FsckReport), ApiError> {
-    let binding = facade
-        .volume_binding(instance.as_str())
-        .map_err(VolumeFailure::refusal)?;
-    if !binding.volume.eq_ignore_ascii_case(named) {
-        return Err(ApiError::new(
+    let mismatch = || {
+        ApiError::new(
             409,
             "volume_instance_mismatch",
             "the volume named is not the one attached to this Instance",
             false,
-        ));
+        )
+    };
+    let volume = soma_hostd::VolumeId::from_hex(named).map_err(|_| mismatch())?;
+    // Opening the volume hands its disk out, and a restore that was cut off can be undone only
+    // while nobody else had it. The engine would refuse this start as well, but only afterwards.
+    if facade
+        .unfinished_restore(instance, volume.as_bytes())
+        .map_err(|failure| managed_error(&failure))?
+    {
+        return Err(managed_error(&ManagedFailure::State(
+            ManagedStateError::OperationConflict,
+        )));
+    }
+    let binding = facade
+        .volume_binding(instance.as_str())
+        .map_err(VolumeFailure::refusal)?;
+    if !binding.volume.eq_ignore_ascii_case(named) {
+        return Err(mismatch());
     }
     let id = soma_hostd::VolumeId::from_hex(&binding.volume)
         .map_err(|_| ApiError::invalid("the host reported a volume identity it cannot carry"))?;

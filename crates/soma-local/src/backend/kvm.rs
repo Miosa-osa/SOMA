@@ -52,7 +52,10 @@ pub(crate) use host::workspace as change_workspace;
 pub(crate) use host::{
     checkpoint as checkpoint_machine, pause as pause_machine, resume as resume_machine,
 };
-pub(super) use jailed_volume::reconcile as reconcile_checkpoint_launch;
+pub(super) use jailed_volume::{
+    check as check_checkpoint, reconcile as reconcile_checkpoint_launch,
+    recorded as checkpoint_launch_recorded, settle as settle_checkpoint_launch,
+};
 use network::BrokerConfiguration;
 use pool::{MachineKey, MachinePool};
 use runtime::Ownership;

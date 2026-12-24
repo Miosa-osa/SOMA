@@ -4,6 +4,7 @@ mod kept;
 mod mode;
 mod never_launched;
 pub(super) mod owed;
+mod read;
 mod receipt;
 mod turn;
 
@@ -11,7 +12,7 @@ use std::path::Path;
 
 use crate::{
     Backend, BackendFailureKind, Milestone, MilestoneKind, StateStore, SuspendObservation,
-    SuspendRequest, TerminalStatus,
+    TerminalStatus,
 };
 
 use super::{
@@ -19,6 +20,7 @@ use super::{
     ManagedStateError, RunFailureKind, StopMachineRequest, SuspendMachineRequest,
     machine_state::{DurableMachine, DurablePhase},
     managed_receipt::operation_failure,
+    managed_state::is_store_conflict,
 };
 
 use self::{
@@ -150,16 +152,15 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         let mut suspend_failed = false;
         let mut captured = false;
         if let (TerminationMode::Suspend, Some(staging)) = (mode, staging) {
-            let request = SuspendRequest::new(&operation_id, instance_id, staging);
-            match self.backend.suspend(request) {
+            match self.read_machine(&operation_id, instance_id, staging, &mut admission) {
                 Ok(SuspendObservation::Suspended) => captured = true,
                 Ok(SuspendObservation::Refused) => {
-                    self.back_to_active(instance_id, &admission)?;
+                    self.back_to_active(&operation_id, instance_id, mode, &admission)?;
                     return Err(ManagedFailure::Backend(BackendFailureKind::Unsupported));
                 }
                 // Its turn never came, or the host has no room for it: the guest was told nothing.
                 Err(failure) if failure.kind().suspends_nothing() => {
-                    self.back_to_active(instance_id, &admission)?;
+                    self.back_to_active(&operation_id, instance_id, mode, &admission)?;
                     return Err(ManagedFailure::Backend(failure.kind()));
                 }
                 Err(_) => suspend_failed = true,
@@ -197,7 +198,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             // retries it. Left terminating, every later request (a new operation id) answered 409 for good.
             // The cleanup's failure stays the answer when that write fails too: a later stop or
             // destroy takes such a record over.
-            let _ = self.back_to_active(instance_id, &admission);
+            let _ = self.back_to_active(&operation_id, instance_id, mode, &admission);
             return Err(ManagedFailure::operation(operation_failure(
                 cleanup
                     .failure_kind
@@ -265,9 +266,15 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
     /// commands are refused until the same request, a stop or a destroy is sent. The store's
     /// `Conflict` says that another termination has taken the record, which only a termination
     /// that may finish that one then ends.
+    ///
+    /// The write that said the Instance is ending may have been published although it was answered
+    /// as failed, and `admission` then holds the revision before it. So a conflict is that of
+    /// another termination only when the record is not this one's own.
     fn back_to_active(
         &mut self,
+        operation_id: &crate::OperationId,
         instance_id: &crate::InstanceId,
+        mode: TerminationMode,
         admission: &admission::TerminationContext,
     ) -> Result<(), ManagedFailure> {
         let mut back =
@@ -275,6 +282,14 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         back.phase = DurablePhase::Active {
             active: Box::new(admission.active.clone()),
         };
-        self.persist_machine(admission.revision, &back).map(|_| ())
+        let mut outcome = self.persist_machine(admission.revision, &back);
+        if outcome.as_ref().is_err_and(is_store_conflict) {
+            let own = admission.terminating(operation_id, instance_id, mode);
+            let stored = self.load_machine(instance_id)?;
+            if let Some(stored) = stored.filter(|stored| stored.machine == own) {
+                outcome = self.persist_machine(stored.revision, &back);
+            }
+        }
+        outcome.map(|_| ())
     }
 }

@@ -54,6 +54,20 @@ pub(super) fn recorded(records: &Path) -> Vec<VolumeId> {
         .collect()
 }
 
+/// Whether the records name no volume at all; no when they could not be read.
+#[cfg(target_os = "linux")]
+pub(super) fn none_recorded(records: &Path) -> bool {
+    fs::read_dir(records).is_ok_and(|mut entries| {
+        entries.all(|entry| {
+            entry.is_ok_and(|entry| {
+                let name = entry.file_name();
+                name.to_str()
+                    .is_some_and(|name| VolumeId::from_hex(name).is_err())
+            })
+        })
+    })
+}
+
 /// The last whole record of one volume.
 ///
 /// A record a crash cut short states nothing, because the step it stood for was not taken yet or

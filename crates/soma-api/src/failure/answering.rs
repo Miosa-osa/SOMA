@@ -13,7 +13,7 @@ use crate::{
 /// refusals `sandbox_paused`, `memory_plugged` and `volume_not_attached` (ADR 0093),
 /// `turn_busy` from a stop, a suspension or a destroy (ADR 0115) and from any operation whose
 /// machine could not take the request (ADR 0108), and `VolumeBusy` from a restore or a
-/// fork (ADR 0053).
+/// fork (ADR 0053) and from a destroy that has a restore left to undo (ADR 0063).
 ///
 /// A caller that states an earlier version, or none, was written against a service that
 /// answered each of those conditions with another code, and is still answered that way: a code
@@ -82,8 +82,8 @@ pub(super) fn machine_busy() -> ApiError {
     )
 }
 
-/// The refusal of a restore or a fork that the host's volume store was too busy for, to a
-/// caller that knows it. Every other one is answered as for a store that could not be used.
+/// The refusal of a restore, a fork or a destroy that the host's volume store was too busy for,
+/// to a caller that knows it. Every other one is answered as for a store that could not be used.
 ///
 /// The store usually lets go, so asking again is worth it a bounded number of times. The code is
 /// the one the volume routes answer for the condition (ADR 0053).

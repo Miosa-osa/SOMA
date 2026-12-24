@@ -85,6 +85,24 @@ impl VolumeStore for DirectoryVolumes {
         self.reconcile_workspace_restore(request)
     }
 
+    #[cfg(target_os = "linux")]
+    fn recovery_settle(
+        &self,
+        instance: InstanceId,
+        operation: crate::OperationId,
+    ) -> Result<(), VolumeError> {
+        self.settle_workspace_restore(instance, operation)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn recovery_answered(
+        &self,
+        instance: InstanceId,
+        operation: crate::OperationId,
+    ) -> Result<(), VolumeError> {
+        self.note_restore_answered(instance, operation)
+    }
+
     fn attach(&self, request: &AttachRequest) -> Result<AttachOutcome, VolumeError> {
         self.check_operation(request.operation, request.fingerprint)?;
         // A host whose volume root is not on its encrypted data mount refuses the attach before
@@ -226,9 +244,19 @@ impl VolumeStore for DirectoryVolumes {
                 return Err(VolumeError::Ledger("the volume lock could not be checked"));
             }
         }
+        // A volume that is already detached keeps its revision: nothing was written to it since,
+        // and an interrupted restore is reverted only over a revision it knows.
+        let revision = if existing.state == VolumeState::Detached {
+            existing.last_transition_nanos
+        } else {
+            let revision = now_nanos();
+            #[cfg(target_os = "linux")]
+            self.note_restore_detached(existing, revision)?;
+            revision
+        };
         let detached = VolumeSidecar {
             state: VolumeState::Detached,
-            last_transition_nanos: now_nanos(),
+            last_transition_nanos: revision,
             ..existing.clone()
         };
         self.transition(VolumeRecordKind::DetachBegin, request.volume)?;

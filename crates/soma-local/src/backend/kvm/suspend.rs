@@ -24,12 +24,16 @@ impl KvmBackend {
         let instance = request.instance_id().clone();
         let staging = request.staging().to_path_buf();
         let outcome = match self.hosted_directory() {
-            None => self.suspend_resident(&instance, staging),
-            Some(directory) => match host::suspend(&directory, &instance, staging) {
-                Ok(suspended) => Ok(suspended),
-                Err(failure @ HostFailure::Absent) => Err(Self::host_kind(failure)),
-                Err(HostFailure::Refused(kind)) => Err(kind),
-            },
+            None => request
+                .begin()
+                .and_then(|()| self.suspend_resident(&instance, staging)),
+            Some(directory) => {
+                match host::suspend(&directory, &instance, staging, &|| request.begin()) {
+                    Ok(suspended) => Ok(suspended),
+                    Err(failure @ HostFailure::Absent) => Err(Self::host_kind(failure)),
+                    Err(HostFailure::Refused(kind)) => Err(kind),
+                }
+            }
         };
         match outcome {
             Ok(true) => Ok(SuspendObservation::Suspended),

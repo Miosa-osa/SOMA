@@ -83,11 +83,11 @@ impl Backend for Capturing {
         &mut self,
         request: soma::SuspendRequest<'_>,
     ) -> Result<SuspendObservation, BackendFailure> {
-        for name in ["memory.raw", "overlay.raw", "state.somasnap"] {
-            fs::write(request.staging().join(name), b"member").expect("member");
-        }
-        let failed = self.1.map(|kind| Err(BackendFailure::new(kind, 1)));
-        failed.unwrap_or(Ok(SuspendObservation::Suspended))
+        let failure = |kind| BackendFailure::new(kind, 1);
+        request.begin().map_err(failure)?;
+        let member = |name| fs::write(request.staging().join(name), b"member").expect("member");
+        (["memory.raw", "overlay.raw", "state.somasnap"].into_iter()).for_each(member);
+        (self.1.map(failure)).map_or(Ok(SuspendObservation::Suspended), Err)
     }
 }
 

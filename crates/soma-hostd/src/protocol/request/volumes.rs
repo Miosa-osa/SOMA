@@ -43,6 +43,18 @@ pub(super) fn decode_checkpoint(bytes: &[u8]) -> Result<CheckpointVolumeRequest,
     })
 }
 
+/// Encodes a request that names a restore by its Instance and operation only.
+pub(super) fn encode_operation(
+    code: u8,
+    instance: InstanceId,
+    operation: OperationId,
+    out: &mut Vec<u8>,
+) {
+    out.push(code);
+    out.extend_from_slice(instance.as_bytes());
+    out.extend_from_slice(operation.as_bytes());
+}
+
 pub(super) fn encode_restore(request: &WorkspaceRestoreRequest, out: &mut Vec<u8>) {
     encode_checkpoint(&request.checkpoint, out);
     out.extend_from_slice(request.operation.as_bytes());

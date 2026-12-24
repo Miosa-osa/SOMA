@@ -154,3 +154,5 @@ fn rolling_back_requires_a_stopped_worker_and_keeps_its_later_writes() {
 }
 
 mod restart;
+mod superseded;
+mod unanswered;

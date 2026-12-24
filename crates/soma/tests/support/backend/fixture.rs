@@ -3,6 +3,11 @@ use std::{
     sync::{Arc, Mutex, atomic::AtomicUsize},
 };
 
+use soma::{
+    BackendFailure, BackendFailureKind, CleanupMethod, CleanupReason, GenerationId, OciDigest,
+    OciPlatform, WorkloadIdentity,
+};
+
 use super::{CallGate, Mode, TestBackend};
 
 #[allow(
@@ -50,8 +55,68 @@ impl TestBackend {
         self.calls.lock().expect("call log poisoned").push(name);
     }
 
+    /// A volume store that is away the first time it is asked, and that then refuses for good, as
+    /// over a disk something else had since.
+    pub(super) fn settled(&self) -> Result<(), BackendFailure> {
+        self.record("settle");
+        if self.mode != Mode::VolumeStoreAway {
+            return Ok(());
+        }
+        let kind = if self.count("settle") == 1 {
+            BackendFailureKind::VolumeBusy
+        } else {
+            BackendFailureKind::WorkloadRejected
+        };
+        Err(BackendFailure::new(kind, 0))
+    }
+
+    pub(super) fn checkpoint_checked(&self) -> Result<(), BackendFailure> {
+        if self.mode == Mode::CheckpointGone {
+            Err(BackendFailure::new(BackendFailureKind::WorkloadRejected, 0))
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(super) fn cleanup_failure(&self) -> Result<(), BackendFailure> {
+        let occurred_at = match self.mode {
+            Mode::CleanupFailureTimeRegression => 35,
+            Mode::CleanupFailure => 75,
+            Mode::CleanupFailsOnce if self.count("cleanup") == 1 => 75,
+            _ => return Ok(()),
+        };
+        Err(BackendFailure::new(
+            BackendFailureKind::CleanupFailure,
+            occurred_at,
+        ))
+    }
+
     pub(super) fn count(&self, name: &str) -> usize {
         let calls = self.calls.lock().expect("call log poisoned");
         calls.iter().filter(|c| **c == name).count()
     }
+}
+
+/// How this fixture says it released a machine it was asked to for `reason`.
+pub(super) fn cleanup_method(mode: Mode, reason: CleanupReason) -> CleanupMethod {
+    match reason {
+        CleanupReason::GracefulStop if mode == Mode::GracefulFallback => {
+            CleanupMethod::GracefulThenForced
+        }
+        CleanupReason::GracefulStop => CleanupMethod::Graceful,
+        CleanupReason::RunCompleted
+        | CleanupReason::Rollback
+        | CleanupReason::ForcedDestroy
+        | CleanupReason::UncertainCommandTermination
+        | CleanupReason::Suspended => CleanupMethod::Forced,
+    }
+}
+
+pub(super) fn workload() -> WorkloadIdentity {
+    WorkloadIdentity::new(
+        OciDigest::parse("sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+            .expect("valid digest"),
+        OciPlatform::linux_arm64(),
+        Some(GenerationId::new(format!("sha256:{}", "3".repeat(64))).expect("valid generation")),
+    )
 }

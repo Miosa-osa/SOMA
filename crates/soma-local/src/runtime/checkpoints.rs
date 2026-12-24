@@ -1,6 +1,27 @@
 use super::LocalRuntime;
 
 impl LocalRuntime {
+    /// Whether an unfinished restore of an Instance may have replaced the disk of a volume.
+    /// # Errors
+    /// Returns the durable-store failure if the record cannot be read.
+    pub fn unfinished_restore(
+        &mut self,
+        instance: &soma::InstanceId,
+        volume: &[u8; 16],
+    ) -> Result<bool, soma::ManagedFailure> {
+        self.engine.unfinished_restore(instance, volume)
+    }
+
+    /// Every Instance with such a restore, and every one whose record cannot be read.
+    /// # Errors
+    /// Returns the durable-store failure if the store cannot be enumerated.
+    pub fn unfinished_restores(
+        &mut self,
+        volume: &[u8; 16],
+    ) -> Result<Vec<soma::InstanceId>, soma::ManagedFailure> {
+        self.engine.unfinished_restores(volume)
+    }
+
     /// Captures a running hosted Machine through its owning process.
     ///
     /// Repeating the same operation id returns the existing durable receipt.

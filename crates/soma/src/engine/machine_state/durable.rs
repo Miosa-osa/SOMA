@@ -132,6 +132,21 @@ impl DurableMachine {
         }
     }
 
+    /// The name the record holds, in whatever phase it is.
+    pub(in crate::engine) fn machine_name(&self) -> Option<&crate::MachineName> {
+        match &self.phase {
+            DurablePhase::Launching { intent, .. } => intent.machine_name.as_ref(),
+            DurablePhase::Active { active }
+            | DurablePhase::Executing { active, .. }
+            | DurablePhase::Terminating { active, .. } => active.machine_name(),
+            DurablePhase::Recovery { source, .. } => Some(&source.owner),
+            DurablePhase::Terminal { basis, .. } => match basis.as_ref() {
+                TerminalBasis::Launch { intent, .. } => intent.machine_name.as_ref(),
+                TerminalBasis::Active { active } => active.machine_name(),
+            },
+        }
+    }
+
     pub(in crate::engine) fn stopped_source(
         &self,
         intent: &LaunchIntent,

@@ -36,6 +36,21 @@ fn a_pooled_lease_reaches_the_facade_for_both_volume_reads() {
     assert_eq!(owned.map(|owned| owned.volume), Some(volume));
 }
 
+/// A lease that answered from the trait's default said that no restore is ever unfinished, and the
+/// create then opened the volume of one.
+#[test]
+fn a_pooled_lease_reaches_the_facade_for_an_unfinished_restore() {
+    let mut facade = FakeFacade::new(Mode::Succeed);
+    facade.checkpoints.unfinished_restore = true;
+    let mut facade = Some(facade);
+    let pool = FacadePool::open(1, || facade.take().ok_or(())).expect("pool");
+    let mut lease = pool
+        .acquire_timeout(Duration::from_millis(10))
+        .expect("one facade");
+    let instance = soma::InstanceId::new(FIXTURE_INSTANCE_ID).expect("instance");
+    assert_eq!(lease.unfinished_restore(&instance, &[5; 16]), Ok(true));
+}
+
 /// A lease that answered from the trait's default told a prune that no Suspension holds anything.
 #[test]
 fn a_pooled_lease_reaches_the_facade_for_what_its_suspensions_hold() {

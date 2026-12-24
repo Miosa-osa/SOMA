@@ -6,6 +6,13 @@ use super::FacadeLease;
 use crate::facade::{LifecycleOutcome, SandboxFacade, SandboxStorage};
 
 impl<F: SandboxFacade> SandboxStorage for FacadeLease<F> {
+    fn checkpoint_owner(
+        &mut self,
+        instance: &soma::InstanceId,
+    ) -> Result<Option<soma::MachineName>, soma::ManagedFailure> {
+        self.deref_mut().checkpoint_owner(instance)
+    }
+
     fn owners(&self) -> Option<&crate::owners::Owners> {
         (**self).owners()
     }
@@ -118,6 +125,14 @@ impl<F: SandboxFacade> SandboxStorage for FacadeLease<F> {
         limit: Option<std::time::Duration>,
     ) -> Result<Option<crate::volumes::OwnedVolume>, crate::volumes::VolumeFailure> {
         self.deref_mut().volume_owned(instance, limit)
+    }
+
+    fn unfinished_restore(
+        &mut self,
+        instance: &soma::InstanceId,
+        volume: &[u8; 16],
+    ) -> Result<bool, soma::ManagedFailure> {
+        self.deref_mut().unfinished_restore(instance, volume)
     }
 
     fn volume_binding(

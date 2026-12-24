@@ -62,6 +62,7 @@ A frame or message a build does not understand is refused, never guessed at.
 Hostd protocol 3 adds fixed workspace restore stage, publish, and abort requests.
 Hostd protocol 5 adds verified import into a detached workspace for a cold recovery.
 Hostd protocol 4 adds reconciliation of an exact unfinished workspace restore after worker teardown.
+Hostd protocol 6 adds the reversal of an unanswered workspace restore whose checkpoint has been discarded, named by its instance and operation, and the notice that a restore was answered, after which the disk it replaced may be removed ([ADR 0063](../../engineering/adr/0063-portable-resident-recovery.md)).
 The broker and host daemon must both support those requests for same-instance recovery of a mounted workspace.
 Worker control protocol 3 carries the certified volume capacity on the same-instance recovery request.
 Worker control protocol 4 adds three file requests: a directory listing from a cursor, a directory made with a mode, and a whole-file replacement whose bytes travel raw after the request header.

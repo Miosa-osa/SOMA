@@ -2,7 +2,7 @@
 
 use std::fs::File;
 
-use soma::{GenerationId, InstanceId, OperationId};
+use soma::{BackendFailureKind, GenerationId, InstanceId, OperationId};
 use soma_kvm::snapshot::{ArtifactAttestation, Digest};
 
 use super::{
@@ -20,6 +20,15 @@ pub(in crate::backend::kvm) struct RestoreArtifacts {
     /// The broker's records of the memory and saved overlay, when written at publication.
     pub(in crate::backend::kvm) memory_attestation: Option<ArtifactAttestation>,
     pub(in crate::backend::kvm) overlay_attestation: Option<ArtifactAttestation>,
+}
+
+/// What a launch answers for a checkpoint that [`restore_artifacts`] did not open.
+pub(in crate::backend::kvm) const fn refused(failure: CheckpointFailure) -> BackendFailureKind {
+    match failure {
+        CheckpointFailure::NotFound => BackendFailureKind::WorkloadRejected,
+        CheckpointFailure::Unsupported => BackendFailureKind::Unsupported,
+        _ => BackendFailureKind::Unavailable,
+    }
 }
 
 /// Opens the files named by a previously published checkpoint receipt.

@@ -17,6 +17,8 @@ pub struct CheckpointFake {
     pub unfinished_discard: bool,
     /// Why the host refuses a capture; `None` is a host with no checkpoint store.
     pub capture_refusal: Option<soma_local::CheckpointFailure>,
+    /// A restore of the sandbox was cut off after it replaced its volume's disk.
+    pub unfinished_restore: bool,
     /// Leaves the listing as the storage trait gives it, as a facade with no store does.
     pub unlisted: bool,
 }
