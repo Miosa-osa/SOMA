@@ -1,5 +1,7 @@
 //! Which checkpoint a delete names: the runner's own record of it, or the caller's body.
 
+use std::sync::atomic::Ordering;
+
 use soma::{GenerationId, InstanceId, MachineName, OperationId};
 
 use crate::runner::{
@@ -60,6 +62,10 @@ impl Runner {
                     .ok_or_else(|| Box::new(checkpoint_not_found()))?,
             ),
         };
+        // While a recovery is pending, the index and the projects of the previous run are still to
+        // be read back, so what they do not know is not known to be gone. This is read before
+        // they are: one that ends in between is then waited for, and not taken for a full index.
+        let recovering = self.sandboxes.recovering.load(Ordering::Acquire);
         // Only this tenant's own entries are looked at. Another tenant that gave a checkpoint
         // the same id leaves this lookup as it would be without it, and so falls through to
         // the tenant label below instead of answering for a checkpoint that is not its own.
@@ -77,10 +83,21 @@ impl Runner {
             let state_digest = body.state_digest.unwrap_or(entry.state_digest);
             return Ok((entry.instance_id, state_digest));
         }
+        let missing = || {
+            Box::new(if recovering {
+                RunnerResponse::runtime_busy()
+            } else {
+                checkpoint_not_found()
+            })
+        };
         let (Some(id), Some(instance_id), true) = (id, instance, stated) else {
-            return Err(Box::new(checkpoint_not_found()));
+            return Err(missing());
         };
         let Some(state_digest) = body.state_digest else {
+            // The index supplies a digest the caller left out, once it is read back.
+            if recovering {
+                return Err(missing());
+            }
             return Err(invalid("state_digest", "expected state_digest"));
         };
         // The tenant label below knows nothing of projects, so the registry is asked first: a
@@ -88,9 +105,7 @@ impl Runner {
         // One it holds no record of has no known project, so only an unscoped key reaches it.
         match self.sandboxes.reach(&id, principal) {
             Reach::Outside => return Err(Box::new(checkpoint_not_found())),
-            Reach::Unrecorded if !principal.key.projects.reaches(None) => {
-                return Err(Box::new(checkpoint_not_found()));
-            }
+            Reach::Unrecorded if !principal.key.projects.reaches(None) => return Err(missing()),
             Reach::Unrecorded | Reach::Within(_) => {}
         }
         let Ok(owner) =

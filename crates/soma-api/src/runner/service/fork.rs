@@ -67,11 +67,6 @@ impl Runner {
             return RunnerResponse::runtime_busy();
         };
         let tenant = &principal.key.tenant_id;
-        // Until the recovery has reached the source, the ledger's project for it is not known here:
-        // a scoped key would be told it is not there, and a fork would be recorded in no project.
-        if self.sandboxes.awaits_recovery(&id) {
-            return RunnerResponse::runtime_busy();
-        }
         // The tenant label checked below knows nothing of projects. A source this runner records
         // outside the key's scope is not there for this key, whatever its label says.
         let reach = self.sandboxes.reach(&id, principal);

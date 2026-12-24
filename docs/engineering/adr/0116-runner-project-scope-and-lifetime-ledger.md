@@ -67,6 +67,7 @@ The source's project is in the ledger and is not known before the recovery, so a
 A fork of a source the runner has on record is in that source's project and is served, with one exception.
 When it states an `operation_id` and the runner holds no record of its new sandbox, it is answered `429 runtime_busy` too, because it may be the repeat of one that left that sandbox running.
 As first written, this record let a fork that stated no `operation_id` through whatever its source, and a scoped key's fork received `404`.
+[ADR 0112](0112-runner-streams-journal-feed-and-intake-bounds.md) extends the answer to the other calls that name such a sandbox.
 
 The idle timer of a sandbox starts when its machine is up.
 Before, it ran while the machine was built, and a sandbox whose launch took longer than its idle timeout was ended at the next sweep.

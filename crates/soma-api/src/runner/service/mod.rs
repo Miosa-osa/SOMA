@@ -202,26 +202,7 @@ impl Runner {
         match route {
             Route::Health => return self.health(),
             Route::NotFound => return RunnerResponse::refusal(404, "not_found"),
-            Route::Create
-            | Route::Get(_)
-            | Route::Pause(_)
-            | Route::Resume(_)
-            | Route::Checkpoint(_)
-            | Route::DeleteCheckpoint(_)
-            | Route::DeleteSandboxCheckpoint(..)
-            | Route::Exec(_)
-            | Route::ExecStream(_)
-            | Route::Destroy(_)
-            | Route::Restore(_)
-            | Route::Fork(_)
-            | Route::Extend(_)
-            | Route::List
-            | Route::EgressOpen(_)
-            | Route::EgressClose(..)
-            | Route::Network(_)
-            | Route::Tunnel(..)
-            | Route::Files(..)
-            | Route::Forward(_) => {}
+            _ => {}
         }
         let started = Instant::now();
         let principal = match self.keys.admit(request.authorization.as_deref()) {
@@ -243,6 +224,9 @@ impl Runner {
         timing.auth = started.elapsed();
         if let Some(forwarded) = self.forward_to_owner(route, request).await {
             return forwarded;
+        }
+        if self.awaits_recovery(route) {
+            return RunnerResponse::runtime_busy();
         }
         match route {
             Route::Create => self.create(&principal, &request.body, timing).await,

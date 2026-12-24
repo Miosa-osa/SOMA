@@ -53,9 +53,6 @@ impl Runner {
         // may be dropped while the restore runs.
         let backend = match self.sandboxes.hold(&id, principal) {
             Ok(held) => backend.holding(held),
-            Err(Unavailable::NotFound) if self.sandboxes.awaits_recovery(&id) => {
-                return RunnerResponse::runtime_busy();
-            }
             Err(Unavailable::NotFound) => {
                 // Not held is two things: a sandbox this runner lost its record of, which the
                 // tenant label below may still vouch for, and one it records outside this key's

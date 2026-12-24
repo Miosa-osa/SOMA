@@ -9,6 +9,8 @@ mod admission;
 mod clients;
 mod contract;
 mod control_plane;
+#[cfg(target_os = "linux")]
+mod descriptors;
 mod facade;
 mod files;
 mod forward_unanswered;

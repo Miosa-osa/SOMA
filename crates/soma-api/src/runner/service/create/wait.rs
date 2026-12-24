@@ -10,8 +10,10 @@
 use super::*;
 
 /// The stable codes a launch fails with when the host cannot give the network a create asked for:
-/// no broker to lease from (`unsupported_backend`), a broker that refused the policy
-/// (`workload_rejected`), or one that cannot be reached (`backend_unavailable`).
+/// no broker, or none that can be reached (`unsupported_backend`), a broker that refused the
+/// policy (`workload_rejected`), or one that failed at its own work or did not complete the
+/// exchange (`backend_unavailable`). A broker with no lease left is not one of them: its
+/// `capacity_exhausted` says the host is full now, which is retryable like any full host.
 const EGRESS_REFUSALS: [&str; 3] = [
     "unsupported_backend",
     "workload_rejected",

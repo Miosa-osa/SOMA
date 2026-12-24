@@ -19,7 +19,7 @@ const PIECE: usize = soma::MAX_FILE_BYTES;
 /// A reader may keep the answer waiting for `stall` in all over each [`PIECE`] it takes. The wait
 /// is added up over the frames, so a reader that takes each one just in time is not one that
 /// reads, while a large file may take as long as it needs. Past the limit the body is dropped,
-/// which resets its stream: the owner stops producing, and the link gets the room back.
+/// which resets its stream: the owner stops producing, and the call's place and link are given up.
 pub(super) async fn relay(
     mut body: impl Body<Data = Bytes> + Unpin,
     reader: &mpsc::Sender<Bytes>,

@@ -206,6 +206,12 @@ A `--runner-config` gives its default shape the public internet unless `launch.p
 A host that cannot give one of those networks, such as a KVM host with no egress broker, refuses to start with exit status 78 and names the key, for example `soma-api: launch.public_egress gives the runner's machines a network this host cannot serve`.
 Set that key to `false` on an isolated host, or configure the broker.
 
+## The public runner's descriptor limit
+
+A runner on Linux raises its soft descriptor limit to the hard limit when it starts.
+Allow a hard limit well above `max_connections` plus 1024 for each configured peer, because its machines, tunnels and files need descriptors as well.
+A runner whose limit is below what those connections alone may need writes a warning and starts ([ADR 0112](../../engineering/adr/0112-runner-streams-journal-feed-and-intake-bounds.md)).
+
 ## Generations that must be rebuilt to take a volume
 
 A Generation takes a data volume only if it declared the volume device when it was built, and that declaration is part of its identity, so it cannot be added to an existing Generation.

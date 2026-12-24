@@ -217,3 +217,71 @@ async fn a_scoped_keys_fork_waits_for_the_recovery_and_is_then_in_its_sources_pr
     let journaled = exec.journal.expect("an exec is paperwork");
     assert_eq!(journaled.project_id.as_deref(), Some(PROJECT));
 }
+
+/// Only a restore and a fork waited for the recovery. Every other call was told `404`, and a
+/// caller that read a destroy's as "gone" left the machine running until its lifetime ended.
+#[tokio::test(start_paused = true)]
+async fn no_call_is_told_a_sandbox_or_checkpoint_is_gone_before_the_recovery() {
+    let engine = Arc::new(Engine::default());
+    engine.checkpoint_enabled.store(true, Ordering::SeqCst);
+    let first = runner(&engine, r#""*""#, "null");
+    let created = call(&first, http::Method::POST, "/api/v1/sandboxes", "{}").await;
+    let id = created_id(&created);
+    let sandbox = format!("/api/v1/sandboxes/{id}");
+    let path = format!("{sandbox}/checkpoints");
+    let mut captured = Vec::new();
+    for _ in 0..2 {
+        captured.push(body_of(&call(&first, http::Method::POST, &path, "").await));
+    }
+    let by_id = |index: usize| {
+        let checkpoint = captured[index]["checkpoint_id"].as_str().expect("id");
+        format!("/api/v1/checkpoints/{checkpoint}")
+    };
+    drop(first);
+    list_on_host(&engine, &SandboxId::parse(&id).expect("id"));
+    engine.unlistable.store(true, Ordering::SeqCst);
+    let restarted = Arc::new(runner(&engine, r#""*""#, "null"));
+    restarted.recover_before_serving().await;
+
+    let command = r#"{"command":"true"}"#;
+    let named = format!(r#"{{"sandbox_id":"{id}"}}"#);
+    let in_sandbox = by_id(0).replace("/api/v1", &sandbox);
+    for (method, path, body) in [
+        (http::Method::GET, sandbox.clone(), ""),
+        (http::Method::DELETE, sandbox.clone(), ""),
+        (http::Method::PATCH, sandbox.clone(), r#"{"timeout":60}"#),
+        (http::Method::POST, format!("{sandbox}/exec"), command),
+        (
+            http::Method::POST,
+            format!("{sandbox}/exec/stream"),
+            command,
+        ),
+        (http::Method::POST, format!("{sandbox}/pause"), ""),
+        (http::Method::POST, format!("{sandbox}/stop"), "{}"),
+        (http::Method::GET, format!("{sandbox}/network"), ""),
+        (http::Method::DELETE, by_id(0), ""),
+        // The index supplies the digest these leave out.
+        (http::Method::DELETE, by_id(0), &named),
+        (http::Method::DELETE, in_sandbox, "{}"),
+    ] {
+        let early = call(&restarted, method.clone(), &path, body).await;
+        assert_eq!(early.status, 429, "{method} {path}: {:?}", body_of(&early));
+        assert!(early.headers.contains(&("retry-after", "0".to_owned())));
+    }
+    // One that names all of it is decided by the store, which needs no recovery.
+    let digest = captured[1]["result"]["state_digest"]
+        .as_str()
+        .expect("digest");
+    let body = format!(r#"{{"sandbox_id":"{id}","state_digest":"{digest}"}}"#);
+    let stated = call(&restarted, http::Method::DELETE, &by_id(1), &body).await;
+    assert_eq!(stated.status, 200, "{:?}", body_of(&stated));
+
+    engine.unlistable.store(false, Ordering::SeqCst);
+    while restarted.sandboxes().recovering.load(Ordering::Acquire) {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    for path in [by_id(0), sandbox] {
+        let deleted = call(&restarted, http::Method::DELETE, &path, "").await;
+        assert_eq!(deleted.status, 200, "{path}: {:?}", body_of(&deleted));
+    }
+}

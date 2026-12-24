@@ -158,7 +158,7 @@ impl Client {
         .await
     }
 
-    /// Opens one mTLS HTTP/2 connection, multiplexed by every request that clones its handle.
+    /// Opens one mTLS HTTP/2 connection to a peer, which carries one forwarded call at a time.
     ///
     /// # Errors
     ///

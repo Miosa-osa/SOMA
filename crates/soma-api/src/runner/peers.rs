@@ -7,6 +7,11 @@
 //! nothing: the forwarding runner is only a pipe. A request that arrived forwarded is never
 //! forwarded again.
 //!
+//! Each call has a link to the owner of its own while it lasts. Calls that shared one shared its
+//! end: `h2` closes a connection for good over what one stream leaves unread or what arrives after
+//! streams were reset, and every other tenant's call on it was cut. A link is used again only after
+//! an answer that was passed on whole, which leaves nothing unread and nothing in flight.
+//!
 //! A forward that fails before the request left this runner is answered `421`, and the client
 //! goes to the owner itself. One that fails after the request was sent is reported as such, and
 //! the service answers `421` for it only when asking twice does what asking once does: the owner
@@ -16,7 +21,7 @@ use std::{
     collections::HashMap,
     io,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -31,7 +36,7 @@ use rustls_pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use crate::runner::{
     config::{ControlPlaneConfig, PeersConfig},
     control_plane::Client,
-    limits::{Activity, IdleIo, STREAM_STALL_TIMEOUT, TLS_HANDSHAKE_TIMEOUT},
+    limits::{Activity, IdleIo, PEER_CALLS, STREAM_STALL_TIMEOUT, TLS_HANDSHAKE_TIMEOUT},
     service::{Runner, RunnerRequest, RunnerResponse},
     transport::serve_http,
 };
@@ -74,8 +79,16 @@ pub struct Peers {
 
 struct Peer {
     client: Client,
-    link: tokio::sync::Mutex<Option<SendRequest<Full<Bytes>>>>,
+    idle: Idle,
+    /// A place for each call this peer is sent at once.
+    places: Arc<tokio::sync::Semaphore>,
 }
+
+type Link = SendRequest<Full<Bytes>>;
+
+/// The links to one peer that carry no call.
+#[derive(Clone, Default)]
+struct Idle(Arc<Mutex<Vec<Link>>>);
 
 impl Peers {
     /// Builds a client for every configured peer; no connection is opened yet.
@@ -97,7 +110,8 @@ impl Peers {
                 *tag,
                 Peer {
                     client: Client::with_alpn(&link, b"h2")?,
-                    link: tokio::sync::Mutex::new(None),
+                    idle: Idle::default(),
+                    places: Arc::new(tokio::sync::Semaphore::new(PEER_CALLS)),
                 },
             );
         }
@@ -112,7 +126,10 @@ impl Peers {
         let Some(peer) = self.peers.get(&tag) else {
             return Forwarded::NotSent;
         };
-        let Some(mut sender) = peer.sender().await else {
+        let Ok(place) = Arc::clone(&peer.places).acquire_owned().await else {
+            return Forwarded::NotSent;
+        };
+        let Some(mut link) = peer.link().await else {
             return Forwarded::NotSent;
         };
         // The query is part of the request: a file read names its path there.
@@ -130,10 +147,11 @@ impl Peers {
         let Ok(outgoing) = outgoing.body(Full::new(request.body.clone())) else {
             return Forwarded::NotSent;
         };
-        let Ok(response) = sender.send_request(outgoing).await else {
-            // The link is gone; the next request reconnects. The link was live when the request
-            // was handed to it, so the owner may have received it before the link broke.
-            peer.link.lock().await.take();
+        let Ok(response) = link.send_request(outgoing).await else {
+            // The link is gone, and whatever ended it may have ended the idle ones too: the next
+            // request reconnects. The link was live when the request was handed to it, so the
+            // owner may have received it before the link broke.
+            peer.idle.clear();
             return Forwarded::Unanswered;
         };
         let status = response.status().as_u16();
@@ -150,9 +168,11 @@ impl Peers {
         // short on this hop too, so the client sees the failure instead of a short body.
         let complete = Arc::new(AtomicBool::new(false));
         let ended = Arc::clone(&complete);
-        let stall = self.stall;
+        let (stall, idle) = (self.stall, peer.idle.clone());
         tokio::spawn(async move {
+            let _place = place;
             if relay::relay(body, &sender, stall).await {
+                idle.put(link);
                 ended.store(true, Ordering::Release);
             }
         });
@@ -169,20 +189,37 @@ impl Peers {
 }
 
 impl Peer {
-    /// A live link to the peer, opened on first use and reopened after it fails.
-    async fn sender(&self) -> Option<SendRequest<Full<Bytes>>> {
-        let mut link = self.link.lock().await;
-        if let Some(sender) = link.as_ref()
-            && !sender.is_closed()
-        {
-            return Some(sender.clone());
+    /// A live link that carries no call: an idle one, or a new one.
+    async fn link(&self) -> Option<Link> {
+        if let Some(link) = self.idle.take() {
+            return Some(link);
         }
-        let sender = tokio::time::timeout(CONNECT_TIMEOUT, self.client.connect_h2())
+        tokio::time::timeout(CONNECT_TIMEOUT, self.client.connect_h2())
             .await
             .ok()?
-            .ok()?;
-        *link = Some(sender.clone());
-        Some(sender)
+            .ok()
+    }
+}
+
+impl Idle {
+    /// The link used last, so the ones a burst opened go unused and the owner closes them.
+    fn take(&self) -> Option<Link> {
+        let mut links = self.lock();
+        std::iter::from_fn(|| links.pop()).find(|link| !link.is_closed())
+    }
+
+    fn put(&self, link: Link) {
+        let mut links = self.lock();
+        links.retain(|link| !link.is_closed());
+        links.push(link);
+    }
+
+    fn clear(&self) {
+        self.lock().clear();
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Link>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

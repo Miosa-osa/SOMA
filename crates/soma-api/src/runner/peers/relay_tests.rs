@@ -22,7 +22,7 @@ use tokio::sync::mpsc;
 use super::{PIECE, relay};
 use crate::runner::{
     config::PeersConfig,
-    limits::{MAX_STREAMS_PER_CONNECTION, STREAM_STALL_TIMEOUT},
+    limits::{MAX_STREAMS_PER_CONNECTION, PEER_STREAM_WINDOW_BYTES, STREAM_STALL_TIMEOUT},
     peers::{Forwarded, Peers},
     service::{RunnerRequest, RunnerResponse},
 };
@@ -30,6 +30,7 @@ use crate::runner::{
 /// What the owner was asked to produce.
 #[derive(Default)]
 struct Produced {
+    links: AtomicUsize,
     frames: AtomicUsize,
     open: AtomicUsize,
 }
@@ -79,8 +80,12 @@ impl Drop for Frames {
     }
 }
 
-/// An owner answering `/endless` with a body that never ends and anything else with one frame,
-/// and the peers that reach it as host `a`.
+/// The smallest event a command's stream carries, one byte of output.
+const EVENT: usize = b"event: stdout\ndata: {\"text\":\"x\"}\n\n".len();
+
+/// An owner answering `/endless`, `/events` and `/bytes` with frames of 16 KiB, of one small event
+/// and of one byte that never end, and anything else with one frame, and the peers that reach it
+/// as host `a`.
 async fn owner() -> (Peers, Arc<Produced>) {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runner");
     let chain = CertificateDer::pem_file_iter(fixtures.join("peer.pem"))
@@ -104,20 +109,27 @@ async fn owner() -> (Peers, Arc<Produced>) {
     let produced = Arc::new(Produced::default());
     let counted = Arc::clone(&produced);
     tokio::spawn(async move {
-        // One link: a runner opens no second one while the first is live.
-        let (stream, _) = listener.accept().await.expect("a link");
-        let stream = acceptor.accept(stream).await.expect("TLS");
-        let service = hyper::service::service_fn(move |request: http::Request<Incoming>| {
-            let body = match request.uri().path() {
-                "/endless" => Frames::new(usize::MAX, 16 * 1024, &counted),
-                _ => Frames::new(1, 5, &Arc::default()),
-            };
-            async { Ok::<_, Infallible>(http::Response::new(body)) }
-        });
-        let _ended = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
-            .max_concurrent_streams(MAX_STREAMS_PER_CONNECTION)
-            .serve_connection(TokioIo::new(stream), service)
-            .await;
+        while let Ok((stream, _)) = listener.accept().await {
+            counted.links.fetch_add(1, Ordering::SeqCst);
+            let (acceptor, counted) = (acceptor.clone(), Arc::clone(&counted));
+            tokio::spawn(async move {
+                let stream = acceptor.accept(stream).await.expect("TLS");
+                let service =
+                    hyper::service::service_fn(move |request: http::Request<Incoming>| {
+                        let body = match request.uri().path() {
+                            "/endless" => Frames::new(usize::MAX, 16 * 1024, &counted),
+                            "/events" => Frames::new(usize::MAX, EVENT, &counted),
+                            "/bytes" => Frames::new(usize::MAX, 1, &counted),
+                            _ => Frames::new(1, 5, &Arc::default()),
+                        };
+                        async { Ok::<_, Infallible>(http::Response::new(body)) }
+                    });
+                let _ended = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+                    .max_concurrent_streams(MAX_STREAMS_PER_CONNECTION)
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+        }
     });
     let config: PeersConfig = serde_json::from_value(serde_json::json!({
         "listen": "127.0.0.1:0",
@@ -149,32 +161,88 @@ async fn ask(peers: &Peers, path: &str) -> RunnerResponse {
     }
 }
 
-/// Every answer of one owner shares one connection and its window. Three answers nobody read used
-/// it up, and every other caller then got a status line and no body.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn answers_nobody_reads_leave_room_on_the_link_for_one_that_is_read() {
-    let (peers, produced) = owner().await;
-    let mut unread = Vec::new();
-    for _ in 0..32 {
-        unread.push(ask(&peers, "/endless").await);
-    }
-    // Until every stalled answer has taken all it can have in flight.
+/// Until every unread answer has taken all it can have in flight.
+async fn settled(produced: &Produced) {
     let mut before = 0;
     loop {
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
         let now = produced.frames.load(Ordering::SeqCst);
         if now == before {
-            break;
+            return;
         }
         before = now;
     }
+}
 
-    let mut read = ask(&peers, "/short").await.stream.expect("a body");
-    let body = tokio::time::timeout(Duration::from_secs(5), read.recv())
-        .await
-        .expect("the body arrives while the others are unread");
-    assert_eq!(body.expect("a frame").len(), 5);
-    assert_eq!(produced.open.load(Ordering::SeqCst), 32, "none had ended");
+/// Reads `frames` more frames of an answer that must not have been cut.
+async fn read_on(answer: &mut RunnerResponse, frames: usize) {
+    let stream = answer.stream.as_mut().expect("a body");
+    for _ in 0..frames {
+        tokio::time::timeout(Duration::from_secs(10), stream.recv())
+            .await
+            .expect("the answer goes on")
+            .expect("the answer was cut");
+    }
+}
+
+/// Every answer of one owner shared one connection. Three unread answers used up its window, and
+/// then some forty unread streams of small events used up what `h2` allows small frames to cost,
+/// which closed it under every other caller.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn answers_nobody_reads_neither_starve_nor_cut_the_others() {
+    let (peers, produced) = owner().await;
+    let mut other = ask(&peers, "/endless").await;
+    read_on(&mut other, 1).await;
+    let mut unread = Vec::new();
+    for path in ["/endless", "/events"] {
+        for _ in 0..64 {
+            unread.push(ask(&peers, path).await);
+        }
+    }
+    unread.push(ask(&peers, "/bytes").await);
+    settled(&produced).await;
+
+    read_on(&mut other, 200).await;
+    read_on(&mut ask(&peers, "/short").await, 1).await;
+    // Nor is an unread answer itself cut, in frames of any size: what was in flight arrives, and
+    // more after it.
+    let window = usize::try_from(PEER_STREAM_WINDOW_BYTES).expect("a window");
+    read_on(unread.last_mut().expect("the one of bytes"), 2 * window).await;
+    assert_eq!(produced.open.load(Ordering::SeqCst), 130, "none had ended");
+}
+
+/// `h2` closes a connection once a thousand frames have arrived for streams it reset and forgot,
+/// so clients that left their downloads cut every other caller's answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn answers_given_up_do_not_cut_the_others() {
+    let (peers, produced) = owner().await;
+    let peers = Arc::new(peers);
+    let mut other = ask(&peers, "/endless").await;
+    for _ in 0..3 {
+        // Each leaves as its answer begins to arrive, so the owner is still sending.
+        let mut leaving = tokio::task::JoinSet::new();
+        for _ in 0..100 {
+            let peers = Arc::clone(&peers);
+            leaving.spawn(async move { drop(ask(&peers, "/endless").await) });
+        }
+        leaving.join_all().await;
+        read_on(&mut other, 200).await;
+    }
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while produced.open.load(Ordering::SeqCst) > 1 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the owner stops producing what was given up");
+
+    // A link whose answer was passed on whole is used again, and one that was given up is not.
+    let before = produced.links.load(Ordering::SeqCst);
+    for _ in 0..20 {
+        let mut short = ask(&peers, "/short").await.stream.expect("a body");
+        while short.recv().await.is_some() {}
+    }
+    assert_eq!(produced.links.load(Ordering::SeqCst), before + 1);
 }
 
 /// The relay waited for its reader without a limit, so the owner's stream, and what it held there,

@@ -9,7 +9,7 @@ use soma::SandboxPhase;
 
 use crate::runner::{idle::Lifetime, ids::SandboxId, sandboxes::Owner};
 
-use super::{Runner, TENANT_LABEL_PREFIX, failure_code};
+use super::{Runner, TENANT_LABEL_PREFIX, failure_code, routing::Route};
 
 /// The identities of the records a listing could not decode, for the operator's log.
 pub(super) fn unreadable_ids(records: &[soma::UnreadableRecord]) -> String {
@@ -29,13 +29,13 @@ impl Runner {
     /// Recovers the sandboxes of the previous run before this one serves.
     ///
     /// A listing that fails is retried, because a runner that serves without its sandboxes
-    /// answers `404` for every one of them, counts none against its tenant and reaps none. If it
+    /// serves none of them, counts none against its tenant and reaps none. If it
     /// still fails after a bounded wait the runner starts serving anyway, and the returned task
     /// keeps trying until one listing succeeds: a sandbox created in the meantime is left as it
     /// is, and every sandbox of the earlier run is adopted the moment the store can be read.
     ///
-    /// Until then a restore or a fork of a sandbox this runner holds no record of is refused as
-    /// busy.
+    /// Until then a call on a sandbox this runner holds no record of is refused as busy: see
+    /// `Self::awaits_recovery`.
     pub async fn recover_before_serving(self: &std::sync::Arc<Self>) {
         for _attempt in 0..ATTEMPTS_BEFORE_SERVING {
             if self.recover_sandboxes().await {
@@ -52,6 +52,24 @@ impl Runner {
             }
             runner.sandboxes.recovering.store(false, Ordering::Release);
         });
+    }
+
+    /// Whether `route` names a sandbox that may be one of the previous run still to be recovered.
+    ///
+    /// Every such call is answered busy. `404` would say the sandbox is gone while its machine
+    /// runs, a restore would record it where the recovery then passes it over, and a fork needs its
+    /// source's project, which only the recovery has.
+    ///
+    /// The removal of a checkpoint is not refused here. One that states the state digest is decided
+    /// by the store alone, and any other is answered by its own lookup.
+    pub(super) fn awaits_recovery(&self, route: Route<'_>) -> bool {
+        if matches!(route, Route::DeleteSandboxCheckpoint(..)) {
+            return false;
+        }
+        route
+            .sandbox_id()
+            .and_then(|raw| self.addressed(raw).ok())
+            .is_some_and(|id| self.sandboxes.awaits_recovery(&id))
     }
 
     /// Re-adopts the sandboxes the state store still holds, so a restarted runner keeps serving

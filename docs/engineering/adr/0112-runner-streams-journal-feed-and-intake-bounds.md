@@ -86,22 +86,45 @@ The runner cannot tell a request the owner received from one that never left: a 
 
 ### What a forwarded answer nobody reads costs the others
 
-All answers forwarded from one owner share one HTTP/2 connection.
-As built before, the runner passed each on to its client without a limit on the wait, and the connection had room for 5 MiB in flight against 2 MiB for each answer.
-Three clients that stopped reading used that room up, and every other caller's forwarded answer from that owner, of any tenant, was a status line with no body until they left.
+As first built, all calls forwarded to one owner shared one HTTP/2 connection, and with it everything that could stop or end that connection.
+Clients of one tenant could do either to every other tenant's forwarded answers from that owner, in three ways.
 
-- The connection now has room for as many answers as it carries at once: 512 KiB for each of 512, so at most 256 MiB is in flight on the link from one owner.
-  That is not all the memory unread answers take: each also keeps up to 17 frames of at most 16 KiB in the relay, and what the public listener has buffered for it, which is up to 4 MiB on HTTP/2.
-  All of that but one frame stays until the client's own stream ends, also after the stall limit below has freed the call's place on the link, so the 512 calls of one link do not bound it.
-  An answer's own room went from 2 MiB to 512 KiB, which bounds one forwarded download to 512 KiB for each round trip between the two runners.
+- The connection had room for 5 MiB in flight against 2 MiB for each answer, so three clients that stopped reading used it up, and every other caller got a status line with no body until they left.
+- `h2` 0.4.19 charges every unread DATA frame that is not a stream's last and is shorter than 256 bytes the difference to 256, against a budget of half the connection window, and closes the connection when it runs out.
+  An event of a command's stream with one byte of output is a frame of 34 bytes, so widening the connection window to 256 MiB, which this record first decided, still let about 40 unread streams of such events close it.
+- `h2` remembers 50 streams it reset, for a second each, and closes the connection once 1024 frames have arrived for streams it has forgotten.
+  Every client that leaves a forwarded download resets a stream, so a few hundred of them did.
+
+No setting makes one connection hold for 512 calls, by a reading of the source of that version.
+Each time a slow reader takes a frame, the owner is granted that many bytes and cuts its next event to fit, so small events can end up as frames of one byte, which cost 255 times their length.
+512 calls would then have to share the largest budget `h2` can be given, half of 2^31 - 1, at no more than 8 KiB in flight each, and frames that arrive for a stream just reset are charged and never credited back.
+
+- Each forwarded call therefore has a connection to the owner of its own while it lasts.
+  A connection is used again only after an answer that was passed on whole, which leaves nothing unread and nothing in flight on it; one whose answer was given up is closed.
+  Whatever a call does to its connection, no other call is on it.
+- At most 512 calls are sent to one owner at once, as before, and a further one waits.
+- An answer may have 64 KiB in flight, where it had 512 KiB, which bounds one forwarded download to 64 KiB for each round trip between the two runners.
+  The connection window is 32 MiB, only for the budget `h2` derives from it: 65,536 frames of one byte cost 65,536 * 255 = 16,711,680, which is within 16,777,216, so an unread answer never closes its own connection either.
+- At most 32 MiB of unread bytes are therefore in flight from one owner.
+  What `h2` keeps for each frame comes on top, and is what its budget stands for: up to 16 MiB for a call whose output arrives in frames of one byte, and about 0.4 MiB for one with unread events of 34 bytes.
+  Each answer also keeps up to 17 frames of at most 16 KiB in the relay, and what the public listener has buffered for it, which is up to 4 MiB on HTTP/2.
+  All of that but one frame stays until the client's own stream ends, also after the stall limit below has freed the call's place, so the 512 calls do not bound it.
+- The price is a TCP and mutual TLS handshake for a call that finds no idle connection: the first ones, those of a burst, and one after each answer that was given up.
+  An owner closes a connection that was idle for 300 seconds, as before.
+- It is also paid in descriptors: up to 512 for each owner on the runner that forwards, and up to 512 for each forwarding runner on the owner, where one connection had carried them all.
+  They count under neither of the public listener's connection limits, one client's connection can ask for all of them, and the connections of a burst stay open until they were idle for 300 seconds.
+  A process under the usual soft limit of 1024 could therefore be made to run out, and it then fails accepts, file opens and new links for every tenant.
+- A starting runner on Linux therefore raises its soft `RLIMIT_NOFILE` to the hard limit, as the network broker does.
+  Its connections may need `max_connections` and 1024 for each configured peer, which is 17,408 with the default of 16,384 and one peer, and its machines, tunnels and files need more on top.
+  When the limit stays below what the connections may need, the runner writes a warning and starts: the hard limit is the operator's to raise.
 - An answer may wait for its client for 120 seconds, added up over all of its frames, and has the whole limit again for each 4 MiB the client has taken.
   This is the floor the owner holds a download to, so a large file may take as long as it needs and a client that takes a little now and then may not.
 - Past the limit the stream to the owner is reset and the client's answer is cut short.
   The owner takes that as a client that left: a download ends, and a command runs to its end and is journaled with status 200, where one stalled at the owner itself is journaled with 408.
 
-The code is in `crates/soma-api/src/runner/peers/relay.rs` and `crates/soma-api/src/runner/limits.rs`.
+The code is in `crates/soma-api/src/runner/peers.rs`, `crates/soma-api/src/runner/peers/relay.rs`, `crates/soma-api/src/runner/limits.rs` and `crates/soma-api/src/runner/descriptors.rs`.
 Two limits remain.
-A caller past the 512 calls one link carries waits until one of them ends.
+A caller past the 512 calls one owner is sent at once waits until one of them ends, whichever tenants they belong to.
 A client connection whose client stopped reading keeps its own place under the listener's connection limits until the client closes it, because a connection that is shut down for being idle still waits for its requests, and a silent command may run for 24 hours.
 
 An owner's answer whose HTTP/2 stream was reset with `NO_ERROR` is passed on as cut short; before, it reached the client as a complete body.
@@ -112,6 +135,23 @@ A request that falls back to this runner in the first two cases is answered by i
 `DELETE /api/v1/sandboxes/{id}/checkpoints/{checkpoint}` did not: it looked the checkpoint up in this runner's own index first, found nothing, and answered `404 CHECKPOINT_NOT_FOUND` for a checkpoint the owning runner still held.
 It now checks the tag first.
 A sandbox id in that path that does not parse is answered `400 INVALID_ID`, where it was `404 CHECKPOINT_NOT_FOUND`.
+
+### What a call is told before a restarted runner has recovered its sandboxes
+
+A runner that cannot list its state store in ten attempts serves without the sandboxes of its previous run and keeps trying.
+As built before, only a restore and a fork were refused then ([ADR 0116](0116-runner-project-scope-and-lifetime-ledger.md)), and every other call on such a sandbox was answered `404`.
+A caller that read a destroy's `404` as "gone" left the machine running until its lifetime ended.
+
+- Until the recovery has succeeded, every call that names in its path a sandbox of this runner that it holds no record of is answered `429 runtime_busy` with `Retry-After: 0`, before its body is looked at.
+  A sandbox that never existed is answered the same, because the runner cannot tell the two apart yet.
+  One created since the restart is on record and is served.
+- The removal of a checkpoint that states its sandbox and its state digest is still served to a key that is not limited to projects, because the store alone decides it.
+  Any other removal that would be answered `404 CHECKPOINT_NOT_FOUND` because the index or the sandbox's project is still to be read back is answered `429 runtime_busy` instead.
+  So is one that names its sandbox and leaves out the state digest, which the index supplies once it is read back; it was answered `400 INVALID_PARAM`, not retryable.
+- The list of sandboxes is not refused: it names only those the runner has on record, so until the recovery it leaves the others out.
+- A call refused this way writes no journal entry.
+
+The rule is `Runner::awaits_recovery` in `crates/soma-api/src/runner/service/recovery.rs`.
 
 ### What the checkpoint index is
 
@@ -169,15 +209,20 @@ The authors of the changes reported these tests as passing against a fake facade
 - `one_tenant_cannot_take_the_budget_from_the_others` and `the_whole_budget_binds_whatever_the_shares_say` cover the body budget.
 - `a_command_the_owner_took_and_never_answered_is_not_sent_to_the_owner_again` in `crates/soma-api/tests/runner/forward_unanswered.rs` covers the forward, against an owner on mTLS and HTTP/2 that counts the request and resets its stream.
 
-- `answers_nobody_reads_leave_room_on_the_link_for_one_that_is_read` and `an_answer_nobody_reads_is_given_up_at_the_owner_and_cut_short_here` in `crates/soma-api/src/runner/peers/relay_tests.rs` cover the unread answers over mTLS and HTTP/2 on loopback, against an owner that never stops producing.
+- `answers_nobody_reads_neither_starve_nor_cut_the_others`, `answers_given_up_do_not_cut_the_others` and `an_answer_nobody_reads_is_given_up_at_the_owner_and_cut_short_here` in `crates/soma-api/src/runner/peers/relay_tests.rs` cover the unread and the cancelled answers over mTLS and HTTP/2 on loopback, against an owner that never stops producing.
+  The first holds 64 unread streams of large frames, 64 of 34-byte events and one of 1-byte frames, and the second gives up 300 downloads while the owner is sending; both failed on the shared connection.
   `a_reader_is_held_to_a_pace_and_not_to_each_frame_or_to_the_whole_answer` covers the pace on a paused clock.
   Neither ran between two real runners.
+- `a_started_runner_may_use_every_descriptor_its_host_allows` in `crates/soma-api/tests/runner/descriptors.rs` covers the descriptor limit.
+  Running a runner out of descriptors was not tried, and neither was the warning.
 - `a_command_the_owner_took_and_never_answered_is_not_sent_to_the_owner_again` also covers the checkpoint delete under another runner's sandbox for a forward the owner never answered, and `a_delete_under_another_runners_sandbox_is_misdirected_not_missing` covers it for a forward that was not sent.
+- `no_call_is_told_a_sandbox_or_checkpoint_is_gone_before_the_recovery` covers the calls before a recovery, against a fake store that cannot be listed.
+  A recovery that ends while a removal is being looked up has no test: the removal reads whether one is pending before it reads the index.
 - `a_restarted_runner_still_deletes_a_checkpoint_by_its_id_alone` and `an_indexed_checkpoint_the_host_no_longer_holds_is_dropped_and_the_rest_are_kept` cover the index against a fake store.
   The real store's listing was not run.
 - `a_facade_that_cannot_list_checkpoints_keeps_the_ones_indexed_through_it` covers a facade that captures and inherits the trait's listing: it failed while the default answered an empty list.
 
 The `error` event reaching a reader that starts reading again within the stall limit is not covered, and no test was found for the QUIC retry.
-The author of this record did not rerun the tests above the two checkpoint entries, except the three on creates nobody waited for.
+The author of this record did not rerun the tests above the two checkpoint entries, except the three on creates nobody waited for, those on unread and cancelled answers, the one on the descriptor limit and the one on calls before a recovery.
 Those and the checkpoint tests were run when they were written, on a host without `/dev/kvm`.
 Nothing was run on KVM, and no control plane was run against this build.

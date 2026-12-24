@@ -14,6 +14,8 @@ pub mod body;
 pub mod clock;
 pub mod config;
 pub mod control_plane;
+#[cfg(target_os = "linux")]
+mod descriptors;
 pub mod feed;
 pub mod feed_client;
 pub(crate) mod files;
@@ -85,6 +87,8 @@ pub fn spawn(
     opener: FacadeOpener,
     admission: &crate::CreateAdmission,
 ) -> io::Result<RunnerHandle> {
+    #[cfg(target_os = "linux")]
+    descriptors::raise_limit(&config);
     let backend = Backend::new(opener).sharing(admission);
     let worker_threads = thread::available_parallelism().map_or(4, |count| count.get().min(16));
     let runtime = tokio::runtime::Builder::new_multi_thread()
