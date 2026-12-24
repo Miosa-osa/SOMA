@@ -8,6 +8,7 @@ on:
       - rust-toolchain.toml
       - crates/**
       - benchmarks/**
+      - kernel/**
       - scripts/**
       - .github/workflows/ci.yml
   push:
@@ -19,6 +20,7 @@ on:
       - rust-toolchain.toml
       - crates/**
       - benchmarks/**
+      - kernel/**
       - scripts/**
       - .github/workflows/ci.yml
   workflow_dispatch:

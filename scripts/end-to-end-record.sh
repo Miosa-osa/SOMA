@@ -82,5 +82,13 @@ summarize() {
         printf '\nFAILED at stage %s. Read %s.\n' "$FIRST_FAILURE" "$LOG_DIR/$FIRST_FAILURE.log"
         return 1
     fi
+    # A surface that could not be read was not compared, so the closing line does not cover it.
+    local unverified
+    unverified="$(awk -F '\t' '$2 == "unverified" { printf "%s%s", sep, $1; sep = ", " }' \
+        "$WORK/cleanup-checks.tsv" 2>/dev/null)"
+    if [[ -n "$unverified" ]]; then
+        printf '\nEvery stage passed. Not verified, so nothing is claimed about: %s.\n' "$unverified"
+        return 0
+    fi
     printf '\nEvery stage passed and the sandbox left nothing behind.\n'
 }

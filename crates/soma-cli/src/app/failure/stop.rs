@@ -27,7 +27,7 @@ pub(in crate::app) fn stop_failure(
 }
 
 /// What a stop reports for `kind`: every other operation's answer, except for an interruption.
-pub(super) fn stop_failure_details(kind: RunFailureKind) -> (FailureBody, ProcessExit) {
+fn stop_failure_details(kind: RunFailureKind) -> (FailureBody, ProcessExit) {
     match kind {
         RunFailureKind::Interrupted => (
             FailureBody::new(

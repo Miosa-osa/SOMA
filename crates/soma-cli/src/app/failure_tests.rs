@@ -13,8 +13,11 @@ use crate::exit::ProcessExit;
 
 use super::{
     backend_failure_details, failure_details, local_failure, managed_failure, not_hosted,
-    stop_failure_details,
+    stop_failure,
 };
+
+#[path = "failure_tests/abandoned.rs"]
+mod abandoned;
 
 const INSTANCE: &str = "22222222222222222222222222222222";
 
@@ -140,26 +143,55 @@ fn an_interrupted_command_is_neither_retryable_nor_a_guest_exit() {
     assert_ne!(exit, ProcessExit::GuestNonzero);
 }
 
-/// A stop that finds the interrupted command leaves an ended Instance the identical stop then
-/// records as stopped, so it is the one operation whose interruption may be sent again.
+/// A stop that finds a command its process abandoned is told to send the stop again, and the
+/// identical stop is then recorded. The failure is the engine's own, so this fails when either
+/// the answer or what the answer promises changes.
 #[test]
-fn a_stop_that_found_an_interrupted_command_may_be_sent_again() {
-    let (body, exit) = stop_failure_details(RunFailureKind::Interrupted);
+fn a_stop_told_to_send_again_is_recorded_when_it_is_sent_again() {
+    let mut engine = abandoned::engine_after_an_abandoned_command();
+    let stop = soma::StopMachineRequest::new(abandoned::operation('5'), instance());
 
-    assert_eq!(body.code, "guest_interrupted");
-    assert!(body.retryable);
-    assert_eq!(exit, ProcessExit::BackendFailure);
+    let failure = engine
+        .stop_machine(stop.clone())
+        .expect_err("the first stop finds the abandoned command");
+    let first = stop_failure("machine.stop", instance(), &failure);
+    let error = first.response.error().expect("a refusal carries an error");
+    assert_eq!(error.code, "guest_interrupted");
+    assert!(error.retryable, "the identical stop succeeds");
+    assert!(
+        first.response.receipt().is_some(),
+        "the abandoned command's receipt is carried"
+    );
+    assert_eq!(first.exit, ProcessExit::BackendFailure);
 
-    // Nothing else a stop reports is changed by who asked.
-    for kind in [
-        RunFailureKind::CleanupIncomplete,
-        RunFailureKind::ObservationMismatch,
-    ] {
-        let (stop, _) = stop_failure_details(kind);
-        let (other, _) = failure_details(kind);
-        assert_eq!(stop.code, other.code);
-        assert!(!stop.retryable);
-    }
+    let stopped = engine
+        .stop_machine(stop)
+        .expect("the stop the caller was told to send again is recorded");
+    assert_eq!(
+        stopped.receipt().terminal_status(),
+        &soma::TerminalStatus::Stopped
+    );
+}
+
+/// The command itself finds the same thing and is told the opposite, because its sandbox was
+/// released: the identical command can never run.
+#[test]
+fn a_command_that_finds_itself_abandoned_is_not_told_to_ask_again() {
+    let mut engine = abandoned::engine_after_an_abandoned_command();
+
+    let failure = engine
+        .execute_machine(abandoned::abandoned_command())
+        .expect_err("the command's process died");
+    let first = managed_failure("machine.exec", instance(), &failure);
+    let error = first.response.error().expect("a refusal carries an error");
+    assert_eq!(error.code, "guest_interrupted");
+    assert!(!error.retryable);
+
+    let again = engine
+        .execute_machine(abandoned::abandoned_command())
+        .expect_err("asking again cannot run the command");
+    let second = managed_failure("machine.exec", instance(), &again);
+    assert!(!second.response.error().expect("an error").retryable);
 }
 
 /// Every backend addresses its machine by Instance identity from a process that need not be the

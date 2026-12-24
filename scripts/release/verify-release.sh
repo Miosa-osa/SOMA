@@ -28,6 +28,17 @@ verify_binary_record() {
         fail "the record of ${path} does not match the binary: ${record}"
 }
 
+# A host bundle without soma-vmm cannot start a machine, and one whose soma-vmm names a loader
+# cannot start it in the empty jail root, so both are refused wherever a host bundle is checked.
+verify_static_vmm() {
+    local binary="$1"
+
+    [[ -f "$binary" && ! -L "$binary" ]] || fail 'the host bundle holds no soma-vmm'
+    require_command file
+    [[ "$(file -b "$binary")" =~ static(-pie|ally)\ linked ]] ||
+        fail 'the host bundle holds a soma-vmm that is not statically linked'
+}
+
 verify_release() {
     local directory="$1"
     local release_tag="$2"
@@ -75,6 +86,15 @@ verify_release() {
         jq -e --slurpfile manifest "$manifest" '.commit == $manifest[0].commit' <<< "$record" \
             >/dev/null || fail "$(jq -r .path <<< "$record") names another commit"
     done < <(jq -c '.binaries[]' "$manifest")
+    # The record check above tied each named path to its bytes; this is the host bundle's own rule.
+    while IFS= read -r archive; do
+        record="$(jq -c --arg archive "$archive" \
+            'first(.binaries[] | select(.archive == $archive and .name == "soma-vmm")) // empty' \
+            "$manifest")"
+        [[ -n "$record" ]] || fail "the host bundle ${archive} holds no soma-vmm"
+        verify_static_vmm "$extracted/$archive/$(jq -r .path <<< "$record")"
+    done < <(jq -r --arg prefix "soma-host-${release_tag}-" \
+        '[.binaries[].archive | select(startswith($prefix))] | unique | .[]' "$manifest")
     jq -e '.api_version == ([.binaries[] | select(.name == "soma-api") | .api_version] | first)' \
         "$manifest" >/dev/null || fail 'the manifest API version is not the one soma-api reports'
     printf 'release verified: %s (%s binaries)\n' "$directory" "$(jq '.binaries | length' "$manifest")"

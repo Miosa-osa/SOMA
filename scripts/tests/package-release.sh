@@ -129,4 +129,19 @@ cp -R "$release" "$extra"
 printf 'extra\n' > "$extra/unlisted.txt"
 expect_refusal 'an unlisted file' "$extra"
 
+# A release whose host bundle ships no soma-vmm is refused. The packager will not build one, so
+# the client archive is published under the host bundle's name with every digest still true.
+hostless="$test_root/hostless"
+cp -R "$release" "$hostless"
+mv "$hostless/soma-${tag}-${target}.tar.gz" "$hostless/soma-host-${tag}-${target}.tar.gz"
+jq --arg old "soma-${tag}-${target}.tar.gz" --arg new "soma-host-${tag}-${target}.tar.gz" '
+    (.artifacts[] | select(.file == $old) | .file) = $new
+    | (.binaries[] | select(.archive == $old) | .archive) = $new
+    ' "$manifest" > "$hostless/soma-${tag}-manifest.json"
+write_checksum_manifest "$hostless" SHA256SUMS "soma-${tag}-manifest.json" \
+    "soma-${tag}-source.tar.gz" "soma-host-${tag}-${target}.tar.gz"
+expect_refusal 'a host bundle that ships no soma-vmm' "$hostless"
+grep -Fq 'holds no soma-vmm' "$test_root/refusal.log" ||
+    fail "the host bundle was refused for another reason: $(cat "$test_root/refusal.log")"
+
 printf 'release packager regression test passed\n'

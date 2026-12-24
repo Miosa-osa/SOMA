@@ -3,7 +3,8 @@
 set -euo pipefail
 shopt -s nullglob
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+# The tree whose workflows are checked. The contract test points this at a copy it has changed.
+REPO_ROOT="${SOMA_WORKFLOW_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)}"
 readonly REPO_ROOT
 readonly USES_PATTERN='uses:[[:space:]]*([^[:space:]#]+)'
 readonly ACTION_PATTERN='^[^@]+@[0-9a-f]{40}$'
@@ -80,6 +81,31 @@ if (( checkout_count != credential_count )); then
         "$checkout_count" "$credential_count" >&2
     failed=1
 fi
+
+# A gate that reads a path has to run when that path changes, or the change that breaks it lands
+# unchecked. The path has to be an entry of the `paths` list of the named trigger under `on`: one
+# listed under another trigger, under `paths-ignore`, or in a job does not start the workflow.
+require_trigger_path() {
+    local workflow="$1" trigger="$2" path="$3"
+    if ! awk -v trigger="  ${trigger}:" -v entry="      - ${path}" '
+        /^[^ #]/ { in_on = ($0 == "on:"); in_trigger = 0; in_paths = 0; next }
+        in_on && /^  [^ #]/ { in_trigger = ($0 == trigger); in_paths = 0; next }
+        in_trigger && /^    [^ #]/ { in_paths = ($0 == "    paths:"); next }
+        in_paths && $0 == entry { found = 1 }
+        END { exit !found }
+    ' "$workflow"; then
+        printf '%s must list %s in the paths of its %s trigger\n' "$workflow" "$path" "$trigger" >&2
+        failed=1
+    fi
+}
+
+# scripts/check.sh runs the kernel configuration gates, so the pull request and the push both count.
+require_trigger_path .github/workflows/ci.yml pull_request 'kernel/**'
+require_trigger_path .github/workflows/ci.yml push 'kernel/**'
+# Only the push to main reaches the job that runs the end to end check on real KVM.
+for path in scripts/end-to-end-check.sh scripts/end-to-end-record.sh 'scripts/end-to-end/**'; do
+    require_trigger_path .github/workflows/rl-workload.yml push "$path"
+done
 
 if (( failed != 0 )); then
     exit 1

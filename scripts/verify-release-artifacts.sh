@@ -90,6 +90,11 @@ verify_bundle() {
         *) fail 'bundle KIND must be client or host' ;;
     esac
     (( $# > 0 )) || fail 'a bundle names at least one binary'
+    # The names given are checked below to be exactly what the archive and its records hold, so
+    # a host bundle that does not name soma-vmm is one that does not ship it.
+    if [[ "$kind" == host ]]; then
+        printf '%s\n' "$@" | grep -Fxq soma-vmm || fail 'the host bundle holds no soma-vmm'
+    fi
     archive="$directory/${bundle_name}.tar.gz"
     records="$directory/${bundle_name}.binaries.json"
     [[ -d "$directory" ]] || fail "bundle directory is missing: ${directory}"
@@ -128,12 +133,7 @@ verify_bundle() {
         verify_binary_record "$record" "$root/$name" "${bundle_name}.tar.gz" \
             "${bundle_name}/${name}" "${release_tag#v}"
     done
-    # The jail root is empty, so a soma-vmm that names a loader cannot start inside it.
-    if [[ "$kind" == host && -f "$root/soma-vmm" ]]; then
-        require_command file
-        [[ "$(file -b "$root/soma-vmm")" =~ static(-pie|ally)\ linked ]] ||
-            fail 'the host bundle holds a soma-vmm that is not statically linked'
-    fi
+    [[ "$kind" != host ]] || verify_static_vmm "$root/soma-vmm"
     printf '%s bundle verified: %s\n' "$kind" "$archive"
 }
 

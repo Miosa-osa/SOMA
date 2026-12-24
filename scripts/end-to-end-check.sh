@@ -231,13 +231,17 @@ stage_cleanup_proof() {
     heads="$(find "$HEAD_DIR" -mindepth 1 ! -type d | wc -l)"
     if (( heads == 0 )); then verdict overlay_heads clean "the head directory holds no head file"
     else verdict overlay_heads leaked "$heads entries left in $HEAD_DIR"; fi
-    differed processes "$WORK/procs.before" "$WORK/procs.after" "processes of this run"
-    differed netns "$WORK/netns.before" "$WORK/netns.after" "network namespaces"
-    if grep -qx unreadable "$WORK/nft.after"; then
-        verdict nftables unverified "the table listing could not be read, so nothing was compared"
+    local blind
+    # A process of this run that is seen is a leak whatever else is hidden. With none seen, the
+    # check is clean only when nothing stood between this user and the processes that could be one.
+    blind="$(process_blind_spot)"
+    if [[ -z "$blind" || -n "$(comm -13 "$WORK/procs.before" "$WORK/procs.after")" ]]; then
+        differed processes "$WORK/procs.before" "$WORK/procs.after" "processes of this run"
     else
-        differed nftables "$WORK/nft.before" "$WORK/nft.after" "nftables tables"
+        verdict processes unverified "$blind"
     fi
+    compared netns "$WORK/netns.before" "$WORK/netns.after" "network namespaces"
+    compared nftables "$WORK/nft.before" "$WORK/nft.after" "nftables tables"
     after="$(state_fingerprint "$STATE_ROOT")"
     if [[ "$after" == "$STATE_BASE" ]]; then
         verdict state_root clean "$after, unchanged across every run after the first"
@@ -256,13 +260,6 @@ stage_cleanup_proof() {
     fi
     DETAIL="${notes[*]}"
     return "$leaked"
-}
-
-differed() {
-    local name="$1" what="$4" added
-    added="$(comm -13 "$2" "$3" | bound)"
-    if [[ -z "$added" ]]; then verdict "$name" clean "no $what appeared"
-    else verdict "$name" leaked "$what appeared: $added"; fi
 }
 
 main() {

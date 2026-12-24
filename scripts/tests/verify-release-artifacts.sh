@@ -164,4 +164,23 @@ fi
 grep -Fq 'not statically linked' "$test_root/host-verifier.log" ||
     fail "verifier rejected the dynamic soma-vmm for an unexpected reason: $(cat "$test_root/host-verifier.log")"
 
+
+# A host bundle that ships no soma-vmm at all is refused rather than passed with nothing checked.
+# Its bytes are the client bundle the first case accepted, so the kind is all that differs.
+bare_bundle="soma-host-${release_tag}-${release_target}"
+bare_delivery="$test_root/bare-delivery"
+mkdir -p "$bare_delivery"
+cp -R "$bundle_dir" "$stage_dir/$bare_bundle"
+tar -czf "$bare_delivery/$bare_bundle.tar.gz" -C "$stage_dir" "$bare_bundle"
+jq --arg archive "$bare_bundle.tar.gz" --arg bundle "$bare_bundle" \
+    'map(.archive = $archive | .path = ($bundle + "/" + .name))' \
+    "$delivery_dir/$records_name" > "$bare_delivery/$bare_bundle.binaries.json"
+write_binary_manifest "$bare_delivery" SHA256SUMS "$bare_bundle.tar.gz" "$bare_bundle.binaries.json"
+if "$VERIFIER" bundle "$bare_delivery" "$release_tag" "$release_target" host \
+    "$cli_binary" "$mcp_binary" > "$test_root/bare-verifier.log" 2>&1; then
+    fail 'verifier accepted a host bundle that ships no soma-vmm'
+fi
+grep -Fq 'holds no soma-vmm' "$test_root/bare-verifier.log" ||
+    fail "verifier rejected the bundle without soma-vmm for an unexpected reason: $(cat "$test_root/bare-verifier.log")"
+
 printf 'release artifact verifier regression tests passed\n'

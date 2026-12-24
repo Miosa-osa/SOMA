@@ -20,8 +20,6 @@ pub(super) use listing::listing_failure;
 #[path = "failure/stop.rs"]
 mod stop;
 pub(super) use stop::stop_failure;
-#[cfg(test)]
-use stop::stop_failure_details;
 
 pub(super) fn run_failure(
     command: &'static str,

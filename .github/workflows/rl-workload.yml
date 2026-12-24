@@ -9,6 +9,11 @@ on:
     branches: [main]
     paths:
       - workloads/rl-frozenlake/**
+      # The kvm job below is the only real KVM run of the end to end check, and it runs on a push
+      # to main alone, so a change to the check has to start this workflow there.
+      - scripts/end-to-end-check.sh
+      - scripts/end-to-end-record.sh
+      - scripts/end-to-end/**
       - .github/workflows/rl-workload.yml
 
 permissions:
