@@ -62,6 +62,8 @@ A sandbox this runner holds no record of, restored through the tenant-label path
 When the ledger has an entry for it, readable or not, that entry stays until the restore has succeeded, and a refused restore leaves it.
 When it has none, one is written before the restore or the fork is launched, as for a create, and removed if that is refused, so a runner that stops meanwhile finds the key, project and lifetime at its next start.
 While a runner serves before it could list the sandboxes of its previous run, a restore of a sandbox it holds no record of is answered `429 runtime_busy`, because a record made for it would keep the recovery from adopting the sandbox with the key, project and lifetime the ledger has for it.
+A fork that states an `operation_id` and whose new sandbox it holds no record of is answered the same then, because the fork may be the repeat of one that left that sandbox running.
+A fork that states none is never a repeat and is served.
 
 The idle timer of a sandbox starts when its machine is up.
 Before, it ran while the machine was built, and a sandbox whose launch took longer than its idle timeout was ended at the next sweep.
@@ -121,7 +123,7 @@ The author of the change reported these runs, on a Linux container with no `/dev
 
 The authors of the later changes reported these tests as passing against the same fake.
 
-- `a_restore_waits_for_the_recovery_and_a_refused_one_costs_no_ledger_entry` and `the_idle_timer_starts_when_the_machine_is_up` cover the restore beside a recovery and the idle timer.
+- `a_restore_or_a_fork_waits_for_the_recovery_and_a_refused_one_costs_no_ledger_entry` and `the_idle_timer_starts_when_the_machine_is_up` cover the restore and the fork beside a recovery and the idle timer.
 - `a_restore_of_a_sandbox_with_no_entry_is_on_record_while_it_is_under_way` covers the entry written before the launch.
 - `nothing_starts_on_a_sandbox_past_its_hard_deadline_but_its_destroy` and `an_overdue_sandbox_is_not_found_to_extend_restore_and_fork` cover the passed deadline.
 - `a_recovery_keeps_the_ledger_entry_of_a_sandbox_it_could_not_adopt` and `a_prune_keeps_the_entries_a_recovery_says_are_still_owed` cover the kept entries, for a release in flight only; the fake cannot list an unreadable record.

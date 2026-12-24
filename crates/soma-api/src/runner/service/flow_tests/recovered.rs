@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, atomic::Ordering};
 
-use soma::{BackendKind, MachineName, SandboxEntry, SandboxLiveness, SandboxPhase};
+use soma::{BackendKind, MachineName, OperationId, SandboxEntry, SandboxLiveness, SandboxPhase};
 
 use super::{Engine, TENANT, body_of, call, created_id, runner};
 use crate::runner::ids::SandboxId;
@@ -86,10 +86,11 @@ async fn a_restarted_runner_still_deletes_a_checkpoint_by_its_id_alone() {
     assert!(engine.checkpoints.lock().expect("checkpoints").is_empty());
 }
 
-/// A runner that serves before it could list its sandboxes. A restore of one used to record it,
-/// and its refusal then removed what the ledger held for the recovery still to come.
+/// A runner that serves before it could list its sandboxes. A restore of one, or the repeat of
+/// the fork that made it, used to record it, and its refusal then removed what the ledger held for
+/// the recovery still to come.
 #[tokio::test(start_paused = true)]
-async fn a_restore_waits_for_the_recovery_and_a_refused_one_costs_no_ledger_entry() {
+async fn a_restore_or_a_fork_waits_for_the_recovery_and_a_refused_one_costs_no_ledger_entry() {
     let engine = Arc::new(Engine::default());
     let (live, ending) = (SandboxId::mint('3'), SandboxId::mint('3'));
     list_on_host(&engine, &live);
@@ -123,12 +124,27 @@ async fn a_restore_waits_for_the_recovery_and_a_refused_one_costs_no_ledger_entr
     let early = restore(&live).await;
     assert_eq!(early.status, 429, "{:?}", body_of(&early));
     assert!(entry(&live).exists());
+    // A fork sent again names the sandbox its first attempt left, so it waits as well.
+    let operation = "c".repeat(32);
+    let forked = live.fork(TENANT, &OperationId::new(&operation).expect("operation"));
+    list_on_host(&engine, &forked);
+    std::fs::write(entry(&forked), b"{}").expect("an entry of the earlier run");
+    let path = format!("/api/v1/sandboxes/{live}/fork");
+    let body = format!(r#"{{"operation_id":"{operation}","checkpoint_id":"{operation}"}}"#);
+    let early = call(&runner, http::Method::POST, &path, &body).await;
+    assert_eq!(early.status, 429, "{:?}", body_of(&early));
+    assert!(entry(&forked).exists());
+    // One that states no operation repeats nothing, so it reaches the engine, which here
+    // cannot fork.
+    let body = format!(r#"{{"checkpoint_id":"{operation}"}}"#);
+    let first = call(&runner, http::Method::POST, &path, &body).await;
+    assert_eq!(first.status, 501, "{:?}", body_of(&first));
 
     engine.unlistable.store(false, Ordering::SeqCst);
     while runner.sandboxes().awaits_recovery(&ending) {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
-    assert_eq!(runner.sandboxes().live(), 1, "the live one was adopted");
+    assert_eq!(runner.sandboxes().live(), 2, "the live ones were adopted");
     // The one still ending is not adopted, and a refused restore of it is not its end.
     assert_eq!(restore(&ending).await.status, 400);
     assert!(entry(&ending).exists());

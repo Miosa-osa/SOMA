@@ -30,8 +30,15 @@ struct ForkBody {
     shape: Option<MachineShape>,
 }
 
-/// The fork's operation, its checkpoint, the image to launch and the shape, if one was stated.
-type Parsed = (OperationId, OperationId, OciImage, Option<MachineShape>);
+/// The fork's operation and whether the caller stated it, its checkpoint, the image to launch and
+/// the shape, if one was stated.
+type Parsed = (
+    OperationId,
+    bool,
+    OperationId,
+    OciImage,
+    Option<MachineShape>,
+);
 
 enum ForkDestination {
     Existing(Held),
@@ -78,10 +85,11 @@ impl Runner {
             Ok((Ok(_), _)) => return not_found(),
             Ok((Err(_), _)) | Err(_) => return RunnerResponse::runtime_busy(),
         }
-        let (op_id, checkpoint_id, image, stated) = match self.parse_fork_body(tenant, &id, body) {
-            Ok(parsed) => parsed,
-            Err(response) => return *response,
-        };
+        let (op_id, named, checkpoint_id, image, stated) =
+            match self.parse_fork_body(tenant, &id, body) {
+                Ok(parsed) => parsed,
+                Err(response) => return *response,
+            };
         // A fork holds its source's state, so it lives in its source's project.
         let Ok(placed) =
             self.durable_project(principal, reach, &source, Some(checkpoint_id.as_str()))
@@ -93,7 +101,8 @@ impl Runner {
             return RunnerResponse::runtime_busy();
         };
         // Either is the launch's from here and not this request's, which may be dropped under it.
-        let (backend, reservation) = match self.reserve_fork(principal, &destination, placed) {
+        let (backend, reservation) = match self.reserve_fork(principal, &destination, named, placed)
+        {
             Ok(ForkDestination::Existing(held)) => (backend.holding(held), None),
             Ok(ForkDestination::New(reservation)) => (backend, Some(reservation)),
             Err(response) => return *response,
@@ -161,6 +170,7 @@ impl Runner {
             source.instance_id().as_ref(),
             body.checkpoint_id.as_str(),
         );
+        let named = body.operation_id.is_some();
         let op_id = match body.operation_id {
             Some(op) => op,
             None => operation_id(None).map_err(|_| Box::new(RunnerResponse::runtime_busy()))?,
@@ -179,17 +189,23 @@ impl Runner {
                 .or_else(|| self.sandboxes.image_of(source))
                 .unwrap_or_else(|| self.image.clone()),
         };
-        Ok((op_id, body.checkpoint_id, image, body.shape))
+        Ok((op_id, named, body.checkpoint_id, image, body.shape))
     }
 
     fn reserve_fork(
         &self,
         principal: &Principal,
         destination: &SandboxId,
+        named: bool,
         placed: Placement,
     ) -> Result<ForkDestination, Box<RunnerResponse>> {
         match self.sandboxes.hold(destination, principal) {
             Ok(held) => return Ok(ForkDestination::Existing(held)),
+            // A fork sent again after a restart names the sandbox its first attempt left. One whose
+            // caller stated no operation is always the first.
+            Err(Unavailable::NotFound) if named && self.sandboxes.awaits_recovery(destination) => {
+                return Err(Box::new(RunnerResponse::runtime_busy()));
+            }
             Err(Unavailable::NotFound) => {}
             Err(error) => return Err(Box::new(forward::unavailable(&error))),
         }

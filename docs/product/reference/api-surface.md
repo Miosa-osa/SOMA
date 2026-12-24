@@ -336,7 +336,7 @@ The record is in that condition while a create is launching the machine, while a
 `GET /v1/sandboxes/{instance}`, the command route, the filesystem and terminal routes and `POST /v1/sandboxes/{instance}/stop` can answer it, and so can a create whose earlier interrupted launch could not be cleaned up.
 A create repeated with the same request while its first launch is still running answers it too, and rolls nothing back; the same create sent again after the launch answered is replayed.
 A create or a restore of an identity that another operation holds while the service has no record of it answers it as well.
-So does a create, a restore or a start of a sandbox that has ended while another request still holds it: the launch waits up to 2 seconds for that request, which is only reading or replacing the record, and answers this code when it has not let go by then.
+So does a create, a restore or a start of a sandbox that has ended while another request still holds it: the launch waits up to 2 seconds for that request, which is reading or replacing the record or asking the host for a release that is still owed, and answers this code when it has not let go by then.
 A command, a filesystem call and a terminal call sent during a launch are answered this way at once and do not wait for the launch.
 The code does not say that a process is still working: a record a dead process left behind answers the same way.
 Only `404 machine_not_found` means that the sandbox is absent.
@@ -560,7 +560,7 @@ A request that states none of these fields is served exactly as before 1.16.
 A request whose head or body takes longer than 60 seconds in all to arrive receives `408 request_timeout`, and its connection is closed.
 A restore and a resume from a suspension count toward the concurrent create limit, and receive the same `503 runtime_busy` with `Retry-After: 0`.
 On the public runner a create, a fork and a restore hold their place in the runner's own create limit until the launch has ended, also when the create was answered early or its client went away, and one beyond the limit is answered `429 runtime_busy`.
-A restore there of a sandbox the runner has no record of is answered `429 runtime_busy` as well while a restarted runner has not yet recovered its sandboxes ([ADR 0080](../../engineering/adr/0080-runner-project-scope-and-lifetime-ledger.md)).
+A restore there of a sandbox the runner has no record of is answered `429 runtime_busy` as well while a restarted runner has not yet recovered its sandboxes, and so is a fork that states an `operation_id` and whose new sandbox the runner has no record of ([ADR 0080](../../engineering/adr/0080-runner-project-scope-and-lifetime-ledger.md)).
 Commands, filesystem calls and terminal calls wait for one turn at their sandbox.
 A read of one sandbox, a pause, a resume, a checkpoint, an egress open or close and the dial of a tunnel take no turn, but each asks the sandbox's machine host, which answers one request at a time, so behind a running command each waits on a worker as those calls do and is counted with them.
 So do `GET` and `PATCH .../resources` and `GET` and `PUT .../autosize`, which are counted the same way.
