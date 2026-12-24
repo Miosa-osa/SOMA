@@ -8,6 +8,9 @@
 
 use serde_json::Value;
 
+/// The longest mode read: an answer repeats it, and its clauses may be written any number of times.
+const MAX_MODE_BYTES: usize = 256;
+
 /// Why a mode was not accepted.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ModeRefused {
@@ -100,7 +103,7 @@ fn absolute(bits: u32) -> Result<Mode, ModeRefused> {
 }
 
 fn symbolic(text: &str) -> Result<Mode, ModeRefused> {
-    if text.is_empty() {
+    if text.is_empty() || text.len() > MAX_MODE_BYTES {
         return Err(ModeRefused::Invalid);
     }
     text.split(',')

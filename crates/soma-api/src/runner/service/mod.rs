@@ -7,6 +7,7 @@ mod create;
 mod detached;
 #[cfg(test)]
 mod detached_tests;
+mod dispatch;
 mod download;
 #[cfg(test)]
 mod early_tests;
@@ -37,6 +38,7 @@ mod headers_due_tests;
 mod idle_tests;
 mod intake;
 mod journal;
+mod length;
 #[cfg(test)]
 mod lifecycle_routes_tests;
 mod lifetime;
@@ -107,7 +109,6 @@ pub use tunnel::TunnelHandoff;
 use checkpoint::CheckpointIndex;
 use command::failure_code;
 use journal::{entry, refused_sandbox, with_journal};
-use routing::{Route, route};
 use timing::{Timing, millis};
 
 /// The largest request body the runner reads: the loopback service's own bound, which a
@@ -130,7 +131,9 @@ pub struct Runner {
     journal: Journal,
     admission: Arc<tokio::sync::Semaphore>,
     bodies: Arc<intake::Budget>,
+    /// The unread answers that hold what a sandbox produced, and every other one: see `length`.
     unread: Arc<Unread>,
+    unread_short: Arc<Unread>,
     image: OciImage,
     peers: Option<Peers>,
     tunnels: Arc<TunnelTable>,
@@ -159,6 +162,7 @@ impl Runner {
             admission: Arc::new(tokio::sync::Semaphore::new(config.admission())),
             bodies: intake::Budget::new(),
             unread: Arc::default(),
+            unread_short: Arc::default(),
             keys: Arc::new(KeyTable::new()),
             sandboxes: Arc::new(sandboxes),
             checkpoints: Arc::default(),
@@ -206,82 +210,6 @@ impl Runner {
             response.headers.push(("server-timing", timing.header()));
         }
         response
-    }
-
-    async fn dispatch(&self, request: &RunnerRequest, timing: &mut Timing) -> RunnerResponse {
-        let route = route(&request.method, &request.path);
-        match route {
-            Route::Health => return self.health(),
-            Route::NotFound => return RunnerResponse::refusal(404, "not_found"),
-            _ => {}
-        }
-        let started = Instant::now();
-        let principal = match self.keys.admit(request.authorization.as_deref()) {
-            Ok(principal) => principal,
-            Err(refusal) => return intake::unadmitted(refusal),
-        };
-        let limit = principal
-            .key
-            .rate_per_second
-            .unwrap_or(self.config.rate_per_second);
-        if !self.limiter.allow(&principal.key.key_id, limit, started) {
-            return RunnerResponse::refusal(429, "rate_limited").header("retry-after", "1".into());
-        }
-        if let Err(refused) = self.route_scoped(&principal, route) {
-            return *refused;
-        }
-        let unread = self.unread.account(&principal.key.tenant_id);
-        if let Err(refused) = self.has_read(&principal, route) {
-            return *refused;
-        }
-        timing.auth = started.elapsed();
-        if let Some(forwarded) = self.forward_to_owner(&principal, route, request).await {
-            return forwarded;
-        }
-        if self.awaits_recovery(route) {
-            return RunnerResponse::runtime_busy();
-        }
-        let answered = match route {
-            Route::Create => self.create(&principal, &request.body, timing).await,
-            Route::Get(id) => self.get_sandbox(&principal, id, timing).await,
-            Route::Pause(id) => self.pause(&principal, id, &request.body, timing).await,
-            Route::Resume(id) => self.resume(&principal, id, &request.body, timing).await,
-            Route::Checkpoint(id) => self.checkpoint(&principal, id, &request.body, timing).await,
-            Route::DeleteCheckpoint(checkpoint_id) => {
-                self.delete_checkpoint(&principal, checkpoint_id, None, &request.body, timing)
-                    .await
-            }
-            Route::DeleteSandboxCheckpoint(id, checkpoint_id) => {
-                self.delete_checkpoint(&principal, checkpoint_id, Some(id), &request.body, timing)
-                    .await
-            }
-            Route::Exec(id) => self.exec(&principal, id, &request.body, timing).await,
-            Route::ExecStream(id) => {
-                self.exec_stream(&principal, id, &request.body, request.received, timing)
-                    .await
-            }
-            Route::Destroy(id) => self.destroy(&principal, id, timing).await,
-            Route::Restore(id) => self.restore(&principal, id, &request.body, timing).await,
-            Route::Fork(id) => self.fork(&principal, id, &request.body, timing).await,
-            Route::Tunnel(id, port) => self.tunnel(&principal, id, port, request, timing).await,
-            Route::Extend(id) => self.extend(&principal, id, &request.body, timing).await,
-            Route::List => self.list(&principal, timing).await,
-            Route::Files(id, call) => self.files(&principal, id, call, request, timing).await,
-            Route::EgressOpen(id) => {
-                self.open_egress(&principal, id, &request.body, timing)
-                    .await
-            }
-            Route::EgressClose(id, window) => {
-                self.close_egress(&principal, id, window, timing).await
-            }
-            Route::Network(id) => self.network(&principal, id, timing).await,
-            Route::Forward(forward) => {
-                self.forward(&principal, forward, &request.body, timing)
-                    .await
-            }
-            Route::Health | Route::NotFound => RunnerResponse::refusal(404, "not_found"),
-        };
-        answered.owed(&unread)
     }
 
     fn health(&self) -> RunnerResponse {

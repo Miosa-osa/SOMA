@@ -25,14 +25,15 @@ That is the only reason the control plane could not give a SOMA sandbox the same
    The verdict on a context is the guest constructor's: `GuestCommand::with_context` runs in the runner's admission step, before a machine is asked, so a context the guest would refuse is a 400 or 413 and never costs the sandbox.
    `env` decodes in sorted key order, so one body is always one environment.
    `stdin` (UTF-8 text) or `stdin_base64` carries up to 32 KiB of standard input; sending both is refused.
-   A jailed worker's control packet is 16 KiB, so standard input past about 7 KiB is refused as a rejected workload on that road.
+   A jailed worker's control packet holds 144 KiB (`MAX_REQUEST_BYTES`), so all 32 KiB fit on that road too, in hexadecimal.
+   As first built the packet held 16 KiB, and standard input past about 7 KiB was refused there.
 4. The KVM backend lowers the context into the guest command on every road a command takes:
    - A machine held in the calling process builds the guest command with the context.
    - A resident machine host receives a command without a context as the existing `Execute` call and a command with one as a new `ExecuteInContext` call.
    - A jailed worker receives a command without a context as the existing `execute` control word and a command with one as a new `execute_in` word, whose fields are `x`-prefixed hexadecimal so an empty value is still a token.
      The worker decodes it through the guest constructor, so a packet that decodes is one the guest carries.
    A host or worker built before this change does not name the new variant or word and refuses it, where an optional field on the old form would have been ignored and the command run without its environment.
-   The jailed control packet is one 16 KiB datagram, so a context too large to fit it is refused as a rejected workload before any worker is addressed.
+   The jailed control packet is one datagram of at most 144 KiB, which is sized to hold the hexadecimal of any command the guest protocol carries (just under 64 KiB); a request that does not fit it is refused as a rejected workload before any worker is addressed.
    Amended on 2026-12-24: the runner's own command line, which contract C2 carries as one string in `exec`, `exec/stream` and the `run` block of a create, is always run by the guest's `/bin/sh -c --`, or by `/bin/sh -lc --` on a host that sets `shell_free_exec` to `false`.
    Until then a line that looked like plain words ran as its own argument vector, and the runner took a newline for a space, so `cp a b` followed by `rm a` on the next line ran as one `cp` with four operands, and `rm -f a` followed by `touch b` deleted `b`.
    The runner no longer reads the line, because no line is provably the same without a shell: a shell exports `PWD`, runs a script that has no `#!` line, and reports a missing program in its own words.

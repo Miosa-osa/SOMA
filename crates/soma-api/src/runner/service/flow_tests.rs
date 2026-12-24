@@ -10,9 +10,9 @@ use std::{
 
 use bytes::Bytes;
 use soma::{
-    BackendFailureKind, DestroyMachineRequest, ExecuteMachineRequest, ExecutionReceipt,
-    FileMachineRequest, InspectMachineRequest, LaunchMachineRequest, ManagedFailure,
-    PtyMachineRequest, SandboxEntry, StopMachineRequest, TerminalStatus,
+    BackendFailureKind, DestroyMachineRequest, ExecuteMachineRequest, FileMachineRequest,
+    InspectMachineRequest, LaunchMachineRequest, ManagedFailure, PtyMachineRequest, SandboxEntry,
+    StopMachineRequest, TerminalStatus,
 };
 
 use super::{Runner, RunnerRequest, RunnerResponse};
@@ -20,7 +20,7 @@ use crate::{
     envelope::ApiError,
     facade::{
         CommandOutcome, FileOutcome, LifecycleOutcome, SandboxFacade, SandboxSnapshot,
-        SandboxStorage, TerminalOutcome,
+        TerminalOutcome,
     },
     runner::{
         backend::Backend,
@@ -57,6 +57,8 @@ pub(super) struct Engine {
     /// the engine reports after it has taken an operation.
     pub(super) exec_refusal: Mutex<Option<BackendFailureKind>>,
     pub(super) listed: Mutex<Vec<SandboxEntry>>,
+    /// Suspended sandboxes: only the owner of their checkpoints is still answered for.
+    pub(super) suspended: Mutex<Vec<SandboxEntry>>,
     /// Whoever is ending a listed sandbox is alive and holds its turn.
     pub(super) ending_elsewhere: std::sync::atomic::AtomicBool,
     /// Makes every listing fail, as a store that cannot be read does.
@@ -120,11 +122,24 @@ struct Fake(Arc<Engine>);
 
 /// A runner whose table holds `TOKEN` for `TENANT` with the given scope and cap.
 pub(super) fn runner(engine: &Arc<Engine>, projects: &str, max_concurrent: &str) -> Runner {
-    let opener_engine = Arc::clone(engine);
-    let backend = Backend::new(Arc::new(move || {
-        Ok(Box::new(Fake(Arc::clone(&opener_engine))) as Box<dyn SandboxFacade>)
-    }));
-    runner_on(backend, projects, max_concurrent)
+    runner_on(backend(engine, || {}), projects, max_concurrent)
+}
+
+/// A runner that does `opening` each time a call of it is given a facade.
+pub(super) fn runner_opening(
+    engine: &Arc<Engine>,
+    max_concurrent: &str,
+    opening: impl Fn() + Send + Sync + 'static,
+) -> Runner {
+    runner_on(backend(engine, opening), r#""*""#, max_concurrent)
+}
+
+fn backend(engine: &Arc<Engine>, opening: impl Fn() + Send + Sync + 'static) -> Backend {
+    let engine = Arc::clone(engine);
+    Backend::new(Arc::new(move || {
+        opening();
+        Ok(Box::new(Fake(Arc::clone(&engine))) as Box<dyn SandboxFacade>)
+    }))
 }
 
 /// A runner leasing from a real pool of `workers` facades, sharing the bounds the service gives

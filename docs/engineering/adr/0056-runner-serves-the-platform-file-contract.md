@@ -19,6 +19,8 @@ What was missing was the platform's contract on the runner, and a way to move a 
    Routes of that contract it does not serve (`copy`, `write-many`, `tree`, `watch`, `transfer-url`, the legacy `files` upload and download) are answered `501 FILE_ROUTE_UNSUPPORTED` by name, never `404`.
 2. The path policy is the platform's: a relative path starts at `/home/user`; a `..` segment, a nul byte, and `~` are refused; what remains must lie under `/home`, `/workspace`, `/tmp`, `/var/log`, `/var/lib`, `/opt`, or `/usr/local` and outside `/etc`, `/proc`, `/sys`, and `/dev`.
    The guest is sent the normalized absolute path, so the bytes it acts on name the path the policy approved.
+   A path longer than 4,096 bytes, as sent or as normalized, is refused `400 INVALID_PATH`, because an answer repeats the path as it was sent.
+   A mode of `chmod` longer than 256 bytes is refused `400 INVALID_MODE` for the same reason; `write` answers a mode that is not three or four octal digits `400 INVALID_BODY`.
    The check is on the text, as on the platform; the sandbox boundary remains the machine, and a symbolic link inside it reaches nothing a command in it could not.
 3. Every write but an append to an existing file is published atomically, as the platform's guest daemon publishes one: the bytes fill a temporary sibling (`.soma-write-<random>`), the sibling gets its mode (`0644`, or the requested mode for a file the write creates), and one rename puts it over the target.
    A write that stops part way removes its sibling and leaves the target as it was, also an upload whose client went away.
@@ -81,11 +83,16 @@ What was missing was the platform's contract on the runner, and a way to move a 
 
 - A runner sandbox answers the platform's file calls on the runner's own host, with no control-plane hop.
   The control plane's routing (Caddy and the route shim) still has to send those calls to the runner; that work is outside this repository.
-- Known differences from a Firecracker sandbox, each deliberate or forced by what the guest reports: a download is `application/octet-stream` rather than a type guessed from the name; a directory's size is reported as 0; `is_symlink` is always false, because the guest reports a link as neither file nor directory without naming it; a listing that the guest stopped early carries `"truncated": true`; set-user, set-group, and sticky bits are refused rather than set.
+- Known differences from a Firecracker sandbox, each deliberate or forced by what the guest reports: a download is `application/octet-stream` rather than a type guessed from the name; a directory's size is reported as 0; `is_symlink` is always false, because the guest reports a link as neither file nor directory without naming it; a listing that the guest stopped early carries `"truncated": true`; a listing that leaves names out carries `omitted`; set-user, set-group, and sticky bits are refused rather than set.
+- A listing leaves out an entry whose name is not UTF-8, because JSON cannot carry the name exactly and a changed one names a file that is not there.
+  It says how many it left out in `omitted`, which is absent when there are none.
+  As first built it left them out without a word, so a directory could be listed as empty and still not be removed as one.
+  `a_listing_leaves_out_a_name_json_cannot_carry_exactly` covers it against a fake guest.
 - An upload holds one 4 MiB transfer and the pieces that wait behind it.
   A download reads up to four transfers ahead of its client and has one more on its way, and a JSON read answers with up to 32 MiB of contents as JSON text; both are counted among the tenant's unread answers until they have left the process, and a download that finds no room there goes on in pieces of 256 KiB ([ADR 0112](0112-runner-streams-journal-feed-and-intake-bounds.md)).
   This record first said that the runner holds at most one transfer per moving file, which was never so for a download.
 - A JSON read that finds no room for its answer is refused `429 TENANT_BUSY`.
+  So is every file call whose answer would count in a full share of its tenant's unread answers, before anything is done for it: one share is for listings, reads and downloads, and another for the calls whose answers are short.
 - A JSON body of more than 16,384 values is refused `400 INVALID_BODY` before it is parsed.
 - An append waits while another append to a file of the same sandbox runs, and the one running keeps its turn until it has ended, also when its client goes away first.
 - The journal records no file call, as it records no forwarded inspect or terminal call; the paperwork contract is unchanged.

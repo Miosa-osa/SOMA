@@ -116,10 +116,10 @@ These are the places that hold bytes whose number a client chooses, and what bou
 | A body read whole | 256 MiB for all tenants and 64 MiB for one, charged as it arrives |
 | That body as a JSON document | 16,384 values and the length of its text, for as long as it is being read |
 | A streamed upload | 64 pieces waiting, less than one delimiter or one header block of 16 KiB in the multipart reader, and one transfer of 4 MiB, for each call that holds a place |
-| An answer that is ready, until the transport has let it go | its tenant's 128 MiB of unread answers |
-| The pieces of a download and the frames of a forwarded answer | the same 128 MiB, half of which they may read ahead into, and 256 KiB for each stream beyond that |
+| An answer that is ready, until the transport has let it go | its tenant's two shares of 128 MiB of unread answers, below |
+| The pieces of a download and the frames of a forwarded answer | the share its answer counts in, half of which they may read ahead into, and 256 KiB for each stream beyond that |
 | The events of a command stream | the same, with 4 MiB for each stream beyond that |
-| Every allocation of the three rows above, beside its bytes | 1 KiB, counted among the same 128 MiB |
+| Every allocation of the three rows above, beside its bytes | 1 KiB, counted in the same share |
 | An answer's headers | about 1 KiB for a stream, within the stream limits; over HTTP/3 they wait no longer than a piece of the answer does |
 | Bytes `hyper` has copied to write them | about 64 KiB and one piece of 64 KiB for an HTTP/1.1 connection |
 | Unread bytes of a forwarded answer on the link to its owner | the window of that link, below |
@@ -134,16 +134,50 @@ The windows are therefore a bound for each connection and not for a tenant: 256 
   The 1 KiB is an estimate from the types that are kept, and not a measurement.
   The room it takes travels with the bytes and is given back when the last holder of them drops them, be that this code, `hyper`, `h2` or `quinn`.
   As first built an answer was counted by nothing: the place of its call was given back when the call ended, so a client that asked for 32 MiB files again and again on one connection and read nothing had each answer kept, and a download kept up to five transfers of 4 MiB for each stream.
-- A tenant whose unread answers come to 128 MiB is refused its next call that may be answered at length with `429 TENANT_BUSY`, before anything is done for it.
-  Those are a command, a listing of its sandboxes or of a directory, a read or a download of a file, and the forwarded file and terminal calls.
-  Such a call is looked at again when it takes its place, because it may have waited since.
-  Every other call is served, because its answer is a few fields: among them are the ones that extend a sandbox, end it and shut its network.
-  Their answers are counted, and what a client can leave unread of them is bounded by its connections and the streams of each, not for its tenant.
+- A tenant has two shares of 128 MiB: one for what a sandbox produced, and one for every other answer.
+  `Route::length` in `crates/soma-api/src/runner/service/length.rs` says for each route what decides how long its answer is, and so which share it counts in.
+  It has no arm for the rest, so a route added later does not compile until it says so.
+
+  | What decides the length | Routes | Longest answer | Refused while |
+  | --- | --- | --- | --- |
+  | Nothing the caller or a guest says | a create for its own fields, a read of one sandbox, a pause, a resume, a checkpoint and its removal, a destroy, an extension, an egress open and close, a read of the network, the dial of a tunnel | 4 KiB | never |
+  | What the caller sent | a fork, a restore, the forwarded stop and resources calls, and a write, an upload, a raw upload, a stat, a directory made, a rename, a mode change and a removal of a file | 128 KiB | the second share is full |
+  | What a guest wrote or holds, or how many sandboxes there are | a command and its stream, a create's `run`, a listing of sandboxes, a listing, a read and a download of files, the other forwarded calls, and a file route the runner does not serve | that much | the first share is full |
+
+- A call so refused is answered `429 TENANT_BUSY`, before anything is done for it.
+  A command, a file call and a forwarded call are looked at again when they take their place, because they may have waited since.
+  A listing of sandboxes takes no place, and is looked at again on its facade, just before it runs.
+  As first built it was looked at only when it was let in, so any number that waited for a facade together were all answered.
+  Files left unread therefore do not cost a tenant its writes, uploads and deletes, and its short answers cost it no reads.
+  As this change was first written every file call was refused with the reads, so one slow reader could keep its tenant's other clients from saving anything for hours.
+- A fork and a restore repeat the shape the caller stated, in a receipt that names up to 32 published ports twice, 8 resolvers twice and 16 addresses.
+  The longest one a test could make is 15.6 KiB.
+  As this change was first written they were taken for a few fields, and only a build with debug assertions noticed, by losing the answer of a machine that had been launched.
+- The longest answer that repeats a request is an upload's: a path of 4,096 bytes and a file name of up to 16 KiB, which is what a multipart header may have, each six times as long as JSON when it is control characters, so about 120 KiB.
+- A create with a `run` block answers with up to 1 MiB of its command's output, which is 6,291,820 bytes as JSON when all of it is control characters.
+  It is refused once its body is read, before it takes a place among the creates or its tenant's sandboxes, and it is looked at again on the facade just before the launch, because it may have waited since.
+  The second refusal journals the create with status 429 and gives its place back, and neither launches anything.
+  After the launch it is never refused, so what can still come beyond the share is one such answer for each create of the tenant that is launching or running its command, whose number is bounded by the facades of the service (`--workers`, 512 by default) or by the runner's create limit (`admission`, 1,024 by default), whichever is smaller.
+  At 512 that is about 3 GiB if all of them were one tenant's, which is a calculation and not a measurement.
+  As first built such a create was not looked at at all, because its route is a create's, so a tenant could end each sandbox, make the next and leave any number of these answers unread.
+- The calls of the first row are served whatever the tenant holds: among them are the ones that extend a sandbox, end it and shut its network, and a create without a `run` block.
+  They count in the second share all the same, and what a client can leave unread of them is bounded by its connections and the streams of each, not for its tenant.
+  At 5 KiB each, with what an allocation counts, 256 connections of 512 streams hold 640 MiB; that is a calculation.
   As this was first built only a destroy was served, and an egress close was let in and then refused, so one client that did not read cost its tenant's other clients the calls that keep their sandboxes alive.
   A refused call on a sandbox of the runner that refuses it still starts the sandbox's idle time again.
   One refused before it is forwarded does not reach the owner and does not; an extension is served there too.
+- Every refusal is at most 4 KiB, whatever the route.
+- Every answer to a request with an admitted key is counted and looked at in one place, `Runner::counted`: a refusal for the key's rate or scope, one for unread answers, one before a recovery and a forwarded answer too, whose pieces carry their own room.
+  An answer that is longer than its route says is sent all the same, because the work it tells of is done; a unit test fails on it and a service logs it.
+- A refusal in the platform's error envelope carries at most 512 bytes of its message and 128 of each text in its details, cut where the envelope is written, and leaves its details out when it would come to more than 4 KiB with them.
+  Several name a field the caller chose.
+  As first built they repeated a name of any length twice, so a refused create answered up to 11.3 MB and a refused egress open up to 5.7 MB, both on calls that are served whatever the tenant leaves unread.
+  The refusals of a file call and those in the host API's envelope are fixed texts.
+  A path is refused when it is longer as sent than the 4,096 bytes the guest protocol carries, and a mode of `chmod` when it is longer than 256 bytes, because the answers of file calls repeat both ([ADR 0056](0056-runner-serves-the-platform-file-contract.md)).
+- An answer given before a request has a key, or by the intake, is a fixed short text and is not counted for a tenant.
 - An answer that is already made is counted whatever the tenant holds, and never dropped for want of room, because its command has run.
-  So a tenant can come to 128 MiB, one answer more, and the answers of the calls it then had running, whose number is bounded by its places.
+  So each share can come to 128 MiB, one answer more, and the answers of the calls the tenant then had running, whose number is bounded by its places.
+  Listings of sandboxes come beside those: each that found room on its facade is answered, so at most about one for each facade of the service comes at once.
   A JSON read of a whole file does stop when there is no room for the next of its transfers, because nothing is lost by it.
   While it is answered it also holds the file beside its JSON text, which is up to six times as long for a file of control characters.
 - A stream without room to read ahead goes on in pieces of at most 256 KiB, each read once the one before has been let go.
@@ -153,12 +187,14 @@ The windows are therefore a bound for each connection and not for a tenant: 256 
   A client must therefore take about 35 KiB/s, whatever the length of the pieces and however many were on their way before the one that is waited for.
   As first built each wait had 120 seconds for itself, so a stream that went on in small pieces had to have up to 16 MiB before them taken in one wait, and a client at 100 KiB/s lost its download.
 - There is no bound on the unread answers of all tenants together, because one that one tenant could fill would be a way to stop the others.
-  The number of tenants with a key on a runner times the bound above is what a host must be sized for.
+  The number of tenants with a key on a runner times the two shares is what a host must be sized for.
 - An answer waits 240 seconds for its client to take the next 64 KiB of it, or its headers, on every transport, and what is left of it is then dropped and its stream reset, or its connection closed on HTTP/1.1.
   A client that takes 64 KiB in that time gets the whole of an answer that was ready when it was sent, which is every answer but a download, a command stream and a forwarded one; those have the limits of their producers as well.
   `hyper` holds one piece of an answer while it waits for room and asks for nothing more, so the clock is not in the body but beside what sends it (`crates/soma-api/src/runner/transport/stall.rs`): the future of an HTTP/2 stream, or an HTTP/1.1 connection, is dropped when it runs out.
   As first built the clock emptied the body, which `hyper` did not look at again, so the stream and up to 64 KiB of the answer stayed for as long as the connection.
-  What such a client can still keep over HTTP/2 is the end of an answer that `h2` was given and the client's window has no room for: 1 KiB for a stream, or up to 4 MiB if the client takes back room it had given.
+  The last byte of an answer longer than 1 KiB is always a piece of its own, so the clock still runs while the rest of the last piece waits.
+  As first built a last piece of at most 1 KiB was handed over whole, and because a piece is a slice of the answer it kept all of the answer, with no clock running.
+  What such a client can still keep over HTTP/2 is an answer that `h2` was given and the client's window has no room for: 1 KiB of an answer or of an event of a stream that is no longer than that, or up to 4 MiB, and the answer whose last byte is among it, if the client takes back room it had given.
   Over HTTP/3 it is up to 8 MiB for a connection that it has room for and does not acknowledge.
   Both are counted for its tenant and end with the connection.
   The limit is twice the one a producer waits, so that a producer that is still there ends its own stream first and says why.
@@ -324,7 +360,13 @@ A sandbox the ledger does not know is recovered with no project, so its checkpoi
 - A control plane that sends no heartbeat, or no snapshot, has its creates refused, where a stream of changes used to be enough.
 - A tenant that sends many large bodies at once receives `429 runtime_busy` while other tenants are served.
 - A tenant that leaves 128 MiB of answers unread receives `429 TENANT_BUSY` on its calls that may be answered at length until it reads or closes some.
-  The code is one these routes already sent, and the runner's public routes carry no API version, so it is not gated.
+  From this change on that includes a create with a `run` block, and a fork, a restore, a stop, a resources call or a change or stat of a file for the second share.
+  File calls, stops and resources calls already sent the code, for a tenant past its calls in flight.
+  It is new on `POST /api/v1/sandboxes`, where only a body with `run` receives it, and on `POST .../fork` and `POST .../restore`.
+  A client must handle it there: it is the platform envelope with `retryable` true and `retry_after_ms` 1000, it has no `Retry-After` header, and nothing was started.
+  The other `429`s of these routes are the short `{"error":"runtime_busy"}` with `Retry-After: 0`, which sends the caller to the next runner at once, and `{"error":"rate_limited"}`.
+  It is not gated by API version because a request to the public runner states none, so there is nothing to tell an older client by; a client that acts on the status alone waits and sends again, which is right.
+- A client that sends a field name, a path or a mode of great length is told of it by its beginning, or refused, where all of it was repeated.
 - A client that takes less than 64 KiB of an answer in 240 seconds has the answer cut short, where it was kept for as long as the connection lasted.
   A download or a forwarded answer is cut short sooner, at less than about 35 KiB/s.
 - A JSON body of more than 16,384 values is refused, where it was served.
@@ -362,8 +404,16 @@ The authors of the changes reported these tests as passing against a fake facade
   `a_reader_is_held_to_a_pace_and_not_to_each_frame_or_to_the_whole_answer` covers the pace on a paused clock.
   Neither ran between two real runners.
 - `a_tenant_is_refused_new_calls_while_it_leaves_its_answers_unread` and `downloads_nobody_reads_stop_reading_ahead_and_are_whole_when_they_are_read` in `crates/soma-api/src/runner/service/unread_tests.rs` cover the unread answers of a tenant against a fake guest.
+  `a_create_with_a_command_waits_for_its_tenant_to_read_and_costs_nothing` beside them covers both looks at a create with a command, the first by that no facade was opened for it, and that plain creates are served.
+  `what_a_create_with_a_command_answers_counts_as_the_output_it_is` covers the share it counts in.
+  `a_tenant_saves_its_files_whatever_it_leaves_unread_of_them` and `a_refusal_is_counted_wherever_it_is_given` in `crates/soma-api/src/runner/service/length_tests.rs` cover the two shares and the refusals given before a route is asked.
+  `a_listing_that_waited_for_its_facade_is_looked_at_again` beside them covers the second look at a listing of sandboxes.
+  `a_fork_and_a_restore_that_name_every_port_are_answered_whole_or_refused_unlaunched` in `crates/soma-api/src/runner/service/fork_tests.rs` covers the longest receipt and that the refusal comes before the launch.
+  The forwarded stop and resources calls have no test of their share.
+  `an_answer_repeats_no_more_of_a_request_than_says_which_part_is_meant` covers names, a path and a mode of about 5 MB.
   `a_tenant_with_its_answers_unread_keeps_its_sandboxes_and_may_end_them` beside them covers the calls such a tenant is still served, and `a_slow_reader_gets_all_of_its_download_whatever_its_tenant_leaves_unread` the pace of a download on a paused clock.
 - `an_answer_nobody_takes_is_reset_and_its_connection_serves_on`, `a_connection_that_takes_nothing_is_closed_whatever_its_client_sends` and `an_answer_whose_headers_nobody_takes_is_given_up_over_http3` in `crates/soma-api/src/runner/service/taken_tests.rs` cover the 240 and the 300 seconds.
+  `the_end_of_an_answer_nobody_takes_does_not_keep_the_rest` beside them covers a last piece of at most 1 KiB, over the same HTTP/2 and TLS.
   The first two run real HTTP/2 and TLS between two tasks on a paused clock, and the third runs QUIC on loopback with a clock moved forward.
   The 240 seconds over HTTP/1.1 have no test.
   `no_stream_makes_the_runner_keep_what_a_frame_declares` also covers the QUIC window before and after a key, and the frames that mean nothing.

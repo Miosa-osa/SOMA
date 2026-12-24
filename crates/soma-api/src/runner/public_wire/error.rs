@@ -3,10 +3,21 @@
 //! It lives apart from the success bodies so the wire module stays inside the source budget; the
 //! bytes are unchanged, and `public_wire::PlatformError` is still the one name callers use.
 
+use std::borrow::Cow;
+
 use serde::Serialize;
 use serde_json::Value;
 
 use super::encode;
+
+/// The most of its message an answer carries, and the most of one text in its details.
+///
+/// Either may name what the caller sent, which is as long as a body may be. A tenant with its share
+/// of answers unread is still sent errors, so what each comes to is bounded where it is written.
+const MAX_MESSAGE_BYTES: usize = 512;
+const MAX_DETAIL_BYTES: usize = 128;
+/// The most a whole refusal is: one that comes to more is sent without its details.
+pub(crate) const MAX_REFUSAL_BYTES: usize = 4 * 1024;
 
 /// `Web.ApiError.body/3`: `%{ok: false, error: %{code, message, retryable, ...}}`.
 #[derive(Serialize)]
@@ -62,13 +73,24 @@ impl PlatformError {
         self
     }
 
+    /// The answer, with whatever it names of the request cut to a length that says which it is.
+    /// It is never longer than 4 KiB (`MAX_REFUSAL_BYTES`).
     #[must_use]
     pub fn body(&self) -> Vec<u8> {
+        let body = self.body_with(self.details.as_ref().map(cut_details));
+        if body.len() <= MAX_REFUSAL_BYTES {
+            body
+        } else {
+            self.body_with(None)
+        }
+    }
+
+    fn body_with(&self, details: Option<Value>) -> Vec<u8> {
         encode(&ApiErrorBody {
             error: ApiErrorFields {
                 code: self.code,
-                details: self.details.clone(),
-                message: &self.message,
+                details,
+                message: &cut(&self.message, MAX_MESSAGE_BYTES),
                 retry_after_ms: self.retry_after_ms,
                 retryable: self.retryable,
             },
@@ -188,5 +210,26 @@ impl PlatformError {
             field,
             &format!("unknown parameter: the create body does not define `{field}`"),
         )
+    }
+}
+
+/// `text`, or as much of it as fits `most` bytes and three dots.
+fn cut(text: &str, most: usize) -> Cow<'_, str> {
+    if text.len() <= most {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(format!("{}...", &text[..text.floor_char_boundary(most)]))
+    }
+}
+
+fn cut_details(details: &Value) -> Value {
+    match details {
+        Value::String(text) => cut(text, MAX_DETAIL_BYTES).into(),
+        Value::Array(items) => items.iter().map(cut_details).collect(),
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(name, value)| (name.clone(), cut_details(value)))
+            .collect(),
+        Value::Null | Value::Bool(_) | Value::Number(_) => details.clone(),
     }
 }

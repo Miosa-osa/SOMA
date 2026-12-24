@@ -207,6 +207,20 @@ async fn an_answer_nobody_takes_is_reset_and_its_connection_serves_on() {
     assert!(answer.into_body().collect().await.is_ok());
 }
 
+/// The last piece of an answer was handed over with room for one byte of it. A short one was not
+/// timed after that, and kept the whole answer for as long as the connection.
+#[tokio::test(start_paused = true)]
+async fn the_end_of_an_answer_nobody_takes_does_not_keep_the_rest() {
+    let (runner, sandbox) = holding(&[("a", ANSWER_PIECE_BYTES + 500)]).await;
+    let window = u32::try_from(ANSWER_PIECE_BYTES).expect("a window") + 1;
+    let mut client = Client::connect(&runner, window).await;
+    let read = format!("{sandbox}/fs/read?path=/tmp/a");
+    let left = client.get(&read).await.expect("an answer").into_body();
+    tokio::time::sleep(ANSWER_STALL_TIMEOUT * 2).await;
+    assert_eq!(runner.unread.account(TENANT).held(), 0);
+    assert!(left.collect().await.is_err(), "reset, and not ended");
+}
+
 /// The bytes that nobody took lay in the buffer TLS has, which takes them as if they had been
 /// sent, and whatever such a client sent counted as life.
 #[tokio::test(start_paused = true)]

@@ -12,8 +12,10 @@
 //! the older one on disk.
 //!
 //! Deadlines are kept as wall-clock times, because a monotonic instant means nothing to the next
-//! process. A file is not synced to disk: a restart of this process keeps the page cache, and a
-//! host that loses power loses the sandboxes the files describe. A file that is missing or does
+//! process. Beside them stands how long the host had been up at the write, so a start on the same
+//! boot counts the time that has passed and not what the wall clock was set to since. A file is
+//! not synced to disk: a restart of this process keeps the page cache, and a host that loses
+//! power loses the sandboxes the files describe. A file that is missing or does
 //! not parse is treated as no record at all, and the sandbox is recovered as one the runner
 //! knows nothing about ([`Sandboxes::recover`](super::sandboxes::Sandboxes::recover)).
 
@@ -21,12 +23,17 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
 
 use crate::runner::{idle::Clock, ids::SandboxId, owner::Owner};
+
+mod moment;
+
+pub use moment::Moment;
+use moment::Written;
 
 /// The directory, inside the journal's, that holds one file per sandbox.
 const DIRECTORY: &str = "lifetimes";
@@ -62,48 +69,10 @@ pub struct Saved {
     /// entry written before this field existed never owed one.
     #[serde(default)]
     pub cap_pending: bool,
-}
-
-/// One moment on both clocks, which is what turns an instant into a wall-clock time and back.
-#[derive(Clone, Copy, Debug)]
-pub struct Moment {
-    pub instant: Instant,
-    pub wall: SystemTime,
-}
-
-impl Moment {
-    #[must_use]
-    pub fn now() -> Self {
-        Self {
-            instant: Instant::now(),
-            wall: SystemTime::now(),
-        }
-    }
-
-    fn unix_ms(self, instant: Instant) -> u64 {
-        let wall = if instant >= self.instant {
-            self.wall.checked_add(instant - self.instant)
-        } else {
-            self.wall.checked_sub(self.instant - instant)
-        };
-        wall.and_then(|wall| wall.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |since| {
-                u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
-            })
-    }
-
-    /// The instant of a recorded wall-clock time. One this process cannot represent is read as
-    /// now, which ends a deadline at once rather than never.
-    fn instant(self, unix_ms: u64) -> Instant {
-        let Some(wall) = UNIX_EPOCH.checked_add(Duration::from_millis(unix_ms)) else {
-            return self.instant;
-        };
-        match wall.duration_since(self.wall) {
-            Ok(ahead) => self.instant.checked_add(ahead),
-            Err(behind) => self.instant.checked_sub(behind.duration()),
-        }
-        .unwrap_or(self.instant)
-    }
+    /// When the entry was written. One an earlier build wrote does not say, nor does one written
+    /// where the host does not tell how long it has been up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    written: Option<Written>,
 }
 
 impl Saved {
@@ -120,12 +89,14 @@ impl Saved {
             hard_deadline_unix_ms: hard.map(|deadline| now.unix_ms(deadline)),
             tenant_deadline_unix_ms: tenant.map(|deadline| now.unix_ms(deadline)),
             cap_pending,
+            written: now.written(),
         }
     }
 
     /// When the sandbox was created and the clock it is owed, in this process's instants.
     #[must_use]
     pub fn resume(&self, now: Moment) -> (Instant, Clock) {
+        let now = now.on_the_clock_of(self.written.as_ref());
         let clock = Clock::resume(
             self.idle_s.map(Duration::from_secs),
             now.instant,

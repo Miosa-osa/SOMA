@@ -82,6 +82,7 @@ The service refuses work it cannot admit instead of letting it hold the pool:
   A tenant on the runner is the tenant of the key that made the call.
   A call beyond its sandbox's share is answered `429 SANDBOX_BUSY` with `retry_after_ms` 200, and one beyond its tenant's share `429 TENANT_BUSY` with `retry_after_ms` 1000.
   `TENANT_BUSY` is a new runner error code.
+  [ADR 0112](0112-runner-streams-journal-feed-and-intake-bounds.md) also answers it for a tenant's unread answers, there on a create with a `run` block, a fork and a restore too.
   A destroy a caller sends to the runner takes one of its tenant's places for destroys, as the loopback listener's does, after the runner has claimed the sandbox and before any worker is leased.
   Refused, it is answered `429 TENANT_BUSY`, journaled with status 429, and the sandbox is given back as it was for the destroy sent again.
   The place is held until the worker the destroy leased is back in the pool, which can be after the request has gone.

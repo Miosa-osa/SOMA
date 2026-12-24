@@ -5,6 +5,7 @@ use std::{collections::HashSet, sync::Arc};
 
 use crate::{
     envelope::{Envelope, render},
+    facade::SandboxFacade,
     http::request::Request,
     report::SandboxListReport,
     runner::{ids::SandboxId, keys::Principal, public_wire::PlatformError, sandboxes::Unavailable},
@@ -12,7 +13,9 @@ use crate::{
 };
 
 use super::{
-    Runner, RunnerResponse, Timing, outcome,
+    Runner, RunnerResponse, Timing,
+    length::unread_answers,
+    outcome,
     routing::{Forward, Route},
 };
 
@@ -94,8 +97,15 @@ impl Runner {
             .filter_map(SandboxId::instance_id)
             .map(|instance| instance.as_str().to_owned())
             .collect();
-        match self.backend.call(|facade| facade.list()).await {
-            Ok((Ok(listing), call)) => {
+        let unread = self.owing(&principal.key.tenant_id, Route::List.length());
+        // Looked at again now that a facade is here: a listing takes no place, and waited for one.
+        let list = move |facade: &mut dyn SandboxFacade| (!unread.full()).then(|| facade.list());
+        match self.backend.call(list).await {
+            Ok((None, call)) => {
+                timing.call = call;
+                RunnerResponse::platform(&unread_answers())
+            }
+            Ok((Some(Ok(listing)), call)) => {
                 timing.call = call;
                 // A record the store cannot decode has no owner this runner can check, so it is
                 // not shown to a tenant; the operator is told it exists.
@@ -118,7 +128,7 @@ impl Runner {
                     render(&Envelope::success("sandbox.list", &report, None)),
                 )
             }
-            Ok((Err(_), call)) => {
+            Ok((Some(Err(_)), call)) => {
                 timing.call = call;
                 RunnerResponse::platform(&PlatformError::agent_unavailable())
             }

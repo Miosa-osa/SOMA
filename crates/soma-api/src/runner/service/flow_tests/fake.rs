@@ -9,6 +9,11 @@
 )]
 use super::*;
 
+mod receipts;
+mod storage;
+
+use receipts::{launched, lifecycle};
+
 /// Chunks for one streaming command and the gate between its first chunk and the rest.
 pub(in crate::runner::service) struct StreamScript {
     pub(in crate::runner::service) chunks: Vec<(soma::OutputChannel, Vec<u8>)>,
@@ -19,14 +24,6 @@ impl Fake {
     /// Waits as a call does that asks a machine's host while it is busy with a command.
     fn ask_host(&self) {
         std::thread::sleep(*self.0.host_delay.lock().expect("delay"));
-    }
-}
-
-fn lifecycle() -> LifecycleOutcome {
-    let receipt: ExecutionReceipt = serde_json::from_str(RECEIPT).expect("receipt");
-    LifecycleOutcome {
-        instance_id: receipt.instance_id().clone(),
-        receipt,
     }
 }
 
@@ -94,8 +91,9 @@ impl SandboxFacade for Fake {
             .lock()
             .expect("restore names")
             .push(request.machine_name().cloned());
+        let shape = self.0.recorded_shape.lock().expect("shape").clone();
         self.0.restored.lock().expect("restored").push(request);
-        Ok(lifecycle())
+        Ok(launched(shape.as_ref()))
     }
 
     fn inspect(
@@ -122,7 +120,9 @@ impl SandboxFacade for Fake {
         source: &soma::InstanceId,
         checkpoint: &soma::OperationId,
     ) -> Result<LifecycleOutcome, ManagedFailure> {
-        self.0.fake_fork(&request, source, checkpoint, lifecycle())
+        let shape = self.0.recorded_shape.lock().expect("shape").clone();
+        let outcome = launched(shape.as_ref());
+        self.0.fake_fork(&request, source, checkpoint, outcome)
     }
 
     fn execute(&mut self, _: ExecuteMachineRequest) -> Result<CommandOutcome, ManagedFailure> {
@@ -255,46 +255,5 @@ impl SandboxFacade for Fake {
         }
         self.0.destroys.fetch_add(1, Ordering::SeqCst);
         Ok(lifecycle())
-    }
-}
-
-/// A storage facade that overrides nothing.
-struct Inherited;
-
-impl SandboxStorage for Inherited {}
-
-impl SandboxStorage for Fake {
-    fn termination_interrupted(&mut self, _: &soma::InstanceId) -> Result<bool, ManagedFailure> {
-        Ok(!self.0.ending_elsewhere.load(Ordering::SeqCst))
-    }
-
-    fn checkpoint(
-        &mut self,
-        instance: &soma::InstanceId,
-        operation: &soma::OperationId,
-    ) -> Result<soma_local::CheckpointReceipt, soma_local::CheckpointFailure> {
-        self.ask_host();
-        self.0.fake_checkpoint(instance, operation)
-    }
-
-    fn checkpoints(
-        &mut self,
-        instance: &soma::InstanceId,
-    ) -> Result<Vec<soma_local::CheckpointReceipt>, soma_local::CheckpointFailure> {
-        if self.0.checkpoints_unlisted.load(Ordering::SeqCst) {
-            // The trait's own body, as an implementor that does not override it inherits it.
-            return Inherited.checkpoints(instance);
-        }
-        Ok(self.0.fake_checkpoints(instance))
-    }
-
-    fn discard_checkpoint(
-        &mut self,
-        instance: &soma::InstanceId,
-        checkpoint: &soma::OperationId,
-        state_digest: &soma::GenerationId,
-    ) -> Result<(), soma_local::CheckpointFailure> {
-        self.0
-            .fake_discard_checkpoint(instance, checkpoint, state_digest)
     }
 }

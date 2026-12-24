@@ -37,6 +37,8 @@ use crate::runner::{
 #[derive(Default)]
 pub struct JournaledBody {
     head: Bytes,
+    /// The length of the allocation `head` is what is left of.
+    whole: usize,
     stream: Option<Receiver<Bytes>>,
     /// The producer's word that it sent everything (see `RunnerResponse::complete`).
     complete: Option<Arc<AtomicBool>>,
@@ -47,8 +49,10 @@ pub struct JournaledBody {
 impl JournaledBody {
     /// Takes the body, or the stream, out of `response`.
     pub(super) fn new(response: &mut RunnerResponse, after: Option<(Journal, Entry)>) -> Self {
+        let head = response.take_body();
         Self {
-            head: response.take_body(),
+            whole: head.len(),
+            head,
             stream: response.stream.take(),
             complete: response.complete.take(),
             after,
@@ -62,7 +66,10 @@ impl JournaledBody {
                 return Poll::Ready(None);
             };
             match stream.poll_recv(context) {
-                Poll::Ready(Some(bytes)) => self.head = bytes,
+                Poll::Ready(Some(bytes)) => {
+                    self.whole = bytes.len();
+                    self.head = bytes;
+                }
                 // A producer that stopped before its last byte: an error makes hyper abort the
                 // response, a reset on HTTP/2 and a closed connection on HTTP/1.1, where ending it
                 // would hand the client a short body that reads as whole.
@@ -78,18 +85,20 @@ impl JournaledBody {
             }
         }
         self.clock.handed_a_piece();
-        Poll::Ready(Some(Ok(self.head.split_to(piece(self.head.len())))))
+        let next = piece(self.head.len(), self.whole);
+        Poll::Ready(Some(Ok(self.head.split_to(next))))
     }
 }
 
-/// How much of `left` bytes is handed over next.
+/// How much of the `left` bytes of an allocation of `whole` is handed over next.
 ///
 /// Over HTTP/2 a piece is let go as soon as the client has room for one byte of it, and hyper is
 /// done with an answer whose last piece it has let go, though the rest of that piece waits in
 /// `h2`. So the last byte goes on its own: until there is room for all before it, hyper still has
-/// that one, and the clock runs. Not in a piece that is no longer than what any piece costs.
-fn piece(left: usize) -> usize {
-    if left <= PIECE_COST || left > ANSWER_PIECE_BYTES {
+/// that one, and the clock runs. Not of an allocation that is no longer than what any piece costs;
+/// a short end of a longer one would keep all of it.
+fn piece(left: usize, whole: usize) -> usize {
+    if left == 1 || whole <= PIECE_COST || left > ANSWER_PIECE_BYTES {
         left.min(ANSWER_PIECE_BYTES)
     } else {
         left - 1

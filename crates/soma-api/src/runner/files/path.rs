@@ -45,8 +45,12 @@ impl GuestPath {
     ///
     /// Returns [`PathRefused`] for an empty path, a nul byte, a `..` segment, a path that starts
     /// at a home directory the caller cannot see (`~`), a path outside every exposed tree, or one
-    /// longer than the guest protocol carries.
+    /// longer than the guest protocol carries, as sent or as normalized: an answer repeats the
+    /// path as it was sent, and `/` or `/.` may be written any number of times.
     pub(crate) fn admit(raw: &str) -> Result<Self, PathRefused> {
+        if raw.len() > soma::MAX_GUEST_PATH_BYTES {
+            return Err(PathRefused);
+        }
         if raw.is_empty() || raw.contains('\0') || raw.split('/').any(|segment| segment == "..") {
             return Err(PathRefused);
         }

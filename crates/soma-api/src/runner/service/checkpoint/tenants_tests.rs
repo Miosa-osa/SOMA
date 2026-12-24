@@ -2,8 +2,11 @@
 
 use std::sync::{Arc, atomic::Ordering};
 
+use soma::{BackendKind, InstanceId, MachineName, SandboxEntry, SandboxLiveness, SandboxPhase};
+
 use crate::runner::{
     ids::SandboxId,
+    keys::tests::TENANT,
     keys::tests::TOKEN,
     service::{
         Runner, RunnerResponse,
@@ -168,4 +171,36 @@ async fn a_delete_by_id_is_held_to_the_sandbox_and_digest_its_body_names() {
     let deleted = send(by_name, naming(&first, &digest("22"))).await;
     assert_eq!(deleted.status, 200, "{:?}", body_of(&deleted));
     assert_eq!(held(), 0);
+}
+
+/// Nothing can be restored or forked over a suspension, so the owner asked for those was none, and
+/// its tenant could not name the checkpoints the ended sandbox still held.
+#[tokio::test]
+async fn a_suspended_sandboxs_checkpoint_is_its_own_tenants_to_delete() {
+    let engine = Arc::new(Engine::default());
+    engine.checkpoint_enabled.store(true, Ordering::SeqCst);
+    let sandbox = captured(&runner(&engine, r#""*""#, "null"), TOKEN).await;
+    engine
+        .suspended
+        .lock()
+        .expect("suspended")
+        .push(SandboxEntry::new(
+            InstanceId::new(instance_of(&sandbox)).expect("instance"),
+            SandboxPhase::Terminating,
+            BackendKind::LinuxKvm,
+            Some(MachineName::parse(format!("t-{TENANT}")).expect("label")),
+            SandboxLiveness::Absent,
+        ));
+
+    let restarted = runner(&engine, r#""*""#, "null");
+    second_tenant::admit(&restarted, 4);
+    let path = format!("/api/v1/checkpoints/{}", backup());
+    let body = format!(
+        r#"{{"sandbox_id":"{sandbox}","state_digest":"sha256:{}"}}"#,
+        "22".repeat(32)
+    );
+    for (token, status) in [(OTHER_TOKEN, 404), (TOKEN, 200)] {
+        let answered = call_as(&restarted, token, http::Method::DELETE, &path, &body).await;
+        assert_eq!(answered.status, status, "{:?}", body_of(&answered));
+    }
 }

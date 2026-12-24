@@ -36,8 +36,13 @@ The state store keeps no project, so there is nothing else to ask, and a restore
 
 `crates/soma-api/src/runner/ledger.rs` keeps one file per sandbox, `lifetimes/<sandbox-id>.json`, under the configured journal directory.
 
-- An entry holds `tenant_id`, `key_id`, `project_id`, `created_unix_ms`, `idle_s`, `hard_deadline_unix_ms`, `tenant_deadline_unix_ms` and `cap_pending`.
+- An entry holds `tenant_id`, `key_id`, `project_id`, `created_unix_ms`, `idle_s`, `hard_deadline_unix_ms`, `tenant_deadline_unix_ms`, `cap_pending` and `written`.
 - Deadlines are wall-clock times, because a monotonic instant means nothing to the next process.
+  `written` is the moment of the write on that clock, with the kernel's boot id and how long the host had been up, suspended time included.
+  A start on the same boot takes the time since the write from the host's uptime, so setting the wall clock moves no deadline.
+  As first built only the wall clock counted: one set ahead while the service was down ended sandboxes early, and one set back let them outlive the tenant's cap by the step.
+  An entry without `written`, which an earlier build or a host without `/proc` writes, is still read by the wall clock.
+  An earlier build ignores the field.
 - An entry is written to a temporary name and renamed, but not synced: a process restart keeps it, and a loss of power also loses the sandboxes it describes.
 - An entry that is missing, longer than 4096 bytes, unparsable, or for another tenant counts as no entry.
 - A sandbox recovered with no entry gets the runner's default idle timeout, no key and no project, and owes its tenant's lifetime cap from its first recovery.
@@ -86,6 +91,10 @@ A sandbox whose turn is held is left to the holder, which is a request to the lo
 It keeps its own lifetime, and the engine refuses what conflicts with the end that is under way.
 If the holder dies, the sandbox ends with that lifetime, by its owner's destroy or after the next restart.
 As first built the phase alone decided, and the runner's destroy could take the record from a live suspension, whose state was then lost, or replace the end of a live stop.
+A suspension that still waits for the machine host, which serves one caller at a time, is not an end yet.
+The record stays active until the host has turned to the call (`SuspendRequest::begin`, [ADR 0034](0034-per-sandbox-state-and-suspension.md)), so a restart in that wait leaves the sandbox running.
+A sandbox that had been resized may then be left at its starting memory until its owner resizes it again, because the size it had was known only to the request the restart cut off.
+As first built the record was written before the wait, and the restart ended a sandbox whose guest had not been touched.
 A stop or a destroy that ends commands writes its record a moment before it asks for the turn, and one that is met in that moment still counts as cut off.
 The journal line of such an end is an `expire` with the reason `timeout`, unless the owner's own destroy ended it.
 As first built the recovery left such a record alone, on the reading that a second destroy conflicts with the first.
@@ -164,6 +173,7 @@ The authors of the later changes reported these tests as passing against the sam
 - `a_prune_keeps_the_entries_a_recovery_says_are_still_owed` covers the kept entries at the registry only; the fake cannot list an unreadable record.
 - `a_destroy_cut_by_a_restart_is_finished_by_the_next_sweeps` covers a destroy a restart cut off, one whose turn is not free at the first sweep included.
 - `a_sandbox_somebody_is_still_ending_is_left_to_them` covers one that is not cut off.
+- `a_wall_clock_set_between_two_starts_moves_no_deadline_on_the_same_boot` covers the entry's `written`, with clocks stated by the test.
 - `an_entry_too_long_to_read_back_is_not_written` covers the refused write and the removal of the earlier entry.
 - `a_recovery_does_not_adopt_a_sandbox_this_process_created_and_gave_up` and `a_lifetime_too_long_to_count_is_one_that_never_ends` cover the last two rules.
 

@@ -1,5 +1,5 @@
 use super::{
-    Created, Destroyed, Executed, ExecutedData, NetworkEcho, PlatformError, Ran,
+    Created, Destroyed, Executed, ExecutedData, MAX_REFUSAL_BYTES, NetworkEcho, PlatformError, Ran,
     create_unavailable, encode, health, misdirected, refusal,
 };
 
@@ -185,4 +185,22 @@ fn a_create_that_named_a_network_echoes_it_and_one_that_did_not_is_unchanged() {
         }))
         .contains(r#""network":{"egress":"denied","windowed":true}"#)
     );
+}
+
+/// Each text of a refusal is cut, and what many of them come to is bounded as well.
+#[test]
+fn a_refusal_is_short_whatever_it_is_told_to_say() {
+    let control = "\u{1}".repeat(1 << 16);
+    let refused = PlatformError::new(400, "INVALID_PARAM", &control, false);
+    let one = refused
+        .clone()
+        .with_details(serde_json::json!({"field": control}));
+    let body = one.body();
+    assert!(body.len() <= MAX_REFUSAL_BYTES, "{} bytes", body.len());
+    assert!(String::from_utf8(body).expect("text").contains("field"));
+
+    let many = refused
+        .clone()
+        .with_details(serde_json::json!({"fields": vec![&control; 100], control.clone(): 1}));
+    assert_eq!(many.body(), refused.body());
 }

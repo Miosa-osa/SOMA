@@ -16,6 +16,7 @@ use crate::runner::{
         flow_tests::{Engine, body_of, call, created_id, runner},
         scope_tests::labelled,
     },
+    unread::MAX_TENANT_ANSWER_BYTES,
 };
 
 const CHECKPOINT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -215,4 +216,84 @@ async fn a_launch_holds_its_create_place_after_its_request_has_gone() {
     }
     let served = call(&runner, http::Method::POST, &create, "").await;
     assert_eq!(served.status, 201);
+}
+
+/// The largest shape a caller may state: every port, resolver and named profile there is room for.
+fn full_shape() -> serde_json::Value {
+    let ports: Vec<_> = (0..soma::MAX_PORT_PUBLICATIONS)
+        .map(|n| {
+            serde_json::json!({
+                "bind": {"family": "ipv6", "address": "2001:db8:1111:1111:1111:1111:1111:1111", "v6_only": false},
+                "host_port": {"mode": "fixed", "port": 50_000 + n},
+                "guest_port": 60_000 + n, "protocol": "tcp",
+            })
+        })
+        .collect();
+    let servers: Vec<_> = (0..8)
+        .map(|n| format!("2001:db8:2222:2222:2222:2222:2222:222{n}"))
+        .collect();
+    let profile = serde_json::json!({
+        "mode": "named", "profile_id": "p".repeat(63), "revision": format!("sha256:{}", "a".repeat(64)),
+    });
+    serde_json::json!({
+        "vcpu_count": 1, "memory_mib": 1024, "storage_mib": 10_240,
+        "capabilities": {"network": {
+            "profile": profile,
+            "guest_addresses": {"ipv4": {"mode": "allocated"}, "ipv6": {"mode": "allocated"}},
+            "proxy": {"mode": "required", "profile": profile},
+            "egress": "public_internet",
+            "dns": {"mode": "custom", "servers": servers},
+            "published_ports": ports,
+        }},
+    })
+}
+
+/// A receipt repeats the shape its caller stated, so such an answer is no matter of a few fields:
+/// it was taken for one, and its length was found out after the launch.
+#[tokio::test]
+async fn a_fork_and_a_restore_that_name_every_port_are_answered_whole_or_refused_unlaunched() {
+    let engine = Arc::new(Engine::default());
+    let runner = runner(&engine, r#""*""#, "null");
+    let source = captured(&engine, &runner, "").await;
+    let full: MachineShape = serde_json::from_value(full_shape()).expect("a shape");
+    *engine.recorded_shape.lock().expect("shape") = Some(full);
+    let ask = async |operation: &str| {
+        let body = serde_json::json!({
+            "checkpoint_id": CHECKPOINT, "operation_id": FORK, "image": "node:22",
+            "shape": full_shape(),
+        });
+        let path = format!("/api/v1/sandboxes/{source}/{operation}");
+        call(&runner, http::Method::POST, &path, &body.to_string()).await
+    };
+    let started = || {
+        (
+            engine.forks.load(Ordering::SeqCst),
+            engine.restored.lock().expect("restored").len(),
+        )
+    };
+
+    // Files that another client leaves unread are no reason to refuse either.
+    let _files = runner.unread.account(TENANT).owe(MAX_TENANT_ANSWER_BYTES);
+    for operation in ["fork", "restore"] {
+        let answered = ask(operation).await;
+        assert_eq!(answered.status, 200, "{:?}", body_of(&answered));
+        let bytes = answered.body.len();
+        assert!((8 * 1024..32 * 1024).contains(&bytes), "{bytes} bytes");
+        assert!(runner.unread_short.account(TENANT).held() > bytes);
+    }
+    assert_eq!(started(), (1, 1));
+
+    let _short = runner
+        .unread_short
+        .account(TENANT)
+        .owe(MAX_TENANT_ANSWER_BYTES);
+    for operation in ["fork", "restore"] {
+        let refused = ask(operation).await;
+        assert_eq!(refused.status, 429);
+        assert_eq!(body_of(&refused)["error"]["code"], "TENANT_BUSY");
+    }
+    assert_eq!(started(), (1, 1), "a refusal comes before the launch");
+    let sandbox = format!("/api/v1/sandboxes/{source}");
+    let ended = call(&runner, http::Method::DELETE, &sandbox, "").await;
+    assert_eq!(ended.status, 200);
 }

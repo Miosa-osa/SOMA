@@ -93,6 +93,11 @@ impl MemoryGuest {
                     }),
                 }
             })
+            .chain(self.unnamed.iter().map(|name| FileEntry {
+                name: name.clone(),
+                kind: FileKind::File,
+                metadata: None,
+            }))
             .collect();
         let limit = self.listing_limit.unwrap_or(usize::MAX);
         let more = entries.len() > limit;

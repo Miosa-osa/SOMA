@@ -42,8 +42,9 @@ impl Plan {
         match self {
             Self::List { echo, path } => {
                 let (entries, more) = guest::list(guest, &path)?;
-                let files = entries.iter().filter_map(ListedEntry::of).collect();
+                let files: Vec<_> = entries.iter().filter_map(ListedEntry::of).collect();
                 let listing = Listing {
+                    omitted: entries.len() - files.len(),
                     files,
                     path: &echo,
                     truncated: more,

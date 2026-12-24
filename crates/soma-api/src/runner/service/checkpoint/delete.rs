@@ -116,7 +116,7 @@ impl Runner {
         let probe = instance_id.clone();
         match self
             .backend
-            .call(move |facade| facade.restore_owner(&probe))
+            .call(move |facade| facade.checkpoint_owner(&probe))
             .await
         {
             Ok((Ok(Some(label)), _)) if label == owner => Ok((instance_id, state_digest)),

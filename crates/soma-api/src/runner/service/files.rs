@@ -27,8 +27,11 @@ use crate::{
 };
 
 use super::{
-    Runner, RunnerRequest, RunnerResponse, Timing, forward::unavailable, outcome, routing::Route,
-    turn::unread_answers,
+    Runner, RunnerRequest, RunnerResponse, Timing,
+    forward::unavailable,
+    length::{Length, unread_answers},
+    outcome,
+    routing::Route,
 };
 
 /// The largest body read on the worker that serves its request.
@@ -88,7 +91,10 @@ impl Runner {
             FileCall::RawUpload => self.raw_upload(held, request, timing).await,
             _ => {
                 let appends = self.sandboxes.appends(&held.id);
-                let room = self.unread.account(&held.tenant_id).owe(0);
+                // Only what a guest holds is read into its room; any other answer is short.
+                let length = Route::Files(raw_id, call).length();
+                let room =
+                    (length == Length::Open).then(|| self.owing(&held.tenant_id, length).owe(0));
                 planned(call, held, request, (appends, room), timing).await
             }
         }
@@ -104,7 +110,7 @@ async fn planned(
     call: FileCall,
     mut held: Hold,
     request: &RunnerRequest,
-    (appends, mut room): (Arc<tokio::sync::Mutex<()>>, Room),
+    (appends, mut room): (Arc<tokio::sync::Mutex<()>>, Option<Room>),
     timing: &mut Timing,
 ) -> RunnerResponse {
     // Reading and decoding a whole file is too long to keep a worker's other requests waiting.
@@ -141,7 +147,7 @@ async fn planned(
                 facade,
                 instance_id: &instance_id,
                 caller,
-                room: Some(&mut room),
+                room: room.as_mut(),
             });
             (answer, room)
         })
@@ -150,7 +156,7 @@ async fn planned(
         Ok(((outcome, room), call_timing)) => {
             timing.call = call_timing;
             let mut answer = answer(call, outcome);
-            answer.room = Some(room);
+            answer.room = room;
             answer
         }
         Err(_busy) => RunnerResponse::runtime_busy(),

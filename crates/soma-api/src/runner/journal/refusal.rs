@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 ///
 /// Both refusals answer `429`, so the status alone cannot tell an operator which one they had: a
 /// runner that is at its own in-flight ceiling is a different problem from a tenant that is at its
-/// share, and only the second is about the tenant.
+/// share, and only the second is about the tenant. A create with a command whose tenant leaves its
+/// answers unread is a `429` as well, and names neither.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RefusalKind {

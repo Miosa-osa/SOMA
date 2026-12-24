@@ -13,6 +13,7 @@ pub use crate::runner::refusals::{health, misdirected, refusal};
 mod error;
 mod run;
 
+pub(crate) use error::MAX_REFUSAL_BYTES;
 pub use error::PlatformError;
 pub use run::Ran;
 

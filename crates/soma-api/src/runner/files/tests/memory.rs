@@ -36,6 +36,8 @@ pub(crate) struct MemoryGuest {
     /// How many bytes of a write refused by `refuse_bytes` land first, as the records before the
     /// refused one do.
     pub(crate) bytes_that_land: usize,
+    /// Names every listing has as well, which need not be text as the paths here are.
+    pub(crate) unnamed: Vec<Vec<u8>>,
     /// The most entries one listing returns before it says more remain.
     pub(crate) listing_limit: Option<usize>,
     /// The facade failure every operation answers with, as an unreachable sandbox would, once

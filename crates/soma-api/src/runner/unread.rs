@@ -9,8 +9,8 @@
 //! Every allocation counts 1 KiB (`PIECE_COST`) beside its length, for what keeping it takes, so an
 //! answer in pieces of a few bytes is not counted for less than it is.
 //!
-//! A tenant that holds its share is refused its next call that may be answered at length before
-//! anything is done for it, and an answer already made is always counted, never dropped: the
+//! A tenant that holds its share is refused its next call that would add to it before anything is
+//! done for it (`service/length.rs` says which calls add to which of a tenant's two shares), and an answer already made is always counted, never dropped: the
 //! command it tells of has run. Reads
 //! ahead of a client are the one thing made for no other reason than room, so they take at most
 //! half of the share, and a stream that finds none goes on in small pieces, one after the other,
@@ -30,8 +30,8 @@ mod stream;
 use patience::Patience;
 pub(crate) use stream::{OWN_COMMAND_BYTES, OWN_STREAM_BYTES, Stream};
 
-/// What one tenant's unread answers may come to before its next call is refused: three of the
-/// largest JSON file reads. One answer more may be held, and what its calls then running produce.
+/// What one tenant's unread answers may come to in one table before its next call that would add
+/// to it is refused: three of the largest JSON file reads. One answer more may be held, and what its calls then running produce.
 pub const MAX_TENANT_ANSWER_BYTES: usize = 128 * 1024 * 1024;
 /// How much of that its streams may read ahead into.
 const READ_AHEAD_BYTES: usize = MAX_TENANT_ANSWER_BYTES / 2;

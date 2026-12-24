@@ -55,23 +55,6 @@ pub(super) struct Forward<'a> {
 }
 
 impl<'a> Route<'a> {
-    /// Whether the answer may be as long as what a guest or the runner holds for the caller.
-    ///
-    /// A tenant with its share of answers unread is refused these and nothing else. The answer of
-    /// every other route is a few fields, and among them are the calls that keep a sandbox alive,
-    /// that end it and that close its network.
-    pub(super) fn answers_at_length(self) -> bool {
-        match self {
-            Self::Exec(_) | Self::ExecStream(_) | Self::List => true,
-            Self::Files(_, call) => call.answers_at_length(),
-            // A file or a terminal, whose reads are as long as a file read here.
-            Self::Forward(forward) => ["/filesystem/", "/terminal/"]
-                .iter()
-                .any(|group| forward.suffix.starts_with(group)),
-            _ => false,
-        }
-    }
-
     /// The sandbox id a route names, if it names one.
     pub(super) const fn sandbox_id(self) -> Option<&'a str> {
         match self {

@@ -30,7 +30,8 @@ impl ListedEntry {
     /// The entry, or `None` for a name JSON text cannot carry exactly.
     ///
     /// A guest name is bytes. One that is not UTF-8 cannot be written into this body without
-    /// changing it, and a changed name names a file that does not exist, so it is left out.
+    /// changing it, and a changed name names a file that does not exist, so it is left out and
+    /// counted in [`Listing::omitted`].
     pub(crate) fn of(entry: &FileEntry) -> Option<Self> {
         let name = String::from_utf8(entry.name.clone()).ok()?;
         let kind = kind_name(entry.kind);
@@ -53,10 +54,21 @@ impl ListedEntry {
     }
 }
 
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "the signature serde calls it with"
+)]
+const fn none(count: &usize) -> bool {
+    *count == 0
+}
+
 /// `GET fs`: `%{files: entries, path: path}`.
 #[derive(Serialize)]
 pub(crate) struct Listing<'a> {
     pub(crate) files: Vec<ListedEntry>,
+    /// How many entries `files` leaves out for a name that is not UTF-8; present when there are any.
+    #[serde(skip_serializing_if = "none")]
+    pub(crate) omitted: usize,
     pub(crate) path: &'a str,
     /// Present, and true, only when the directory held more entries than one listing carries.
     #[serde(skip_serializing_if = "std::ops::Not::not")]

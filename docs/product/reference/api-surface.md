@@ -110,6 +110,7 @@ The owner has not seen such a request, so the caller sends the same request to `
 A sandbox id in that path that cannot be read is answered `400 INVALID_ID`, where it was `404 CHECKPOINT_NOT_FOUND`.
 `DELETE /api/v1/checkpoints/{checkpoint}` names no sandbox in its path: it is answered by the runner it was sent to, which answers `421` when the body names another runner's sandbox and `404 CHECKPOINT_NOT_FOUND` when the body names none and that runner has no record of the checkpoint.
 What the body of either route states binds the delete.
+A body that names its sandbox also reaches the checkpoints of one that was suspended, or whose last launch failed, for as long as the service keeps its record; those were answered `404 CHECKPOINT_NOT_FOUND` after a restart of the runner.
 Only a checkpoint of the sandbox named in `sandbox_id` is removed, and when that sandbox holds none under the id the answer is `404 CHECKPOINT_NOT_FOUND`.
 A checkpoint that does not carry the stated `state_digest` is kept, and the answer is `409 checkpoint_identity_mismatch`.
 A body that cannot be read, or that names another sandbox than the path, is answered `400 INVALID_PARAM`.
@@ -278,7 +279,19 @@ A newly captured checkpoint with a mounted workspace includes `volume.bytes`, `v
 Clients that will release a mounted sandbox for memory-preserving restore require API 1.9 before sending Stop.
 Same-instance mounted recovery requires the recorded volume to belong to the stopped instance and be detached on the host's encrypted data mount.
 The host stages the saved workspace, verifies the restored worker, and then attaches the restored backing under the same volume ID.
-The prior backing retains writes made after the checkpoint and is available to the host's offline rollback transaction.
+The prior backing retains writes made after the checkpoint and is available to the host's offline rollback transaction until the next restore of the same volume is staged: that removes the prior backing of every restore the host has noted as answered, whether or not the sandbox was started in between ([ADR 0063](../../engineering/adr/0063-portable-resident-recovery.md)).
+A restore that was cut off before it answered is undone by the same request sent again, also after a stop or a `DELETE` that kept the checkpoints: the volume then holds the disk it had before the restore.
+Until then the volume is left as the restore left it, whatever API version a request states.
+A detach of it and an attach of it to the same sandbox answer `409 volume_requires_stopped_sandbox`, and a stop of the sandbox is refused with a `409` as well.
+A create of the sandbox that names it answers `409 state_conflict`, and an attach of it to another sandbox `409 VolumeBusy`; neither changes anything.
+Before, that create was refused only after the volume had been opened, and that attach was accepted, and the restore sent again was then answered as unfinished for good.
+The prior backing of a restore that is not noted as answered, such as one that was cut off, stays on the host until the volume is destroyed, also after the volume has moved to another sandbox.
+A restore that names a checkpoint which is not there is refused and leaves the sandbox stopped, so another of its checkpoints can be restored.
+A `DELETE` that keeps nothing undoes such a cut-off restore too.
+When the host's volume store cannot be asked, or cannot read or write its files, at that moment the `DELETE` is answered `409 VolumeBusy` with `retryable` true from 1.18, and `503 backend_unavailable` before, and the same `DELETE` sent again finishes it.
+Before, a volume store that could not read or write its files, for example because its disk was full, was not asked again, and the restore stayed as it was.
+A store whose files stay damaged keeps the sandbox until an operator acts, and [ADR 0063](../../engineering/adr/0063-portable-resident-recovery.md) says how.
+A volume whose restore was cut off answers `409 VolumeBusy` until one of these requests, or a reboot of the host; before, it could answer that for good.
 Older mounted checkpoints without a volume ID remain eligible for independent forks.
 
 The authenticated runner accepts `POST /api/v1/sandboxes/{source}/fork` with a required `checkpoint_id` and optional `operation_id`, `image` and `shape`.
@@ -553,6 +566,7 @@ An attach that creates a volume also waits while the host creates another one, s
 An attach and a destroy of one volume are also served one at a time, whichever service on the host receives them, so a repeat waits for the request before it.
 Each of those waits ends after 60 seconds with `409 VolumeBusy`, whatever API version the request states; nothing was changed then, and the same request can be sent again.
 A host whose volume root lacks the room to copy the disk of a checkpoint and keep its reserve refuses the restore or the fork before it copies, with the retryable `503 capacity_exhausted`, whatever API version the request states.
+A restore or a fork of a checkpoint whose workspace was a scratch disk, not a volume, is copied without the volume store, and answers the same when the host's disk fills up during that copy; before, that was `503 backend_unavailable`.
 A restore or a fork that the volume store refuses as busy is answered `409 VolumeBusy` with `retryable` true to a request that states `soma-api-version` 1.18 or later, and `503 backend_unavailable` with `retryable` false, as before, to every other one.
 The launch has failed, and the host may have copied the whole disk before it refused, so neither the refusal nor a repeat is always quick: a fork that is sent again states a new `operation_id`.
 A volume store can also be busy for longer, for example when the child sandbox already owns a volume, so a caller bounds how often it asks again.
@@ -582,6 +596,7 @@ A sandbox created with `network.windowed` was suspended before, and what resumed
 That still holds for a sandbox whose machine host was started by such an earlier build, until the sandbox is launched again.
 A paused sandbox stays paused.
 The service takes a resized sandbox back to its starting memory before it suspends it, and asks for the earlier size again when the sandbox was not suspended.
+A service that stops while the suspension is at work does not ask for it: a sandbox that then runs on may be left with its starting memory, which `GET /v1/sandboxes/{instance}/resources` shows, until its owner sends a `PATCH .../resources`.
 What the owner sets on the same service while the suspension is at work stands: after a `PATCH .../resources` that names `memory_mb` the service asks for that size and not the earlier one, unless that change was refused, and a range set or turned off through `PUT .../autosize` stays as it was set.
 Automatic sizing changes nothing while the suspension is at work, and `GET .../autosize` still shows the range.
 A guest that does not take that memory again is left with less, which `GET /v1/sandboxes/{instance}/resources` shows, and an earlier resize it had not finished is not taken up again.
@@ -690,6 +705,13 @@ A tunnel is counted there only while its guest port is being dialled, not for as
 Open tunnels have limits of their own, by default 16 for one sandbox and 4096 for the service, and one tenant may hold three quarters of the service's across its sandboxes; the platform's own requests on the loopback listener are held to no such share.
 One beyond any of the three is answered the retryable `429 tunnel_limit`, `TUNNEL_LIMIT` on the public runner.
 Before, one tenant could hold them all ([ADR 0035](../../engineering/adr/0035-tenancy-metering-and-observability.md)).
+The process that holds one sandbox relays at most 64 tunnels, whatever the configured limit, and refuses the next with the same answer; one tunnel can count there for up to ten seconds after the service closed it.
+A tunnel honours half-close in both directions: a client that has closed its write side receives the rest of the guest's answer, and a guest that has ended its side receives what the client still sends.
+Once either side has ended, 60 seconds in which no bytes move, or the idle limit when that is shorter, end the tunnel.
+A client that has closed its write side and expects a slower answer keeps that side open instead.
+A client that is gone looks the same as one that closed its write side, so its tunnel can count toward every limit for that long when the guest neither sends nor ends.
+Before, a client that closed its write side lost the guest's answer, and the tunnel ended as soon as the guest ended its side.
+A sandbox held by a machine host of an earlier build keeps that behaviour, and has no bound of 64, until it is launched again.
 On the public runner traffic through a tunnel restarts the sandbox's idle timer each time bytes are passed on, in either direction; before, it counted only every 15 seconds, so a sandbox with a shorter idle timeout ended with its tunnel in use.
 One sandbox may have an eighth of the service's workers in flight, or four when that is more, and never the whole pool unless it is one worker; beyond that it answers `429 sandbox_busy`.
 One tenant may hold three quarters of the workers across its sandboxes, beyond which it receives `503 runtime_busy`.
@@ -709,9 +731,19 @@ So are the restore and the fork past the hard deadline, and for the ten minutes 
 Before, a claimed sandbox did not refuse a held call, an extension, a restore or a fork: each went on, and could be answered as served on a sandbox that was then destroyed.
 A runner call beyond its sandbox's share is answered `429 SANDBOX_BUSY` and one beyond its tenant's share `429 TENANT_BUSY`, before any worker is taken; both are retryable and carry `retry_after_ms`.
 A place on the runner is held until the call it was taken for has ended, whether or not its caller is still connected.
-A tenant that has left 128 MiB of answers unread on one runner is answered the same `429 TENANT_BUSY`, before anything is done for it, until its clients have read or closed some of them, for every call that may be answered at length: a command, a listing of its sandboxes or of a directory, a read or a download of a file, and the forwarded `filesystem` and `terminal` calls.
-Every other call is served, an extension, a read of the sandbox's state, a destroy and an egress close among them.
+What a tenant's clients leave unread on one runner is counted in two shares of 128 MiB, and a call whose answer would count in a full one is answered the same `429 TENANT_BUSY`, before anything is done for it, until they have read or closed some.
+One share is for what a sandbox produced: a command, a create with a `run` block, a listing of the tenant's sandboxes, a listing, a read and a download of files, and the forwarded `filesystem` and `terminal` calls.
+The other is for answers that repeat what the caller sent: a fork, a restore, the forwarded `stop` and `resources` calls, and every other `fs` and `files` call.
+Every other call is served, a create without a `run` block, an extension, a read of the sandbox's state, a destroy and an egress close among them, and its answer counts in the second share.
+Before, a create with a `run` block, a fork, a restore, a stop, a resources call and every file call but a listing, a read and a download were served whatever the tenant had left unread.
+`TENANT_BUSY` is therefore new on `POST /api/v1/sandboxes`, for a body with `run` only, and on `POST .../fork` and `POST .../restore`, and a client must handle it there.
+It is the platform error envelope with `retry_after_ms` 1000 and no `Retry-After` header, and it says that nothing was started: no sandbox was created and none of the tenant's places is held.
+The other `429`s of these routes are the short bodies `{"error":"runtime_busy"}`, with `Retry-After: 0`, and `{"error":"rate_limited"}`.
 Such a refusal still starts the idle time of a sandbox on that runner again.
+A refusal in the platform's error envelope carries at most 512 bytes of its message and 128 of each text in its details, followed by `...` where it was cut, and no refusal is longer than 4 KiB; before, it repeated a field name the caller sent at any length.
+An `fs` or `files` call whose path is longer than 4,096 bytes as sent is answered `400 INVALID_PATH`, and an `fs/chmod` whose mode is longer than 256 bytes `400 INVALID_MODE`.
+An `fs/write` whose mode is not three or four octal digits is answered `400 INVALID_BODY`.
+A listing of a directory leaves out entries whose names are not UTF-8 and says how many in `omitted`, which is absent when there are none ([ADR 0056](../../engineering/adr/0056-runner-serves-the-platform-file-contract.md)).
 A read of a whole file through `fs/read` that finds no room for its contents is answered so too.
 An answer already made is not dropped for that, and a download goes on in smaller pieces ([ADR 0112](../../engineering/adr/0112-runner-streams-journal-feed-and-intake-bounds.md)).
 A client must take the headers and then each 64 KiB of any runner answer, or what is left of it, within 240 seconds.
@@ -788,6 +820,7 @@ A command sent while its sandbox is being checkpointed starts when the checkpoin
 A command whose sandbox served other requests for 17 minutes is given up without having been sent: nothing ran, the sandbox is kept, and the answer is `429 turn_busy`, which is retryable.
 A filesystem call, a terminal call and a suspension are answered the same way for the same condition, and a suspension so refused leaves the sandbox running.
 So is each of them when the service could not reach the sandbox's machine host for a reason of its own, such as having no file descriptor left: the request was not sent, and the sandbox is kept.
+So is a suspension when the service needed 15 seconds or more to record that it begins.
 Before, such a command or suspension was answered as one whose machine was unavailable, and the sandbox was released.
 A suspension refused for this or any other reason, whose sandbox the service could then not record as running again because its state store could not be written, answers the retryable `500 state_store_failure` instead ([ADR 0105](../../engineering/adr/0105-bounded-termination-waits-and-launch-settlement.md)).
 The sandbox then runs on but answers no command until the same suspension is sent again, or the sandbox is stopped or destroyed.

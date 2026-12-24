@@ -161,6 +161,10 @@ impl Runner {
                 )));
             }
         };
+        // Its answer carries what the command wrote. Refused here, it has cost nothing yet.
+        if params.run.is_some() {
+            self.has_room(principal, Length::Open)?;
+        }
         params.project_id = placed.project_id;
         Ok((params, placed.scope_id))
     }

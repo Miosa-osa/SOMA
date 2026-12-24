@@ -173,12 +173,17 @@ fn a_listing_from_a_guest_without_metadata_says_so_instead_of_reporting_zero() {
 
 #[test]
 fn a_listing_leaves_out_a_name_json_cannot_carry_exactly() {
-    let entry = soma::FileEntry {
-        name: vec![b'a', 0xff],
-        kind: soma::FileKind::File,
-        metadata: None,
+    let mut guest = MemoryGuest {
+        level_one: true,
+        ..MemoryGuest::default()
     };
-    assert!(crate::runner::files::answer::ListedEntry::of(&entry).is_none());
+    guest.seed_file("/tmp/a", b"");
+    guest.unnamed = vec![vec![b'b', 0xff]];
+    let (_, body) = perform_bytes(&mut guest, FileCall::List, Some("path=/tmp"), "");
+    assert_eq!(
+        body,
+        br#"{"files":[{"metadata":"unavailable","name":"a","type":"file"}],"omitted":1,"path":"/tmp"}"#
+    );
 }
 
 #[test]

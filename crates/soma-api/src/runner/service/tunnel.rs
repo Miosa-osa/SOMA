@@ -9,8 +9,8 @@
 //!
 //! On success the response carries a [`TunnelHandoff`]: the guest connection, the place the
 //! tunnel holds in the table, and the idle timeout. The transport sends the `101`, takes the
-//! upgraded connection, and pumps bytes until either side closes, the tunnel idles out, or its
-//! key may no longer open it.
+//! upgraded connection, and pumps bytes until both sides have ended or one is gone, the tunnel
+//! idles out, or its key may no longer open it.
 //!
 //! A `101` admits a connection and not one request, so the key is asked about again every second
 //! for as long as the tunnel is open. The question is the one its request answered: is the key in
