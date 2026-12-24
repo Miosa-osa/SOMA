@@ -20,22 +20,28 @@
 //!
 //! The guarantee is the one the store already had, and it is why there is no
 //! loss window: `commit` returns only after a sync that provably covers the
-//! caller's own write. A writer is counted into a batch only if it arrived
-//! before the leader took its snapshot, and the sync runs after that snapshot,
-//! so every writer released with `Ok` had its write flushed by the completed
-//! sync. A writer that arrives while a sync is running waits for the next one
-//! rather than being released by a sync that may have started before its write.
+//! caller's own write. A writer joins the open round when it arrives. The leader
+//! closes the round and only then starts the sync, so the sync covers every
+//! writer of that round, and its outcome is the round's outcome for good: no
+//! later sync can replace it for a writer that has not woken yet. A writer that
+//! arrives while a sync is running joins the next round rather than being
+//! released by a sync that may have started before its write.
 //!
-//! Nobody else is obliged to run that next sync, so the writer that needs it
-//! leads it: when the sync in flight ends without covering a waiting writer,
-//! the writer takes the leadership itself (issue #118). Before that, such a
-//! writer waited for some later writer to arrive and lead, and on a root where
-//! none did it waited forever.
+//! A failed sync also fails the round that opened while it ran. It may have
+//! tried to write those writers' data, and the kernel reports a writeback error
+//! once, so the sync that follows can succeed without that data on the disk. A
+//! writer that arrives only after the failure is not told of it.
+//!
+//! Nobody else is obliged to run that next sync, so a writer that needs it
+//! leads it: when the sync in flight ends and a waiting writer's round has no
+//! outcome, the writer takes the leadership itself (issue #118). Before that,
+//! such a writer waited for some later writer to arrive and lead, and on a root
+//! where none did it waited forever.
 
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex, PoisonError},
+    sync::{Arc, Condvar, Mutex, OnceLock, PoisonError},
     time::Duration,
 };
 
@@ -70,30 +76,28 @@ pub(super) fn for_root(root: &Path) -> Arc<SyncBarrier> {
     )
 }
 
-/// One batch of writes that share a sync.
+/// What the sync of one round reported to every writer of that round, once it has ended.
+type Round = Arc<OnceLock<Result<(), StateStoreFailure>>>;
+
+/// The writers of one state root, in rounds that each share a sync.
 pub(super) struct SyncBarrier {
-    batch: Mutex<Batch>,
+    rounds: Mutex<Rounds>,
     released: Condvar,
     window: Duration,
 }
 
 #[derive(Default)]
-struct Batch {
-    /// Writers whose own file work is complete and who are waiting to be made
-    /// durable.
-    arrived: u64,
-    /// The highest `arrived` a completed sync provably covers.
-    synced: u64,
-    /// One writer performs the sync; every other writer waits for it.
+struct Rounds {
+    /// The round a writer that arrives now joins. No sync has started for it.
+    open: Round,
+    /// One writer performs a sync; every other writer waits for it.
     syncing: bool,
-    /// What the in-flight sync reported, for the writers it releases.
-    failure: Option<StateStoreFailure>,
 }
 
 impl SyncBarrier {
     pub(super) fn new(window: Duration) -> Self {
         Self {
-            batch: Mutex::new(Batch::default()),
+            rounds: Mutex::new(Rounds::default()),
             released: Condvar::new(),
             window,
         }
@@ -111,46 +115,38 @@ impl SyncBarrier {
         &self,
         sync: impl FnOnce() -> Result<(), StateStoreFailure>,
     ) -> Result<(), StateStoreFailure> {
-        let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
-        let mine = batch.arrived;
-        batch.arrived += 1;
-        // A sync in flight may have taken its snapshot before this write, so its
-        // outcome is waited for: a sync that covered this writer releases it, and
-        // one that did not leaves it to lead the next sync below.
-        while batch.syncing {
-            batch = self
+        let mut rounds = self.rounds.lock().unwrap_or_else(PoisonError::into_inner);
+        let mine = Arc::clone(&rounds.open);
+        while rounds.syncing {
+            rounds = self
                 .released
-                .wait(batch)
+                .wait(rounds)
                 .unwrap_or_else(PoisonError::into_inner);
-            if batch.synced > mine {
-                return Ok(());
-            }
-            if let Some(failure) = batch.failure {
-                return Err(failure);
+            if let Some(outcome) = mine.get() {
+                return *outcome;
             }
         }
-        batch.syncing = true;
-        batch.failure = None;
-        drop(batch);
+        // Nobody syncs and this round has no outcome, so it is still the open one.
+        rounds.syncing = true;
+        drop(rounds);
 
-        // Writers already blocked on the mutex join this batch; anyone slower
-        // than the window waits for the next sync instead of being released by
-        // one that may have started before its write.
+        // Writers already blocked on the mutex join this round; anyone slower
+        // than the window joins the next one instead of being released by a sync
+        // that may have started before its write.
         std::thread::sleep(self.window);
-        let covered = {
-            let batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
-            batch.arrived
-        };
+        let mut rounds = self.rounds.lock().unwrap_or_else(PoisonError::into_inner);
+        rounds.open = Round::default();
+        drop(rounds);
 
         let result = sync();
 
-        let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
-        match result {
-            Ok(()) => batch.synced = covered,
-            Err(failure) => batch.failure = Some(failure),
+        let mut rounds = self.rounds.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = mine.set(result);
+        if result.is_err() {
+            let _ = std::mem::take(&mut rounds.open).set(result);
         }
-        batch.syncing = false;
-        drop(batch);
+        rounds.syncing = false;
+        drop(rounds);
         self.released.notify_all();
         result
     }

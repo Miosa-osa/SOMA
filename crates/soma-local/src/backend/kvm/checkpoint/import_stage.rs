@@ -34,18 +34,20 @@ const PREFIX: &str = ".staging-import-";
 /// Where an artifact is written before it is synced and renamed into place.
 const PART: &str = ".part";
 
-/// Why an import stage refused a request, beyond the checkpoint failures every path shares.
+/// Why an import was refused, beyond the checkpoint failures every path shares.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ImportRefusal {
     /// The checkpoint store refused, as every checkpoint path does.
     Checkpoint(CheckpointFailure),
     /// No stage exists for this import.
     Unknown,
-    /// Another request holds this import.
+    /// Another request holds this import, or the volume store was busy or the workspace's
+    /// destination already owns a volume; the store changed nothing.
     Busy,
     /// The host already holds as many open imports as it accepts.
     TooManyImports,
-    /// The artifact does not fit the free space or the staged-bytes cap.
+    /// The artifact does not fit the free space or the staged-bytes cap, or the volume root has
+    /// no room for the workspace.
     NoSpace,
 }
 

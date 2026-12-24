@@ -9,7 +9,7 @@ use std::{
 
 use soma::BackendFailureKind;
 use soma_hostd::{
-    Reply, Request, VolumeId,
+    FailureCode, Reply, Request, VolumeId,
     client::HostClient,
     volume::{CheckpointVolumeRequest, VolumeState, WorkspaceRestoreRequest},
 };
@@ -85,7 +85,8 @@ impl RecoveryWorkspace {
                 self.scratch_cleanup = None;
                 Ok(())
             }
-            _ => Err(BackendFailureKind::Unavailable),
+            Ok(refused) => Err(refusal(&refused)),
+            Err(_) => Err(BackendFailureKind::Unavailable),
         }
     }
 }
@@ -144,16 +145,27 @@ pub(super) fn recover(
     );
     let socket =
         PathBuf::from(std::env::var_os(super::runtime::SOCKET_VARIABLE).ok_or(unavailable)?);
+    copied_workspace(socket, &request, restore, persistence.size_class_gib)
+}
+
+/// The workspace the store at `socket` copied for `request`, still to be published when it is
+/// the replacement `restore` staged.
+fn copied_workspace(
+    socket: PathBuf,
+    request: &Request,
+    restore: Option<WorkspaceRestoreRequest>,
+    declared_gib: u32,
+) -> Result<RecoveryWorkspace, BackendFailureKind> {
     let reply = HostClient::connect(&socket)
-        .and_then(|client| client.call(&request))
-        .map_err(|_| unavailable)?;
+        .and_then(|client| client.call(request))
+        .map_err(|_| BackendFailureKind::Unavailable)?;
     match reply {
         Reply::VolumeOpened {
             volume,
             size_class_gib,
             path,
             ..
-        } if size_class_gib == persistence.size_class_gib
+        } if size_class_gib == declared_gib
             && restore.is_none_or(|restore| volume == restore.volume) =>
         {
             Ok(RecoveryWorkspace {
@@ -162,7 +174,20 @@ pub(super) fn recover(
                 scratch_cleanup: None,
             })
         }
-        _ => Err(unavailable),
+        refused => Err(refusal(&refused)),
+    }
+}
+
+/// What an answer of the store that gave no workspace says about the launch: the host is full, or
+/// the store is busy and changed nothing. Every other one is a store that could not serve it.
+fn refusal(reply: &Reply) -> BackendFailureKind {
+    let Reply::Failed(code) = reply else {
+        return BackendFailureKind::Unavailable;
+    };
+    match FailureCode::from_wire(*code) {
+        Some(FailureCode::Capacity) => BackendFailureKind::CapacityExhausted,
+        Some(FailureCode::VolumeBusy) => BackendFailureKind::VolumeBusy,
+        _ => BackendFailureKind::Unavailable,
     }
 }
 
@@ -235,3 +260,6 @@ pub(in crate::backend) fn reconcile(
         _ => Err(unavailable),
     }
 }
+
+#[cfg(test)]
+mod tests;

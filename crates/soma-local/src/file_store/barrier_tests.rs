@@ -1,5 +1,5 @@
 //! Group commit: a write is released only by a sync that covers it, and
-//! concurrent writers share one sync.
+//! concurrent writers share one sync and its outcome.
 
 use std::{
     sync::{
@@ -10,6 +10,8 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+use soma::{StateStoreFailure, StateStoreFailureKind};
 
 use super::SyncBarrier;
 
@@ -27,6 +29,15 @@ fn settle(what: &str, condition: impl Fn() -> bool) {
         assert!(Instant::now() < deadline, "{what} never happened");
         thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// How many writers have joined the round that is open now.
+fn joined(barrier: &SyncBarrier) -> usize {
+    let rounds = barrier
+        .rounds
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    Arc::strong_count(&rounds.open) - 1
 }
 
 #[test]
@@ -165,14 +176,7 @@ fn a_writer_that_arrives_after_the_leaders_snapshot_leads_the_next_sync_itself()
             let _sent = done.send(result);
         })
     };
-    settle("the late writer's arrival", || {
-        barrier
-            .batch
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .arrived
-            == 2
-    });
+    settle("the late writer's arrival", || joined(&barrier) == 1);
 
     // The leader's sync ends without covering the late writer, and no other
     // writer is coming to lead the next one.
@@ -189,5 +193,76 @@ fn a_writer_that_arrives_after_the_leaders_snapshot_leads_the_next_sync_itself()
         syncs.load(Ordering::SeqCst),
         2,
         "the late write was made durable by a sync of its own"
+    );
+}
+
+/// The leader commits again at once, so its second sync succeeds while the writers its first one
+/// covered are still waking up. Read as theirs, that success hid the failure from them. Which of
+/// the two comes first is the scheduler's choice, so the case is played more than once.
+#[test]
+fn a_failed_sync_fails_every_writer_it_covered_whatever_the_next_sync_reports() {
+    const WRITERS: usize = 16;
+    const FAILURE: StateStoreFailure = StateStoreFailure::new(StateStoreFailureKind::Unavailable);
+
+    for _ in 0..8 {
+        let barrier = SyncBarrier::new(TEST_WINDOW);
+        let all_ready = Barrier::new(WRITERS);
+        let writer = || {
+            all_ready.wait();
+            let mut led = false;
+            let first = barrier.commit(|| {
+                led = true;
+                Err(FAILURE)
+            });
+            if led {
+                assert_eq!(barrier.commit(|| Ok(())), Ok(()));
+            }
+            first
+        };
+        thread::scope(|scope| {
+            let writers: Vec<_> = (0..WRITERS).map(|_| scope.spawn(writer)).collect();
+            for writer in writers {
+                assert_eq!(writer.join().expect("a writer must finish"), Err(FAILURE));
+            }
+        });
+    }
+}
+
+/// The failing sync may have tried to write the data of a writer that arrived while it ran, and
+/// the next sync would not report that again.
+#[test]
+fn a_writer_that_arrives_during_a_failing_sync_is_told_of_it() {
+    const FAILURE: StateStoreFailure = StateStoreFailure::new(StateStoreFailureKind::Unavailable);
+
+    let barrier = Arc::new(SyncBarrier::new(Duration::ZERO));
+    let (entered, leader_syncing) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let leader = {
+        let barrier = Arc::clone(&barrier);
+        thread::spawn(move || {
+            barrier.commit(|| {
+                let _entered = entered.send(());
+                let _held = released.recv();
+                Err(FAILURE)
+            })
+        })
+    };
+    leader_syncing
+        .recv_timeout(PATIENCE)
+        .expect("the leader must run its sync");
+    let late = {
+        let barrier = Arc::clone(&barrier);
+        thread::spawn(move || barrier.commit(|| Ok(())))
+    };
+    settle("the late writer's arrival", || joined(&barrier) == 1);
+
+    release.send(()).expect("the held sync must still be open");
+
+    assert_eq!(leader.join().expect("the leader"), Err(FAILURE));
+    assert_eq!(late.join().expect("the late writer"), Err(FAILURE));
+    assert_eq!(
+        barrier.commit(|| Ok(())),
+        Ok(()),
+        "a later write is its own"
     );
 }

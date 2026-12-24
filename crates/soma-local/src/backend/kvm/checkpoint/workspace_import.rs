@@ -1,23 +1,24 @@
 use std::path::Path;
 
 use soma_hostd::{
-    AttachRequest, Reply, Request, VolumeId, client::HostClient, volume::WorkspaceImportRequest,
+    AttachRequest, FailureCode, Reply, Request, VolumeId, client::HostClient,
+    volume::WorkspaceImportRequest,
 };
 
-use crate::{CheckpointFailure, CheckpointReceipt, ColdWorkspaceTarget};
+use crate::{CheckpointFailure, CheckpointReceipt, ColdWorkspaceTarget, ImportRefusal};
 
 pub(crate) fn import_cold_workspace(
     stage: &Path,
     expected: &CheckpointReceipt,
     target: &ColdWorkspaceTarget,
-) -> Result<(), CheckpointFailure> {
+) -> Result<(), ImportRefusal> {
     let rejected = |_| CheckpointFailure::CaptureRefused;
     let archive = expected
         .volume
         .as_ref()
         .ok_or(CheckpointFailure::NotFound)?;
     if archive.bytes % (1 << 30) != 0 {
-        return Err(CheckpointFailure::CaptureRefused);
+        return Err(CheckpointFailure::CaptureRefused.into());
     }
     let size_class_gib = u32::try_from(archive.bytes >> 30).map_err(rejected)?;
     let digest =
@@ -51,15 +52,44 @@ pub(crate) fn import_cold_workspace(
     let socket = std::env::var_os(super::super::runtime::SOCKET_VARIABLE)
         .ok_or(CheckpointFailure::Unsupported)?;
     super::verify_import(stage, expected)?.install()?;
-    match HostClient::connect(std::path::Path::new(&socket))
+    let reply = HostClient::connect(Path::new(&socket))
         .and_then(|client| client.call(&request))
-    {
-        Ok(Reply::VolumeOpened {
+        .map_err(|_| CheckpointFailure::Unconfirmed)?;
+    match reply {
+        Reply::VolumeOpened {
             volume,
             size_class_gib: class,
             ..
-        }) if volume == target_volume && class == size_class_gib => Ok(()),
-        Ok(Reply::Failed(_)) => Err(CheckpointFailure::CaptureRefused),
-        _ => Err(CheckpointFailure::Unconfirmed),
+        } if volume == target_volume && class == size_class_gib => Ok(()),
+        refused => Err(refusal(&refused)),
+    }
+}
+
+/// What an answer of the store that installed no workspace says about the import.
+fn refusal(reply: &Reply) -> ImportRefusal {
+    let Reply::Failed(code) = reply else {
+        return CheckpointFailure::Unconfirmed.into();
+    };
+    match FailureCode::from_wire(*code) {
+        Some(FailureCode::Capacity) => ImportRefusal::NoSpace,
+        Some(FailureCode::VolumeBusy) => ImportRefusal::Busy,
+        _ => CheckpointFailure::CaptureRefused.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Both were answered as a receipt that does not match the capture.
+    #[test]
+    fn a_full_or_busy_store_is_told_from_a_refused_receipt() {
+        let refused = |code: FailureCode| refusal(&Reply::Failed(code as u16));
+        assert_eq!(refused(FailureCode::Capacity), ImportRefusal::NoSpace);
+        assert_eq!(refused(FailureCode::VolumeBusy), ImportRefusal::Busy);
+        assert_eq!(
+            refused(FailureCode::Conflict),
+            ImportRefusal::Checkpoint(CheckpointFailure::CaptureRefused)
+        );
     }
 }

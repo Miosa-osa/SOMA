@@ -186,6 +186,7 @@ pub(super) fn backend_failure_details(
         ),
         BackendFailureKind::Unavailable
         | BackendFailureKind::CapacityExhausted
+        | BackendFailureKind::VolumeBusy
         | BackendFailureKind::PreparedPoolShort => (
             FailureBody::new(
                 "backend_unavailable",
@@ -199,6 +200,14 @@ pub(super) fn backend_failure_details(
                 "checkpoint_incompatible",
                 "this checkpoint requires a compatible host",
                 false,
+            ),
+            ProcessExit::Conflict,
+        ),
+        BackendFailureKind::MachineBusy => (
+            FailureBody::new(
+                "turn_busy",
+                "the sandbox served other requests for the whole wait; nothing was done, retry",
+                true,
             ),
             ProcessExit::Conflict,
         ),

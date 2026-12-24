@@ -146,6 +146,18 @@ Each takes the same turn to measure the room, for the data the saved disk holds 
 It gives the turn back before it copies, because a copy can take minutes, and the bytes it was admitted for are taken off the free space of every later measurement until it has ended.
 What it has written meanwhile counts twice, so a second copy or a create can be refused although it would just have fitted, and is admitted once the first has ended.
 The free space the daemon reports to a placer is less those bytes too.
+A restore or a fork refused for want of room fails with the backend failure `CapacityExhausted`, and one refused as `VolumeBusy` with the backend failure `VolumeBusy`, which is new.
+On the loopback listener the first is `503 capacity_exhausted`, a code that API versions before 1.18 already had for a full host.
+The second is `409 VolumeBusy`, the code of the volume routes, and is sent only to a request that states API 1.18 or later, through the mechanism [ADR 0091](0091-unfinished-operations-answer-operation-in-progress.md) describes; every other request keeps `503 backend_unavailable`.
+Both are retryable.
+A request to the runner states no API version, so a restore or a fork there is answered `503 capacity_exhausted` by a full store and keeps `503 backend_unavailable`, which is not retryable, for a busy one.
+The daemon gives the one code for every way a volume can be in use, also for those that last, such as a destination that already owns a volume, so a caller bounds its retries.
+The command that imports the workspace of a backup without its machine, `soma checkpoint-import --cold-workspace`, says whether the store was full or busy and exits with 76.
+The identical import can be sent again once a full store has room.
+For the busy code it names both causes, a busy store and a destination that already owns a volume, because a repeat gets past the second only once that volume is gone.
+The store looks for that volume before it copies the disk and again after, so such an import is normally refused without a copy.
+A clone or the staging of a restore can still be refused as busy after its copy, when the second turn is not given in time.
+As first built SOMA read neither code of the daemon there: a restore and a fork were answered with the `backend_unavailable` that is not retryable, and the import exited with 69 and blamed the receipt.
 As first built these three copies were not measured at all, and one could take the root below the reserve.
 The `e2fsck` after a create is outside that turn, and an attach of a volume that exists never waits for a create of another one.
 As first built the index was held during both tools, so a check of one tenant's volume held up every volume request of the host.
@@ -160,7 +172,8 @@ A live attach of a volume whose file is locked is refused as `VolumeBusy` too, w
 `a_create_measures_the_room_only_after_the_create_before_it_has_used_its_part` in the same file holds a create open and sends a second one, with a stub in place of `mkfs.ext4`; no root was filled up to its reserve.
 `a_request_that_waited_too_long_for_a_tool_is_refused_as_busy_and_the_tool_goes_on` in the same file shortens the wait and holds a stubbed check and a stubbed create open past it; no real tool was made to hang.
 `a_change_that_waited_too_long_for_another_is_refused_as_busy` in `crates/soma-api/src/handler/volumes.rs` and `a_volume_another_service_keeps_is_given_up_on_and_left_free_here` in `crates/soma-api/src/owners/tests.rs` do the same for the wait in the service, within one process and by the lock file.
-`a_copy_is_admitted_on_what_the_copies_under_way_leave_and_holds_up_no_create` in `crates/soma-hostd/src/volume/store/tests/capacity.rs` covers the bytes set aside for a copy, and `verified_cold_import_is_detached_durable_and_cannot_overwrite_later_data` in `crates/soma-hostd/src/volume/store/checkpoint/import.rs` starts with the refusal of one; the clone and the restore take the same step and have no such test of their own.
+`a_copy_is_admitted_on_what_the_copies_under_way_leave_and_holds_up_no_create` in `crates/soma-hostd/src/volume/store/tests/capacity.rs` covers the bytes set aside for a copy, and `verified_cold_import_is_detached_durable_and_cannot_overwrite_later_data` in `crates/soma-hostd/src/volume/store/checkpoint/import/tests.rs` starts with the refusal of one and ends with the refusal of a destination that already owns a volume, before a copy; the clone and the restore take the same step and have no such test of their own.
+`a_copy_the_store_refuses_says_whether_the_host_is_full_or_busy` in `crates/soma-local/src/backend/kvm/jailed_volume/tests.rs` answers a clone and a restore with those codes from a stand-in for the daemon, and `a_full_or_busy_store_is_told_from_a_refused_receipt` in `crates/soma-local/src/backend/kvm/checkpoint/workspace_import.rs` covers the import.
 `a_volume_stays_locked_while_its_tool_outlives_this_process` in `crates/soma-hostd/src/volume/tool.rs` uses a shell script in place of `e2fsck`; no daemon was killed during a real check.
 The daemon also starts no tool while it takes or gives back a volume's lock, because a child that is being started holds a copy of every open file; no test provokes that moment.
 Nothing was run on KVM.
