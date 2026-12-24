@@ -120,9 +120,8 @@ fn an_attach_beside_a_destroy_of_the_same_volume_keeps_its_owner() {
     let owners = Owners::in_directory(root.clone());
     let mut destroying = FakeFacade::new(Mode::Succeed);
     destroying.owners = Owners::in_directory(root.clone());
-    owners
-        .claim(Resource::Volume, VOLUME, OTHER)
-        .expect("claim");
+    let claimed = owners.claim(Resource::Volume, VOLUME, OTHER);
+    claimed.expect("claim");
     let (answer, answered) = channel();
     let attaching = Owners::in_directory(root.clone());
     destroying.volume_meanwhile = Some(Box::new(move || {
@@ -159,9 +158,8 @@ fn ending_a_sandbox_leaves_a_volume_that_is_not_the_callers_alone() {
         for (method, path) in [("POST", format!("{path}/stop")), ("DELETE", path.clone())] {
             let mut facade = FakeFacade::new(Mode::Succeed).with_owned_volume(VOLUME, "attached");
             let owners = &facade.owners;
-            owners
-                .claim(Resource::Sandbox, FIXTURE_INSTANCE_ID, OWNER)
-                .expect("claim");
+            let claimed = owners.claim(Resource::Sandbox, FIXTURE_INSTANCE_ID, OWNER);
+            claimed.expect("claim");
             if let Some(tenant) = recorded {
                 owners
                     .claim(Resource::Volume, VOLUME, tenant)
@@ -192,9 +190,10 @@ fn a_failure_beside_a_create_of_the_same_sandbox_keeps_its_owner() {
             facade.owners = Owners::in_directory(root.clone());
             facade
         };
-        let create = format!(r#"{{"image":"node:22","instance_id":"{FIXTURE_INSTANCE_ID}"}}"#);
+        let instance = "e".repeat(32);
+        let create = format!(r#"{{"image":"node:22","instance_id":"{instance}"}}"#);
         let body = if name == "attach" {
-            volume_body("1")
+            volume_body("1").replace(FIXTURE_INSTANCE_ID, &instance)
         } else {
             create.clone()
         };
@@ -235,9 +234,7 @@ fn a_failure_beside_a_create_of_the_same_sandbox_keeps_its_owner() {
         drop(failed);
         let (status, body) = answered.recv().expect("the create ends");
         assert_eq!(status, 201, "{name}: {body}");
-        let owner = service()
-            .owners
-            .owner(Resource::Sandbox, FIXTURE_INSTANCE_ID);
+        let owner = service().owners.owner(Resource::Sandbox, &instance);
         assert_eq!(owner.expect("read").as_deref(), Some(OTHER), "{name}");
         std::fs::remove_dir_all(&root).expect("the owner records were on disk");
     }
@@ -249,11 +246,14 @@ fn a_failure_beside_a_create_of_the_same_sandbox_keeps_its_owner() {
 #[test]
 fn a_failed_attach_keeps_the_owner_another_attached_volume_relies_on() {
     let other_volume = "a".repeat(32);
-    for (name, at_work, whose, kept) in [
-        ("at-work", true, None, true),
-        ("answered", false, Some(OTHER), true),
-        ("anothers", false, Some(OWNER), false),
+    for (name, digit, at_work, whose, kept) in [
+        ("at-work", "b", true, None, true),
+        ("answered", "c", false, Some(OTHER), true),
+        ("anothers", "d", false, Some(OWNER), false),
     ] {
+        // One identity per case: what another test of this process holds keeps its owner too.
+        let instance = digit.repeat(32);
+        let body = |id: &str| volume_body(id).replace(FIXTURE_INSTANCE_ID, &instance);
         let root = std::env::temp_dir().join(format!("soma-two-{name}-{}", std::process::id()));
         let _absent = std::fs::remove_dir_all(&root);
         let service = || {
@@ -275,11 +275,11 @@ fn a_failed_attach_keeps_the_owner_another_attached_volume_relies_on() {
             let _ended = first_failed.recv();
             None
         }));
-        let body = volume_body("2").replace(VOLUME, &other_volume);
+        let other = body("2").replace(VOLUME, &other_volume);
         first.volume_meanwhile = Some(Box::new(move || {
             if at_work {
                 std::thread::spawn(move || {
-                    let attach = as_tenant(OTHER, "POST", "/v1/volumes/attach", &body);
+                    let attach = as_tenant(OTHER, "POST", "/v1/volumes/attach", &other);
                     let _ignored = answer.send(call(&mut second, &attach).0);
                 });
                 waiting.recv().expect("the second reached the host");
@@ -287,13 +287,13 @@ fn a_failed_attach_keeps_the_owner_another_attached_volume_relies_on() {
             Some(FailureCode::VolumeBusy)
         }));
 
-        let attach = as_tenant(OTHER, "POST", "/v1/volumes/attach", &volume_body("1"));
+        let attach = as_tenant(OTHER, "POST", "/v1/volumes/attach", &body("1"));
         assert_eq!(call(&mut first, &attach).0, 409, "{name}");
         drop(failed);
         if at_work {
             assert_eq!(answered.recv().expect("the second ends"), 200);
         }
-        let owner = first.owners.owner(Resource::Sandbox, FIXTURE_INSTANCE_ID);
+        let owner = first.owners.owner(Resource::Sandbox, &instance);
         assert_eq!(owner.expect("read").is_some(), kept, "{name}");
         std::fs::remove_dir_all(&root).expect("the owner records were on disk");
     }

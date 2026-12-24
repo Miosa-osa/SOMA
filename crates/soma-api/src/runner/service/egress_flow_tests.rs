@@ -2,7 +2,7 @@
 //! close, and the ttl sweep. The fake records every change that reaches the host, so each test can
 //! say exactly what the host was asked and in what order.
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use soma_local::{EgressSetFailure, EgressSetOutcome};
 
@@ -74,13 +74,8 @@ async fn close(runner: &super::Runner, id: &str, window: &str) -> super::RunnerR
 }
 
 async fn network(runner: &super::Runner, id: &str) -> serde_json::Value {
-    let response = call(
-        runner,
-        http::Method::GET,
-        &format!("/api/v1/sandboxes/{id}/network"),
-        "",
-    )
-    .await;
+    let path = format!("/api/v1/sandboxes/{id}/network");
+    let response = call(runner, http::Method::GET, &path, "").await;
     assert_eq!(response.status, 200);
     body_of(&response)
 }
@@ -211,12 +206,13 @@ async fn a_close_that_is_not_confirmed_is_retried_by_the_sweep() {
 async fn a_window_is_closed_when_it_runs_out_and_a_failed_close_is_retried() {
     let engine = Arc::new(Engine::default());
     let (runner, id) = windowed_sandbox(&engine).await;
-    assert_eq!(open(&runner, &id, "w1", 5).await.status, 200);
+    assert_eq!(open(&runner, &id, "w1", 60_000).await.status, 200);
 
     // Not yet due: the sweep leaves a live window alone.
     let live = open(&runner, &id, "w2-not-this", 60_000).await;
     assert_eq!(live.status, 409);
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    let sandbox = crate::runner::ids::SandboxId::parse(&id).expect("id");
+    runner.windows.expire_now(&sandbox);
 
     // Due, and the first close fails: the window stays recorded and the sweep keeps trying.
     script(&engine, vec![Err(EgressSetFailure::Unavailable)]);

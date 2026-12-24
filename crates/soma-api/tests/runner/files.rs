@@ -144,7 +144,11 @@ async fn send(
                 .await
                 .expect("h2 handshake");
         tokio::spawn(connection);
-        sender.send_request(request).await.expect("h2 response")
+        match sender.send_request(request).await {
+            Ok(response) => response,
+            // A reset overtakes a head this client has not read yet: no status, only the error.
+            Err(error) => return (0, http::HeaderMap::new(), Err(error.to_string())),
+        }
     } else {
         let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
             .await
@@ -254,7 +258,7 @@ async fn a_download_the_guest_stopped_reaches_the_client_as_an_error_not_an_end(
             Vec::new(),
         )
         .await;
-        assert_eq!(status, 200);
+        assert!(status == 200 || alpn == b"h2" && status == 0, "{status}");
         assert!(
             body.is_err(),
             "a body short of its length must not end cleanly over {alpn:?}"

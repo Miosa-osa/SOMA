@@ -102,9 +102,13 @@ async fn a_create_that_did_not_ask_for_an_early_answer_is_unchanged() {
             10,
             "{body}: an early answer is the only answer that adds a segment: {timing:?}"
         );
-        assert_eq!(
-            json["create_ms"].as_u64().expect("create_ms"),
-            (timing["pool"] + timing["exec"]) / 1_000,
+        // Each segment is cut to whole microseconds, so their sum can read one short.
+        let reported = timing["pool"] + timing["exec"];
+        let create_ms = json["create_ms"].as_u64().expect("create_ms");
+        assert!(
+            [reported, reported + 1]
+                .map(|micros| micros / 1_000)
+                .contains(&create_ms),
             "{body}: create_ms is the pool and exec this answer reports"
         );
     }

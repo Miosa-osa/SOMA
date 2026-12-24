@@ -252,5 +252,6 @@ fn what_the_owner_sets_while_a_suspension_waits_is_not_undone_by_its_refusal() {
         assert_eq!(&asked_while(&name, 3_072, meanwhile), asked, "{sent:?}");
         assert_eq!(view(&instance).enabled, sized, "{sent:?}");
     }
-    std::fs::remove_dir_all(&root).expect("the ranges were saved");
+    // Every other test of this process saves its ranges here too, so one may be doing it now.
+    let _cleaned = std::fs::remove_dir_all(&root);
 }
