@@ -124,7 +124,12 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         let Some(stored) = stored else {
             return Ok(MachineRelease::Absent);
         };
-        if !self.owes_nothing(&stored.machine)? {
+        // A suspended Instance keeps its record, and with it its owner, while it has published
+        // checkpoints: once both are gone nobody can name them to discard them. A create over the
+        // record is not refused for them, as a resume may take the identity again.
+        if !self.owes_nothing(&stored.machine)?
+            || self.keeps_checkpoints(&stored.machine, OperationKind::Suspend)?
+        {
             return Ok(MachineRelease::Kept);
         }
         self.state
@@ -142,25 +147,33 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         if owes_release(&machine.phase) {
             return Ok(false);
         }
-        let DurablePhase::Terminal {
+        if !matches!(machine.phase, DurablePhase::Terminal { .. }) {
+            return Ok(false);
+        }
+        Ok(!self.keeps_checkpoints(machine, OperationKind::Stop)?)
+    }
+
+    /// Whether `ended` is what ended the Instance and checkpoints it published are still held.
+    fn keeps_checkpoints(
+        &mut self,
+        machine: &DurableMachine,
+        ended: OperationKind,
+    ) -> Result<bool, ManagedFailure> {
+        if let DurablePhase::Terminal {
             operation, basis, ..
         } = &machine.phase
-        else {
-            return Ok(false);
-        };
-        if *operation == OperationKind::Stop
+            && *operation == ended
             && let TerminalBasis::Active { active } = basis.as_ref()
             && let Some(generation) = active
                 .workload()
                 .and_then(crate::WorkloadIdentity::generation_id)
             && active.backend() == self.backend.kind()
-            && self
+        {
+            return self
                 .backend
                 .retains_stopped_checkpoint(&machine.instance_id, generation)
-                .map_err(|failure| ManagedFailure::Backend(failure.kind()))?
-        {
-            return Ok(false);
+                .map_err(|failure| ManagedFailure::Backend(failure.kind()));
         }
-        Ok(true)
+        Ok(false)
     }
 }

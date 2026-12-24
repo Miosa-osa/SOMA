@@ -65,16 +65,26 @@ pub(super) fn prune<F: SandboxFacade + ?Sized>(
 ) -> Result<Response, ApiError> {
     platform_only(tenant, "only the platform prunes the prepared store")?;
     let request = optional_body::<PruneRequest>(body)?;
-    let mut instances = || {
-        facade
-            .list()
-            .map(|listing| InstanceHolds::from_listing(&listing))
-            .map_err(|failure| managed_error(&failure).body().code.to_owned())
-    };
+    let mut instances = || holds(facade);
     Ok(match soma_local::prune_prepared(&request, &mut instances) {
         Ok(plan) => success(200, operation, &plan, None),
         Err(error) => refusal(operation, error),
     })
+}
+
+/// What the sandboxes and the Suspensions of this service still need of the prepared store, in the
+/// order that misses no sandbox suspended in between.
+fn holds<F: SandboxFacade + ?Sized>(facade: &mut F) -> Result<InstanceHolds, String> {
+    let listing = facade
+        .list()
+        .map_err(|failure| managed_error(&failure).body().code.to_owned())?;
+    let mut holds = InstanceHolds::from_listing(&listing);
+    let suspended = facade.suspension_holds().map_err(|failure| {
+        eprintln!("soma-api: a prune could not read the suspensions: {failure:?}");
+        "the suspension store could not be read".to_owned()
+    })?;
+    holds.extend(suspended);
+    Ok(holds)
 }
 
 #[derive(Serialize)]

@@ -59,7 +59,7 @@ impl SandboxFacade for FakeFacade {
         self.launched_cpu_tier = request.cpu_tier();
         self.egress.windowed = request.windowed_egress();
         if self.swept_while_launching {
-            soma_api::retention::TerminalRecords::release(self, request.instance_id())
+            soma_api::retention::TerminalRecords::release(self, request.instance_id(), &mut false)
                 .expect("the sweep reads the record");
         }
         if let Some(meanwhile) = self.launch_meanwhile.take()
@@ -156,7 +156,10 @@ impl SandboxFacade for FakeFacade {
     }
 
     fn terminal_census(&mut self) -> Result<soma::TerminalCensus, ManagedFailure> {
-        unreachable!("only the record sweep releases records, and no route runs it")
+        Ok(soma::TerminalCensus::new(
+            self.ended.len(),
+            self.ended.clone(),
+        ))
     }
 
     fn release(

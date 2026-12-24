@@ -106,10 +106,11 @@ A machine launched directly with a `t-` name (as the proof does, on loopback) is
 ### Consequences
 
 - Restarting or upgrading `soma-api` no longer ends claimed sandboxes. The new process finds them by Instance socket, the runner re-adopts the labelled ones, and every other path addresses them by identity.
-- A machine host now outlives its parent for the 30-minute idle ceiling at most when nobody addresses it (a liveness probe connects and drops without counting as activity) (`IDLE_CEILING` in the serve loop), so an abandoned machine is still bounded.
+- A machine host now outlives its parent for the 30-minute idle ceiling at most when nobody addresses it (a liveness probe connects and drops without counting as activity), so an abandoned machine is still bounded.
+  A machine launched with `keep_alive` has no such ceiling and stays until its caller, its guest or a failure ends it ([ADR 0079](0079-keep-alive-and-jailed-host-liveness.md)).
 - A stop of the unit is no longer a way to clear all sandboxes. Clearing them is the destroy path or an operator removing the live subtree.
 - Empty `soma-*-live` leaves are swept by the next machine host that creates one and when the unit starts; after a destroy storm with no later launch they persist, harmlessly, until then.
-- Sandboxes not created through the runner (no label) survive a restart too, for up to the idle ceiling, untracked by the runner meanwhile.
+- Sandboxes not created through the runner (no label) survive a restart too, for up to the idle ceiling, or without one when launched with `keep_alive`, untracked by the runner meanwhile.
 - Without `SOMA_JAIL_CGROUP_ROOT` nothing changes, which keeps development and CI as they were.
 
 ### Proof

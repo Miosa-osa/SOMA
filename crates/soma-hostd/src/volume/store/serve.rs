@@ -114,6 +114,9 @@ impl VolumeStore for DirectoryVolumes {
         let existing = state.get(&request.volume);
         if existing.is_some() {
             self.require_unstaged_workspace(request.volume)?;
+            // Also for the Instance that owns it: a repair cannot run on a file its machine holds,
+            // and would report a sound volume as one whose check failed.
+            takeover::require_unlocked(&self.file(request.volume))?;
         }
         let mut sidecar = VolumeSidecar {
             volume: request.volume,

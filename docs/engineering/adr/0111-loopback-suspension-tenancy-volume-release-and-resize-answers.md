@@ -57,6 +57,9 @@ It is not made to wait, because it would hold a worker for as long as the machin
 An earlier revision of this decision made it wait.
 
 A resize to the total a machine holds is `unchanged` only when that is also what its guest was last asked for.
+A grow sent while a larger one is unfinished keeps the jail's `memory.max` at what the larger one needs until the device holds the smaller request, and lowers it afterwards.
+Before, the limit went down first, while the guest could still plug memory for the larger one.
+When the limit cannot be lowered afterwards, the applied answer states `memory_limit_not_lowered`, as a shrink's does.
 A machine that is still moving towards another total, such as one whose grow ended partial, is asked for the new one and answers `applied` or `partial`.
 Before, it answered `unchanged` while the guest went on towards the earlier total.
 What a guest driver does after a partial change was not observed on KVM.
@@ -91,6 +94,7 @@ The authors of the changes reported these tests as passing against a route doubl
 - `a_suspension_is_absent_to_another_tenant_and_its_resume_belongs_to_its_own` covers the tenancy.
 - `destroying_a_sandbox_with_a_volume_releases_the_volume` covers the detach.
 - `the_total_a_machine_passes_through_is_asked_for_and_not_reported_as_unchanged` covers a resize sent while the machine moves towards another total.
+- `a_smaller_grow_never_lowers_the_limit_below_the_larger_one_it_replaces` covers the order of the limit and the request, against a scripted device.
 - `a_stopped_sandboxs_range_can_be_read_and_turned_off_but_not_set` and `a_suspension_that_gave_up_waiting_gives_the_range_back` cover autosize.
 - `what_the_owner_sets_while_a_suspension_waits_is_not_undone_by_its_refusal` covers a range and a size set while a suspension is at work, and `a_second_suspension_is_refused_before_the_host_is_asked_while_one_is_at_work` a second suspension.
 

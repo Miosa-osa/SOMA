@@ -48,6 +48,22 @@ fn a_volume_whose_worker_still_holds_its_lock_is_never_taken_over() {
 }
 
 #[test]
+fn an_attach_by_the_owner_of_a_volume_its_machine_holds_is_busy_and_repairs_nothing() {
+    let (_work, volumes) = store();
+    volumes.attach(&attach(1, 9, 1, 10)).expect("attaches");
+    let worker = fs::File::create(volumes.file(volume(1))).expect("volume file");
+    worker.try_lock().expect("the live worker's lock");
+    assert_eq!(
+        volumes.attach(&attach(1, 9, 2, 10)),
+        Err(VolumeError::Busy("the volume is still in use"))
+    );
+    drop(worker);
+    volumes
+        .attach(&attach(1, 9, 3, 10))
+        .expect("once the machine is gone the owner attaches again");
+}
+
+#[test]
 fn a_volume_of_another_tenant_is_never_taken_over() {
     let (_work, volumes) = store();
     volumes.attach(&attach(1, 9, 1, 10)).expect("attaches");

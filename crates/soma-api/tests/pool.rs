@@ -31,7 +31,17 @@ fn a_pooled_lease_reaches_the_facade_for_both_volume_reads() {
         .expect("the lease forwards the binding");
     assert_eq!(binding.volume, volume);
     let owned = lease
-        .volume_owned(FIXTURE_INSTANCE_ID)
+        .volume_owned(FIXTURE_INSTANCE_ID, None)
         .expect("the lease forwards the owned volume");
     assert_eq!(owned.map(|owned| owned.volume), Some(volume));
+}
+
+/// A lease that answered from the trait's default told a prune that no Suspension holds anything.
+#[test]
+fn a_pooled_lease_reaches_the_facade_for_what_its_suspensions_hold() {
+    let pool = FacadePool::open(1, || Ok::<_, ()>(FakeFacade::new(Mode::Succeed))).expect("pool");
+    let mut lease = pool
+        .acquire_timeout(Duration::from_millis(10))
+        .expect("one facade");
+    assert!(lease.suspension_holds().is_err(), "the facade's own answer");
 }

@@ -25,7 +25,7 @@ A block device that exists in the Generation but was never mounted when the snap
 2. At launch of a persistent Instance, `soma-hostd` binds `vdc` to the Instance's volume file instead of the placeholder.
    The guest agent mounts it at launch (after repair, with the launch page) and bind-mounts the persistent paths from it: `/home/sandbox`, `/workspace`, `/var/lib/docker` (so images and containers survive), and `/opt/user`.
    Nothing else is persistent in step A; the root file system stays ephemeral and keeps the ADR 0002 guarantee.
-3. A volume is a named sparse ext4 file under a durable directory on the host (`SOMA_VOLUME_DIR`, default `/srv/soma/volumes/<volume-id>`), created by reflink from the Generation's existing overlay template of the same size class, so creating one costs the same as a head today.
+3. A volume is a named sparse ext4 file under a durable directory on the host (the volume root given to `soma-hostd` as `--volumes`, default `/srv/soma/volumes`, one directory for each volume id), created by reflink from the Generation's existing overlay template of the same size class, so creating one costs the same as a head today.
    A sidecar `volume.json` next to it records volume id, owner Instance id, tenant, size class, Generation id and the state `attached | detached | deleting`.
 4. Lifecycle, all hostd transactions with write-ahead records, from which a start of the daemon settles what a crash interrupted:
    - A create that did not end is taken back whole when the daemon opens the volume root, before any request is served: the directory first, then the key, then the records it was known by.
@@ -64,6 +64,8 @@ A block device that exists in the Generation but was never mounted when the snap
      Earlier builds wrote the record first, so one killed during an attach could leave a record for a refused tenant; it lasts until the state directory is cleared or the platform acts on the volume.
      The volume's own tenant takes ownership again with its next attach that the daemon does not refuse.
      It takes it as well with one refused as `VolumeFsckFailed` or `VolumeRepairRefused` when the volume then still exists: the daemon looks at the filesystem only after the tenant matched, and a tenant that owned nothing could not destroy a volume too damaged to attach.
+     An attach of a volume a machine still holds is refused as `VolumeBusy`, also for the Instance that owns it, before the filesystem is looked at.
+     Before, the owner's own attach was answered `VolumeFsckFailed` there, because the check could not take the file's lock.
      The service does not rebuild the records from the sidecars, which would need a request the daemon does not have.
 5. The state directory stays on tmpfs in step A. It holds only running-VM records, and a running VM cannot survive a reboot, so persisting it adds cost without adding durability. Stopped Instances are described by their sidecar, not by the tmpfs.
 6. A persistent Instance is pinned to its host: the volume is local. Loss of the host is loss of the data until the replication or backup work (not in this ADR). The control plane must show this in the capability text.

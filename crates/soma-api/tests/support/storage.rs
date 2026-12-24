@@ -6,6 +6,9 @@
 use super::*;
 use soma_api::volumes::{VolumeBody, VolumeFailure, VolumeOperation, VolumeReport};
 
+/// What a suspension does before it answers, and how it fails after the sandbox ended, if it does.
+pub type Suspends = Box<dyn FnOnce() -> Result<(), soma_local::SuspensionFailure> + Send>;
+
 impl SandboxStorage for FakeFacade {
     fn owners(&self) -> Option<&soma_api::owners::Owners> {
         Some(&self.owners)
@@ -60,6 +63,15 @@ impl SandboxStorage for FakeFacade {
         &mut self,
         _request: &soma_local::SuspendRequest,
     ) -> Result<soma_local::Suspended, soma_local::SuspensionFailure> {
+        if let Some(ends) = self.suspends.take() {
+            ends()?;
+            return Ok(soma_local::Suspended {
+                suspension_id: "ab".repeat(16),
+                expires_unix: 1,
+                sealed_bytes: 1,
+                receipt: receipt(),
+            });
+        }
         let failure = match self.mode {
             Mode::TurnBusy => ManagedFailure::StateStore(soma::StateStoreFailureKind::Conflict),
             _ => ManagedFailure::Backend(BackendFailureKind::Unsupported),
@@ -87,6 +99,12 @@ impl SandboxStorage for FakeFacade {
         })
     }
 
+    fn suspension_holds(
+        &mut self,
+    ) -> Result<soma_local::InstanceHolds, soma_local::SuspensionFailure> {
+        Err(soma_local::SuspensionFailure::Unknown)
+    }
+
     fn discard_suspension(
         &mut self,
         _suspension_id: &str,
@@ -107,8 +125,12 @@ impl SandboxStorage for FakeFacade {
 
     fn volume_owned(
         &mut self,
-        _instance: &str,
+        instance: &str,
+        limit: Option<std::time::Duration>,
     ) -> Result<Option<soma_api::volumes::OwnedVolume>, soma_api::volumes::VolumeFailure> {
+        if let Some(daemon) = &self.volume_daemon {
+            return daemon.owned(instance, limit);
+        }
         Ok(self.owned.clone())
     }
 

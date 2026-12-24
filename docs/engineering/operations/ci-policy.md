@@ -45,7 +45,7 @@ The CI workflow runs only when Rust, benchmark, kernel, script, or its own workf
 Security tool installation runs only when relevant policy or dependency inputs change, plus the weekly drift scan.
 The self-hosted KVM runner does not queue work for every commit.
 Release packaging does not run outside tag or manual validation events.
-The Fuzz workflow runs every target `fuzz/Cargo.toml` lists, so each target added costs its 30 seconds on a pull request and its 300 seconds on the weekly run; `bundle_archive` and `ledger_records` are the two this branch adds, and neither has run in the workflow yet.
+The Fuzz workflow runs every target `fuzz/Cargo.toml` lists, so each target added costs its 30 seconds on a pull request and its 300 seconds on the weekly run; the workflow was added together with `bundle_archive`, `control_frames`, `launch_page`, `ledger_records`, `net_tx_offload`, `snapshot_state` and `virtio_mem`, beside the two targets that were there before, and no run of it was observed when this was written.
 Every repeatable workflow cancels an older run for the same ref when a newer commit supersedes it, except the RL workload workflow on `main`, the KVM smoke workflow and the release bundle, which let a started run finish.
 
 ## Proof boundaries

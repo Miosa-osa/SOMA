@@ -29,11 +29,20 @@ The loopback service accepts a caller's operation and Instance identities, so a 
    The record of a suspension whose release did not complete still owes the host that release ([ADR 0105](0105-bounded-termination-waits-and-launch-settlement.md)), so `Engine::release_machine` asks the backend for it again and keeps the record until the backend confirms or answers that it holds nothing of the Instance.
    The sweep asks only once the record is due, and the machine host that can name what is owed leaves by itself after ten minutes, so the sweep's first request usually finds no host, which reads as nothing held ([ADR 0096](0096-egress-windows-on-the-loopback-listener.md)).
    Asking earlier needs a request apart from the release of the record, which the engine does not offer.
+   The record of a suspended Instance is kept while the Instance has published checkpoints, as a stopped one's is, because the service forgets the owner with the record and no tenant could then name the checkpoints to discard them.
+   A create over that record is not refused for them.
    It does not wait for the Instance turn, and keeps a record another operation holds.
    The sweep holds its leased facade for as long as the backend takes to answer.
 3. The retention rule: a terminal record is released once it has been terminal for ten minutes, counted from the first sweep that saw it terminal.
    `soma-api` sweeps every minute on its own thread, whether or not the runner is configured, with facades leased from the request pool: one lease for the census and one per 256 releases, and a pool with nothing to lend skips the sweep.
    A record left by an earlier process is first seen by the new process's first sweep, so after a restart it is released ten minutes later rather than at once.
+   The tenant recorded as the sandbox's owner is forgotten with the record, unless a volume of that tenant is bound to the identity.
+   The owner then stays until that volume is destroyed through the loopback API, because another tenant that took the identity would shut the volume's owner out of it.
+   When the host daemon does not answer within one second which volume that is, the record is kept and the next sweep asks again, so records of owned sandboxes pile up while the daemon is down.
+   After one read without an answer that sweep asks the daemon nothing more, and still releases the records of sandboxes with no recorded owner.
+   As first built that read had no limit, so a daemon that listens and does not answer held the sweep's thread and its facade without an end.
+   A volume destroy that cannot decide about the owner, because a sweep or a create holds the identity or the daemon does not answer, leaves it to the next sweep.
+   The service keeps that list in memory, so a restart before that sweep leaves the owner recorded: the identity then stays with its tenant, who can use it again.
 4. A create that fails before it publishes a revision removes its temporary file and its Instance directory.
    A read that finds an Instance directory with no revision removes it, which clears the directories earlier failures left.
 5. The runner's `/healthz` reports `state_records`, the records the store held after the last sweep, or null before the first one.
@@ -54,3 +63,5 @@ The loopback service accepts a caller's operation and Instance identities, so a 
 - `soma-local` `file_store::tests::release`: a release removes every revision and the directory, refuses a stale revision or an absent record, removes a superseded revision a crash left, never removes a record it cannot read, works after a restart, removes an empty leftover directory on first read, and ten thousand cycles from eight stores on one tmpfs root leave only the shard locks.
 - `soma-local` `tests/file_store_full.rs`: on a store where no byte can be written, a create fails and leaves nothing behind, and a release still frees a record.
 - `soma-api` `retention::tests`: a record is released only after a whole window, records an earlier process left wait one window, a failed release is retried, an identity that ends again starts a new window, a backlog is released in bounded leases, and a busy pool skips the sweep.
+- `soma-api` `tests/retention_owners.rs`: an owner stays while a volume of its tenant is bound, one that a volume's destroy could not give back goes with the next sweep, and a socket that takes the connection and never answers costs a sweep one read.
+  No sweep was run on KVM or against a real `soma-hostd`.

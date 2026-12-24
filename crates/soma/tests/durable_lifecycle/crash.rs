@@ -4,7 +4,7 @@
 use soma::{Engine, ManagedFailure, ManagedStateError, StopMachineRequest};
 
 use crate::{
-    fixtures::{FailingCasStore, instance, launch_request, operation},
+    fixtures::{FailingCasStore, execute_request, instance, launch_request, operation},
     support::{Mode, TestBackend},
 };
 
@@ -77,6 +77,40 @@ fn a_crashed_machine_is_booted_again_by_a_create_of_its_identity() {
     let launch = log.iter().rposition(|call| *call == "launch");
     assert!(
         cleanup < launch,
+        "what was left is released before the new boot: {log:?}"
+    );
+}
+
+/// The machine and the process running its command died together, which left the record executing.
+/// Inspection said stopped and lost, and every create was refused as a conflict.
+#[test]
+fn a_machine_lost_during_a_command_is_booted_again_by_a_create_of_its_identity() {
+    // The launch publishes, the command starts, and its end is never written.
+    let store = FailingCasStore::new([3]);
+    let (live, _) = TestBackend::new(Mode::Happy);
+    let mut first = Engine::with_state_store(live.clone(), store.clone());
+    first
+        .launch_machine(launch_request(operation('1'), instance()))
+        .expect("launch");
+    first
+        .execute_machine(execute_request(operation('2'), instance()))
+        .expect_err("the end of the command is not recorded");
+    drop(first);
+
+    assert_eq!(
+        Engine::with_state_store(live, store.clone())
+            .launch_machine(launch_request(operation('3'), instance()))
+            .expect_err("a machine that is up keeps its identity"),
+        ManagedFailure::State(ManagedStateError::OperationConflict)
+    );
+    let (crashed, calls) = TestBackend::new(Mode::Crashed);
+    Engine::with_state_store(crashed, store)
+        .launch_machine(launch_request(operation('3'), instance()))
+        .expect("a machine reported gone is booted again under its identity");
+    let log = calls.lock().expect("call log").clone();
+    assert!(
+        log.iter().position(|call| *call == "cleanup")
+            < log.iter().position(|call| *call == "launch"),
         "what was left is released before the new boot: {log:?}"
     );
 }

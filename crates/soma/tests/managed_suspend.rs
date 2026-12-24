@@ -6,7 +6,14 @@
 mod owed;
 mod support;
 
-use std::{collections::VecDeque, path::Path};
+use std::{
+    collections::VecDeque,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use soma::{
     Backend, BackendFailure, BackendFailureKind, BackendKind, CleanupObservation, CleanupRequest,
@@ -26,6 +33,8 @@ struct Capturing {
     fails: bool,
     /// How the next cleanups end, before any that succeeds.
     releases: VecDeque<Release>,
+    /// Whether the Instance has published checkpoints on this host.
+    checkpoints: Arc<AtomicBool>,
 }
 
 /// A cleanup that does not release the machine.
@@ -86,6 +95,13 @@ impl Backend for Capturing {
             }
             Some(Release::Dies) => panic!("the process asking for the release died"),
         }
+    }
+    fn retains_stopped_checkpoint(
+        &self,
+        _instance: &InstanceId,
+        _generation: &soma::GenerationId,
+    ) -> Result<bool, BackendFailure> {
+        Ok(self.checkpoints.load(Ordering::SeqCst))
     }
     fn suspend(
         &mut self,
@@ -165,6 +181,7 @@ fn a_suspended_instance_ends_with_a_replayable_suspended_receipt() {
     let mut engine = Engine::new(Capturing {
         inner: backend,
         fails: false,
+        checkpoints: Arc::default(),
         releases: VecDeque::new(),
     });
     let instance = launch(&mut engine);
@@ -207,6 +224,7 @@ fn an_instance_whose_suspension_failed_can_still_be_stopped() {
     let mut engine = Engine::new(Capturing {
         inner: backend,
         fails: true,
+        checkpoints: Arc::default(),
         releases: VecDeque::new(),
     });
     let instance = launch(&mut engine);

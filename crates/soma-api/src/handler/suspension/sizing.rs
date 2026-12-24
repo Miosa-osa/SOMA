@@ -56,7 +56,7 @@ impl Lowered {
         let Some(mut asked_mb) = self.lowered_to_mb else {
             return;
         };
-        if matches!(failure, SuspensionFailure::Lost(_)) {
+        if failure.ended() {
             return;
         }
         while let Some(owed_mb) = suspending.owners_size().or(self.grown_mb)

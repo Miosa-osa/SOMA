@@ -6,7 +6,7 @@
 //! When no socket is configured every operation reports the missing capability rather than an
 //! invented answer, which is the rule the rest of this service already follows.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 
 use serde::{Deserialize, Serialize};
 #[cfg(target_os = "linux")]
@@ -32,6 +32,12 @@ mod tests;
 pub const HOSTD_SOCKET_ENV: &str = "SOMA_HOSTD_SOCKET";
 /// The device a Step A volume is bound to.
 pub const VOLUME_DEVICE: &str = "vdc";
+
+/// How long a read this service can do without waits for the daemon, connect and answer together.
+///
+/// Its caller holds a pooled facade meanwhile, so a daemon that listens and does not answer costs
+/// this much and no more.
+pub(crate) const READ_LIMIT: Duration = Duration::from_secs(1);
 
 /// One volume operation, named on the path like every other operation in this service.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -164,7 +170,7 @@ impl VolumeClient {
             return Err(VolumeFailure::Unconfigured);
         };
         let request = request_for(operation, body)?;
-        let reply = exchange(socket, &request)?;
+        let reply = exchange(socket, &request, None)?;
         report_for(operation, body, &reply)
     }
 
@@ -228,16 +234,29 @@ pub(crate) fn request_for(
     }
 }
 
-/// Exchanges one frame with the host daemon.
+/// Exchanges one frame with the host daemon, within `limit` when the caller sets one.
 #[cfg(target_os = "linux")]
-fn exchange(socket: &std::path::Path, request: &Request) -> Result<Reply, VolumeFailure> {
-    let client = HostClient::connect(socket).map_err(|_| VolumeFailure::Transport)?;
-    client.call(request).map_err(|_| VolumeFailure::Transport)
+fn exchange(
+    socket: &std::path::Path,
+    request: &Request,
+    limit: Option<Duration>,
+) -> Result<Reply, VolumeFailure> {
+    limit
+        .map_or_else(
+            || HostClient::connect(socket),
+            |limit| HostClient::connect_within(socket, limit),
+        )
+        .and_then(|client| client.call(request))
+        .map_err(|_| VolumeFailure::Transport)
 }
 
 /// A build with no host daemon socket cannot serve a volume, and says so.
 #[cfg(not(target_os = "linux"))]
-fn exchange(_socket: &std::path::Path, _request: &Request) -> Result<Reply, VolumeFailure> {
+fn exchange(
+    _socket: &std::path::Path,
+    _request: &Request,
+    _limit: Option<Duration>,
+) -> Result<Reply, VolumeFailure> {
     Err(VolumeFailure::Unconfigured)
 }
 

@@ -50,11 +50,12 @@ pub(super) fn grow(
             reason,
         )
     };
-    // The limit goes up first: plugged pages must never meet the old one.
-    if link
-        .set_memory_max(wanted_mb * MIB + HOST_OVERHEAD_BYTES)
-        .is_err()
-    {
+    // The limit goes up first: plugged pages must never meet the old one. Until the device takes
+    // this request the guest may still be plugging toward an earlier, larger one, so the limit
+    // never starts below what covers that.
+    let covering_mb = wanted_mb.max(booted_mb + covered_mb);
+    let limit = |total_mb: u64| total_mb * MIB + HOST_OVERHEAD_BYTES;
+    if link.set_memory_max(limit(covering_mb)).is_err() {
         return say(
             DimensionState::Failed,
             before_mb,
@@ -69,18 +70,28 @@ pub(super) fn grow(
         // A lost or unusable answer proves nothing: the device may hold the new size and the guest
         // may be plugging toward it, so the raised limit stays rather than meet those pages.
         if matches!(error, LinkError::Device(_)) {
-            let _still_raised =
-                link.set_memory_max((booted_mb + covered_mb) * MIB + HOST_OVERHEAD_BYTES);
+            let _still_raised = link.set_memory_max(limit(booted_mb + covered_mb));
         }
         return failed(booted_mb, ceiling_mb, before_mb, Some(wanted_mb), error);
     }
     let goal = target_mb * MIB;
-    match settle(link, timing.grow, timing, sleep, |level| {
+    let settled = settle(link, timing.grow, timing, sleep, |level| {
         level.plugged_bytes >= goal
-    }) {
-        Ok(level) if level.plugged_bytes >= goal => {
-            say(DimensionState::AppliedLive, level.plugged_bytes / MIB, None)
-        }
+    });
+    // The device plugs nothing past what it was last asked for, so the room an earlier request
+    // needed comes back down to this one, or to what the guest had already plugged.
+    let lowered = match &settled {
+        Ok(level) if covering_mb > wanted_mb => link
+            .set_memory_max(limit(wanted_mb.max(booted_mb + level.plugged_bytes / MIB)))
+            .is_ok(),
+        _ => true,
+    };
+    match settled {
+        Ok(level) if level.plugged_bytes >= goal => say(
+            DimensionState::AppliedLive,
+            level.plugged_bytes / MIB,
+            (!lowered).then_some("memory_limit_not_lowered"),
+        ),
         Ok(level) => say(
             DimensionState::Partial,
             level.plugged_bytes / MIB,

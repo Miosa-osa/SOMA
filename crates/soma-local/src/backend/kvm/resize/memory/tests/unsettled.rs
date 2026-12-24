@@ -34,3 +34,20 @@ fn a_refused_plug_keeps_the_limit_above_an_earlier_grow_the_guest_has_not_finish
         "the guest may still plug what it was asked for before"
     );
 }
+
+#[test]
+fn a_smaller_grow_never_lowers_the_limit_below_the_larger_one_it_replaces() {
+    // The device was asked for 512 MiB and the guest has plugged 128 MiB of it so far.
+    let mut fake = Fake::new(1024, 128);
+    fake.requested = 512 * MIB;
+    fake.step = 0;
+    let answer = run(&mut fake, 512, 768);
+    assert_eq!(answer.state, DimensionState::Partial);
+    let limit = |total_mb| total_mb * MIB + HOST_OVERHEAD_BYTES;
+    assert_eq!(fake.max_writes, vec![limit(1024), limit(768)]);
+    assert_eq!(
+        fake.order,
+        vec!["limit", "request", "limit"],
+        "it comes down only once the device holds the smaller request"
+    );
+}

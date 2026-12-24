@@ -7,17 +7,19 @@
 //! never mistaken for this, because only a superblock that is all zeros reads as no volume.
 //!
 //! The file belongs to the machine: it is made at launch, made again if a stopped host left it,
-//! and removed with the machine.
+//! kept while the machine's own guest restarts it, and removed with the machine. A launch that
+//! does not stand on it removes one a stopped host left, so the file is there only while the
+//! machine runs on it.
 
 use std::fs::OpenOptions;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::PathBuf;
 
 use soma::{BackendFailureKind, InstanceId, OperationId, VolumeAttachment};
+use soma_generation::generation_manifest::PersistenceBinding;
 
 use super::boot::head::head_root;
 use super::lifecycle::LaunchExtras;
-use super::prepared::PreparedGeneration;
 
 /// Removes a newly created scratch disk if the launch fails before owning the machine.
 pub(super) struct Guard<'a> {
@@ -47,20 +49,21 @@ impl Drop for Guard<'_> {
 pub(super) fn resolve<'a>(
     extras: &LaunchExtras<'_>,
     instance: &'a InstanceId,
-    prepared: &PreparedGeneration,
+    persistence: &PersistenceBinding,
 ) -> Result<(Option<VolumeAttachment>, Guard<'a>), BackendFailureKind> {
-    let persistence = &prepared.manifest.persistence;
     let restoring = extras.checkpoint.is_some() || extras.resume.is_some();
-    if extras.volume.is_some() || restoring || !persistence.enabled {
-        return Ok((
-            extras.volume.clone(),
-            Guard {
-                instance,
-                armed: false,
-            },
-        ));
-    }
     let path = path(instance);
+    if extras.volume.is_some() || restoring || !persistence.enabled {
+        // A machine its guest restarted names the scratch disk it already had.
+        let armed = extras
+            .volume
+            .as_ref()
+            .is_some_and(|volume| volume.path == path);
+        if !armed {
+            remove(instance);
+        }
+        return Ok((extras.volume.clone(), Guard { instance, armed }));
+    }
     if let Some(directory) = path.parent() {
         std::fs::create_dir_all(directory).map_err(unavailable)?;
     }
@@ -79,6 +82,12 @@ pub(super) fn resolve<'a>(
 /// Returns whether `instance` currently owns an ephemeral scratch disk on this host.
 pub(super) fn exists(instance: &InstanceId) -> bool {
     path(instance).is_file()
+}
+
+/// The scratch disk `instance` already has, with what is on it.
+pub(super) fn current(instance: &InstanceId) -> Result<VolumeAttachment, BackendFailureKind> {
+    let id = super::identity::instance_bytes(instance)?;
+    Ok(VolumeAttachment::new(id, path(instance)))
 }
 
 /// Materializes an ephemeral scratch disk for `destination` from a published checkpoint's
@@ -134,7 +143,47 @@ fn path(instance: &InstanceId) -> PathBuf {
 mod tests {
     use soma::InstanceId;
 
-    use super::{Guard, exists, path, remove};
+    use super::{Guard, LaunchExtras, current, exists, path, remove, resolve};
+    use crate::backend::kvm::lifecycle::LaunchTuning;
+
+    /// A launch keeps the scratch disk it names, which is how a restart names its own, and no
+    /// other launch finds one a stopped host left.
+    #[test]
+    fn only_the_launch_that_names_the_scratch_disk_keeps_what_is_on_it() {
+        let id = InstanceId::new("d4".repeat(16)).expect("id");
+        let file = path(&id);
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("dir");
+        let binding = |enabled| soma_generation::generation_manifest::PersistenceBinding {
+            enabled,
+            size_class_gib: 1,
+            ..Default::default()
+        };
+        let launch = |volume| LaunchExtras {
+            volume,
+            windowed: false,
+            checkpoint: None,
+            resume: None,
+            tuning: LaunchTuning::default(),
+        };
+
+        std::fs::write(&file, b"saved").expect("scratch disk");
+        let own = current(&id).expect("name");
+        let (volume, guard) =
+            resolve(&launch(Some(own.clone())), &id, &binding(true)).expect("its own disk");
+        assert_eq!(volume, Some(own));
+        assert_eq!(std::fs::read(&file).expect("kept"), b"saved");
+        drop(guard);
+        assert!(!exists(&id), "a launch that failed leaves none");
+
+        let durable = soma::VolumeAttachment::new([7; 16], "/volumes/seven");
+        for (named, enabled) in [(Some(durable), true), (None, false)] {
+            std::fs::write(&file, b"stale").expect("stale disk");
+            let (volume, _guard) =
+                resolve(&launch(named.clone()), &id, &binding(enabled)).expect("resolved");
+            assert_eq!(volume, named);
+            assert!(!exists(&id), "the machine does not stand on it");
+        }
+    }
 
     #[test]
     fn guard_removes_scratch_disk_on_failed_launch_and_keeps_it_when_disarmed() {

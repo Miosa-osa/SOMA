@@ -110,10 +110,17 @@ pub(super) fn suspend<F: SandboxFacade + ?Sized>(
         retention_secs: body.retention_secs.unwrap_or(DEFAULT_RETENTION_SECS),
     };
     let lowered = Lowered::before(facade, instance_id);
+    let network = crate::egress::windows().creation(instance_id);
     let suspended = facade.suspend(&request);
-    // The sandbox has ended, so its range goes with it, as a destroyed one's does.
-    if matches!(suspended, Ok(_) | Err(SuspensionFailure::Lost(_))) {
+    // The sandbox has ended, so its range and the network it was created with go with it, as a
+    // destroyed one's do. The host lets go of the identity before it seals, so a sandbox created
+    // meanwhile may have recorded a network of its own, which stays.
+    if suspended
+        .as_ref()
+        .map_or_else(SuspensionFailure::ended, |_| true)
+    {
         crate::autosize::forget(instance_id);
+        crate::egress::windows().forget_creation(instance_id, network);
     }
     let suspended = suspended.map_err(|failure| {
         lowered.give_back(facade, instance_id, &suspending, &failure);
@@ -258,7 +265,7 @@ fn refusal(failure: &SuspensionFailure) -> ApiError {
                 false,
             )
         }
-        SuspensionFailure::Store(detail) => {
+        SuspensionFailure::Store(detail) | SuspensionFailure::Unsealed(detail) => {
             // The detail can name host paths, so it goes to the service log and not to the caller.
             eprintln!("soma-api: suspension store: {detail}");
             ApiError::new(

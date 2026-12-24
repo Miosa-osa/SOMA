@@ -38,7 +38,7 @@ pub const SWEEP_INTERVAL: Duration = Duration::from_mins(1);
 /// The most releases made on one facade lease.
 const RELEASES_PER_LEASE: usize = 256;
 
-/// The two facade calls a sweep makes, so a sweep can be exercised without a whole facade.
+/// The facade calls a sweep makes, so a sweep can be exercised without a whole facade.
 pub trait TerminalRecords {
     /// See [`SandboxFacade::terminal_census`].
     ///
@@ -47,12 +47,23 @@ pub trait TerminalRecords {
     /// Returns the facade's typed managed failure.
     fn terminal_census(&mut self) -> Result<TerminalCensus, ManagedFailure>;
 
+    /// Asks again about the owners an earlier volume destroy could not decide on. `silent` is as in
+    /// [`Self::release`].
+    fn settle_owners(&mut self, _silent: &mut bool) {}
+
     /// See [`SandboxFacade::release`].
+    ///
+    /// `silent` says the host daemon did not answer earlier in this sweep, and is set when it does
+    /// not answer now. A record whose release needs that answer is then kept without asking.
     ///
     /// # Errors
     ///
     /// Returns the facade's typed managed failure.
-    fn release(&mut self, instance_id: &InstanceId) -> Result<MachineRelease, ManagedFailure>;
+    fn release(
+        &mut self,
+        instance_id: &InstanceId,
+        silent: &mut bool,
+    ) -> Result<MachineRelease, ManagedFailure>;
 }
 
 impl<F: SandboxFacade + ?Sized> TerminalRecords for F {
@@ -60,17 +71,32 @@ impl<F: SandboxFacade + ?Sized> TerminalRecords for F {
         SandboxFacade::terminal_census(self)
     }
 
-    fn release(&mut self, instance_id: &InstanceId) -> Result<MachineRelease, ManagedFailure> {
+    fn settle_owners(&mut self, silent: &mut bool) {
+        crate::handler::ended::settle(self, silent);
+    }
+
+    fn release(
+        &mut self,
+        instance_id: &InstanceId,
+        silent: &mut bool,
+    ) -> Result<MachineRelease, ManagedFailure> {
         // A launch that is taking the identity again needs both what the record says and its
         // owner, so the record is left for the next sweep to judge.
         let Some(_releasing) = crate::owners::releasing(instance_id) else {
             return Ok(MachineRelease::Kept);
         };
+        // Asked before anything is released, so an answer that did not come is asked for again by
+        // the next sweep instead of leaving an owner that nothing would ever forget.
+        let stays = crate::handler::ended::outlives_its_record(self, instance_id, silent);
+        let Ok(owner_stays) = stays else {
+            return Ok(MachineRelease::Kept);
+        };
         let released = SandboxFacade::release(self, instance_id)?;
         // A released identity reads as never created, so the tenant that owned it holds it no
-        // longer either, and neither is its size kept.
+        // longer either, unless a volume of that tenant is bound to it, and neither is its size
+        // kept.
         if released != MachineRelease::Kept {
-            if let Some(owners) = self.owners() {
+            if !owner_stays && let Some(owners) = self.owners() {
                 let _ignored =
                     owners.forget(crate::owners::Resource::Sandbox, instance_id.as_str());
             }
@@ -151,10 +177,13 @@ pub fn sweep<R: TerminalRecords + ?Sized>(
     open: &dyn Fn() -> Option<Box<R>>,
     now: Instant,
 ) -> Result<Sweep, SweepFailure> {
-    let census = open()
-        .ok_or(SweepFailure::Busy)?
-        .terminal_census()
-        .map_err(SweepFailure::Census)?;
+    // One unanswered read of the host daemon is enough for a whole sweep: a backlog that paid for
+    // each would hold its facade for minutes.
+    let mut silent = false;
+    let mut facade = open().ok_or(SweepFailure::Busy)?;
+    let census = facade.terminal_census().map_err(SweepFailure::Census)?;
+    facade.settle_owners(&mut silent);
+    drop(facade);
     let records = census.records();
     let terminal = census.terminal().len();
     let due = retention.due(census.into_terminal(), now);
@@ -164,7 +193,7 @@ pub fn sweep<R: TerminalRecords + ?Sized>(
             break;
         };
         for instance_id in batch {
-            match facade.release(instance_id) {
+            match facade.release(instance_id, &mut silent) {
                 Ok(MachineRelease::Released) => released = released.saturating_add(1),
                 Ok(MachineRelease::Absent | MachineRelease::Kept) => {}
                 Err(failure) => eprintln!(

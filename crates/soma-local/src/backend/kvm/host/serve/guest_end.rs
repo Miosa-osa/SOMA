@@ -4,9 +4,11 @@
 //! learns of it, either from this process's own sandbox thread or from the jailed worker's exit
 //! status, and tells the serve loop over the host's own socket, as the idle watcher does. The
 //! loop then answers on the one thread that owns the machine. A restart starts the same Instance
-//! again in place, with the same volume and request, so the desktop comes back by itself. A
-//! shutdown releases the machine and leaves a marker beside the socket, so reading the Instance
-//! says the guest shut it down rather than that its machine was lost.
+//! again in place, with the workspace it has now, so the desktop comes back by itself. When that
+//! workspace cannot be confirmed, or the machine was given a saved disk, the host ends instead
+//! and the machine reads as lost; [`restart`](super::restart) holds the rules. A shutdown releases
+//! the machine and leaves a marker beside the socket, so reading the Instance says the guest shut
+//! it down rather than that its machine was lost.
 
 use std::{
     os::unix::net::UnixStream,

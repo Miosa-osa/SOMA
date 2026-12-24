@@ -3,6 +3,7 @@ pub(crate) mod checkpoint;
 mod command;
 mod create;
 pub(crate) mod destroy;
+pub(crate) mod ended;
 pub(crate) mod network;
 mod pause;
 pub(crate) mod prepared;

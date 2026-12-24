@@ -3,14 +3,14 @@
 use super::*;
 
 /// One Host daemon over a prepared in-process pool, serving a socket for these tests.
-pub(super) struct Host {
+pub(in crate::backend::kvm) struct Host {
     socket: PathBuf,
     /// The directory holding the ledger and the socket, removed when the test ends.
     _directory: tempfile::TempDir,
 }
 
 impl Host {
-    pub(super) fn serve() -> Self {
+    pub(in crate::backend::kvm) fn serve() -> Self {
         let directory = tempfile::tempdir().expect("directory");
         let socket = directory.path().join("hostd.sock");
         let pool = Arc::new(
@@ -53,7 +53,7 @@ impl Host {
     }
 
     /// The socket the daemon serves.
-    pub(super) fn socket(&self) -> &Path {
+    pub(in crate::backend::kvm) fn socket(&self) -> &Path {
         &self.socket
     }
 

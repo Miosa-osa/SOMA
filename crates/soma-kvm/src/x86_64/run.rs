@@ -88,6 +88,13 @@ pub(crate) fn run(
     loop {
         // Both are read here, after any kick was consumed below, so a request stored before the
         // kick that announced it is always seen.
+        //
+        // Known limit, from reading KVM's contract and not seen on a host: KVM finishes a port or
+        // MMIO instruction only on the next entry, so a pause claimed right after such an exit
+        // leaves it unfinished. A pause in place loses nothing, because the same vCPU enters
+        // again. A machine restored from state captured here can run the instruction a second
+        // time, one console byte twice for example. Closing it takes one entry with
+        // `immediate_exit` set before the claim, and a test of that takes KVM (ADR 0058).
         if pause.try_claim() {
             return Ok(GuestExit::Paused);
         }

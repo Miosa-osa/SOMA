@@ -40,10 +40,14 @@ On a store that keeps the default `turn_within` the first ask waits as `turn` do
 A destroy, and a stop that ends commands, that stops waiting for the turn fails with the store's `Conflict` only when the record then says the Instance is ending.
 
 - A machine that was active is recorded as being destroyed, or stopped, as before.
-- A machine another stop or suspension was still ending is claimed from it, under this operation.
+- A machine a termination of another kind was still ending, a stop or a suspension behind a destroy or a suspension behind a stop, is claimed from it, under this operation.
   That operation's own writes are against the revision the claim replaced, so when its cleanup fails it cannot put the machine back to active.
   When its cleanup succeeds it fails to record itself and answers a store conflict, and the claiming request sent again records the end.
-  A stop never claims from a destroy.
+  A stop never claims from a destroy, and neither claims from one of its own kind: it answers the store's `Conflict` and leaves the record to the one that is ending the machine.
+  A destroy that keeps published checkpoints is recorded as a stop, so two of those leave each other alone as well.
+  As first built a destroy, or a stop that ends commands, did take the record of another of its kind, which then released the machine and could not record it, so both callers were told that they had failed.
+  The limit that leaves: when the first one's cleanup fails it puts the machine back to active, and the second, which was answered `Conflict`, has to be sent again to end it.
+  That includes a destroy that keeps checkpoints behind a plain stop, because the record does not say which of the two a stop is.
 - A launch still in flight is marked: its launching record gains `ending: true`.
   The launch holds the turn, so its publishing write is the only thing the mark can meet, and that write is against the revision the mark replaced.
   The launch releases the machine it built, ends its own record at the mark, and answers `RunFailureKind::LaunchClaimed`, a new variant of that public enum.
@@ -325,7 +329,7 @@ They drive the function `resume_here` and `recover` decide by.
 That test drives the store alone: no test drives a stale mark of a termination against a record that was released and created again.
 `a_destroy_that_gave_up_waiting_is_answered_busy_and_finished_by_its_repeat` pins the runner's answer and failed before the change.
 `an_ending_the_facade_gave_up_waiting_for_is_answered_as_the_callers_version_names_it` covers the stop, suspension and destroy routes.
-`a_destroy_that_gives_up_behind_a_launch_keeps_the_launch_from_publishing` in `destroy_behind_launch.rs`, the four tests of `claimed_launch.rs` and the four of `claimed_record.rs`, all under `crates/soma/tests/durable_lifecycle`, pin what a termination that stops waiting answers and leaves, with an in-memory store and a gated test backend.
+`a_destroy_that_gives_up_behind_a_launch_keeps_the_launch_from_publishing` in `destroy_behind_launch.rs`, the four tests of `claimed_launch.rs` and the six of `claimed_record.rs`, all under `crates/soma/tests/durable_lifecycle`, pin what a termination that stops waiting answers and leaves, with an in-memory store and a gated test backend.
 `a_destroy_behind_a_launch_ends_the_command_that_took_the_turn_first` in the first of those files forces, through a store wrapper, the order in which a command takes the turn as the launch lets go, and fails when the claim runs only once.
 `a_create_over_an_ended_instance_waits_for_a_call_that_is_only_reading_its_record` in the same file pins the 2 second wait of a launch.
 They cover a create and a restore; no test drives a workspace start, which is admitted through the same function as a restore.

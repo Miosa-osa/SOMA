@@ -54,7 +54,7 @@ A forwarded read beyond the bound is served by the runner the way the loopback l
 The service gives its runner the loopback listener's count through `runner::spawn`, which takes the listener's `CreateAdmission` and shares it with `Backend::sharing`.
 As first built, the library offered `runner::spawn` without an admission and `runner::spawn_on` with a backend the caller had built; both are gone, so a runner cannot be started with a count of its own (ADR 0115).
 `Backend::sharing` hands over the listener's bounds on turn-taking calls with the count of waiting reads (ADR 0115); it replaces `Backend::with_terminal_waits`, which this decision first added and no release carried.
-`runner::spawn` and `Backend::new` are unchanged, and a runner started with them counts its reads against a bound of its own, sized for the default pool of 512 workers.
+`Backend::new` keeps its signature, and a backend built with it alone counts its reads against a bound of its own, sized for the default pool of 512 workers.
 `admission::PolledRead` is the part both surfaces share: which request is a waiting read, the read each poll sends, and whether an answer ends the wait.
 
 ### A stopped command's refusal carries its output

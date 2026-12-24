@@ -22,13 +22,14 @@ impl<B, S: StateStore> Engine<B, S> {
     /// A destroy, and a stop that ends commands, answers from the record it reads as it gives
     /// up, and fails with that `Conflict` only once it has recorded the end of what it found.
     /// A machine that was active is recorded as being destroyed, or stopped, so no new command
-    /// starts on it. A machine another stop or suspension was still ending is recorded the same
-    /// way, so that one cannot put it back to active. A launch still in flight is marked, so it
+    /// starts on it. A machine a termination of another kind was still ending is recorded the
+    /// same way, so that one cannot put it back to active, except that a stop never takes it from a
+    /// destroy. A launch still in flight is marked, so it
     /// releases the machine it built instead of publishing it, records its own failure, or puts
     /// back the stopped record it was launched over, and is answered
     /// [`crate::RunFailureKind::LaunchClaimed`]. The same request sent again finishes any of
-    /// these. A destroy another destroy is finishing, and a stop a destroy is finishing, also
-    /// answer that `Conflict`, with the record left to the destroy. So does either over a
+    /// these. A destroy another destroy is finishing, and a stop another stop or a destroy is
+    /// finishing, also answer that `Conflict`, with the record left to that one. So does either over a
     /// suspension whose release is still owed, with the record left as it is.
     ///
     /// Over no record it answers [`crate::ManagedStateError::MachineNotFound`], and over the

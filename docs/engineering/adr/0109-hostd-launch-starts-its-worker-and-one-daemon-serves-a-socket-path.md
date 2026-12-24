@@ -88,6 +88,8 @@ The same records are retired.
   It says nothing about the machine, which its own host ends.
 - The library surface of `soma-hostd` grows by `BootMark`, `WorkerLauncher::boot` with a default that reads the kernel's boot id, `Record::boot`, `WorkerLedgerEntry::boot` and `InProcessLauncher::booted`.
 - The directory of the socket must be writable by the daemon, for the lock file.
+- A daemon that runs out of descriptors or memory while it accepts waits 50 milliseconds and accepts again.
+  Before, that one failure ended the daemon.
 - A deployment that restarted the daemon by starting a second one over the first is now refused until the first has exited.
 
 ## Upgrade and rollback
@@ -118,6 +120,7 @@ The authors of the changes reported these tests as passing, with in-process test
 - `a_destroy_during_a_reconciliation_leaves_a_ledger_every_later_start_reads` and `capacity_returns_only_after_a_teardown_that_left_nothing` cover the ledger and the capacity of a teardown.
 - `a_claim_whose_teardown_left_something_gives_its_launch_slot_back` and `a_destroyed_instance_stays_destroyed_across_a_restart_or_is_not_reported_complete` cover the launch slot and a ledger that refuses one append or all of them.
 - `a_second_daemon_never_takes_the_socket_of_one_that_still_answers` and `a_daemon_still_starting_on_a_path_keeps_it` cover the socket path.
+- `a_daemon_out_of_descriptors_serves_again_once_it_has_some` runs the accept loop in a process with no descriptor left.
 - `old_closed_workers_are_retired_and_open_ones_never_are` covers what a retirement removes; nothing measures its cost.
 
 No test opens a ledger written by an older build.

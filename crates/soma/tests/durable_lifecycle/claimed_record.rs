@@ -180,6 +180,70 @@ fn a_destroy_that_gives_up_behind_a_stop_keeps_the_stop_from_putting_the_machine
     );
 }
 
+/// The second destroy took the record of the first, which then released the machine and could not
+/// record it: both callers were told their destroy failed, and nothing said it was done.
+#[test]
+fn a_destroy_that_gives_up_behind_another_destroy_leaves_it_to_finish() {
+    let (backend, calls) = TestBackend::new(Mode::Happy);
+    let store = MemoryStateStore::new();
+    let mut engine = bounded(backend.clone(), &store);
+    engine
+        .launch_machine(launch_request(operation('1'), instance()))
+        .expect("launch");
+    let (destroying, gate) = backend.with_cleanup_gate();
+    let first = {
+        let store = store.clone();
+        thread::spawn(move || {
+            Engine::with_state_store(destroying, store).destroy_machine(destroy('2'))
+        })
+    };
+    gate.wait_until_started();
+    let ending = record(&store);
+    assert_eq!(
+        engine.destroy_machine(destroy('5')).expect_err("held"),
+        GAVE_UP
+    );
+    assert_eq!(record(&store), ending);
+    gate.release();
+    first
+        .join()
+        .expect("first joins")
+        .expect("the first destroy records its end");
+
+    engine
+        .destroy_machine(destroy('5'))
+        .expect("the second, sent again, finds it done");
+    assert_eq!(cleanups(&calls), 1);
+}
+
+/// A destroy that keeps published checkpoints is sent to the engine as a stop that ends commands,
+/// so two of those failed each other in the same way.
+#[test]
+fn a_stop_that_gives_up_behind_another_stop_leaves_it_to_finish() {
+    let stop = |digit| StopMachineRequest::new(operation(digit), instance()).ending_commands();
+    let (backend, calls) = TestBackend::new(Mode::Happy);
+    let store = MemoryStateStore::new();
+    let mut engine = bounded(backend.clone(), &store);
+    engine
+        .launch_machine(launch_request(operation('1'), instance()))
+        .expect("launch");
+    let (stopping, gate) = backend.with_cleanup_gate();
+    let first = {
+        let (store, stop) = (store.clone(), stop('2'));
+        thread::spawn(move || Engine::with_state_store(stopping, store).stop_machine(stop))
+    };
+    gate.wait_until_started();
+    let ending = record(&store);
+    assert_eq!(engine.stop_machine(stop('5')).expect_err("held"), GAVE_UP);
+    assert_eq!(record(&store), ending);
+    gate.release();
+    first
+        .join()
+        .expect("first joins")
+        .expect("the first stop records its end");
+    assert_eq!(cleanups(&calls), 1);
+}
+
 /// A destroy that stops waiting never answers as held over a record that needs no turn. With
 /// no record there is no Instance, whoever holds the turn: a launch that has the turn and has
 /// not written its record began after that answer. An Instance that has ended is destroyed

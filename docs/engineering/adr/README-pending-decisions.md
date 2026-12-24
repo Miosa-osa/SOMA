@@ -290,6 +290,6 @@ These were found while the records above were written and are not yet fixed.
 - The line of `LocalRuntime::destroy_machine` that refuses a destroy whose checkpoint listing failed has no test, because a runtime with hosted machines cannot be opened without KVM (ADR 0104).
 - A machine whose create was abandoned is asked to end once, and one whose destroy fails runs on uncounted until its host has been idle for 30 minutes or the runner restarts; asking again needs something that remembers such machines after their record is gone (ADR 0112).
 - A restore and a fork on the public runner are bounded by the create limit and by no tenant's share of the workers (ADR 0115).
-- A guest that restarts itself is started again by its host from its Generation alone: a machine that was restored, forked or resumed comes back without the disk it had, and a volume that was detached meanwhile is attached again (ADR 0090).
-  A jailed machine reaches this since its worker is watched until it ends.
+- A guest that restarts itself is started again by its host from its Generation alone, so a machine that was restored, forked or resumed, or whose volume was detached meanwhile, is ended and reads as lost instead (ADR 0090).
+  Decide whether such a machine should be started again on the disk it had.
 - A Docker container created for the `eco` tier was never started, so the weight the kernel gives it was not observed (ADR 0092).

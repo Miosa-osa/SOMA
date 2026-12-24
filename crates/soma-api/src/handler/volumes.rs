@@ -102,7 +102,10 @@ pub(super) fn serve<F: SandboxFacade + ?Sized>(
         VolumeOperation::Attach => {
             scope::claim(facade, Resource::Volume, volume, tenant)?;
         }
-        VolumeOperation::Destroy => scope::release(facade, Resource::Volume, volume),
+        VolumeOperation::Destroy => {
+            scope::release(facade, Resource::Volume, volume);
+            super::ended::release_after_volume(facade, instance);
+        }
         VolumeOperation::Detach | VolumeOperation::Read => {}
     }
     Ok(success(200, operation.name(), &report, None))

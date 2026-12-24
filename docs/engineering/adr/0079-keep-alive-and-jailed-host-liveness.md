@@ -19,10 +19,19 @@ Finally, three liveness gaps allowed dead hosted or jailed machines to report st
 
 1. Add an opt-in boolean `keep_alive` (default `false`) to `POST /v1/sandboxes` (`CreateSandboxBody`, bumping `soma-api` to API `1.15`), `soma::LaunchMachineRequest`, `soma::LaunchRequest`, and `LaunchWire`.
    `LaunchWire::keep_alive` uses `#[serde(default, skip_serializing_if = "std::ops::Not::not")]` so ordinary launches (`keep_alive: false`) remain wire-compatible with older `machine-host` binaries, while older hosts fail closed on `keep_alive: true`.
-   When `request.keep_alive` is `true`, `machine-host` does not spawn the 30-minute idle shutdown watcher; when `false`, the 30-minute `IDLE_CEILING` remains unchanged.
+   When `request.keep_alive` is `true`, `machine-host` does not spawn the 30-minute idle shutdown watcher; when `false`, the 30-minute idle ceiling remains unchanged.
 2. Report the jailed `soma-vmm` worker's host-namespace PID (`jailed.pid()`) as `ResizeOutcome::host_pid` whenever a jailed worker holds the VM, falling back to `std::process::id()` for unjailed in-process sessions.
 3. Treat `HostFailure::Absent` on the hosted path (`KvmBackend::host_kind`) as `BackendFailureKind::Unavailable` rather than `BackendFailureKind::Unsupported`.
    Keep the jailed guest-end watcher polling while the worker is running, send `Call::Shutdown` when the worker exits unexpectedly without a guest poweroff/reboot status, verify jailed worker liveness during `inspect_resident` (unlinking the socket before replying on a dead worker so `inspect_machine` immediately observes `SandboxLiveness::Absent` and answers `stopped` with `machine_lost`), and exclude `SandboxLiveness::Absent` entries from `GET /v1/capacity`'s `running_sandboxes` count.
+
+Two details of point 3 were changed by [ADR 0090](0090-keep-alive-required-preparation-and-prewarm-revision.md).
+The watcher sends `Call::WorkerEnded` instead of `Call::Shutdown`, because the serve loop answers a shutdown request by carrying on when the machine is kept or not idle.
+An inspection that finds the worker dead releases the machine first, gives up the socket name last and then closes the connection without an answer, so the caller's next look finds no host.
+A host whose network release is unconfirmed keeps its name while it asks again.
+
+A host that runs out of descriptors or memory while it accepts waits 50 milliseconds and accepts again.
+Before, that one failure released a healthy machine.
+`a_host_out_of_descriptors_keeps_its_machine` covers it over a test machine; nothing was run on KVM.
 
 ## Consequences
 

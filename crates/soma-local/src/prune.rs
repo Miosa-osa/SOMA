@@ -117,7 +117,8 @@ fn kept_reference(reference: &str) -> &str {
 /// What the durable state says still holds a Generation.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct InstanceHolds {
-    /// Every Instance whose record names the Generation it launched from.
+    /// Every Instance whose record names the Generation it launched from, and every Suspension
+    /// that can still be resumed, by its own identity.
     pub held: Vec<(InstanceId, GenerationId)>,
     /// Every Instance that may hold a Generation but whose record does not say which.
     ///
@@ -152,6 +153,12 @@ impl InstanceHolds {
                 .map(|record| record.instance_id().clone()),
         );
         holds
+    }
+
+    /// Adds what `other` holds.
+    pub fn extend(&mut self, other: Self) {
+        self.held.extend(other.held);
+        self.unattributed.extend(other.unattributed);
     }
 }
 

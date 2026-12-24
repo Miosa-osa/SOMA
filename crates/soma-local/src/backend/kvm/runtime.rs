@@ -217,4 +217,4 @@ fn again_if_restarted<T>(
 
 #[cfg(test)]
 #[path = "runtime_tests.rs"]
-mod tests;
+pub(super) mod tests;

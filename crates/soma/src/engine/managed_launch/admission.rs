@@ -209,8 +209,10 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 ))
             }
             // The machine this record names is gone (its worker crashed or was killed), so a
-            // create of the same identity releases what is left and boots it again (SOMA#220).
-            DurablePhase::Active { active }
+            // create of the same identity releases what is left and boots it again (SOMA#220). This
+            // launch holds the Instance turn, so nobody is running the command of a record left
+            // executing either.
+            DurablePhase::Active { active } | DurablePhase::Executing { active, .. }
                 if !resumed_before
                     && active.backend() == self.backend.kind()
                     && self.backend.liveness(&request.instance_id) == SandboxLiveness::Absent =>

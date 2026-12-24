@@ -23,7 +23,7 @@ use super::super::{
     channel, window,
     wire::{Answer, Call},
 };
-use super::{RELEASED, requests};
+use super::{RELEASED, accept, requests};
 use crate::backend::kvm::{KvmBackend, held};
 
 /// How long a host stays for a release the broker has not confirmed.
@@ -32,7 +32,8 @@ const PATIENCE: Duration = Duration::from_mins(10);
 /// How often it asks again by itself.
 const AGAIN: Duration = Duration::from_secs(30);
 
-/// Ends a host whose machine is released; `caller` is the connection of the cleanup that ended it.
+/// Ends a host whose machine is released; `caller` is the connection of the cleanup or
+/// the inspection that ended it.
 ///
 /// A caller waits for its connection to close. It closes once the guest can no longer run, rather
 /// than when the VM's memory has been returned.
@@ -44,7 +45,8 @@ pub(super) fn leave(
     mut caller: Option<UnixStream>,
 ) -> i32 {
     if backend.owes_network() {
-        // It has its answer, which says that the network is not released.
+        // A cleanup has its answer, which says that the network is not released. An inspection has
+        // none, and reads the close as an unavailable machine.
         drop(caller.take());
         held::finish_released();
         caller = settle(listener, socket, backend, instance);
@@ -106,6 +108,7 @@ fn settle_within(
             },
             Err(error)
                 if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
+            Err(error) if accept::waited_out(&error) => {}
             Err(_) => break,
         }
         // Callers that keep coming must not keep the broker from being asked.

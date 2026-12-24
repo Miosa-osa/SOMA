@@ -51,7 +51,7 @@ pub(super) fn may_have_one<F: SandboxFacade + ?Sized>(
     instance: &soma::InstanceId,
     tenant: &TenantId,
 ) -> bool {
-    match facade.volume_owned(instance.as_str()) {
+    match facade.volume_owned(instance.as_str(), None) {
         Ok(None) => false,
         Ok(Some(owned)) => {
             scope::owns(facade, Resource::Volume, &owned.volume, tenant).unwrap_or(true)
@@ -78,7 +78,7 @@ pub(super) fn detach_for_stop<F: SandboxFacade + ?Sized>(
     tenant: &TenantId,
 ) -> Result<Option<VolumeReady>, ApiError> {
     let Some(owned) = facade
-        .volume_owned(instance.as_str())
+        .volume_owned(instance.as_str(), None)
         .map_err(VolumeFailure::refusal)?
     else {
         return Ok(None);
@@ -110,8 +110,9 @@ pub(super) fn detach_for_stop<F: SandboxFacade + ?Sized>(
     }))
 }
 
-/// Releases the volume a destroyed sandbox was running with, which nobody else will: its owner is
-/// forgotten once its record is.
+/// Releases the volume a destroyed sandbox was running with, which nobody else detaches once the
+/// sandbox is gone. The sandbox's owner stays recorded while the volume is bound to its identity
+/// ([`super::ended`]).
 ///
 /// The sandbox is gone whatever the host answers, so a detach that fails is logged and the destroy
 /// still answers what happened. The volume's owner can detach or destroy it by name afterwards.

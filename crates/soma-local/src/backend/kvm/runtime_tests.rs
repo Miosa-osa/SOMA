@@ -31,7 +31,7 @@ use soma_storage::{ClassName, TemplateDigest};
 use super::Ownership;
 
 #[path = "runtime/test_host.rs"]
-mod host;
+pub(in crate::backend::kvm) mod host;
 #[path = "runtime/refusal_tests.rs"]
 mod refusal;
 #[path = "runtime/restart_tests.rs"]

@@ -58,3 +58,25 @@ fn a_resumed_suspension_is_destroyed_when_it_cannot_be_marked_as_spent() {
         "its memory must not stay sealed"
     );
 }
+
+/// Both failures were one, so a caller could not tell a sandbox that runs on from one that ended.
+#[test]
+fn a_store_that_refuses_the_members_says_the_instance_has_ended() {
+    let root = tempfile::tempdir().expect("root");
+    let suspensions = Suspensions::at(root.path());
+    let mut engine = happy(&MemoryStateStore::new());
+    launch(&mut engine, 'a');
+    let store = root.path().join(crate::file_store::SUSPENSION_DIRECTORY);
+    fs::create_dir_all(&store).expect("store");
+    let request = suspend_request('a', 'b');
+
+    // A file where a directory belongs fails the step that needs the directory.
+    fs::write(store.join("staging"), b"").expect("no staging");
+    let failure = suspend(&mut engine, &suspensions, &request).expect_err("not staged");
+    assert!(matches!(failure, SuspensionFailure::Store(_)) && !failure.ended());
+    fs::remove_file(store.join("staging")).expect("staging");
+
+    fs::write(store.join("kept"), b"").expect("no sidecars");
+    let failure = suspend(&mut engine, &suspensions, &request).expect_err("not sealed");
+    assert!(matches!(failure, SuspensionFailure::Unsealed(_)) && failure.ended());
+}

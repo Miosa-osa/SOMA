@@ -34,6 +34,12 @@ impl SandboxStorage for LocalFacade {
         self.runtime.suspension_tenant(suspension_id)
     }
 
+    fn suspension_holds(
+        &mut self,
+    ) -> Result<soma_local::InstanceHolds, soma_local::SuspensionFailure> {
+        self.runtime.suspension_holds()
+    }
+
     fn discard_suspension(
         &mut self,
         suspension_id: &str,
@@ -100,8 +106,12 @@ impl SandboxStorage for LocalFacade {
         self.volumes.binding(instance)
     }
 
-    fn volume_owned(&mut self, instance: &str) -> Result<Option<OwnedVolume>, VolumeFailure> {
-        self.volumes.owned(instance)
+    fn volume_owned(
+        &mut self,
+        instance: &str,
+        limit: Option<std::time::Duration>,
+    ) -> Result<Option<OwnedVolume>, VolumeFailure> {
+        self.volumes.owned(instance, limit)
     }
 
     fn volume(

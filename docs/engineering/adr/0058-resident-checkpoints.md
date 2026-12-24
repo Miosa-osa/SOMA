@@ -34,6 +34,15 @@ An ordinary Generation restore may never read resident checkpoint state.
 Same-instance recovery and fork have separate authority and identity requirements.
 Restoring or forking may not duplicate host handles, guest control credentials, or network authority.
 
+### Known limit: an instruction can be run a second time
+
+A vCPU that left `KVM_RUN` for a port or MMIO access finishes that instruction only on its next entry.
+A pause claimed between the two leaves the instruction unfinished in the captured registers.
+The sandbox that was captured is not affected, because the same vCPU enters again.
+A machine restored or forked from that state can run the instruction again, for example print one console byte twice.
+This was read from the run loop in `crates/soma-kvm/src/x86_64/run.rs` and from KVM's interface, and was not observed.
+One entry with `immediate_exit` set before the pause is claimed would close it, and it is not made because no test here could show it without KVM.
+
 ## Same-Instance restore
 
 The broker supplies the expected Instance and Generation IDs, the published state digest, and private open artifacts.

@@ -151,8 +151,10 @@ impl KvmBackend {
         let Some(mut live) = self.take_live(instance) else {
             return self.release_unowned(instance);
         };
-        super::super::scratch_volume::remove(instance);
-        let forced = matches!(force, Force::Immediately);
+        if !matches!(force, Force::ToStartAgain) {
+            super::super::scratch_volume::remove(instance);
+        }
+        let forced = !matches!(force, Force::OnlyIfTheGuestWillNotLeave);
         let released = live.held.release(instance, forced, self.jail.as_ref());
         // The lease is released whether or not the guest shut down cleanly. A machine that is
         // gone has no use for a namespace, a TAP, an address lease, or a port mapping, and

@@ -114,6 +114,12 @@ This is a known limit of the code: the runner cannot tell a request the owner re
 A peer link that died while idle is found dead only when the next request is written to it, so a `POST` that never reached the owner is also answered `502 FORWARD_OUTCOME_UNKNOWN`.
 The link is dropped on that failure, and the next call opens a new one.
 
+A client that stops reading a forwarded answer does not hold up the other answers from that owner.
+A forwarded answer may wait for its client for 120 seconds in all over each 4 MiB the client takes.
+Past that it is cut short: the stream is reset on HTTP/2 and HTTP/3, and the connection is closed on HTTP/1.1.
+A command stream cut this way has no closing event, and its command runs on to its own end.
+One link carries at most 512 forwarded calls at once, and a further one waits for one of them to end ([ADR 0112](../../engineering/adr/0112-runner-streams-journal-feed-and-intake-bounds.md)).
+
 ## Versions
 
 | Version | Surface digest | What changed |
@@ -325,6 +331,7 @@ The trusted host control plane sends POST /v1/sandboxes/{instance}/fork with the
 From 1.18 `shape` and `name` may be left out, and the child then takes the shape and name the source's record holds.
 The source must have been created with a tenant name and the child must use the same isolated network shape.
 The source can remain running.
+The child's `/etc/hosts` keeps the workload's own lines, and only the line that names the source is replaced ([ADR 0106](../../engineering/adr/0106-a-command-ends-when-its-group-lets-go-of-its-output.md)).
 A successful reply reports ready for the exact child instance.
 Retry with the same values to recover the original receipt.
 
@@ -383,7 +390,13 @@ No record holds the field, so it covers only the machine the request starts.
 `POST /v1/sandboxes/{instance}/restore`, `POST /v1/sandboxes/{instance}/fork` and `POST /v1/suspensions/{suspension}/resume` each start a new machine host and accept the same optional `keep_alive` from 1.18, `false` when absent ([ADR 0102](../../engineering/adr/0102-required-preparation-refusals-and-keep-alive-on-relaunch.md)).
 A restore, a fork or a resume that leaves it out returns the machine to the 30 minute idle ceiling, whatever its create asked for, so a caller that keeps a sandbox alive states the field on each of them.
 A sandbox with a volume that is stopped and started again by a create is kept only when that create states the field, and it may state it whether or not the first create did.
-A guest that reboots is started again by the same machine host and stays kept.
+A guest that reboots is started again by the same machine host and stays kept, on a new root disk of its Generation.
+A sandbox that was restored, forked or resumed is not started again, because its saved disk would be missing: its host releases the machine, and the sandbox reads `stopped` with the reason `machine_lost` ([ADR 0090](../../engineering/adr/0090-keep-alive-required-preparation-and-prewarm-revision.md)).
+A sandbox that is started again has the volume it has at that moment, not the one its create named.
+If the volume was detached while the sandbox ran, or the host's volume store does not confirm that the sandbox has it attached, the machine is not started again and the sandbox reads `stopped` with the reason `machine_lost` ([ADR 0098](../../engineering/adr/0098-volume-destroy-names-its-instance-and-launch-ownership-switch.md)).
+The store is given up to 10 seconds to confirm it and 120 seconds to check and open the volume, and the sandbox answers no other request until then.
+The volume keeps its data.
+A create of the same identity boots a lost sandbox again, also when it was lost while a command ran, which used to be refused with `409 state_conflict` ([ADR 0091](../../engineering/adr/0091-unfinished-operations-answer-operation-in-progress.md)).
 The public runner's restore route refuses the field with `400 invalid_input`, as its create does not accept it.
 A create repeated with the same `operation_id` and with `keep_alive` added or removed is refused with `409 state_conflict` while the first machine runs, so a `201` is never the answer for a machine that was not launched as the repeat asks.
 The guest agent has its own ceiling of 24 hours without a request from the host, which this field does not change, and an inspection is not such a request.
@@ -434,6 +447,7 @@ A close that is not answered `200` leaves the egress possibly open, and the serv
 `GET /v1/sandboxes/{instance}/network` answers `instance_id`, `base`, `current`, `window_id` and `expires_at`.
 `base` is the `egress` and `windowed` the create named, and is null for a sandbox whose create named no network or that this process did not create and found holding no bundle after a restart.
 It is the service's record and not a reading of the kernel, so a null `base` proves nothing about the sandbox's egress.
+A suspension that ends the sandbox ends its record too, also when the suspension store then refuses it, and leaves the record of a sandbox created under the same identity meanwhile ([ADR 0096](../../engineering/adr/0096-egress-windows-on-the-loopback-listener.md)).
 
 The service asks the host to close a window when its `ttl_ms` runs out, whether or not the caller returns, and keeps the window on record and keeps asking until the host confirms.
 The close does not wait for a command the sandbox is running: the machine host answers it on a second socket.
@@ -441,6 +455,9 @@ A machine host started by a build before that socket existed answers a close onl
 A restart of the service asks every sandbox on the host to deny before it closes anything else, because the service's timers ended with the previous process.
 Between the end of one process and the start of the next, no window is closed at its own `ttl_ms`.
 The machine host closes it by itself fifteen minutes after it was opened, which is the longest `ttl_ms` a caller may state; a machine host started by an earlier build holds no such timer.
+A restart of the host's network broker closes every open window and leaves the sandbox running, and its windows can be opened and closed and its tunnels dialled afterwards as before; earlier builds answered `409 egress_not_active` and a tunnel `404` until the sandbox was launched again.
+That also holds when the restart changed the broker's resolvers, protected ranges or lease plan; after a change of its uplink a window opens but carries no traffic until the sandbox is launched again.
+A sandbox whose network that restart could only cut off is refused both until it is launched again ([ADR 0083](../../engineering/adr/0083-network-ledger-retention-and-port-records.md)).
 None of this was observed on a KVM host.
 
 | Status and code | Meaning | Retryable |
@@ -456,6 +473,7 @@ None of this was observed on a KVM host.
 
 ## Destroy a durable volume
 
+The identity of a sandbox stays with its tenant for as long as a volume of that tenant is bound to it, also after the ended sandbox's record is gone, and for up to about a minute after the volume's destroy when the service could not give it back at once ([ADR 0055](../../engineering/adr/0055-release-terminal-machine-records.md)).
 `POST /v1/volumes/destroy` erases the volume's data, so its `instance_id` must be the instance the volume is bound to.
 A request that names any other instance answers `409 VolumeInstanceMismatch`, is not retryable, and changes nothing.
 It is distinct from `409 VolumeBusy`, which is a volume a machine still holds.
@@ -477,6 +495,7 @@ A deployment that wants the volumes only must add the variable to the same unit 
 
 A volume belongs to the tenant whose attach the host accepted, and that tenant alone may detach, destroy or read it or create a sandbox with it ([ADR 0053](../../engineering/adr/0053-durable-data-volume.md)).
 An attach by another tenant answers `409 VolumeBusy`.
+So does an attach of a volume that a running machine holds, also for the sandbox that owns it; before, that answered `409 VolumeFsckFailed`.
 One that names a sandbox of another tenant is answered `404 machine_not_found` before the volume is looked at.
 Until an attach has been accepted, its tenant is answered `404 VolumeMissing` on the other volume routes and on a create that names the volume.
 An attach that answers `503 ownership_unavailable` may have attached the volume; repeating it records the owner.
@@ -493,7 +512,9 @@ The caller has nothing to do for it: the service asks the host again when it ret
 The machine host that can name what is owed leaves by itself after ten minutes, so by the first of those requests it has usually left, and what it could not release may then stay on the host ([ADR 0096](../../engineering/adr/0096-egress-windows-on-the-loopback-listener.md)).
 A stop or a `DELETE` of the sandbox asks at once, and fails while the host does not confirm.
 A create, a resume or a fork into the same identity asks as well, which can take up to 120 seconds, and while the host does not confirm it is answered `409 operation_in_progress`, or `409 state_conflict` when the request states no API version from 1.18 on.
-A sandbox that cannot be suspended is answered `501 unsupported_backend` and runs on: one in a jail, one that was cold booted or launched from a checkpoint, one that is paused, one whose guest does not give back the memory it was resized to above what it started with, and one whose Generation declares a volume, whether or not its launch named one ([ADR 0034](../../engineering/adr/0034-per-sandbox-state-and-suspension.md)).
+The record of a suspended sandbox with published checkpoints is kept until they are discarded, so its owner can still list and discard them ([ADR 0055](../../engineering/adr/0055-release-terminal-machine-records.md)).
+A sandbox that cannot be suspended is answered `501 unsupported_backend` and runs on: one in a jail, one that was cold booted or launched from a checkpoint, one that is paused, one created with `network.windowed`, one whose guest does not give back the memory it was resized to above what it started with, and one whose Generation declares a volume, whether or not its launch named one ([ADR 0034](../../engineering/adr/0034-per-sandbox-state-and-suspension.md)).
+A sandbox created with `network.windowed` was suspended before, and what resumed from it could not open an egress window.
 A paused sandbox stays paused.
 The service takes a resized sandbox back to its starting memory before it suspends it, and asks for the earlier size again when the sandbox was not suspended.
 What the owner sets on the same service while the suspension is at work stands: after a `PATCH .../resources` that names `memory_mb` the service asks for that size and not the earlier one, unless that change was refused, and a range set or turned off through `PUT .../autosize` stays as it was set.
@@ -508,6 +529,7 @@ A repeat of a Suspension that expired answers `410 suspension_expired`, and one 
 
 `POST /v1/suspensions/{suspension}/resume` starts one sandbox from a Suspension, once ([ADR 0105](../../engineering/adr/0105-bounded-termination-waits-and-launch-settlement.md)).
 The `operation_id` and `instance_id` of another launch, a resume of another Suspension included, are refused with `409 state_conflict`, and the Suspension is kept.
+The resumed sandbox's `/etc/hosts` keeps the workload's own lines, and only the line that names the suspended sandbox is replaced ([ADR 0106](../../engineering/adr/0106-a-command-ends-when-its-group-lets-go-of-its-output.md)).
 A resume that answered has spent its Suspension, so the same request sent again answers `404 suspension_not_found`.
 A resume whose answer was lost while the Suspension is still held is sent again with the same `operation_id` and `instance_id`.
 It starts no second sandbox over a record that says the first one ran: the exact request is replayed while that record is active, and anything else is refused with `409 state_conflict`.
@@ -518,6 +540,7 @@ A resume whose machine ran and was not published leaves the Suspension in use: e
 `GET /v1/capacity`, `POST /v1/prepared/prune` and `PUT /v1/prewarm` read or change what every tenant on the host shares, so they answer the `soma-platform` tenant only.
 Any other caller receives `403 platform_only`.
 Before 1.17 these three answered every identified caller; [ADR 0115](../../engineering/adr/0115-platform-only-host-routes-and-admission-refusals.md) records why that changed within the major and what to change first.
+`POST /v1/prepared/prune` also refuses the Generation of every Suspension that has not expired, as `has_instances` with the Suspension's identity in `detail`, and removes nothing while a Suspension is being sealed or cannot be read ([ADR 0054](../../engineering/adr/0054-release-prepared-generations.md)).
 `GET /v1/prewarm` stays open to every identified caller.
 Its answer is the same for every tenant and describes the whole host: the memory budget and what is committed of it, every target with its image reference, Generation and memory, the counts of machines prepared, claimed and missed for each, and under `uncovered_demand` the image reference and memory of launches that no target covered.
 A tenant can therefore read which images the host keeps warm and which images other tenants launch there, with how often.
@@ -550,6 +573,7 @@ Since 1.18 ([ADR 0087](../../engineering/adr/0087-paged-listings-directory-modes
   With `parents` false a missing parent is refused `not_found` and an existing path `already_exists`.
   The mode is set on a directory the call created; a directory already there keeps its mode, and parents made on the way get the guest's default.
   A symbolic link to a directory counts as already there, so the directory it names keeps its mode and the link is never removed.
+  With `parents` and a `mode`, a path that ends in `/.` names the directory before it, and an absent path that ends in `..` is refused `wrong_kind`; before, both could answer success without the mode.
 - `filesystem/write` accepts `atomic`, which defaults to false.
   With `atomic` true the bytes fill a hidden sibling named `.soma-write-<random>` that is renamed over the target, so a reader sees the old file or the new one and a transfer that stops leaves the target as it was.
   The target must be a regular file or absent, and anything else is refused `wrong_kind`.
@@ -563,7 +587,7 @@ A request that states none of these fields is served exactly as before 1.18.
 A request whose head or body takes longer than 60 seconds in all to arrive receives `408 request_timeout`, and its connection is closed.
 A restore and a resume from a suspension count toward the concurrent create limit, and receive the same `503 runtime_busy` with `Retry-After: 0`.
 On the public runner a create, a fork and a restore hold their place in the runner's own create limit until the launch has ended, also when the create was answered early or its client went away, and one beyond the limit is answered `429 runtime_busy`.
-A restore there of a sandbox the runner has no record of is answered `429 runtime_busy` as well while a restarted runner has not yet recovered its sandboxes, and so is a fork that states an `operation_id` and whose new sandbox the runner has no record of ([ADR 0116](../../engineering/adr/0116-runner-project-scope-and-lifetime-ledger.md)).
+A restore there of a sandbox the runner has no record of is answered `429 runtime_busy` as well while a restarted runner has not yet recovered its sandboxes, and so is every fork whose source it has no record of, and a fork that states an `operation_id` and whose new sandbox it has no record of ([ADR 0116](../../engineering/adr/0116-runner-project-scope-and-lifetime-ledger.md)).
 Commands, filesystem calls and terminal calls wait for one turn at their sandbox.
 A read of one sandbox, a pause, a resume, a checkpoint, an egress open or close and the dial of a tunnel take no turn, but each asks the sandbox's machine host, which answers one request at a time, so behind a running command each waits on a worker as those calls do and is counted with them.
 So do `GET` and `PATCH .../resources` and `GET` and `PUT .../autosize`, which are counted the same way.
@@ -585,6 +609,8 @@ A stop, a suspension or a destroy waits at most 30 seconds for another operation
 `turn_busy` on these three routes is sent to a request that states `soma-api-version` 1.18 or later; a request that states an earlier version, or none, receives `500 state_store_failure` with `retryable` true, which is what the same conflict answered before 1.18.
 A stop so refused changed nothing, and a suspension so refused ended nothing but may leave the sandbox with less memory, as [Suspend a sandbox and resume it](#suspend-a-sandbox-and-resume-it) says; a destroy so refused has already closed the sandbox to new commands, or claimed the launch it waited behind, and the same destroy sent again finishes it.
 A stop or a suspension that was still releasing the machine when a destroy gave up behind it is answered `500 state_store_failure`, and the destroy sent again records the end.
+A destroy that gave up behind another destroy of the same sandbox leaves that one to finish, also when the sandbox keeps published checkpoints ([ADR 0105](../../engineering/adr/0105-bounded-termination-waits-and-launch-settlement.md)).
+A destroy that keeps published checkpoints leaves a stop it gave up behind to finish in the same way, and when that stop fails the sandbox runs on until the destroy is sent again.
 A destroy does not wait for a running command to end by itself: it asks the backend to release the machine under it.
 The KVM host cannot do that while the command runs, because a machine there answers one caller at a time: such a destroy waits up to 120 seconds, fails with the sandbox as it was, and succeeds when sent again after the command has ended.
 A connection beyond the service's connection limit receives `503 connection_limit`.

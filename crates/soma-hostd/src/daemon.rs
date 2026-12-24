@@ -42,6 +42,8 @@ use crate::{
     failure_code,
 };
 
+mod accept;
+
 /// Why the daemon could not serve.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DaemonError {
@@ -80,6 +82,9 @@ const MAXIMUM_CONNECTIONS: usize = 1024;
 
 /// Serves `runtime` on `socket` until the listener fails.
 ///
+/// Running out of descriptors or memory is not the listener failing: the connections being served
+/// give some back, so it is waited out.
+///
 /// Each connection is served on its own thread, because a connection is served for as long as its
 /// client lives: serving one on the accept loop would hold the daemon away from every client
 /// behind it.
@@ -104,21 +109,7 @@ where
     let listener = listen(socket)?;
     let open = Arc::new(AtomicUsize::new(0));
     loop {
-        // SAFETY: `accept4` only reads the listener descriptor; null address arguments are
-        // permitted.
-        let raw = unsafe {
-            libc::accept4(
-                listener.socket.as_raw_fd(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                libc::SOCK_CLOEXEC,
-            )
-        };
-        if raw < 0 {
-            return Err(DaemonError::Accept(errno()));
-        }
-        // SAFETY: `raw` is a freshly accepted descriptor owned by nothing else.
-        let connection = unsafe { OwnedFd::from_raw_fd(raw) };
+        let connection = accept::next(&listener.socket)?;
         // One above the ceiling closes as it is accepted, which the client reads as a closed
         // connection rather than as a daemon that never answers.
         if open.fetch_add(1, Ordering::AcqRel) >= MAXIMUM_CONNECTIONS {

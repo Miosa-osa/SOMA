@@ -3,7 +3,7 @@
 //! It lives apart from the request-shaped surface because it is not a route: the control plane
 //! never opens a file, it starts an Instance and the host decides which file that Instance owns.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 
 use soma_hostd::{FailureCode, InstanceId as HostInstance, Reply, Request};
 
@@ -69,7 +69,7 @@ impl VolumeClient {
             return Err(VolumeFailure::Unconfigured);
         };
         let instance = HostInstance::from_hex(instance).map_err(|_| VolumeFailure::Malformed)?;
-        match exchange(socket, &Request::VolumeOpen { instance })? {
+        match exchange(socket, &Request::VolumeOpen { instance }, None)? {
             Reply::VolumeOpened {
                 volume,
                 size_class_gib,
@@ -90,18 +90,23 @@ impl VolumeClient {
     /// Reads which volume one Instance owns, without attaching one to find out.
     ///
     /// A stop needs the identity of the volume it is detaching, and a read must not change the
-    /// state it is reporting.
+    /// state it is reporting. A caller that can do without the answer sets a `limit` on the wait,
+    /// and one that runs out is a transport failure.
     ///
     /// # Errors
     ///
     /// Returns a refusal when ownership cannot be determined. A sandbox without an owned
     /// volume, or a host without a configured volume store, answers `None`.
-    pub fn owned(&self, instance: &str) -> Result<Option<OwnedVolume>, VolumeFailure> {
+    pub fn owned(
+        &self,
+        instance: &str,
+        limit: Option<Duration>,
+    ) -> Result<Option<OwnedVolume>, VolumeFailure> {
         let Some(socket) = self.socket.as_deref() else {
             return Ok(None);
         };
         let instance = HostInstance::from_hex(instance).map_err(|_| VolumeFailure::Malformed)?;
-        match exchange(socket, &Request::VolumeOwned { instance }) {
+        match exchange(socket, &Request::VolumeOwned { instance }, limit) {
             Ok(Reply::VolumeOwned { volume, state }) => Ok(Some(OwnedVolume {
                 volume: volume.hex(),
                 state: refusal::state_name(state),

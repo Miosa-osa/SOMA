@@ -1,0 +1,175 @@
+//! The disk a machine its guest restarted starts again with, against a real volume store.
+//!
+//! The daemon serves its store on a socket and the machine is a [`Live`] with nothing behind it,
+//! so these prove which disk is chosen or refused, not that a guest boots on it.
+
+use soma::{BackendFailureKind, InstanceId};
+use soma_hostd::{AttachFrame, DetachFrame, OperationId, Reply, Request, RequestFingerprint};
+use soma_jail::ControlSocket;
+
+use super::{Duration, Live, Path, PathBuf, VolumeState, Workspace, call, owned_volume};
+use crate::backend::kvm::{
+    KvmBackend, Role, held::Held, jailed::Jailed, runtime::tests::host::Host,
+};
+
+const GIB: u32 = 1;
+
+fn machine(instance: &InstanceId) -> KvmBackend {
+    let (supervisor, _far) = ControlSocket::pair().expect("pair");
+    let mut backend = KvmBackend::owned_as(Role::MachineHost, None, Some("off".as_ref()))
+        .expect("a backend that registers nothing");
+    let held = Held::Jailed(Box::new(Jailed::for_test(supervisor)));
+    backend.live = Some(Live::for_test(instance, held));
+    backend
+}
+
+/// Attaches a volume to `instance`, and answers what detaches it and where its file is.
+pub(in crate::backend::kvm) fn attach(
+    socket: &Path,
+    instance: &InstanceId,
+) -> (DetachFrame, PathBuf) {
+    let detach = DetachFrame {
+        operation: OperationId::new([2; 16]).expect("operation"),
+        instance: soma_hostd::InstanceId::from_hex(instance.as_str()).expect("instance"),
+        volume: soma_hostd::VolumeId::new([7; 16]).expect("volume"),
+        fingerprint: RequestFingerprint::new([2; 32]).expect("fingerprint"),
+    };
+    let reply = call(
+        socket,
+        &Request::VolumeAttach(AttachFrame {
+            operation: OperationId::new([1; 16]).expect("operation"),
+            instance: detach.instance,
+            volume: detach.volume,
+            fingerprint: RequestFingerprint::new([1; 32]).expect("fingerprint"),
+            size_class_gib: GIB,
+            generation: soma_hostd::GenerationId::new([1; 32]).expect("generation"),
+            tenant: "tenant-alpha".to_owned(),
+        }),
+    );
+    assert!(
+        matches!(reply, Ok(Reply::VolumeAttached { .. })),
+        "{reply:?}"
+    );
+    let opened = call(
+        socket,
+        &Request::VolumeOpen {
+            instance: detach.instance,
+        },
+    );
+    let Ok(Reply::VolumeOpened { path, .. }) = opened else {
+        panic!("{opened:?}");
+    };
+    // The store of these tests formats nothing, so the disk it named is made here.
+    std::fs::write(&path, b"").expect("the volume's file");
+    (detach, path.into())
+}
+
+/// The launch does not say which: a live attach may have given the machine its volume.
+#[test]
+fn a_machine_starts_again_with_the_volume_the_store_says_it_owns() {
+    let host = Host::serve();
+    let instance = InstanceId::new("b1".repeat(16)).expect("instance");
+    let (DetachFrame { volume, .. }, path) = attach(host.socket(), &instance);
+    let workspace = machine(&instance).current_workspace(&instance);
+
+    let disk = workspace
+        .attachment(&instance, GIB, Some(host.socket()))
+        .expect("the volume it owns");
+
+    assert_eq!(&disk.id, volume.as_bytes());
+    assert_eq!(disk.path, path);
+    assert_eq!(
+        workspace.attachment(&instance, GIB, None).err(),
+        Some(BackendFailureKind::Unavailable),
+        "with no store to ask, nothing stands in for the volume"
+    );
+    let stranger = InstanceId::new("b2".repeat(16)).expect("instance");
+    assert_eq!(
+        workspace
+            .attachment(&stranger, GIB, Some(host.socket()))
+            .err(),
+        Some(BackendFailureKind::ResourceConflict),
+        "nor for one that belongs to another Instance"
+    );
+}
+
+#[test]
+fn a_detached_volume_is_not_attached_again_by_a_guest_restart() {
+    let host = Host::serve();
+    let instance = InstanceId::new("b3".repeat(16)).expect("instance");
+    let (detach, _path) = attach(host.socket(), &instance);
+    let mut backend = machine(&instance);
+    let refused = Some(BackendFailureKind::ResourceConflict);
+
+    // The guest let go of the volume, and the store's own record of it was not written.
+    backend.live.as_mut().expect("live").workspace_offline = true;
+    let workspace = backend.current_workspace(&instance);
+    assert_eq!(workspace, Workspace::Detached);
+    let disk = workspace.attachment(&instance, GIB, Some(host.socket()));
+    assert_eq!(disk.err(), refused);
+
+    // The store says detached, whatever this process believes.
+    let detached = call(host.socket(), &Request::VolumeDetach(detach));
+    assert!(matches!(detached, Ok(Reply::VolumeDetached { .. })));
+    let disk = Workspace::Durable.attachment(&instance, GIB, Some(host.socket()));
+    assert_eq!(disk.err(), refused);
+    let owned = call(
+        host.socket(),
+        &Request::VolumeOwned {
+            instance: detach.instance,
+        },
+    );
+    assert!(
+        matches!(owned, Ok(Reply::VolumeOwned { state, .. })
+            if state == soma_hostd::volume::VolumeState::Detached.code()),
+        "and the refusal left it detached"
+    );
+}
+
+/// Listens as the daemon does, answers `replies`, one connection each, and then takes one more
+/// request that it never answers. It gives up after [`SILENCE`], so a caller with no limit fails
+/// its test and does not hang it.
+fn falls_silent(socket: &Path, replies: Vec<Reply>) {
+    use rustix::net::{
+        AddressFamily, RecvFlags, SendFlags, SocketAddrUnix, SocketType, accept, bind, listen,
+        recv, send, socket as open,
+    };
+
+    let listener = open(AddressFamily::UNIX, SocketType::SEQPACKET, None).expect("socket");
+    bind(&listener, &SocketAddrUnix::new(socket).expect("address")).expect("bind");
+    listen(&listener, 4).expect("listen");
+    std::thread::spawn(move || {
+        for reply in replies {
+            let connection = accept(&listener).expect("a request");
+            recv(&connection, &mut [0_u8; 512], RecvFlags::empty()).expect("read");
+            send(&connection, &reply.encode(), SendFlags::empty()).expect("answered");
+        }
+        let _unanswered = accept(&listener);
+        std::thread::sleep(SILENCE);
+    });
+}
+
+const SILENCE: Duration = Duration::from_secs(10);
+
+/// The thread that waits for the store is the only one that answers for the Instance.
+#[test]
+fn a_store_that_stops_answering_does_not_hold_the_host() {
+    let instance = InstanceId::new("b4".repeat(16)).expect("instance");
+    let owned = Reply::VolumeOwned {
+        volume: soma_hostd::VolumeId::new([7; 16]).expect("volume"),
+        state: VolumeState::Attached.code(),
+    };
+    let (short, long) = (Duration::from_millis(200), SILENCE * 2);
+    // Silent at the first question, and then at the second: each has a limit of its own.
+    for (replies, limits) in [(vec![], (short, long)), (vec![owned], (long, short))] {
+        let directory = tempfile::tempdir().expect("directory");
+        let socket = directory.path().join("hostd.sock");
+        falls_silent(&socket, replies);
+        let started = std::time::Instant::now();
+
+        let disk = owned_volume(&instance, GIB, &socket, limits);
+
+        assert_eq!(disk.err(), Some(BackendFailureKind::Unavailable));
+        assert!(started.elapsed() < SILENCE / 2, "the wait has a limit");
+    }
+}

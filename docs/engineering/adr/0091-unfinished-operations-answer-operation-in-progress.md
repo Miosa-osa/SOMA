@@ -24,6 +24,8 @@ It writes nothing and releases nothing.
 An exact repeat of the launch that produced the active machine is replayed.
 A create of an identity whose machine is active answers `MachineAlreadyExists`, and a restore over one answers `OperationConflict`.
 Neither looks for a lost machine there, so a machine whose host is gone is reclaimed only by a create that gets the turn.
+A create that gets the turn reclaims such a machine whether its record says it was idle or running a command.
+As first built it reclaimed only an idle one, and a machine lost during a command, which an inspection reported as stopped and lost, refused every create with `OperationConflict` until a stop, a destroy or a command had ended its record.
 A same-request create that arrives after a launch recorded its failure and before it let go of the turn answers `ReplayUnavailable` with the recorded receipt.
 The record of an Instance that has ended, and an imported recovery, are no answer by themselves: whoever holds the turn over one is reading it, replacing it, or asking the backend for a release that is still owed.
 The launch waits for that holder, asking for the turn again every 20 milliseconds for at most 2 seconds, and returns `RecoveryRequired` when the turn is still held after that.

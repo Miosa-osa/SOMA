@@ -11,7 +11,7 @@ Carrying only a `dedicated_cpu: bool` flag across `soma`, `soma-api`, and `soma-
 ## Decision
 
 1. Introduce a portable `soma::CpuTier` enum (`Shared`, `Dedicated`, `Eco`, defaulting to `Shared`) and carry it across `LaunchMachineRequest`, `LaunchRequest`, `LaunchConfig`, runner `CreateParams`, `LaunchTuning`, `Live`, and `LaunchWire`.
-2. Accept `"eco"` alongside `"shared"` and `"dedicated"` in `CreateSandboxBody` (bumping `soma-api` to API `1.15`), runner `CreateParams`, and runner `LaunchConfig::validate`, rejecting unknown values with `"cpu_tier must be \"shared\", \"dedicated\", or \"eco\""`.
+2. Accept `"eco"` alongside `"shared"` and `"dedicated"` in `CreateSandboxBody` (bumping `soma-api` to API `1.16`), runner `CreateParams`, and runner `LaunchConfig::validate`, rejecting unknown values with `"cpu_tier must be \"shared\", \"dedicated\", or \"eco\""`.
 3. Serialize `LaunchWire::cpu_tier` only when non-default (`!CpuTier::is_shared`) so ordinary `shared` launches remain wire-compatible with older `machine-host` binaries while older hosts fail closed on `dedicated` or `eco` launches rather than running them under the wrong scheduling policy.
 4. Define `soma_jail::CPU_WEIGHT_ECO = 50` and `CpuSharePlan::with_cpu_weight` so KVM burst planning (`resize::burst::plan`) keeps the host's configured burst mode for `CpuTier::Eco` (no `CpuBurstMode::Strict` cap) while pinning cgroup v2 `cpu.weight` to `50` across jailed launch, prewarmed jailed worker claim, unjailed initial fit, live resize, autosize, and guest-triggered reboot relaunch.
 

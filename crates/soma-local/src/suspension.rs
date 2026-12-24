@@ -16,6 +16,8 @@ use soma::{
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod custody;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod holds;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod resume;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod store;
@@ -89,8 +91,18 @@ pub enum SuspensionFailure {
     NoImage,
     /// The read started and failed: the Instance has ended, and its receipt says Failed.
     Lost(Box<ExecutionReceipt>),
-    /// The Instance was suspended but the store refused the members; they are gone.
+    /// The Instance was suspended and has ended, but the store refused the members; they are gone.
+    Unsealed(String),
+    /// The suspension store could not be read or written.
     Store(String),
+}
+
+impl SuspensionFailure {
+    /// Whether the suspension that failed so ended its Instance.
+    #[must_use]
+    pub const fn ended(&self) -> bool {
+        matches!(self, Self::Lost(_) | Self::Unsealed(_))
+    }
 }
 
 impl From<ManagedFailure> for SuspensionFailure {

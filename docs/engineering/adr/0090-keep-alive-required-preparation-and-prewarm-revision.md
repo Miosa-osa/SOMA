@@ -38,6 +38,15 @@ An inspection that finds the machine gone ends the host too, and this host relea
 It then closes the connection without an answer, which the caller reads as an unavailable machine, and the caller's next look finds no host.
 A host whose network lease the broker did not confirm released keeps its name and stays to ask again (ADR 0096), so there the caller is told of a failure and not yet of a lost machine.
 
+A guest that restarts itself ends its machine too, and its host starts the Instance again in place.
+That start boots the Generation with a new root disk and never the checkpoint or the suspension the machine came from.
+A jailed machine reaches it since its worker is watched until it ends; before that a restart inside a jail started nothing.
+A machine launched by a restore, a fork or a resume is therefore not started again: it would answer as ready under the same identity without the disk it was given, and nobody would be told.
+Neither is a machine whose workspace volume was detached while it ran ([ADR 0098](0098-volume-destroy-names-its-instance-and-launch-ownership-switch.md)).
+The host releases such a machine and ends, and the sandbox reads as lost, whether or not it was asked to stay.
+A durable volume keeps its data, and a new restore of the checkpoint or a create starts the sandbox again.
+Whether a restart should bring back the disk the machine had is not decided.
+
 Any identified caller may set it, as any identified caller may create a sandbox: the machine still counts against capacity, and its record is still listed, stopped and destroyed like any other.
 A caller that sets it owns the machine until it ends it, so it must keep the identity it created.
 The field covers the machine that create starts and is not recorded; ADR 0102 says what a restore, a fork and a resume do.
@@ -92,4 +101,5 @@ Removing it needs a guest protocol decision and a KVM run.
 None of this was exercised on a KVM host.
 The tests cover the request path, the pool claim, the idle decision, the wire frame, the revision and the refusal mapping, on a host without `/dev/kvm`.
 `a_host_ends_with_its_dead_worker` and `a_host_asked_to_stay_ends_with_its_dead_worker_too` in `crates/soma-local/src/backend/kvm/host/serve/worker_tests.rs` drive the serve loop and its watcher over a child process that lives and is then killed.
+`only_a_machine_that_was_given_no_saved_disk_is_started_again` in the same file holds which machines a guest restart ends.
 `a_refused_inspection_of_a_dead_machine_returns_once_its_host_cannot_be_found` in the same file holds the order in which an inspection ends one.

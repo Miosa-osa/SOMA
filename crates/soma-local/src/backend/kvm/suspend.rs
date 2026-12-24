@@ -51,6 +51,28 @@ impl KvmBackend {
         let Some(live) = self.live_for(instance) else {
             return Err(absent);
         };
-        live.held.suspend(staging)
+        unless_windowed(live.windowed, || live.held.suspend(staging))
+    }
+}
+
+/// Reads a machine, unless it was launched with an egress a window can open.
+///
+/// A Suspension does not say so, and what resumed from it could never open one, so the machine is
+/// refused and runs on, as a checkpoint launch refuses a window.
+fn unless_windowed(
+    windowed: bool,
+    read: impl FnOnce() -> Result<bool, BackendFailureKind>,
+) -> Result<bool, BackendFailureKind> {
+    if windowed { Ok(false) } else { read() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unless_windowed;
+
+    #[test]
+    fn a_windowed_machine_is_refused_before_it_is_read() {
+        assert_eq!(unless_windowed(true, || panic!("read")), Ok(false));
+        assert_eq!(unless_windowed(false, || Ok(true)), Ok(true));
     }
 }

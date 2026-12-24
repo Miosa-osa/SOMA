@@ -66,6 +66,24 @@ impl LocalRuntime {
         }
     }
 
+    /// What the Suspensions here hold of the prepared store, for a prune.
+    ///
+    /// Read it after the listing the same prune reads: a sandbox suspended in between is in one of
+    /// them. Each Suspension is named by its own identity in place of an Instance's.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SuspensionFailure::Store`] when the store cannot be read, so nothing in the
+    /// prepared store can be shown unused.
+    pub fn suspension_holds(&self) -> Result<crate::InstanceHolds, SuspensionFailure> {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        return crate::suspension::Suspensions::at(&self.state_root)
+            .generation_holds()
+            .map_err(|error| SuspensionFailure::Store(error.to_string()));
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        Ok(crate::InstanceHolds::default())
+    }
+
     /// Destroys a Suspension without resuming it.
     ///
     /// # Errors

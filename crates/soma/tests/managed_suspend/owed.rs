@@ -2,7 +2,10 @@
 
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use soma::{
@@ -23,6 +26,7 @@ fn capturing(releases: impl IntoIterator<Item = Release>) -> (Engine<Capturing>,
     let backend = Capturing {
         inner,
         fails: false,
+        checkpoints: Arc::default(),
         releases: releases.into_iter().collect(),
     };
     (Engine::new(backend), calls)
@@ -57,6 +61,31 @@ fn a_capture_whose_release_did_not_complete_is_still_a_suspension_and_a_destroy_
         .expect("destroy");
     assert!(destroyed.receipt().cleanup().is_complete());
     assert_eq!(cleanups(&calls), 2);
+    assert_eq!(
+        engine.release_machine(&instance),
+        Ok(MachineRelease::Released)
+    );
+}
+
+/// The sweep removed the record, and the service then forgot who owned the sandbox, so no tenant
+/// could name the checkpoints it had published and they stayed on the host.
+#[test]
+fn a_suspended_instance_keeps_its_record_until_its_checkpoints_are_discarded() {
+    let (inner, _) = TestBackend::new(Mode::Happy);
+    let checkpoints = Arc::new(AtomicBool::new(true));
+    let mut engine = Engine::new(Capturing {
+        inner,
+        fails: false,
+        checkpoints: Arc::clone(&checkpoints),
+        releases: std::collections::VecDeque::new(),
+    });
+    let instance = launch(&mut engine);
+    engine
+        .suspend_machine(&suspend(&instance, '5'))
+        .expect("suspended");
+    assert_eq!(engine.release_machine(&instance), Ok(MachineRelease::Kept));
+
+    checkpoints.store(false, Ordering::SeqCst);
     assert_eq!(
         engine.release_machine(&instance),
         Ok(MachineRelease::Released)

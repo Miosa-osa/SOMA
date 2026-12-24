@@ -32,6 +32,8 @@ pub(in crate::backend::kvm) const COMMAND_CEILING: Duration = Duration::from_sec
 pub(super) enum Force {
     /// End the machine now. This is what a forced destroy is.
     Immediately,
+    /// End the machine now, and keep its scratch disk for the launch that follows at once.
+    ToStartAgain,
     /// Ask the guest to shut down, and end the machine when it will not.
     OnlyIfTheGuestWillNotLeave,
 }
@@ -94,7 +96,7 @@ impl KvmBackend {
         extras: LaunchExtras<'_>,
     ) -> Result<Launched, BackendFailure> {
         let (volume, mut scratch_guard) =
-            super::scratch_volume::resolve(&extras, instance, prepared)
+            super::scratch_volume::resolve(&extras, instance, &prepared.manifest.persistence)
                 .map_err(|kind| self.fail(operation, kind))?;
         let LaunchExtras {
             windowed,
@@ -302,4 +304,4 @@ mod live_for_test;
 pub(super) mod lookup;
 mod owed;
 mod resident;
-mod workspace;
+pub(super) mod workspace;

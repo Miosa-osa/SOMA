@@ -61,8 +61,13 @@ Entries reflink each other on XFS, so `du` over-counts what a removal frees.
 - The route is served with a facade, because the durable records are what say an entry is in use; a burst that holds every facade answers it `runtime_busy`, like any other route.
 - Holders are what this `soma-api`'s durable state records.
   Another process using the same store with a different state root (a `soma` CLI run, for example) is not visible to it, so a prune is for hosts where `soma-api` is the store's only user, which is how production hosts run.
-- SOMA has no suspended Instance yet: [ADR 0034](0034-per-sandbox-state-and-suspension.md) designs the Suspension but nothing writes one.
-  When it lands, its header binds the Generation it was launched from and must be added to the holders before a prune can run beside it.
+- A Suspension ([ADR 0034](0034-per-sandbox-state-and-suspension.md)) that has not expired holds the Generation its header names, because its resume launches that Generation again and the suspended Instance's own record names nothing any more.
+  It is refused as `has_instances`, with the Suspension's identity in `detail` where an Instance's would be.
+  A Suspension that is still being sealed, or whose header cannot be read, may need any entry, so nothing is removed while there is one, as for an Instance that names no Generation.
+  Discarding a damaged Suspension, which only the platform can do, lets the prune go on.
+  A suspension store that cannot be read refuses the prune with `instances_unavailable`.
+  An earlier revision of this record said that SOMA has no suspended Instance, and a prune could then remove what a resume needs.
+  `a_suspension_holds_its_generation_until_it_expires` in `crates/soma-local/src/suspension/tests.rs` pins what is held, over a real store of sealed files; nothing was run on KVM.
 - A leaked named head blocks every removal until an operator removes it; it belongs to no live Instance, so removing it is safe.
 - A removed reference is gone for this host: a prewarm set naming it is `unknown_reference`, and a launch for it is refused as not prepared.
 - An entry put back after an `in_use` descriptor check has no cached value, so the next lookup verifies and admits it again.

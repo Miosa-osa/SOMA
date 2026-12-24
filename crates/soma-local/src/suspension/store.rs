@@ -111,7 +111,7 @@ impl Suspensions {
         request: &SuspendRequest,
         receipt: &ExecutionReceipt,
     ) -> Result<Suspended, SuspensionFailure> {
-        let store_failure = |what: &str| SuspensionFailure::Store(what.to_owned());
+        let store_failure = |what: &str| SuspensionFailure::Unsealed(what.to_owned());
         let generation = receipt_generation(receipt).ok_or_else(|| store_failure("generation"))?;
         let shape = receipt.requested_shape();
         let created = now_unix();

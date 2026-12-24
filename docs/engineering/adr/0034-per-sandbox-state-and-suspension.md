@@ -240,9 +240,13 @@ Where this cut differs from the decision and the gates below, stated so nobody r
 - A machine that serves a volume is refused the same way and runs on, because a capture carries no volume data.
   Every launch of a Generation that declares a volume serves one: a launch that names none gets a scratch disk.
   So no sandbox of such a Generation can be suspended until a Suspension carries its volume or resumes over it, which is not designed.
+- A machine launched with an egress a window can open (`network.windowed`) is refused the same way and runs on.
+  A Suspension does not record it, and as first built the resumed sandbox could never open a window, with nothing said.
 - A paused machine is refused and stays paused.
   [ADR 0108](0108-local-suspension-custody-sealed-checkpoints-and-the-docker-contract.md) records how these refusals are made and what happened before.
 - A jailed machine refuses.
+- A seal that fails after the Instance has ended is `SuspensionFailure::Unsealed`, and `SuspensionFailure::Store` now means only that the store could not be read or written.
+  Both were `Store`, so the service could not tell a sandbox that runs on from one that has ended; it still answers both `500 suspension_store_failed`.
 - Expiry is checked when a Suspension is opened, not swept by a durable operation; there is no store ceiling at admission; the one-hour gap run and the secret-redelivery gate have not been run.
 
 ## Open, with the measurement that would settle each

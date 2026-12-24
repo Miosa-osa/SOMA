@@ -127,6 +127,41 @@ fn a_mark_remembers_that_its_resume_was_sent_again_over_an_unsettled_attempt() {
     assert!(both.unsure && both.ran);
 }
 
+/// The suspended Instance's record names nothing, so a prune removed the Generation its resume
+/// launches again.
+#[test]
+fn a_suspension_holds_its_generation_until_it_expires() {
+    let root = tempfile::tempdir().expect("root");
+    let suspensions = Suspensions::at(root.path());
+    assert_eq!(
+        suspensions.generation_holds().expect("no store yet"),
+        crate::InstanceHolds::default()
+    );
+    let live = sealed(root.path(), 1, now_unix() + 600);
+    let _expired = sealed(root.path(), 2, 2);
+    let named = |id: SuspensionId| InstanceId::new(id.hex()).expect("identity");
+    let generation = soma::GenerationId::new(format!("sha256:{}", "07".repeat(32)));
+    let holds = suspensions.generation_holds().expect("read");
+    assert_eq!(holds.held, [(named(live), generation.expect("generation"))]);
+    assert!(holds.unattributed.is_empty());
+
+    // One being sealed, and one whose header is damaged or gone, may need any of them.
+    let sealing = SuspensionId::new([3; 16]).expect("identity");
+    let _staged = suspensions.stage(sealing).expect("staged");
+    let damaged = sealed(root.path(), 4, now_unix() + 600);
+    fs::write(suspensions.root.join(damaged.hex()).join("header"), b"x").expect("damaged");
+    let headless = SuspensionId::new([5; 16]).expect("identity");
+    fs::create_dir_all(suspensions.root.join(headless.hex())).expect("directory");
+    let holds = suspensions.generation_holds().expect("read");
+    assert_eq!(holds.held.len(), 1);
+    assert_eq!(holds.unattributed, [sealing, damaged, headless].map(named));
+
+    // A store that cannot be listed says nothing of what it holds.
+    fs::remove_dir_all(&suspensions.root).expect("removed");
+    fs::write(&suspensions.root, b"not a directory").expect("written");
+    suspensions.generation_holds().expect_err("unreadable");
+}
+
 #[test]
 fn a_resume_asked_to_stay_launches_a_machine_that_is_kept() {
     let root = tempfile::tempdir().expect("root");

@@ -84,3 +84,36 @@ fn only_post_is_accepted_and_the_caller_must_be_identified() {
     let (status, _) = call(&mut facade, &anonymous("POST", PRUNE, ""));
     assert_eq!(status, 401, "an unidentified caller is refused");
 }
+
+/// A prune read only the sandboxes, so it removed the Generation a suspended one resumes from. The
+/// store is named by the environment, so the request is sent in a process of its own.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn a_prune_that_cannot_read_the_suspensions_plans_nothing() {
+    const STORE: &str = "SOMA_GENERATION_STORE";
+    if std::env::var_os(STORE).is_none() {
+        let root = std::env::temp_dir().join(format!("soma-prune-holds-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("an empty prepared store");
+        let name = "a_prune_that_cannot_read_the_suspensions_plans_nothing";
+        let ran = std::process::Command::new(std::env::current_exe().expect("this test"))
+            .args(["--exact", name])
+            .env(STORE, &root)
+            .output();
+        let _ignored = std::fs::remove_dir_all(&root);
+        let ran = ran.expect("the test runs again");
+        assert!(
+            ran.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ran.stdout)
+        );
+        return;
+    }
+    let mut facade = FakeFacade::new(Mode::Succeed);
+    let (status, answer) = call(&mut facade, &identified("POST", PRUNE, ""));
+    assert_eq!(status, 503, "{answer}");
+    assert_eq!(answer["error"]["code"], "instances_unavailable");
+    assert_eq!(
+        answer["result"]["reason"],
+        "the suspension store could not be read"
+    );
+}

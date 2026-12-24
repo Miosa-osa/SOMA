@@ -31,6 +31,12 @@ impl<F: SandboxFacade> SandboxStorage for FacadeLease<F> {
         self.deref_mut().suspension_tenant(suspension_id)
     }
 
+    fn suspension_holds(
+        &mut self,
+    ) -> Result<soma_local::InstanceHolds, soma_local::SuspensionFailure> {
+        self.deref_mut().suspension_holds()
+    }
+
     fn discard_suspension(
         &mut self,
         suspension_id: &str,
@@ -102,8 +108,9 @@ impl<F: SandboxFacade> SandboxStorage for FacadeLease<F> {
     fn volume_owned(
         &mut self,
         instance: &str,
+        limit: Option<std::time::Duration>,
     ) -> Result<Option<crate::volumes::OwnedVolume>, crate::volumes::VolumeFailure> {
-        self.deref_mut().volume_owned(instance)
+        self.deref_mut().volume_owned(instance, limit)
     }
 
     fn volume_binding(

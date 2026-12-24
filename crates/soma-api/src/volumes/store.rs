@@ -5,26 +5,10 @@ use soma_hostd::Reply;
 
 use super::VolumeFailure;
 
-/// How long the readiness read waits for the daemon, connect and answer together.
-///
-/// The capacity report can do without this reading, and its request holds a pooled facade while
-/// it waits, so a daemon that listens and does not answer costs a report this much and no more.
-#[cfg(target_os = "linux")]
-const READ_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
-
-/// Asks the daemon on `socket` for its store's readiness, within [`READ_LIMIT`].
-#[cfg(target_os = "linux")]
+/// Asks the daemon on `socket` for its store's readiness, within [`super::READ_LIMIT`].
 pub(super) fn read(socket: &std::path::Path) -> Result<VolumeStoreReport, VolumeFailure> {
-    let reply = soma_hostd::client::HostClient::connect_within(socket, READ_LIMIT)
-        .and_then(|client| client.call(&soma_hostd::Request::VolumeStoreRead))
-        .map_err(|_| VolumeFailure::Transport)?;
-    store_report_for(&reply)
-}
-
-/// A build with no host daemon socket has no store to read, and says so.
-#[cfg(not(target_os = "linux"))]
-pub(super) fn read(_socket: &std::path::Path) -> Result<VolumeStoreReport, VolumeFailure> {
-    Err(VolumeFailure::Unconfigured)
+    let request = soma_hostd::Request::VolumeStoreRead;
+    store_report_for(&super::exchange(socket, &request, Some(super::READ_LIMIT))?)
 }
 
 /// What the host's volume store says about accepting a new volume, as `GET /v1/capacity` states it.

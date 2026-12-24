@@ -113,6 +113,12 @@ pub struct FakeFacade {
     pub launched_cpu_tier: soma::CpuTier,
     /// The volume the host answers that this Instance owns.
     pub owned: Option<soma_api::volumes::OwnedVolume>,
+    /// The host daemon asked in place of `owned` for the volume an Instance owns.
+    pub volume_daemon: Option<soma_api::volumes::VolumeClient>,
+    /// How the next suspension ends its sandbox; without it one is refused.
+    pub suspends: Option<storage::Suspends>,
+    /// The sandboxes the record sweep finds ended.
+    pub ended: Vec<soma::InstanceId>,
     /// Every volume operation the routes asked for, by name.
     pub volume_operations: Vec<&'static str>,
     /// The volume an attach bound and the Instance it named, as the host daemon records it.
@@ -176,6 +182,9 @@ impl FakeFacade {
             launched_keep_alive: false,
             launched_cpu_tier: soma::CpuTier::Shared,
             owned: None,
+            volume_daemon: None,
+            suspends: None,
+            ended: Vec::new(),
             volume_operations: Vec::new(),
             volume_bound: None,
             stopped: false,

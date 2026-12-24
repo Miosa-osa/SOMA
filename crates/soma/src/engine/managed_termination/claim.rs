@@ -99,13 +99,17 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                         .map(|_| ())
                 }
                 // Whoever is ending it holds the turn and may yet fail and put the machine back
-                // to active. Its writes are against the revision this one replaces.
+                // to active. Its writes are against the revision this one replaces. One of the
+                // same kind is left to finish: taking its record would only fail both callers. A
+                // destroy that keeps published checkpoints is recorded as a stop, so that holds
+                // for two of those as well.
                 DurablePhase::Terminating {
                     active,
                     operation,
                     operation_id: existing,
                     ..
                 } if giving_up
+                    && operation != mode.operation()
                     && existing != *operation_id
                     && mode.may_finish(operation, false) =>
                 {

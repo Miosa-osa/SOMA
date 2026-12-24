@@ -13,6 +13,7 @@
 //! ([`owed`]). The one thing a host may leave on disk is the record of a jail its release could not prove gone ([`jail_record`]), which is
 //! what the next release of the Instance, finding no host, reclaims the jail from.
 
+mod accept;
 mod guest_end;
 mod idle;
 mod named;
@@ -116,8 +117,9 @@ pub(super) fn serve_machine(
         super::warm::warm(&mut backend, &instance);
     }
     let _ignored = std::fs::remove_file(guest_end::shutdown_marker(socket));
-    let mut restart =
-        |backend: &mut KvmBackend| restart::relaunch(backend, request, prepared).is_ok();
+    let mut restart = |backend: &mut KvmBackend, workspace| {
+        restart::relaunch(backend, request, prepared, workspace).is_ok()
+    };
     answer_until_released(listener, socket, &mut backend, (request, &mut restart))
 }
 
@@ -180,10 +182,7 @@ fn answer_until_released(
     guest_end::watch(socket.to_path_buf(), worker.pid());
     // What shuts this machine's egress window without waiting for this loop.
     let watch = window::Watch::start(socket, instance, backend.egress_denier(instance));
-    for accepted in listener.incoming() {
-        let Ok(mut stream) = accepted else {
-            break;
-        };
+    for mut stream in accept::connections(listener) {
         let Some(call) = requests::receive(&stream) else {
             continue;
         };
@@ -216,7 +215,8 @@ fn answer_until_released(
             if !reboot {
                 let _ignored = std::fs::write(guest_end::shutdown_marker(socket), b"");
             }
-            if restart::guest_ended(backend, socket, instance, reboot.then_some(&mut *restart)) {
+            let again = reboot && restart::may_start_again(request);
+            if restart::guest_ended(backend, socket, instance, again.then_some(&mut *restart)) {
                 worker.now(backend.worker_pid(instance));
                 guest_end::watch(socket.to_path_buf(), worker.pid());
                 watch.rebind(backend.egress_denier(instance));

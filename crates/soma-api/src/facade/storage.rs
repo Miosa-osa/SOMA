@@ -55,6 +55,20 @@ pub trait SandboxStorage {
         Err(unsupported_suspension())
     }
 
+    /// What the Suspensions of this facade still need of the prepared store, for a prune.
+    ///
+    /// The default holds no Suspension, as its [`Self::suspend`] makes none. A facade that
+    /// suspends must answer here, or a prune removes what its resumes launch from.
+    ///
+    /// # Errors
+    ///
+    /// Returns the typed suspension failure when they cannot be read.
+    fn suspension_holds(
+        &mut self,
+    ) -> Result<soma_local::InstanceHolds, soma_local::SuspensionFailure> {
+        Ok(soma_local::InstanceHolds::default())
+    }
+
     /// Discards a Suspension without resuming it.
     ///
     /// # Errors
@@ -177,11 +191,17 @@ pub trait SandboxStorage {
     ///
     /// The default answers that this host serves no volumes, which is what a service with no
     /// host control socket has to say rather than a refusal.
+    /// A caller that can do without the answer sets a `limit` on the wait for the daemon.
     ///
     /// # Errors
     ///
-    /// Returns the typed volume failure the host daemon refused with.
-    fn volume_owned(&mut self, _instance: &str) -> Result<Option<OwnedVolume>, VolumeFailure> {
+    /// Returns the typed volume failure the host daemon refused with, or the transport failure a
+    /// wait that ran out is.
+    fn volume_owned(
+        &mut self,
+        _instance: &str,
+        _limit: Option<std::time::Duration>,
+    ) -> Result<Option<OwnedVolume>, VolumeFailure> {
         Ok(None)
     }
 
