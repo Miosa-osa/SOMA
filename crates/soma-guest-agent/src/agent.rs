@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use soma_guest::GuestControl;
@@ -167,7 +168,11 @@ fn instance(
     // break every workload that binds to its own address.
     let installed = timings::measure(Measured::Network, || {
         if declared.net {
-            network_repair::repair(&network, &hostname)
+            network_repair::repair(
+                Path::new(network_repair::NAMES_DIRECTORY),
+                &network,
+                &hostname,
+            )
         } else {
             network_repair::repair_loopback_only()
         }
@@ -246,8 +251,14 @@ fn reconnect(
     }
     identity::set_clock(network.time_sample_nanos()).map_err(|_| Fault::Identity)?;
     if let Some(previous) = current_network {
-        network_repair::reconnect(previous, &network, &identity::hostname(next.instance()))
-            .map_err(|_| Fault::Network)?;
+        network_repair::reconnect(
+            Path::new(network_repair::NAMES_DIRECTORY),
+            previous,
+            &network,
+            &identity::hostname(next.instance()),
+            forking,
+        )
+        .map_err(|_| Fault::Network)?;
         *previous = network;
     }
     let transport = control::connect_vsock(network.vsock_cid(), Instant::now() + TRANSPORT_BUDGET)

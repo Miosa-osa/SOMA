@@ -56,6 +56,9 @@ A pass now visits the members in the order `/proc` lists them and not by ascendi
   `Signaled(9)` is now reported only for a command that something else killed with that signal.
 - The end of a command that hit its deadline, overflowed its output or lost its sink no longer kills every process in the guest.
   It kills what the command itself started: processes born at or after the command began that no older parent, process group or session ties to earlier work.
+  Start times are read in ticks of 10 ms, and a process born earlier in the tick the command began in counts as born with the command.
+  A daemon an earlier command started in that same tick can therefore be killed by the timeout of the next one, unless the survivor list names it.
+  The shell of the open terminal is exempt from that: the agent holds it and opens it only between commands, so the sweep takes it as older whatever its start time reads, and spares it, its session and what descends from it.
 - A process named in `/run/soma/survivors`, by its id, its group or its session, or living in a cgroup named there, is spared.
   The list is believed only as a regular file of at most 1 MiB; anything else at that path spares nothing.
   A line that is not UTF-8 is ignored like any other line that names nothing; before, it voided the whole list.
@@ -83,6 +86,7 @@ A pass now visits the members in the order `/proc` lists them and not by ascendi
   Before, all but the machine identity were opened whatever they were, so a FIFO at one of them held the agent on a fork or a resume, and a link was followed.
   A link or a FIFO at one of these paths is now replaced by the file.
   Every resume of a parked sandbox with a network writes the last two, whether or not its network changed.
+  A fork whose network is that of its source, as when neither holds a lease, writes `/etc/hosts` too; before, that file still named the source.
   A first version renamed a new file over all four each time; a review found that this failed the resume of a sandbox whose disk was full or that had mounted a file of its own on one of the paths, and left a container that had mounted the old file with the old content.
   The file in place keeps its owner and mode, and the new bytes go over the old ones before the rest is cut off, so a file that fits the blocks it has needs no free one.
   The repair still fails when the disk is full and one of the files is missing, empty, a link or a FIFO, and when a mount on one of the paths is read-only or no regular file.
@@ -160,6 +164,8 @@ They run the executor on the host, not in a guest.
   The last one blocks the name of the new file with a directory; no test here fills a disk or mounts a file.
 - `a_process_whose_name_the_kernel_cut_inside_a_character_has_a_row` and `a_member_whose_name_is_not_utf8_still_holds_the_pipe_it_inherited` cover names that are not UTF-8, each with a real process.
 - `a_listed_process_that_went_before_it_was_read_costs_one_more_pass_which_finds_its_child` covers the further reading of the sweep, and `a_job_that_ended_under_a_reading_is_worth_one_more_and_its_child_is_then_found` that of a terminal close, over a scripted table.
+- `a_held_terminal_shell_and_its_job_are_spared_when_the_times_say_they_are_the_commands` covers a terminal opened in the tick of the command, with a real shell whose start time is not before the command's.
+- `a_fork_names_itself_in_the_hosts_file_when_nothing_of_its_link_changed` covers the hosts file of such a fork and that a plain reconnect leaves the file alone, in a directory of the test's own.
 - `a_deep_line_of_descent_is_walked_once_and_a_pass_stops_when_its_time_does` counts the reads of a pass over a scripted table; no test measures how long a sweep takes.
 - `scripts/tests/persistence-gate-contract.sh` covers the gate against a fake adapter, with cases for a read that cannot be made, a survivor check that fails, a write that is dropped, a reboot and a restart that did not happen, and a restart into another binary than the one the evidence names.
 - `scripts/tests/stepa-gate-contract.sh` drives every adapter call, write, read, exec, stop, start, reboot, api-restart, the two identities, the runtime digest and an unknown one, through the generated adapter and the real helper against a strict ssh stub and a fake API, and runs gates 2 and 3 through them; before, it exercised `start` alone.

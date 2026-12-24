@@ -25,7 +25,8 @@ pub(super) struct Expired;
 /// group, and whatever it moved into a group or session of its own. The one thing this cannot
 /// tell apart is an orphan that an older daemon started in a brand-new session while the command
 /// ran; a daemon that does so names its cgroup in the survivor list, as the container engine
-/// does.
+/// does. Nor can it tell a process born in the same 10 ms tick as `since`, just before the
+/// command: that one counts as the command's (see [`crate::processes::ticks_since_boot`]).
 ///
 /// The guest decides how many processes there are and how deep they descend, so each is read
 /// once in a pass, each line of descent is walked once, and `expired` is asked before each read.

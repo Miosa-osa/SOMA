@@ -1,4 +1,5 @@
 use super::*;
+use crate::contained_read;
 
 #[test]
 fn resolver_and_hosts_files_are_rendered_from_launch_material() {
@@ -49,7 +50,7 @@ fn a_fifo_where_a_names_file_goes_is_replaced_and_never_waited_for() {
         .open(&paths[0])
         .expect("both ends");
 
-    assert_eq!(write_names(etc.path(), "resolver\n", "hosts\n"), Ok(()));
+    assert_eq!(names::write(etc.path(), "resolver\n", "hosts\n"), Ok(()));
 
     let read = |path| std::fs::read_to_string(path).expect("a file");
     assert_eq!(paths.each_ref().map(read), ["resolver\n", "hosts\n"]);
@@ -69,8 +70,35 @@ fn a_names_file_is_written_where_it_is_when_no_file_can_be_made_beside_it() {
         std::fs::File::open(path).expect("held")
     });
 
-    assert_eq!(write_names(etc.path(), "resolver\n", "hosts\n"), Ok(()));
+    assert_eq!(names::write(etc.path(), "resolver\n", "hosts\n"), Ok(()));
 
     let read = |file| std::io::read_to_string(file).expect("text");
     assert_eq!(held.map(read), ["resolver\n", "hosts\n"]);
+}
+
+#[test]
+fn a_fork_names_itself_in_the_hosts_file_when_nothing_of_its_link_changed() {
+    let etc = tempfile::tempdir().expect("directory");
+    let hosts = etc.path().join("hosts");
+    std::fs::write(&hosts, "10.0.0.2 soma-source\n").expect("file");
+    let network = LaunchNetwork::new(
+        3,
+        1,
+        [2, 0, 0, 0, 0, 1],
+        [10, 0, 0, 2],
+        30,
+        [10, 0, 0, 1],
+        [10, 0, 0, 1],
+        1,
+    )
+    .expect("network");
+    let reconnect = |name, forked| reconnect(etc.path(), &network, &network, name, forked);
+    let read = || std::fs::read_to_string(&hosts).expect("a file");
+
+    // The same sandbox on a new session keeps what the workload wrote there.
+    assert_eq!(reconnect("soma-source", false), Ok(()));
+    assert_eq!(read(), "10.0.0.2 soma-source\n");
+
+    assert_eq!(reconnect("soma-fork", true), Ok(()));
+    assert_eq!(read(), "127.0.0.1 localhost\n10.0.0.2 soma-fork\n");
 }

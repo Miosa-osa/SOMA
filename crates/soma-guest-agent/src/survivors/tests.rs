@@ -215,3 +215,48 @@ fn the_command_sweep_keeps_the_listed_survivor_and_kills_and_collects_the_stray(
     // SAFETY: killing the one child this test started and still has.
     unsafe { libc::kill(i32::try_from(survivor.id()).expect("pid"), libc::SIGKILL) };
 }
+
+#[allow(clippy::zombie_processes)]
+#[test]
+fn a_held_terminal_shell_and_its_job_are_spared_when_the_times_say_they_are_the_commands() {
+    use std::io::BufRead as _;
+
+    if !crate::alone::alone(
+        "survivors::tests::a_held_terminal_shell_and_its_job_are_spared_when_the_times_say_they_are_the_commands",
+    ) {
+        return;
+    }
+    // Read before the shell starts: its start time then never reads as older than the command,
+    // as when a terminal is opened in the tick the command begins in.
+    let since = processes::ticks_since_boot();
+    let mut shell = std::process::Command::new("/bin/sh")
+        .args(["-c", "setsid sleep 60 >/dev/null & echo $!; wait"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("shell");
+    let mut line = String::new();
+    std::io::BufReader::new(shell.stdout.take().expect("stdout"))
+        .read_line(&mut line)
+        .expect("the job's number");
+    let job: i32 = line.trim().parse().expect("the job's number");
+    let pid = i32::try_from(shell.id()).expect("pid");
+    let _held = held::hold(pid);
+
+    let row = |asked| {
+        [pid, job]
+            .contains(&asked)
+            .then(|| processes::row(asked))
+            .flatten()
+    };
+    let until = Instant::now() + Duration::from_secs(5);
+    sweep("/nonexistent", since, until, |_| Some(vec![pid, job]), &row);
+
+    let left = [pid, job].map(|pid| processes::row(pid).is_some_and(|process| !process.zombie));
+    for (pid, left) in [job, pid].into_iter().zip([left[1], left[0]]) {
+        if left {
+            // SAFETY: both processes are this test's, still running, and signalled by number.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    }
+    assert_eq!(left, [true, true], "the shell and its job");
+}

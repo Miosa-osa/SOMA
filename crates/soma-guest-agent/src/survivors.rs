@@ -88,6 +88,20 @@ fn sweep(
         .unwrap_or_default();
     let ids = survivor_ids(&text);
     let cgroups = spared_cgroups(&text);
+    // The agent opens a terminal only between commands and lets go of a command before its sweep,
+    // so a shell that is held here is older than the command, also when both started in one tick
+    // and the times alone would not say so. That spares what belongs to the shell as well.
+    let shells = held::held();
+    let row = &|pid| {
+        row(pid).map(|process| Process {
+            started: if shells.contains(&pid) {
+                0
+            } else {
+                process.started
+            },
+            ..process
+        })
+    };
     let expired = || Instant::now() >= until;
     let mut reaped = 0;
     // Listed processes without a row: gone since the listing, or kernel threads. Each asks for

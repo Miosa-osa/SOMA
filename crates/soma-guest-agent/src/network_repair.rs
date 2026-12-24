@@ -17,15 +17,16 @@ use std::path::Path;
 
 use soma_guest::LaunchNetwork;
 
-use crate::contained_read;
 use crate::ioctl;
 
 use self::encoding::{
     IFF_RUNNING, IFF_UP, IFREQ_DATA, IfReq, RouteEntry, flags_data, hwaddr_data, ifreq, inet_data,
 };
+use self::names::{hosts_file, resolver_file};
 
 mod down;
 mod encoding;
+mod names;
 mod target;
 
 pub use down::link_down;
@@ -33,7 +34,8 @@ pub use down::link_down;
 /// Interface name of the single virtio network device.
 pub const INTERFACE: &str = "eth0";
 const LOOPBACK: &str = "lo";
-const NAMES_DIRECTORY: &str = "/etc";
+/// Where the resolver and hosts files of the machine are.
+pub const NAMES_DIRECTORY: &str = "/etc";
 
 /// Redacted network-repair failure.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -67,13 +69,13 @@ pub enum NetworkStep {
     Resolver,
 }
 
-/// Installs the fresh network identity from the launch page.
+/// Installs the fresh network identity from the launch page, its two files in `names`.
 ///
 /// # Errors
 ///
 /// Returns [`NetworkStep::UnsupportedTarget`] when the compiled ABI is not the one whose
 /// request layouts are verified, otherwise the first failed step with its errno.
-pub fn repair(network: &LaunchNetwork, hostname: &str) -> Result<(), NetworkError> {
+pub fn repair(names: &Path, network: &LaunchNetwork, hostname: &str) -> Result<(), NetworkError> {
     target::require(target::COMPILED)?;
     let socket = control_socket()?;
     let flags = get_flags(&socket, INTERFACE, NetworkStep::LinkDown)?;
@@ -101,42 +103,39 @@ pub fn repair(network: &LaunchNetwork, hostname: &str) -> Result<(), NetworkErro
     set_flags(&socket, LOOPBACK, loopback | up, NetworkStep::LinkUp)?;
     set_flags(&socket, INTERFACE, flags | up, NetworkStep::LinkUp)?;
     change_default_route(&socket, network.gateway(), true)?;
-    let resolver = resolver_file(network.resolver());
     let hosts = hosts_file(hostname, network.address());
-    write_names(Path::new(NAMES_DIRECTORY), &resolver, &hosts)
-}
-
-/// Writes `resolv.conf` and `hosts` in `directory`, where a workload may have put anything.
-fn write_names(directory: &Path, resolver: &str, hosts: &str) -> Result<(), NetworkError> {
-    contained_read::replace(&directory.join("resolv.conf"), resolver.as_bytes(), 0o644)
-        .and_then(|()| contained_read::replace(&directory.join("hosts"), hosts.as_bytes(), 0o644))
-        .map_err(|error| NetworkError {
-            step: NetworkStep::Resolver,
-            errno: error.raw_os_error().unwrap_or(0),
-        })
+    names::write(names, &resolver_file(network.resolver()), &hosts)
 }
 
 /// Replaces the address, route, and resolver of one authenticated restored network.
 ///
+/// A machine that was `forked` has a new hostname, so the hosts file in `names` is written even when
+/// the link is the source's, as between two sandboxes that hold no lease.
+///
 /// # Errors
-/// Returns the first failed interface or route change with its errno.
+/// Returns the first failed interface, route or file change with its errno.
 pub fn reconnect(
+    names: &Path,
     previous: &LaunchNetwork,
     network: &LaunchNetwork,
     hostname: &str,
+    forked: bool,
 ) -> Result<(), NetworkError> {
     let same_link = previous.mac() == network.mac()
         && previous.address() == network.address()
         && previous.prefix_length() == network.prefix_length()
         && previous.gateway() == network.gateway()
         && previous.resolver() == network.resolver();
+    if same_link && forked {
+        return names::write_hosts(names, &hosts_file(hostname, network.address()));
+    }
     if same_link {
         return Ok(());
     }
     target::require(target::COMPILED)?;
     let socket = control_socket()?;
     change_default_route(&socket, previous.gateway(), false)?;
-    repair(network, hostname)
+    repair(names, network, hostname)
 }
 
 /// Raises loopback and installs nothing else, for a machine with no network device.
@@ -159,28 +158,6 @@ pub fn repair_loopback_only() -> Result<(), NetworkError> {
         LOOPBACK,
         loopback | IFF_UP | IFF_RUNNING,
         NetworkStep::LinkUp,
-    )
-}
-
-/// Renders the resolver configuration for the single launch resolver.
-#[must_use]
-pub fn resolver_file(resolver: [u8; 4]) -> String {
-    format!(
-        "nameserver {}\noptions timeout:2 attempts:2\n",
-        dotted(resolver)
-    )
-}
-
-/// Renders the hosts file binding the fresh hostname to the fresh address.
-#[must_use]
-pub fn hosts_file(hostname: &str, address: [u8; 4]) -> String {
-    format!("127.0.0.1 localhost\n{} {hostname}\n", dotted(address))
-}
-
-fn dotted(address: [u8; 4]) -> String {
-    format!(
-        "{}.{}.{}.{}",
-        address[0], address[1], address[2], address[3]
     )
 }
 

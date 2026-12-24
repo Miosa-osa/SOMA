@@ -42,7 +42,8 @@ pub fn holds(pid: i32) -> bool {
     held().contains(&pid)
 }
 
-fn held() -> Vec<i32> {
+/// The children held right now.
+pub fn held() -> Vec<i32> {
     HELD.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
