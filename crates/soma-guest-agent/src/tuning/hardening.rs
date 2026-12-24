@@ -98,7 +98,7 @@ pub(super) fn ensure_localhost() -> Result<(), String> {
     const MAX_HOSTS_BYTES: u64 = 4 * 1024 * 1024;
     // An image can put anything at the path, and neither reading nor writing it may hold init.
     let existing = match contained_read::regular(Path::new(HOSTS), MAX_HOSTS_BYTES) {
-        Ok(bytes) => String::from_utf8(bytes).unwrap_or_default(),
+        Ok(bytes) => bytes,
         Err(error)
             if matches!(
                 error.kind(),
@@ -107,20 +107,28 @@ pub(super) fn ensure_localhost() -> Result<(), String> {
         {
             return Err(short("hosts", &error));
         }
-        Err(_) => String::new(),
+        Err(_) => Vec::new(),
     };
-    let named = existing
-        .lines()
-        .any(|line| line.split_whitespace().any(|word| word == "localhost"));
+    with_localhost(existing).map_or(Ok(()), |text| {
+        fs::write(HOSTS, text).map_err(|error| short("hosts", &error))
+    })
+}
+
+/// The hosts file with a `localhost` line added, or `None` when it has one.
+///
+/// Every byte the image put there is kept, in whatever encoding its comments are.
+fn with_localhost(mut hosts: Vec<u8>) -> Option<Vec<u8>> {
+    let named = hosts
+        .split(u8::is_ascii_whitespace)
+        .any(|word| word == b"localhost");
     if named {
-        return Ok(());
+        return None;
     }
-    let mut text = existing;
-    if !text.is_empty() && !text.ends_with('\n') {
-        text.push('\n');
+    if hosts.last().is_some_and(|byte| *byte != b'\n') {
+        hosts.push(b'\n');
     }
-    text.push_str("127.0.0.1 localhost\n");
-    fs::write(HOSTS, text).map_err(|error| short("hosts", &error))
+    hosts.extend_from_slice(b"127.0.0.1 localhost\n");
+    Some(hosts)
 }
 
 /// Renders a labelled errno, matching the shape the sysctl writer reports.
@@ -131,6 +139,14 @@ fn short(label: &str, error: &std::io::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hosts_file_that_is_not_utf8_keeps_its_lines_when_localhost_is_added() {
+        let image = b"# caf\xe9\n10.0.0.9 db".to_vec();
+        let written = with_localhost(image).expect("no localhost yet");
+        assert_eq!(written, b"# caf\xe9\n10.0.0.9 db\n127.0.0.1 localhost\n");
+        assert_eq!(with_localhost(written), None);
+    }
 
     #[test]
     fn the_clear_request_is_the_kernel_clear_action() {

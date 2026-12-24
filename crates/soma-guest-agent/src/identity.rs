@@ -9,16 +9,17 @@ use std::fmt::Write;
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 
 use crate::boot::Declared;
+use crate::contained_read;
 use crate::mounts;
+use crate::processes;
 use crate::sizing::{SHM_DIRECTORY, scratch_tmpfs_options, shm_options};
 use crate::tuning;
 
 const HOSTNAME_SYSCTL: &str = "/proc/sys/kernel/hostname";
-const HOSTNAME_FILE: &str = "/etc/hostname";
-const MACHINE_ID_FILE: &str = "/etc/machine-id";
-const MACHINE_ID_STAGING: &str = "/etc/.machine-id.soma";
+const IDENTITY_DIRECTORY: &str = "/etc";
 const HOSTNAME_PREFIX: &str = "soma-";
 // The session filesystems carry only option strings: `nosuid` and `nodev` are mount flags, not
 // parameters, and the new mount API rejects them inside the option string.
@@ -137,16 +138,19 @@ pub(crate) fn repair_hostname(
     // overlay to write them to and skipped when there is not, rather than failing a boot over a
     // file the Generation deliberately made unwritable.
     if writable_root {
-        fs::write(HOSTNAME_FILE, format!("{name}\n"))
-            .map_err(|error| IdentityError::Hostname(errno(&error)))?;
-        fs::write(MACHINE_ID_STAGING, machine_id(instance))
-            .and_then(|()| {
-                fs::set_permissions(MACHINE_ID_STAGING, fs::Permissions::from_mode(0o444))
-            })
-            .and_then(|()| fs::rename(MACHINE_ID_STAGING, MACHINE_ID_FILE))
-            .map_err(|error| IdentityError::MachineId(errno(&error)))?;
+        write_identity_files(Path::new(IDENTITY_DIRECTORY), instance)?;
     }
     Ok(())
+}
+
+/// Writes `hostname` and `machine-id` in `directory`, where a workload may have put anything.
+fn write_identity_files(directory: &Path, instance: &[u8; 16]) -> Result<(), IdentityError> {
+    let name = format!("{}\n", hostname(instance));
+    contained_read::replace(&directory.join("hostname"), name.as_bytes(), 0o644)
+        .map_err(|error| IdentityError::Hostname(errno(&error)))?;
+    let id = machine_id(instance);
+    contained_read::replace(&directory.join("machine-id"), id.as_bytes(), 0o444)
+        .map_err(|error| IdentityError::MachineId(errno(&error)))
 }
 
 /// Whether this machine keeps `/tmp` on its writable root rather than in RAM.
@@ -178,7 +182,7 @@ fn is_mountpoint_in(mountinfo: &str, directory: &str) -> bool {
 fn unmount_existing(directory: &str) -> Result<(), IdentityError> {
     unmount_existing_with(
         directory,
-        || fs::read_to_string(MOUNTINFO).map(|info| is_mountpoint_in(&info, directory)),
+        || processes::text(MOUNTINFO).map(|info| is_mountpoint_in(&info, directory)),
         mounts::unmount,
     )
 }

@@ -11,12 +11,13 @@
 
 #![allow(unsafe_code)]
 
-use std::fs;
 use std::io;
 use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
+use std::path::Path;
 
 use soma_guest::LaunchNetwork;
 
+use crate::contained_read;
 use crate::ioctl;
 
 use self::encoding::{
@@ -32,8 +33,7 @@ pub use down::link_down;
 /// Interface name of the single virtio network device.
 pub const INTERFACE: &str = "eth0";
 const LOOPBACK: &str = "lo";
-const RESOLV_CONF: &str = "/etc/resolv.conf";
-const HOSTS_FILE: &str = "/etc/hosts";
+const NAMES_DIRECTORY: &str = "/etc";
 
 /// Redacted network-repair failure.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -101,8 +101,15 @@ pub fn repair(network: &LaunchNetwork, hostname: &str) -> Result<(), NetworkErro
     set_flags(&socket, LOOPBACK, loopback | up, NetworkStep::LinkUp)?;
     set_flags(&socket, INTERFACE, flags | up, NetworkStep::LinkUp)?;
     change_default_route(&socket, network.gateway(), true)?;
-    fs::write(RESOLV_CONF, resolver_file(network.resolver()))
-        .and_then(|()| fs::write(HOSTS_FILE, hosts_file(hostname, network.address())))
+    let resolver = resolver_file(network.resolver());
+    let hosts = hosts_file(hostname, network.address());
+    write_names(Path::new(NAMES_DIRECTORY), &resolver, &hosts)
+}
+
+/// Writes `resolv.conf` and `hosts` in `directory`, where a workload may have put anything.
+fn write_names(directory: &Path, resolver: &str, hosts: &str) -> Result<(), NetworkError> {
+    contained_read::replace(&directory.join("resolv.conf"), resolver.as_bytes(), 0o644)
+        .and_then(|()| contained_read::replace(&directory.join("hosts"), hosts.as_bytes(), 0o644))
         .map_err(|error| NetworkError {
             step: NetworkStep::Resolver,
             errno: error.raw_os_error().unwrap_or(0),

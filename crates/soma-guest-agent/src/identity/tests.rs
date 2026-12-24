@@ -149,3 +149,18 @@ fn setting_the_clock_without_privilege_fails_closed() {
         Err(IdentityError::Clock(libc::EPERM))
     ));
 }
+
+#[test]
+fn a_fifo_where_an_identity_file_goes_is_replaced_and_never_opened() {
+    let etc = tempfile::tempdir().expect("tempdir");
+    let paths = ["hostname", "machine-id", ".machine-id.soma"].map(|name| etc.path().join(name));
+    for path in &paths {
+        contained_read::fifo(path);
+    }
+
+    write_identity_files(etc.path(), &INSTANCE).expect("written");
+
+    let read = |index: usize| fs::read_to_string(&paths[index]).expect("a file");
+    assert_eq!(read(0), "soma-deadbeef0102\n");
+    assert_eq!(read(1), machine_id(&INSTANCE));
+}

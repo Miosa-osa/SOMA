@@ -77,6 +77,11 @@ impl<'a> Pass<'a> {
         Ok(!self.descends_from_older(pid)?)
     }
 
+    /// Whether [`Pass::is_stray`] asked for `pid` and it had no row.
+    pub(super) fn is_absent(&self, pid: i32) -> bool {
+        matches!(self.rows.get(&pid), Some(None))
+    }
+
     const fn older(&self, process: &Process) -> bool {
         process.started < self.since
     }

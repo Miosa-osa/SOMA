@@ -8,6 +8,7 @@
 #![allow(unsafe_code)]
 
 use std::fs;
+use std::io;
 
 use crate::descendants::other_pids;
 
@@ -29,6 +30,20 @@ pub struct Process {
     pub started: u64,
     /// Whether the process has exited and only waits to be reaped.
     pub zombie: bool,
+}
+
+/// Reads one file of `/proc` whose text can hold bytes a workload chose, such as a process name,
+/// a cgroup path or a mount point.
+///
+/// None of those has to be UTF-8, and the kernel cuts a process name at 15 bytes even inside a
+/// character. Such bytes come back as replacement characters: taken for a failed read they
+/// would hide the process, and every caller reads a failure as "gone".
+///
+/// # Errors
+///
+/// Returns the read failure, which for a process means that it has gone.
+pub fn text(path: &str) -> io::Result<String> {
+    fs::read(path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Reads one `/proc/<pid>/stat` line; `None` for a kernel thread or a line that is not one.
@@ -71,7 +86,7 @@ pub fn row(pid: i32) -> Option<Process> {
     if pid <= 1 || u32::try_from(pid) == Ok(std::process::id()) {
         return None;
     }
-    parse(pid, &fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+    parse(pid, &text(&format!("/proc/{pid}/stat")).ok()?)
 }
 
 /// The current time on the clock and in the unit `/proc/<pid>/stat` states start times in.
@@ -96,6 +111,34 @@ pub fn ticks_since_boot() -> u64 {
     seconds
         .saturating_mul(per_second)
         .saturating_add(nanoseconds.saturating_mul(per_second) / 1_000_000_000)
+}
+
+/// Starts `sleep` in a process group of its own, under a name whose fifteenth byte is the first
+/// half of a character, and returns once the kernel shows it. The caller collects it.
+#[cfg(test)]
+pub(crate) fn cut_name(stdout: std::process::Stdio) -> std::process::Child {
+    use std::os::unix::process::CommandExt as _;
+    use std::time::{Duration, Instant};
+
+    let directory = tempfile::tempdir().expect("directory");
+    // The kernel names a process after the path it was started from, not after `argv[0]`.
+    let program = directory.path().join("fourteen-bytes\u{e9}");
+    std::os::unix::fs::symlink("/bin/sleep", &program).expect("link");
+    let child = std::process::Command::new(&program)
+        .arg0("sleep")
+        .arg("30")
+        .stdout(stdout)
+        .process_group(0)
+        .spawn()
+        .expect("a child");
+    // `spawn` can return before the kernel has given the process its new name.
+    let until = Instant::now() + Duration::from_secs(10);
+    let stat = format!("/proc/{}/stat", child.id());
+    while String::from_utf8(fs::read(&stat).expect("child stat")).is_ok() {
+        assert!(Instant::now() < until, "the name was never cut");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    child
 }
 
 #[cfg(test)]
@@ -145,5 +188,16 @@ mod tests {
         assert!(this.started <= before, "{this:?} is older than {before}");
         assert!(before <= row.started && row.started <= after, "{row:?}");
         assert_eq!(row.parent, own);
+    }
+
+    #[test]
+    fn a_process_whose_name_the_kernel_cut_inside_a_character_has_a_row() {
+        let mut child = cut_name(std::process::Stdio::null());
+        let pid = i32::try_from(child.id()).expect("pid");
+        let found = row(pid);
+        child.kill().expect("kill");
+        child.wait().expect("reap");
+
+        assert_eq!(found.map(|row| row.pid), Some(pid));
     }
 }

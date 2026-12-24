@@ -13,7 +13,9 @@ use soma_guest::{FileFailure, FileOutcome, MAX_CHUNK_BYTES};
 
 use super::failure;
 
-/// Flags every open here carries, so that no path a workload controls can hold the agent.
+/// Flags every open here carries, so that no kind of file a workload puts at a path holds the agent.
+///
+/// A file system a guest process serves still can: see [`crate::contained_read`].
 ///
 /// Opening a FIFO blocks until a peer opens the other end, and the agent serves every request
 /// on its one thread, so a workload that put a FIFO where a file is read from would park the
@@ -93,7 +95,7 @@ pub(super) fn write(
     FileOutcome::Written { bytes: written }
 }
 
-/// Opens `path` without ever waiting on it and accepts only a regular file.
+/// Opens `path` without waiting for a peer to open it too, and accepts only a regular file.
 ///
 /// The kind is read from the descriptor rather than from the path, so what was checked is what
 /// is then read or written, whatever a workload renames into place meanwhile. Opening a

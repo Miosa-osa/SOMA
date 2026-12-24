@@ -20,7 +20,6 @@
 #![allow(unsafe_code)]
 
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -50,8 +49,9 @@ const SWEEP_POLL: Duration = Duration::from_millis(1);
 /// except the survivors named in `survivors`, and reaps until those are gone or `until` passes.
 ///
 /// `since` is [`processes::ticks_since_boot`] read before the command was spawned. The process
-/// table is read again on every pass, so a stray that forks while it is being killed is caught
-/// by the next one. The caller's bound ends a pass as well as the wait between two: the guest
+/// table is read again after every pass that killed a stray or found a listed process gone, so
+/// the child of one that forked while it was being killed, or forked and exited before it was
+/// read, is caught by the next one. The caller's bound ends a pass as well as the wait between two: the guest
 /// makes the table as long as it likes, so each stray is killed as it is found, and one the
 /// bound came before is left running.
 /// The reap never blocks: every process this sweep spares is still a child of init.
@@ -84,23 +84,29 @@ fn sweep(
 ) -> usize {
     let text = contained_read::regular(Path::new(survivors), MAX_SURVIVORS_BYTES)
         .ok()
-        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
         .unwrap_or_default();
     let ids = survivor_ids(&text);
     let cgroups = spared_cgroups(&text);
     let expired = || Instant::now() >= until;
     let mut reaped = 0;
+    // Listed processes without a row: gone since the listing, or kernel threads. Each asks for
+    // one more pass and not for one every time, because a kernel thread never gets a row.
+    let mut absent = BTreeSet::new();
     loop {
-        let mut killed = false;
+        let mut again = false;
         let mut pass = Pass::new(since, &ids, row, &expired);
         for pid in listing(&expired).unwrap_or_default() {
             match pass.is_stray(pid) {
                 Ok(true) => {}
-                Ok(false) => continue,
+                Ok(false) => {
+                    again |= pass.is_absent(pid) && absent.insert(pid);
+                    continue;
+                }
                 Err(Expired) => break,
             }
             if !cgroups.is_empty()
-                && fs::read_to_string(format!("/proc/{pid}/cgroup"))
+                && processes::text(&format!("/proc/{pid}/cgroup"))
                     .is_ok_and(|contents| cgroup_spared(&cgroups, &contents))
             {
                 continue;
@@ -108,10 +114,10 @@ fn sweep(
             // SAFETY: `kill` with a positive identifier has no memory preconditions; a stray
             // has a row, and `row` reads neither this process nor init (see `processes::row`).
             unsafe { libc::kill(pid, libc::SIGKILL) };
-            killed = true;
+            again = true;
         }
         reaped += held::reap_others();
-        if !killed || expired() {
+        if !again || expired() {
             return reaped;
         }
         thread::sleep(SWEEP_POLL);

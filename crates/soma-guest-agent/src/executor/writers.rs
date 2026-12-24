@@ -214,7 +214,7 @@ impl Table for Reading<'_> {
     }
 
     fn row(&self, pid: i32, group: i32) -> Row {
-        let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        let Ok(stat) = processes::text(&format!("/proc/{pid}/stat")) else {
             return Row::Gone;
         };
         match processes::parse(pid, &stat) {
@@ -283,7 +283,7 @@ fn running_threads(pid: i32, expired: &dyn Fn() -> bool) -> Option<Vec<i32>> {
         else {
             continue;
         };
-        if fs::read_to_string(format!("/proc/{pid}/task/{thread}/stat"))
+        if processes::text(&format!("/proc/{pid}/task/{thread}/stat"))
             .ok()
             .and_then(|stat| processes::parse(thread, &stat))
             .is_some_and(|row| !row.zombie)

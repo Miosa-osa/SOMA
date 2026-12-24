@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::fs;
 
 use super::*;
 
@@ -113,6 +114,48 @@ fn cgroup_lines_spare_the_named_subtree_and_never_the_root() {
 #[test]
 fn the_command_sweep_is_inert_outside_pid_one() {
     assert_eq!(sweep_command_strays(SURVIVORS_FILE, 0, Instant::now()), 0);
+}
+
+#[allow(clippy::zombie_processes)]
+#[test]
+fn a_listed_process_that_went_before_it_was_read_costs_one_more_pass_which_finds_its_child() {
+    if !crate::alone::alone(
+        "survivors::tests::a_listed_process_that_went_before_it_was_read_costs_one_more_pass_which_finds_its_child",
+    ) {
+        return;
+    }
+    let since = processes::ticks_since_boot();
+    let child = std::process::Command::new("/bin/sleep")
+        .arg("60")
+        .spawn()
+        .expect("the child left behind");
+    let child = i32::try_from(child.id()).expect("pid");
+    // No process has the parent's number: it forked the child and exited after the listing
+    // that names it and not the child. It is listed for ever after, as a kernel thread is.
+    let parent = i32::MAX;
+    let passes = Cell::new(0);
+    let listing = |_: &dyn Fn() -> bool| {
+        passes.set(passes.get() + 1);
+        Some(if passes.get() == 1 {
+            vec![parent]
+        } else {
+            vec![parent, child]
+        })
+    };
+    let row = |pid| (pid == child).then(|| processes::row(pid)).flatten();
+    let until = Instant::now() + Duration::from_secs(30);
+
+    let reaped = sweep("/nonexistent", since, until, listing, &row);
+    let settled = Instant::now() < until;
+    let left = processes::row(child).is_some();
+    if left {
+        // SAFETY: killing the one child this test started, which nothing has collected.
+        unsafe { libc::kill(child, libc::SIGKILL) };
+    }
+
+    assert!(!left, "the child outlived the sweep");
+    assert_eq!(reaped, 1);
+    assert!(settled, "the sweep never settled");
 }
 
 // The sweep under test is what reaps the stray, as init does for any orphan.

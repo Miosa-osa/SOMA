@@ -34,3 +34,43 @@ fn reading_flags_of_a_missing_interface_fails_with_a_kernel_errno() {
     assert_eq!(error.step, NetworkStep::LinkDown);
     assert_eq!(error.errno, libc::ENODEV);
 }
+
+#[test]
+fn a_fifo_where_a_names_file_goes_is_replaced_and_never_waited_for() {
+    let etc = tempfile::tempdir().expect("directory");
+    let paths = ["resolv.conf", "hosts"].map(|name| etc.path().join(name));
+    for path in &paths {
+        contained_read::fifo(path);
+    }
+    // With its other end open the first one no longer refuses a writer.
+    let _reader = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&paths[0])
+        .expect("both ends");
+
+    assert_eq!(write_names(etc.path(), "resolver\n", "hosts\n"), Ok(()));
+
+    let read = |path| std::fs::read_to_string(path).expect("a file");
+    assert_eq!(paths.each_ref().map(read), ["resolver\n", "hosts\n"]);
+}
+
+#[test]
+fn a_names_file_is_written_where_it_is_when_no_file_can_be_made_beside_it() {
+    let etc = tempfile::tempdir().expect("directory");
+    let paths = ["resolv.conf", "hosts"].map(|name| etc.path().join(name));
+    // A full disk refuses the file beside each one; so does a directory at its name.
+    for name in [".resolv.conf.soma", ".hosts.soma"] {
+        std::fs::create_dir(etc.path().join(name)).expect("directory");
+    }
+    // What a container that mounted the file holds is the file itself and not its name.
+    let held = paths.each_ref().map(|path| {
+        std::fs::write(path, "what an earlier network left, and longer").expect("file");
+        std::fs::File::open(path).expect("held")
+    });
+
+    assert_eq!(write_names(etc.path(), "resolver\n", "hosts\n"), Ok(()));
+
+    let read = |file| std::io::read_to_string(file).expect("text");
+    assert_eq!(held.map(read), ["resolver\n", "hosts\n"]);
+}

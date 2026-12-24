@@ -15,6 +15,7 @@
 
 #![allow(unsafe_code)]
 
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{ErrorKind, Read as _, Write as _};
 use std::os::fd::{AsRawFd as _, OwnedFd, RawFd};
@@ -23,7 +24,8 @@ use std::time::{Duration, Instant};
 
 use soma_guest::{MAX_PTY_CHUNK_BYTES, PtyFailure, PtyOutcome, PtySize};
 
-use crate::{held, pid1, pidfd, processes};
+use crate::processes::{self, Process};
+use crate::{descendants, held, pid1, pidfd};
 
 use super::device;
 
@@ -136,7 +138,7 @@ impl Session {
     /// An interactive shell puts every job in a process group of its own, so killing the shell's
     /// group reaches the shell and nothing else. What the jobs share is the session, so every
     /// process in it is killed, and the table is read again until none is left, because a job
-    /// can fork between the reading and the signal.
+    /// can fork between the reading and the signal (see [`members`]).
     ///
     /// Members are found by the session's number, which is the shell's. That number is the
     /// shell's for exactly as long as the shell is unreaped, and the session holds the shell
@@ -146,16 +148,16 @@ impl Session {
     /// search ends before it starts, which is right, because the number may be a stranger's.
     pub(super) fn end(self) {
         let until = Instant::now() + TEARDOWN_BUDGET;
+        let mut gone = BTreeSet::new();
         while pidfd::signal(&self.shell, libc::SIGKILL) {
-            let members: Vec<i32> = processes::table()
-                .into_iter()
-                .filter(|process| process.session == self.sid && !process.zombie)
-                .map(|process| process.pid)
-                .collect();
-            for pid in &members {
-                kill(*pid);
+            let listed = descendants::other_pids();
+            let Some(members) = members(self.sid, listed, &processes::row, &mut gone) else {
+                break;
+            };
+            for pid in members {
+                kill(pid);
             }
-            if members.is_empty() || Instant::now() >= until {
+            if Instant::now() >= until {
                 break;
             }
             thread::sleep(TEARDOWN_POLL);
@@ -164,6 +166,31 @@ impl Session {
         drop(self);
         pid1::reap_orphans();
     }
+}
+
+/// The running members of `session` among the `listed` processes, or `None` when there is none
+/// and nothing suggests that another reading would find one.
+///
+/// A job that ends between the listing and its own reading may have left a child the listing
+/// does not name. So the first time a process has no row, or is a member that has exited, the
+/// table is worth reading again; `gone` holds those already counted, since a kernel thread never
+/// has a row and an exited job keeps its own until init collects it.
+fn members(
+    session: i32,
+    listed: Vec<i32>,
+    row: &dyn Fn(i32) -> Option<Process>,
+    gone: &mut BTreeSet<i32>,
+) -> Option<Vec<i32>> {
+    let mut running = Vec::new();
+    let mut again = false;
+    for pid in listed {
+        match row(pid) {
+            Some(process) if process.session != session => {}
+            Some(process) if !process.zombie => running.push(pid),
+            _ => again |= gone.insert(pid),
+        }
+    }
+    (again || !running.is_empty()).then_some(running)
 }
 
 /// Reports the one end of a stream.
@@ -236,4 +263,37 @@ fn set_nonblocking(fd: RawFd) {
     // SAFETY: `fcntl` with `F_SETFL` takes one integer flag word and only changes the file
     // status flags of the descriptor this session owns.
     unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_job_that_ended_under_a_reading_is_worth_one_more_and_its_child_is_then_found() {
+        let row = |pid| {
+            let (session, zombie) = match pid {
+                30 => (30, true),
+                41 => (30, false),
+                50 => (50, false),
+                _ => return None,
+            };
+            Some(Process {
+                pid,
+                parent: 1,
+                group: pid,
+                session,
+                started: 1,
+                zombie,
+            })
+        };
+        let mut gone = BTreeSet::new();
+        let mut read = |listed: &[i32]| members(30, listed.to_vec(), &row, &mut gone);
+
+        // 40 forked 41 and exited after it was listed; 30 is the exited shell.
+        assert_eq!(read(&[30, 40, 50]), Some(vec![]));
+        assert_eq!(read(&[30, 41, 50]), Some(vec![41]));
+        // What was counted once, and a stranger, ask for no further reading.
+        assert_eq!(read(&[30, 40, 50]), None);
+    }
 }

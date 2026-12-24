@@ -255,3 +255,17 @@ fn a_process_whose_first_thread_has_exited_still_holds_what_its_other_threads_do
         "a zombie row with a running thread was taken for gone"
     );
 }
+
+#[test]
+fn a_member_whose_name_is_not_utf8_still_holds_the_pipe_it_inherited() {
+    let (reader, writer) = std::io::pipe().expect("pipe");
+    let pipes = Pipes::of([&File::from(OwnedFd::from(reader))]);
+    let mut child = crate::processes::cut_name(writer.into());
+    let pid = i32::try_from(child.id()).expect("pid");
+    let row = reading(&pipes).row(pid, pid);
+    let holding = reading(&pipes).holding(pid);
+    child.kill().expect("kill");
+    child.wait().expect("reap");
+
+    assert_eq!((row, holding), (Row::Member, Holding::Held));
+}
