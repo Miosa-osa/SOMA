@@ -106,6 +106,24 @@ A pass now visits the members in the order `/proc` lists them and not by ascendi
 - None of this helps when the path lies on a file system that a guest process serves (FUSE).
   Every open, read and rename there waits for that process, whatever the open flags are, and the time limit of the sweep starts to count only between reads.
   A guest that does this to itself holds its own agent until the host's limits end the session or the machine; refusing every path that crosses a mount would also refuse volumes and `/run`.
+  Starting a command waits there too, when its working directory or its program is on such a file system: the agent waits for the new process to run its program, and the command's own timeout is not looked at until it does.
+  A command whose start is held past its timeout and the host's delivery grace therefore costs the sandbox, where every other command that runs over is reported as `TimedOut`.
+  A deadline on the start alone would not keep the sandbox.
+  A process that waits for an answer the file system has already been asked for does not end when it is killed, and for a command that names no user the C library the agent is built with holds a process-wide lock until the new process runs its program, so every later command would wait behind it.
+  The first was read from the kernel's source and the second from the library the toolchain ships; neither was tried.
+
+### What the agent waits for and holds
+
+These were found by reading in a later review, and hold for Generations built with the agent that carries them.
+
+- A shutdown or restart asked for inside the guest gives processes 3 seconds to exit, and ends earlier when none is left that can.
+  Before, it counted the kernel's own threads, which never exit, so every such shutdown took the whole 3 seconds.
+- A terminal opened before any command gets the descriptor limit commands get, 65,536, where it kept 1024.
+- The agent counts the output of a running command and keeps no copy of it, where it kept all of it until the command ended.
+- A listing without details ends before it would overflow one record and says that more remain, as the detailed one does.
+  Before, a directory of long names overflowed the record and ended the agent's session, which costs the sandbox.
+  A host built before the detailed listing asks for one, and so does a current host when the guest's agent is below API level 2.
+  Those agents are older than this fix, so a sandbox of such a Generation is still lost to a directory of long names until the Generation is rebuilt.
 
 ### A reconnected session closes the terminal
 
@@ -139,7 +157,11 @@ None of this was run against a host: the contracts below use a fake API and an s
 ## Consequences
 
 - `sh -c 'sleep 1000 & echo hi'` runs to its timeout where it returned zero in about 100 milliseconds.
-  A background process meant to outlive its command must leave the group, with `setsid`, or redirect both its standard output and standard error.
+  A background process meant to outlive its command must leave the group, with `setsid`.
+  Redirecting both its standard output and standard error only lets the command end at once: the process is still in the group and is killed with it.
+  `nohup` changes neither: it redirects an output only when that is a terminal, and a command's outputs are pipes.
+  So `sh -c 'nohup server & echo up'` runs to its timeout, and the server, still in the group, is killed then.
+  One that leaves the group redirects both as well, for the reason the consequence on a detached process below gives.
 - A group that keeps starting short-lived processes after the command's own process exited is treated as still holding the output and runs to its deadline, even when that loop redirected its output.
 - A command can end up to 100 milliseconds later than before when a group member exits during a check, and on a guest with heavy unrelated process churn occasionally another 100 milliseconds later.
 - A process that forks a holder and closes its own copy twice within one reading of the table can still be missed; `writers::held` states this.

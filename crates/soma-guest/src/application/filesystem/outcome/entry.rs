@@ -37,6 +37,14 @@ pub struct DirectoryEntry {
     pub kind: EntryKind,
 }
 
+impl DirectoryEntry {
+    /// Bytes this entry takes in an encoded listing.
+    #[must_use]
+    pub const fn encoded_len(&self) -> usize {
+        1 + 2 + self.name.len()
+    }
+}
+
 impl fmt::Debug for DirectoryEntry {
     /// Names the kind and the name length, never the name, which is tenant data.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {

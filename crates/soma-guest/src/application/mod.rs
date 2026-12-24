@@ -21,7 +21,7 @@ pub use filesystem::{
 pub use guest::GuestMessage;
 pub use host::HostMessage;
 pub use operation::OperationId;
-pub use output::OutputChunk;
+pub use output::{MAX_OUTPUT_CHUNK_BYTES, OutputChunk};
 pub use pty::{
     MAX_PTY_CHUNK_BYTES, MAX_PTY_COLUMNS, MAX_PTY_ROWS, MAX_PTY_WAIT_MILLIS, PtyFailure,
     PtyOutcome, PtyRequest, PtySize,

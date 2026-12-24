@@ -26,7 +26,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{console, descendants, pid1};
+use crate::{console, descendants, pid1, processes};
 
 /// The signals a guest shutdown or restart arrives as.
 const REQUESTS: [i32; 4] = [libc::SIGUSR2, libc::SIGTERM, libc::SIGUSR1, libc::SIGINT];
@@ -155,7 +155,7 @@ fn end(request: Request) -> ! {
     // SAFETY: `kill(-1, …)` from init signals every process except init itself.
     unsafe { libc::kill(-1, libc::SIGTERM) };
     let deadline = Instant::now() + GRACE;
-    while Instant::now() < deadline && !descendants::other_pids().is_empty() {
+    while Instant::now() < deadline && any_running(descendants::other_pids()) {
         pid1::reap_orphans();
         thread::sleep(Duration::from_millis(100));
     }
@@ -170,6 +170,21 @@ fn end(request: Request) -> ! {
         Request::Restart | Request::CtrlAltDel => console::report(&request.announcement()),
     }
     pid1::poweroff()
+}
+
+/// Whether a process that a signal can end still runs among `pids`.
+///
+/// A kernel thread has no row and never exits, and an exited process that its owner holds, or whose
+/// parent does not collect it, has nothing left to write. A process whose first thread has exited
+/// reads as exited while its others run on.
+fn any_running(pids: impl IntoIterator<Item = i32>) -> bool {
+    pids.into_iter().any(|pid| {
+        processes::row(pid).is_some_and(|process| {
+            !process.zombie
+                || processes::running_threads(pid, &|| false)
+                    .is_none_or(|running| !running.is_empty())
+        })
+    })
 }
 
 /// The commands every instance gets, whatever its image: one that asks init, and the four names
@@ -224,65 +239,4 @@ fn errno() -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_commands_are_installed_once_and_an_image_s_own_is_kept() {
-        let directory = std::env::temp_dir().join(format!("soma-power-{}", std::process::id()));
-        let _ignored = std::fs::remove_dir_all(&directory);
-        std::fs::create_dir_all(&directory).expect("directory");
-        std::fs::write(directory.join("reboot"), b"image's own").expect("image command");
-        assert_eq!(install_into(&directory), 4);
-        assert_eq!(
-            std::fs::read(directory.join("reboot")).expect("kept"),
-            b"image's own"
-        );
-        assert!(
-            std::fs::read_to_string(directory.join("miosa-power"))
-                .expect("installed")
-                .contains("kill \"-$signal\" 1")
-        );
-        assert_eq!(
-            install_into(&directory),
-            0,
-            "a second boot installs nothing"
-        );
-        let _ignored = std::fs::remove_dir_all(&directory);
-    }
-
-    #[test]
-    fn each_init_shutdown_signal_names_its_request() {
-        assert_eq!(Request::from_signal(libc::SIGUSR2), Some(Request::PowerOff));
-        assert_eq!(Request::from_signal(libc::SIGTERM), Some(Request::Restart));
-        assert_eq!(Request::from_signal(libc::SIGUSR1), Some(Request::Halt));
-        assert_eq!(
-            Request::from_signal(libc::SIGINT),
-            Some(Request::CtrlAltDel)
-        );
-        assert_eq!(Request::from_signal(libc::SIGHUP), None);
-    }
-
-    #[test]
-    fn only_a_restart_prints_a_line_the_host_reads_as_one() {
-        let lines = [
-            Request::Restart,
-            Request::CtrlAltDel,
-            Request::PowerOff,
-            Request::Halt,
-        ]
-        .map(|request| console::bounded_line(&request.announcement()));
-        let read = |line: &String| soma_guest::RESTART_REQUEST_LINES.contains(&line.trim_end());
-        assert!(lines[..2].iter().all(read));
-        assert!(!lines[2..].iter().any(read));
-    }
-
-    /// The test process is not init, so the request is read and never acted on.
-    #[test]
-    fn a_shutdown_signal_arrives_as_its_request() {
-        let read_end = install().expect("handlers installed");
-        // SAFETY: `raise` sends the signal to this process, whose handler only writes a byte.
-        unsafe { libc::raise(libc::SIGUSR2) };
-        assert_eq!(next(read_end), Some(Request::PowerOff));
-    }
-}
+mod tests;

@@ -14,7 +14,7 @@ A failed pause stays reclaimable and cannot be relabeled successful by a retry.
 A request made before launch or after teardown leaves the machine state intact.
 
 The sandbox worker answers a pause request only after the engine acknowledges it.
-The worker refuses guest commands while paused and releases a paused guest directly when the controlling session closes.
+The worker refuses guest commands while paused, and resumes a paused guest that is stopped so that it can write what it holds ([ADR 0090](0090-keep-alive-required-preparation-and-prewarm-revision.md#a-guest-that-is-slow-to-flush-or-to-stop)).
 An uncertain pause ends the session and reclaims the machine.
 A pause that a slow vCPU kept from completing is not uncertain: it is taken back, the guest runs on, and the caller may ask again ([ADR 0090](0090-keep-alive-required-preparation-and-prewarm-revision.md#a-guest-that-is-slow-to-flush-or-to-stop)).
 

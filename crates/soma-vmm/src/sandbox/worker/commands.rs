@@ -4,6 +4,7 @@
 //! whether the sandbox exists at all, the other repeats until the owner is done with it. Keeping
 //! them apart is what lets the two launch paths share this half without sharing the other.
 
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
@@ -14,12 +15,12 @@ use soma_kvm::x86_64::{Milestone, SandboxMachine};
 use super::super::identity::fresh16;
 use super::super::io::HostIo;
 use super::super::memory;
-use super::super::session::{Completed, Request, Response, SessionError};
+use super::super::session::{Completed, Request, Response, SessionError, Untaken};
 use super::Ending;
 use super::suspend::{self, Step};
 use super::wait::{self, Next};
 use super::{
-    files,
+    files, leave,
     own_request::{self, OwnRequest},
     pty,
 };
@@ -45,7 +46,7 @@ pub(super) fn serve_commands(
         suspendable,
     ) {
         Ok(Served::Ended(ending)) => Ok(ending),
-        Ok(Served::Asked(repaired, within)) => end_session(machine, *repaired, within),
+        Ok(Served::Asked(repaired, within)) => leave::end_session(machine, *repaired, within),
         Err(error) => Ok(Ending::Failed(error)),
     }
 }
@@ -188,22 +189,6 @@ fn send_ready(responses: &Sender<Response>, head_reads: &[HeadSpan]) -> Result<(
         .map_err(|_| SessionError::Gone)
 }
 
-fn end_session(
-    machine: &SandboxMachine,
-    repaired: RepairedHostControl<HostIo<'_>>,
-    within: Duration,
-) -> Result<Ending, SessionError> {
-    if machine.is_paused() || machine.guest_end().is_some() {
-        return Ok(Ending::ReleasedUnasked);
-    }
-    let operation = OperationId::new(fresh16()).map_err(|_| SessionError::Execute)?;
-    repaired
-        .shutdown_within(operation, within)
-        .map_err(|_| SessionError::Gone)?;
-    machine.mark(Milestone::Shutdown);
-    Ok(Ending::ShutDown)
-}
-
 /// Whether this session may send `command`, answering the owner `ExecuteRefused` when it may not.
 ///
 /// A command whose arguments every guest decodes is admitted without a word. One with an argument
@@ -249,7 +234,7 @@ fn run_command<'a>(
     Ok(next)
 }
 
-/// Runs one command and hands each output chunk to the owner as it arrives, then the result.
+/// Runs one command and leaves its output for the owner as it arrives, then sends the result.
 fn stream_command<'a>(
     machine: &SandboxMachine,
     repaired: RepairedHostControl<HostIo<'a>>,
@@ -260,11 +245,13 @@ fn stream_command<'a>(
     // A closed response channel cannot abort the guest exchange half way, so the loss is
     // remembered and reported once the exchange has ended cleanly.
     let mut owner_gone = false;
+    let untaken = Arc::new(Untaken::default());
     let (repaired, outcome) = repaired
         .execute_streaming(operation, command, |source, bytes| {
-            if responses
-                .send(Response::Output(source, bytes.to_vec()))
-                .is_err()
+            if untaken.push(source, bytes)
+                && responses
+                    .send(Response::Output(Arc::clone(&untaken)))
+                    .is_err()
             {
                 owner_gone = true;
             }

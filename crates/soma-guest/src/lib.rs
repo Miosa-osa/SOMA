@@ -50,10 +50,10 @@ pub use application::{
     CommandContext, DetailedEntry, DirectoryEntry, EntryKind, EnvironmentPair, FIXED_BODY_SIZE,
     FileFailure, FileOutcome, FileRequest, GuestCommand, GuestMessage, HostMessage,
     LEVEL_TWO_ARGUMENT_BYTES, MAX_ARGUMENT_BYTES, MAX_ARGUMENTS, MAX_BODY_SIZE, MAX_CHUNK_BYTES,
-    MAX_ENTRIES, MAX_ENVIRONMENT, MAX_FIELD_BYTES, MAX_FILE_MODE, MAX_PATH_BYTES,
-    MAX_PTY_CHUNK_BYTES, MAX_PTY_COLUMNS, MAX_PTY_ROWS, MAX_PTY_WAIT_MILLIS, MAX_STDIN_BYTES,
-    MAX_TIMEOUT_MILLIS, MAX_USER_BYTES, OperationId, OutputChunk, PtyFailure, PtyOutcome,
-    PtyRequest, PtySize, TerminalReport, TerminalStatus,
+    MAX_ENTRIES, MAX_ENVIRONMENT, MAX_FIELD_BYTES, MAX_FILE_MODE, MAX_OUTPUT_CHUNK_BYTES,
+    MAX_PATH_BYTES, MAX_PTY_CHUNK_BYTES, MAX_PTY_COLUMNS, MAX_PTY_ROWS, MAX_PTY_WAIT_MILLIS,
+    MAX_STDIN_BYTES, MAX_TIMEOUT_MILLIS, MAX_USER_BYTES, OperationId, OutputChunk, PtyFailure,
+    PtyOutcome, PtyRequest, PtySize, TerminalReport, TerminalStatus,
 };
 pub use binding::SessionBinding;
 pub use capture_warm::{

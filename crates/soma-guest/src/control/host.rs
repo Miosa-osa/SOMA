@@ -183,6 +183,7 @@ impl<I: HostControlIo> RepairedHostControl<I> {
             ));
         }
         let mut accounting = OutputAccounting::new(allowance);
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         loop {
             let response = match self.channel.receive_guest(deadline) {
                 Ok(message) => message,
@@ -206,6 +207,7 @@ impl<I: HostControlIo> RepairedHostControl<I> {
                             .channel
                             .fail(ControlStage::Execute, ControlFailureClass::Accounting));
                     }
+                    stdout.extend_from_slice(chunk.as_bytes());
                     on_output(OutputSource::Stdout, chunk.as_bytes());
                 }
                 GuestMessage::Stderr { chunk, .. } => {
@@ -214,6 +216,7 @@ impl<I: HostControlIo> RepairedHostControl<I> {
                             .channel
                             .fail(ControlStage::Execute, ControlFailureClass::Accounting));
                     }
+                    stderr.extend_from_slice(chunk.as_bytes());
                     on_output(OutputSource::Stderr, chunk.as_bytes());
                 }
                 GuestMessage::Terminal { report, .. } => {
@@ -222,9 +225,12 @@ impl<I: HostControlIo> RepairedHostControl<I> {
                             .channel
                             .fail(ControlStage::Execute, ControlFailureClass::Accounting));
                     }
-                    let status = report.status();
-                    let (stdout, stderr) = accounting.into_output();
-                    return Ok((self, ExecuteOutcome::new(status, stdout, stderr)));
+                    let outcome = ExecuteOutcome::new(
+                        report.status(),
+                        stdout.into_boxed_slice(),
+                        stderr.into_boxed_slice(),
+                    );
+                    return Ok((self, outcome));
                 }
                 GuestMessage::RepairComplete { .. }
                 | GuestMessage::ShutdownAck { .. }

@@ -1,7 +1,7 @@
 //! How a sandbox that reached Ready stopped serving, and how it is released.
 //!
 //! A guest that acknowledged shutdown is given time to leave `KVM_RUN`.
-//! An aborted guest is kicked out immediately, and a paused guest has already left.
+//! An aborted guest is kicked out immediately.
 //! This is the only place that knows both the outcome and the machine it must finish.
 
 use std::sync::mpsc::Sender;
@@ -16,7 +16,7 @@ use super::super::session::{EXIT_GRACE, Response, SessionError};
 pub enum Ending {
     /// The guest acknowledged a shutdown and is leaving `KVM_RUN` on its own.
     ShutDown,
-    /// The guest was paused, or had ended the machine itself, when the owner ended the session.
+    /// The guest had ended the machine itself when the owner ended the session.
     ReleasedUnasked,
     /// The owner abandoned the guest without asking it, so nothing waits for it to leave.
     Aborted,

@@ -32,7 +32,11 @@ A caller watching a long build or an interactive tool saw nothing until it finis
 ## Consequences
 
 - Chunks reach the caller before the command has been validated and receipted, so a caller that must not act on unverified output waits for the final event.
-- A slow reader applies backpressure to the guest exchange, bounded over the whole stream and not by the command's own deadline.
+- A slow reader does not hold up the guest exchange, which has a deadline of its own.
+  The process that owns the machine reads the guest on and holds what the reader has not taken yet, at most the command's output allowance and a few bytes for each change between the two streams.
+  As first built it held every chunk as a message of its own, about 72 bytes for a chunk of one byte, and this record said that a slow reader applied backpressure to the guest; a review found both by reading.
+  A reader that falls behind therefore gets several chunks of one stream as one piece, never longer than a chunk may be, and still in the order the guest sent them.
+- The time a slow reader is waited for is bounded over the whole stream and not by the command's own deadline.
   A machine host gives up a caller that has kept it waiting for two and a half minutes over all the lines of one stream's output together: it closes the connection without a `StreamEnded` line, and the command runs on to its own end.
   The runner stops waiting for its own reader after two minutes, counted over the stream in the same way ([ADR 0112](0112-runner-streams-journal-feed-and-intake-bounds.md)), so the runner is not given up for a slow reader: it reads the command's result, the machine is kept, and the stream ends as that record says.
   A runner built before that limit waits for its reader without one, so after a rollback of the runner beside machine hosts of this build, a reader that holds one stream for more than two and a half minutes in total has the runner given up: the command counts as unobserved and the sandbox is ended.

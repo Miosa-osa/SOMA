@@ -105,6 +105,8 @@ pub(super) fn size_of(terminal: &File) -> io::Result<(u16, u16)> {
 
 /// Spawns the shell with the slave as its standard input, output, and error.
 pub(super) fn spawn(slave: &File) -> io::Result<Child> {
+    // A terminal opened before any command would otherwise keep the kernel's default of 1024.
+    crate::executor::rlimit::raise_nofile_limit();
     let mut command = Command::new(SHELL);
     command
         .arg("-i")

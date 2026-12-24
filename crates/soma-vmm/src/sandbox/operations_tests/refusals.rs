@@ -6,7 +6,7 @@ use soma_guest::{OutputSource, TerminalStatus};
 
 use super::super::session::{Completed, Response};
 use super::super::{Session, SessionError};
-use super::command;
+use super::{command, output};
 
 /// What a session answers for a command whose guest reported `status` over `stdout`, and whether
 /// the next command can still be sent.
@@ -25,7 +25,7 @@ fn answered(
     };
     if !chunk.is_empty() {
         replies
-            .send(Response::Output(OutputSource::Stdout, chunk.to_vec()))
+            .send(output(OutputSource::Stdout, chunk))
             .expect("send");
     }
     replies

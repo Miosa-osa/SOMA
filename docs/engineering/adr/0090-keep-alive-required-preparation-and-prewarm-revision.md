@@ -209,14 +209,19 @@ As first built the host waited 5 seconds for the first two answers and 10 for th
   The agent starts its own time for the answer when the flush has ended, in agents of every Generation read for this, so older Generations gain the longer wait without a new capture.
 - A guest that never answers is therefore given up after 5 minutes, and its machine is then ended as before.
   A stop of such a guest takes that much longer than it did.
-- A guest whose owner is gone, or whose sandbox is destroyed by force outside a jail, still has 5 seconds.
+- A paused guest is resumed for a stop, and then asked like a running one, so its workload runs again until the guest has answered.
+  As first built it was released as it was, and what it had not written to a durable volume was lost although the caller had stopped the sandbox to keep it.
+  A guest that cannot be resumed fails the stop and is ended as one that never answers is.
+- A stop that ends commands, `StopMachineRequest::ending_commands`, does not ask the guest: its machine is released by force, and what the guest had not written is lost.
+  Only a caller of the engine can ask for one; no route of the loopback API or of the runner does.
+- A guest whose owner is gone, paused or not, or whose sandbox is destroyed by force outside a jail, still has 5 seconds.
   A forced destroy in a jail does not ask the guest at all.
   The destroy of a sandbox that keeps published checkpoints is recorded as a stop and is released by force like any other (ADR 0105), so neither a caller's `DELETE` nor the runner's reaper waits for a flush.
   Either can lose what the guest had not written to a durable volume, so a caller that wants it kept stops the sandbox first.
 - The waits of the session, of the supervisor of a jailed worker and of the caller of the machine host are derived from that time in `crates/soma-vmm/src/sandbox/ceiling.rs`, `crates/soma-local/src/backend/kvm/jailed.rs` and `crates/soma-local/src/backend/kvm/host/mod.rs`.
   The caller of a stop waits about 11 minutes for its answer, of a workspace change about 16 and of a suspension about 21, each once the host has taken the request.
   A workspace change has the time twice, because one that fails half way is undone.
-- A machine host of an earlier build keeps the short times until its sandbox is launched again, and an older service stops waiting for a stop or a workspace change of a new host after four and a half minutes.
+- A machine host of an earlier build keeps the short times, and releases a paused guest without asking it, until its sandbox is launched again, and an older service stops waiting for a stop or a workspace change of a new host after four and a half minutes.
 
 A pause of the owner, and the pause in which the disk of a workspace is exchanged, had 2 seconds, and a virtual CPU that needed longer, behind a page fault of the host for example, ended the worker and the sandbox.
 
@@ -254,6 +259,7 @@ None of this was exercised on a KVM host.
 `a_device_thread_that_cannot_stop_in_time_runs_on` in `crates/soma-kvm` holds a stop of the device thread that is taken back, over a thread that is kept from its devices and no virtual machine.
 `a_request_to_a_guest_that_ended_is_not_sent_to_it`, `only_a_restart_asked_for_inside_the_guest_is_its_own_end_after_a_failure` and `a_worker_whose_operation_met_the_guests_own_end_exits_as_the_guest_ended_it` in `crates/soma-vmm`, with `only_a_restart_prints_a_line_the_host_reads_as_one` in `crates/soma-guest-agent`, hold the pieces of the guest's own end; no test here drives a guest that reboots under a request.
 `old_guest_refuses_workspace_mounts_without_losing_control` and its sibling in `crates/soma-guest` hold the time an unmount and a shutdown are given, `every_wait_for_a_ready_session_outlasts_the_workers_own_request` that the waits around them are longer, and `a_guest_that_was_slow_to_stop_keeps_serving` in `crates/soma-vmm` and `a_pause_the_worker_took_back_keeps_the_handle_and_one_it_cannot_vouch_for_does_not` in `crates/soma-local` that a pause taken back keeps the machine, over scripted guests and workers.
+`a_paused_guest_is_run_again_and_asked_to_leave` in `crates/soma-vmm` holds the stop of a paused guest, over a scripted guest and no virtual machine.
 No test flushes a guest with much unwritten data, delays a disk of the host, keeps a virtual CPU from stopping, or exchanges a disk under either.
 The tests cover the request path, the pool claim, the idle decision, the wire frame, the revision and the refusal mapping, on a host without `/dev/kvm`.
 `a_host_ends_with_its_dead_worker` and `a_host_asked_to_stay_ends_with_its_dead_worker_too` in `crates/soma-local/src/backend/kvm/host/serve/worker_tests.rs` drive the serve loop and its watcher over a child process that lives and is then killed.

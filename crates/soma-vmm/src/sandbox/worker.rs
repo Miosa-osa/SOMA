@@ -20,6 +20,7 @@ mod entry;
 mod files;
 mod finish;
 mod inputs;
+mod leave;
 mod own_request;
 mod pty;
 mod suspend;

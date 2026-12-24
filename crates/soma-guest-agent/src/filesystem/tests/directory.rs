@@ -3,7 +3,10 @@
 use std::fs;
 use std::path::Path;
 
-use soma_guest::{DirectoryEntry, EntryKind, FileOutcome, FileRequest, MAX_ENTRIES};
+use soma_guest::{
+    DirectoryEntry, EntryKind, FIXED_BODY_SIZE, FileOutcome, FileRequest, MAX_BODY_SIZE,
+    MAX_ENTRIES,
+};
 use tempfile::TempDir;
 
 use super::{at, perform};
@@ -166,6 +169,31 @@ fn an_empty_directory_lists_nothing() {
 
     assert!(entries.is_empty());
     assert!(!more);
+}
+
+/// An encoded listing past the record ended the agent's session, and the sandbox with it.
+#[test]
+fn a_listing_of_long_names_stops_before_the_record_overflows_and_resumes() {
+    let root = TempDir::new().expect("temporary directory");
+    let total = MAX_ENTRIES;
+    for index in 0..total {
+        fs::write(root.path().join(format!("{index:0250}")), b"").expect("seed file");
+    }
+    let mut seen = Vec::new();
+    loop {
+        let offset = u32::try_from(seen.len()).expect("offset");
+        let outcome = list(root.path(), offset);
+        assert!(outcome.encode_body().len() <= MAX_BODY_SIZE - FIXED_BODY_SIZE);
+        let (entries, more) = listed(&outcome);
+        assert!(!entries.is_empty());
+        seen.extend(names(&entries));
+        if !more {
+            break;
+        }
+    }
+    seen.sort_unstable();
+    seen.dedup();
+    assert_eq!(seen.len(), total);
 }
 
 #[test]

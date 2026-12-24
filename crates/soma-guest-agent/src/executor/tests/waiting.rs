@@ -82,7 +82,7 @@ fn a_child_that_outlives_its_pipes_is_killed_at_the_deadline_and_reported_as_tim
 #[test]
 fn a_command_is_over_when_it_exits_even_if_a_daemon_it_started_holds_its_output() {
     // `setsid` moves the sleeper out of the command's group and it inherits stdout, the way a
-    // server started with `nohup` does. The command used to wait on that pipe until its own
+    // daemon that redirects nothing does. The command used to wait on that pipe until its own
     // deadline and then report a timeout for a shell that had exited zero at once.
     let started = Instant::now();
     let (completion, sink) = run(&command(

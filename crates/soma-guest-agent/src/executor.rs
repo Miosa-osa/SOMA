@@ -188,8 +188,9 @@ pub fn execute(
     timings::measure(Step::Reap, || {
         let until = Instant::now() + REAP_BUDGET;
         descendants::kill_group(process_group);
-        // A normal exit takes only the command's process group, so intentionally detached
-        // daemons (`setsid`/`nohup`, e.g. `dockerd`, dev servers, headless Chrome) survive it.
+        // A normal exit takes only the command's process group, so a daemon that left the group
+        // on purpose (`setsid`, e.g. `dockerd`, dev servers, headless Chrome) survives it. One
+        // that stayed in it, under `nohup` or with its output redirected, does not.
         // A command that ran over or was cut off also loses what it moved out of its group,
         // and nothing else in the guest does (see `crate::survivors`). That includes a command
         // whose own process exited zero and whose group then held a pipe to the deadline.

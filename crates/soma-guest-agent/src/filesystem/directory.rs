@@ -18,6 +18,10 @@ use soma_guest::{
 
 use super::{entry, failure};
 
+/// Bytes the entries of one listing may take: the record's body without the outcome tag, the more
+/// flag, and the count, which precede them.
+const ENTRIES_BUDGET: usize = MAX_BODY_SIZE - FIXED_BODY_SIZE - 6;
+
 /// Creates the directory, and its missing parents when the request asks for them.
 ///
 /// Asking for parents also makes an existing directory succeed, because that is what the request
@@ -32,11 +36,15 @@ pub(super) fn make(path: &Path, parents: bool) -> FileOutcome {
 }
 
 /// Lists at most [`MAX_ENTRIES`] entries after skipping the first `offset` of them.
+///
+/// The listing stops, and says more remain, when the next entry would not fit in one record, so
+/// a directory of long names is read across several requests instead of overflowing the frame.
 pub(super) fn list(path: &Path, offset: u32) -> FileOutcome {
     let reader = match fs::read_dir(path) {
         Ok(reader) => reader,
         Err(error) => return failure::failed(&error),
     };
+    let mut budget = ENTRIES_BUDGET;
     let mut entries = Vec::new();
     let mut more = false;
     for item in reader.skip(usize::try_from(offset).unwrap_or(usize::MAX)) {
@@ -56,18 +64,23 @@ pub(super) fn list(path: &Path, offset: u32) -> FileOutcome {
         if name.is_empty() || name.len() > MAX_PATH_BYTES {
             return FileOutcome::Failed(FileFailure::Failed);
         }
-        entries.push(DirectoryEntry {
+        let named = DirectoryEntry {
             name: name.into_boxed_slice(),
             kind,
-        });
+        };
+        let needed = named.encoded_len();
+        if needed > budget {
+            more = true;
+            break;
+        }
+        budget -= needed;
+        entries.push(named);
     }
     FileOutcome::Listed { entries, more }
 }
 
 /// Lists like [`list`], and adds each entry's size, permission bits, and modification time.
 ///
-/// The listing stops, and says more remain, when the next entry would not fit in one record, so
-/// a directory of long names is read across several requests instead of overflowing the frame.
 /// An entry removed while the listing runs is reported as the kind the protocol keeps for
 /// everything else, with zero size and time, for the reason [`list`] gives.
 pub(super) fn list_detailed(path: &Path, offset: u32) -> FileOutcome {
@@ -75,8 +88,7 @@ pub(super) fn list_detailed(path: &Path, offset: u32) -> FileOutcome {
         Ok(reader) => reader,
         Err(error) => return failure::failed(&error),
     };
-    // The outcome tag, the more flag, and the count precede the entries.
-    let mut budget = MAX_BODY_SIZE - FIXED_BODY_SIZE - 6;
+    let mut budget = ENTRIES_BUDGET;
     let mut entries = Vec::new();
     let mut more = false;
     for item in reader.skip(usize::try_from(offset).unwrap_or(usize::MAX)) {

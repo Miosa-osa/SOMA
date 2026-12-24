@@ -109,12 +109,13 @@ impl Session {
         }
     }
 
-    /// Runs one bounded command like [`Self::execute`], and calls `on_output` with each
-    /// authenticated chunk while the command is still running.
+    /// Runs one bounded command like [`Self::execute`], and calls `on_output` with the
+    /// authenticated output while the command is still running, in pieces no longer than a chunk.
     ///
     /// [`command_ceiling`] bounds the whole command, not the gap between two chunks, so a command
     /// that prints forever is still ended. The callback runs on the calling thread between two
-    /// receives and must not block.
+    /// receives, and what arrives while it blocks is held in memory, up to the output the command
+    /// is allowed.
     ///
     /// # Errors
     ///
@@ -147,9 +148,9 @@ impl Session {
         loop {
             let remaining = end.saturating_duration_since(std::time::Instant::now());
             match self.await_response(remaining) {
-                Ok(Response::Output(source, bytes)) => {
+                Ok(Response::Output(untaken)) => {
                     printed = true;
-                    on_output(source, &bytes);
+                    untaken.take(&mut on_output);
                 }
                 Ok(Response::Executed(completed)) => return unless_refused(*completed, printed),
                 Ok(Response::ExecuteRefused) => return Err(SessionError::GuestAgentOutdated),

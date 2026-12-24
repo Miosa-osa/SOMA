@@ -5,12 +5,15 @@
 //! rather than carrying the underlying message, because it crosses a thread boundary into a
 //! failure a caller may render.
 
+use std::sync::Arc;
+
 use soma_guest::{ActivationReceipt, GuestCommand, TerminalStatus};
 use soma_kvm::head_reads::HeadSpan;
 use soma_kvm::x86_64::SandboxEvidence;
 
 use super::super::memory::{MemoryError, MemoryLevel};
 use super::super::sterile::Assignment;
+use super::Untaken;
 
 use crate::sandbox::{CheckpointJob, CheckpointJobError};
 use soma_kvm::snapshot::manifest::CheckpointManifest;
@@ -26,9 +29,9 @@ pub enum Request {
     RaiseLink,
     /// Run one bounded command over the authenticated session.
     Execute(GuestCommand),
-    /// Run one bounded command and report each output chunk as it arrives.
+    /// Run one bounded command and report its output as it arrives.
     ///
-    /// Every chunk is a [`Response::Output`] on the same channel as the final
+    /// It is announced by [`Response::Output`] on the same channel as the final
     /// [`Response::Executed`], so a reply can never be attributed to the wrong command.
     ExecuteStreaming(GuestCommand),
     /// Perform one bounded filesystem operation over the authenticated session.
@@ -47,7 +50,8 @@ pub enum Request {
     Checkpoint(Box<CheckpointJob>),
     /// Change the backing of the one declared workspace.
     Workspace(super::super::WorkspaceChange),
-    /// Finish the machine and report its evidence, asking a running guest to shut down.
+    /// Finish the machine and report its evidence, asking the guest to shut down. A paused
+    /// one is resumed for it, because only a running guest can write what it holds.
     Shutdown,
     /// Ask the guest to retire its session and park, read the machine into the target's staging
     /// directory, and release it (ADR 0034). Refused with nothing sent below guest API level 4.
@@ -80,8 +84,9 @@ pub enum Response {
         /// Offsets and lengths, never guest bytes.
         head_reads: Vec<HeadSpan>,
     },
-    /// One authenticated chunk of a streaming command's output, before the command ended.
-    Output(soma_guest::OutputSource, Vec<u8>),
+    /// Authenticated output of a streaming command waits to be taken. It is not sent again for
+    /// what arrives before the owner took it.
+    Output(Arc<Untaken>),
     /// One command completed with its typed terminal status.
     Executed(Box<Completed>),
     /// One command was refused with nothing sent: it carries an argument longer than this

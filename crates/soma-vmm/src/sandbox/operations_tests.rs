@@ -1,13 +1,14 @@
 //! A streaming command reports each output chunk before it ends, and an uncertain stream ends
 //! the session the way an uncertain buffered command does.
 
+use std::sync::Arc;
 use std::sync::mpsc::channel;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use soma_guest::{GuestCommand, OutputSource, TerminalStatus};
 
-use super::session::{Completed, Request, Response};
+use super::session::{Completed, Request, Response, Untaken};
 use super::{Session, SessionError, SuspendTarget, Suspension};
 
 mod refusals;
@@ -23,6 +24,13 @@ fn completed() -> Completed {
         stdout: b"ab".to_vec(),
         stderr: Vec::new(),
     }
+}
+
+/// Output the machine thread left for the owner.
+fn output(source: OutputSource, bytes: &[u8]) -> Response {
+    let untaken = Untaken::default();
+    untaken.push(source, bytes);
+    Response::Output(Arc::new(untaken))
 }
 
 /// A session whose machine thread plays `script` once it receives a streaming command.
@@ -62,13 +70,13 @@ fn session_playing(
 fn chunks_arrive_in_order_before_the_completed_command() {
     let (mut session, stand_in) = session_playing(|responses| {
         responses
-            .send(Response::Output(OutputSource::Stdout, b"a".to_vec()))
+            .send(output(OutputSource::Stdout, b"a"))
             .expect("send");
         responses
-            .send(Response::Output(OutputSource::Stderr, b"w".to_vec()))
+            .send(output(OutputSource::Stderr, b"w"))
             .expect("send");
         responses
-            .send(Response::Output(OutputSource::Stdout, b"b".to_vec()))
+            .send(output(OutputSource::Stdout, b"b"))
             .expect("send");
         responses
             .send(Response::Executed(Box::new(completed())))
@@ -102,10 +110,7 @@ fn a_command_that_never_ends_is_bounded_by_the_whole_deadline_not_the_gap_betwee
     let (mut session, stand_in) = session_playing(|responses| {
         // A chunk every few milliseconds, forever, so no single gap ever exceeds the deadline.
         for _ in 0..200 {
-            if responses
-                .send(Response::Output(OutputSource::Stdout, b"x".to_vec()))
-                .is_err()
-            {
+            if responses.send(output(OutputSource::Stdout, b"x")).is_err() {
                 return;
             }
             std::thread::sleep(Duration::from_millis(5));

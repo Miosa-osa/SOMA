@@ -1,7 +1,7 @@
 //! What the end of a command that ran over is allowed to kill.
 //!
 //! A command that ends normally takes only its own process group with it, so a daemon it
-//! started on purpose (`setsid`, `nohup`) stays. A command that hit its deadline, overflowed its
+//! started on purpose with `setsid` stays. A command that hit its deadline, overflowed its
 //! output, or lost its sink is different: whatever it moved out of its group is still running the
 //! work that was just refused, so the agent sweeps for it.
 //!

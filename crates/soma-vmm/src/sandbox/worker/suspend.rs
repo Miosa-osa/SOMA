@@ -140,4 +140,4 @@ pub fn read(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

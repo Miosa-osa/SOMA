@@ -1,16 +1,17 @@
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use soma_guest::{
     ControlIo, GuestControl, GuestLaunchMaterial, GuestRequest, HostControl, HostControlIo,
-    HostLaunchMaterial, LAUNCH_PAGE_SIZE, LaunchNetwork, OperationId,
+    HostLaunchMaterial, LAUNCH_PAGE_SIZE, LaunchNetwork, OperationId, RepairedHostControl,
 };
 
 use super::{Response, Step, ask};
 
 /// One end of an in-memory control connection.
-struct MemoryIo {
+pub(in super::super) struct MemoryIo {
     incoming: Receiver<Vec<u8>>,
     outgoing: Sender<Vec<u8>>,
     buffered: VecDeque<u8>,
@@ -55,8 +56,8 @@ fn pair() -> (MemoryIo, MemoryIo) {
     (end(host_in, host_out), end(guest_in, guest_out))
 }
 
-#[test]
-fn a_machine_that_was_not_admitted_is_refused_and_its_session_goes_on() {
+/// A repaired session whose guest takes a shutdown as its very next request and acknowledges it.
+pub(in super::super) fn serving_a_shutdown() -> (RepairedHostControl<MemoryIo>, JoinHandle<()>) {
     let network = LaunchNetwork::new(
         3,
         1,
@@ -86,7 +87,6 @@ fn a_machine_that_was_not_admitted_is_refused_and_its_session_goes_on() {
         let guest = GuestControl::connect(guest, guest_io, deadline).expect("guest session");
         let (guest, _) = guest.next_request(deadline).expect("prepare");
         let guest = guest.repair_complete(deadline).expect("repaired");
-        // The first request after the refusal: neither a probe nor a Suspend came before it.
         let (guest, request) = guest.next_request(deadline).expect("a next request");
         assert!(matches!(request, GuestRequest::Shutdown { .. }));
         guest.shutdown_ack(deadline).expect("acknowledged");
@@ -95,7 +95,13 @@ fn a_machine_that_was_not_admitted_is_refused_and_its_session_goes_on() {
         .expect("host session")
         .prepare()
         .expect("repair");
+    (repaired, guest)
+}
 
+#[test]
+fn a_machine_that_was_not_admitted_is_refused_and_its_session_goes_on() {
+    // Neither a probe nor a Suspend comes before the shutdown this guest waits for.
+    let (repaired, guest) = serving_a_shutdown();
     let (responses, answers) = mpsc::channel();
     let step = ask(
         repaired,

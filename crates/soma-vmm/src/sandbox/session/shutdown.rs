@@ -14,7 +14,7 @@ use super::{Request, Response, Session, SessionError};
 
 impl Session {
     /// Releases the machine and returns its evidence.
-    /// A running guest is asked to shut down. A paused guest is released directly.
+    /// The guest is asked to shut down, and a paused one is resumed to be asked.
     ///
     /// # Errors
     ///

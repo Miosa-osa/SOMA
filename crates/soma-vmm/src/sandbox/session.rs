@@ -20,12 +20,14 @@ use soma_guest::ActivationReceipt;
 use super::source::{Boot, Source};
 use super::worker::serve;
 
+mod output;
 mod protocol;
 mod shutdown;
 mod suspend;
 
 use std::sync::{Arc, Condvar, Mutex};
 
+pub use output::Untaken;
 pub use protocol::{
     Activation, ActivationJob, Completed, Request, Response, SessionError, SuspendTarget,
 };
