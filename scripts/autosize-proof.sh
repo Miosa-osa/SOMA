@@ -107,28 +107,33 @@ check "an idle sandbox shrank its processors" "$(( CPU < VCPUS ))" 1
 IDLE_CPU=$CPU
 
 log "a CPU load on every processor: the processors grow"
-guest cpuload /bin/sh -c "for i in \$(seq 1 $VCPUS); do timeout 40 sh -c 'while :; do :; done' & done; wait" &
-LOAD=$!
+# A sandbox is not resized while it runs a command (ADR 0111), so each load runs in the background
+# and the command that starts it returns. It first gives the load a second to leave its process
+# group, which ends with the command.
+guest cpuload /bin/sh -c "for i in \$(seq 1 $VCPUS); do
+    setsid nohup timeout 40 sh -c 'while :; do :; done' >/dev/null 2>&1 &
+done; sleep 1"
 watch 35
-wait "$LOAD" || true
 check "a busy sandbox grew its processors" "$(( CPU > IDLE_CPU ))" 1
 
 log "a memory load: the memory grows"
-# Grown a block every two seconds, so the controller sees the guest run short and adds memory
-# before the next block arrives, up to half again the boot size.
+# Also in the background, and grown a block every two seconds, so the controller sees the guest run
+# short and can add memory before the next blocks arrive, up to half again the boot size. The same
+# load inside one long command would be given nothing until that command ended.
 CHUNKS=$(( MEMORY * 3 / 2 / 256 ))
-guest memload /bin/sh -c "timeout 100 python3 -c 'import time
+guest memload /bin/sh -c "setsid nohup timeout 100 python3 -c 'import time
 a = []
 for _ in range($CHUNKS):
     a.append(b\"\\x01\" * (256 << 20)); time.sleep(2)
-time.sleep(30)'" &
-LOAD=$!
+time.sleep(30)' >/dev/null 2>&1 &
+sleep 1"
 watch 60
 GROWN=$MEM
-wait "$LOAD" || true
 check "a sandbox short of memory grew it" "$(( GROWN > MEMORY ))" 1
 
 log "the load ends: the sandbox shrinks back"
+# The load ends at most 100 seconds after it began, 60 of which have passed.
+sleep 40
 # A shrink asked while the load still held its memory is refused and asked again after two
 # minutes, so this waits three.
 watch 180

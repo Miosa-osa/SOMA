@@ -80,6 +80,23 @@ nft_tables() { printf 'table inet leaked\n'; return 1; }
 expect_check nftables leaked 'nft failed after it had shown a new table'
 nft_tables() { printf 'table ip filter\n'; }
 
+# A machine host that is still on its way out when the proof starts is waited for, and is no leak.
+mkdir "$PROC_ROOT/11"
+printf 'SOMA_HEAD_DIR=%s\0' "$HEAD_DIR" >"$PROC_ROOT/11/environ"
+printf 'machine-host\0' >"$PROC_ROOT/11/cmdline"
+(sleep 0.5; mv "$PROC_ROOT/11" "$FIXTURE_WORK/left") &
+SETTLE_SECONDS=30 expect_check processes clean 'a machine host left within the bounded time'
+wait
+
+# A socket the runner's stage left is a leak by itself. It was there when that stage ended, so
+# nothing in the directory has changed since, and only the search for sockets can tell.
+python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$RUNNER_STATE/m.sock"
+before_socket="$RUNNER_BASE"
+RUNNER_BASE="$(state_fingerprint "$RUNNER_STATE")"
+expect_check runner_state leaked 'a machine socket was left'
+rm -- "$RUNNER_STATE/m.sock"
+RUNNER_BASE="$before_socket"
+
 # A directory that could not be read is never accepted, so the closing line does not say it can be.
 du() { return 1; }
 stage_cleanup_proof
