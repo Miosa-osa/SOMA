@@ -85,7 +85,7 @@ pub(crate) fn request(
     req: &IfReq,
     step: Step,
 ) -> Result<(), Error> {
-    // SAFETY: every interface `ioctl` used here reads or writes exactly one `struct ifreq`,
+    // SAFETY: every `ioctl` passed here sets one attribute and only reads one `struct ifreq`,
     // and `req` is a valid 40-byte local matching that layout.
     let result = unsafe { libc::ioctl(socket.as_raw_fd(), code, req) };
     if result == 0 {

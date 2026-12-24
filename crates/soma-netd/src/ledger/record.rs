@@ -28,7 +28,10 @@ pub struct AssignmentRecord {
     /// The in-memory owner map does not survive a broker restart, so the durable record is
     /// what binds a later release to the peer that claimed the bundle.
     pub owner: u32,
-    /// The admitted profile digest.
+    /// The digest of the profile the assigning broker served.
+    ///
+    /// Evidence only. The intent beside it can name another profile: that of a sandbox started
+    /// again after the profile changed, or of any claim an earlier broker took.
     pub profile: ProfileDigest,
     /// The admitted intent digest.
     pub intent_digest: IntentDigest,
@@ -126,7 +129,7 @@ impl AssignmentRecord {
             return Err(Error::LedgerCorrupt);
         }
         let intent = NetworkIntent::decode(&bytes[HEADER..]).map_err(|_| Error::LedgerCorrupt)?;
-        if intent.digest() != intent_digest || intent.profile() != profile {
+        if intent.digest() != intent_digest {
             return Err(Error::LedgerCorrupt);
         }
         Ok(Self {
@@ -146,6 +149,12 @@ impl AssignmentRecord {
             intent,
         })
     }
+}
+
+/// Where a record names its Instance, whether or not the rest of `bytes` is one.
+pub(super) fn instance_bytes(bytes: &[u8]) -> Option<&[u8]> {
+    const AT: usize = 8 + 2 + 16 + 4;
+    bytes.get(AT..AT + 16)
 }
 
 fn array<const N: usize>(slice: &[u8]) -> [u8; N] {

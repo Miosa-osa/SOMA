@@ -29,6 +29,7 @@ use crate::{
 use super::{State, endpoints::Endpoints, pool::prepare_worker};
 
 pub(super) mod bases;
+mod unreadable;
 pub(super) use bases::{restore_again, restore_bases};
 
 /// How long a released record is kept, so a peer that lost its reply can still replay the
@@ -62,10 +63,16 @@ pub(super) fn plan_reap(broker: &Broker) -> ReapPlan {
     match broker.reserve_assigned() {
         Ok(reserved) => eprintln!("soma-netd: start reserved {reserved} assigned bundle(s)"),
         // Nothing was reserved, so the broker builds no bundle and takes no claim until a
-        // later read of the ledger succeeds; each bundle it is asked for reads it again.
-        Err(error) => eprintln!(
-            "soma-netd: WARN: start could not reserve assigned bundles: {error}; no bundle is prepared until the ledger can be read"
-        ),
+        // later read of the ledger succeeds; each bundle it is asked for reads it again. One
+        // unreadable record is enough: only it says which addresses, zone and ports are taken.
+        Err(error) => {
+            eprintln!(
+                "soma-netd: WARN: start could not reserve assigned bundles: {error}; no bundle is prepared until the ledger can be read"
+            );
+            for line in unreadable::lines(broker.ledger()) {
+                eprintln!("soma-netd: WARN: {line}");
+            }
+        }
     }
     match reap_plan(broker) {
         Ok(plan) => plan,

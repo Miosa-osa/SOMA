@@ -10,8 +10,8 @@
 //!
 //! If the base cannot be rendered back, forwarding is switched off in that namespace instead. The
 //! table is never deleted: a deleted table filters nothing, and forwarding is on. A bundle for
-//! which both fail keeps whatever window it had, and so does every bundle when the ledger cannot
-//! be read; the daemon tries those again every few seconds for as long as it serves.
+//! which both fail keeps whatever window it had, and so does one whose record cannot be read, and
+//! every bundle when the ledger cannot be listed; the daemon tries those again every few seconds for as long as it serves.
 //!
 //! Published ports are recovered the same way. The translation of a published port stays in the
 //! kernel, but the socket that reserved its host endpoint belonged to the previous process. The
@@ -49,16 +49,27 @@ pub struct RestoreReport {
     pub forwarding_off: Vec<String>,
     /// Bundles that could be neither restored nor cut off. These need an operator.
     pub failed: Vec<String>,
+    /// Bundles whose record could not be read, so whether they are to be closed is not known.
+    pub unreadable: Vec<String>,
 }
 
 /// Returns every unreleased bundle claimed with no egress to that base.
 ///
+/// A record that cannot be read leaves only its own bundle as it was: every other record says
+/// all that closing its bundle needs.
+///
 /// # Errors
 ///
-/// Returns a ledger read failure; nothing is changed then.
+/// Returns a failure to list the ledger; nothing is changed then.
 pub fn restore_base_rulesets(broker: &Broker) -> Result<RestoreReport, Error> {
     let mut report = RestoreReport::default();
-    for record in broker.ledger().unreleased()? {
+    let (records, unreadable) = broker.ledger().survey()?;
+    for record in unreadable {
+        if broker.namespace_dir().join(record.short()).exists() {
+            report.unreadable.push(record.short().to_owned());
+        }
+    }
+    for record in records {
         if record.intent.egress().forwards() {
             continue;
         }

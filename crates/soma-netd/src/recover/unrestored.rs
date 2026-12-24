@@ -2,7 +2,7 @@
 //!
 //! A start that can neither render a bundle's base again nor switch its forwarding off leaves
 //! a window the previous process opened with nothing to close it, and a start that cannot read
-//! the ledger does not know which bundles those are. Both are tried again for as long as the
+//! a record, or list the ledger at all, does not know whether that bundle is one. All are tried again for as long as the
 //! broker serves. Only bundles a previous process assigned are touched: one this process
 //! assigned has the ruleset this process gave it, and rendering its base would close a window
 //! it opened on purpose.
@@ -10,6 +10,8 @@
 //! The start ran alone. A later pass runs beside requests, so who may touch a bundle now is
 //! the caller's to decide for each one: the daemon takes the bundle's slot first, as every
 //! request working on a bundle does, and leaves one that is busy for the next pass.
+
+use std::collections::BTreeSet;
 
 use super::{Closed, RestoreReport};
 use crate::{AssignmentRecord, Broker};
@@ -29,72 +31,78 @@ pub(crate) enum Attempt {
 }
 
 /// What a start left open, as far as it knows.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Unrestored {
-    /// Set while the ledger was never read, so every earlier bundle is still to be closed.
-    unread: bool,
-    /// The short names of the bundles that could be neither restored nor cut off.
-    failed: Vec<String>,
+    /// The short names of the bundles still to be closed, or `None` while the ledger was never
+    /// listed, so that every earlier bundle is.
+    pending: Option<BTreeSet<String>>,
 }
 
 impl Unrestored {
-    /// The state of a start that could not read the ledger.
-    pub(crate) fn unread() -> Self {
-        Self {
-            unread: true,
-            failed: Vec::new(),
-        }
+    /// The state of a start that could not list the ledger.
+    pub(crate) const fn unread() -> Self {
+        Self { pending: None }
     }
 
     /// What `report` says a start could not close.
     pub(crate) fn of(report: &RestoreReport) -> Self {
+        let left = report.failed.iter().chain(&report.unreadable);
         Self {
-            unread: false,
-            failed: report.failed.clone(),
+            pending: Some(left.cloned().collect()),
         }
     }
 
     /// Whether nothing is left to try.
     pub(crate) fn is_empty(&self) -> bool {
-        !self.unread && self.failed.is_empty()
+        self.pending.as_ref().is_some_and(BTreeSet::is_empty)
     }
 
     /// Tries once more, and answers what this pass did.
     ///
     /// `attempt` is asked for every bundle still to be closed. A bundle that is released, or
     /// whose namespace is gone, has nothing left to close and is dropped without being asked.
-    /// A ledger that still cannot be read leaves everything as it was.
+    /// A record that still cannot be read leaves its own bundle to be tried again, and a ledger
+    /// that cannot be listed leaves everything as it was.
     pub(crate) fn retry(
         &mut self,
         broker: &Broker,
         attempt: &dyn Fn(&AssignmentRecord) -> Attempt,
     ) -> RestoreReport {
         let mut report = RestoreReport::default();
-        let Ok(records) = broker.ledger().unreleased() else {
+        let Ok((records, unreadable)) = broker.ledger().survey() else {
             return report;
         };
-        let mut still = Vec::new();
+        let pending = self.pending.take();
+        let left_open = |short: &str| {
+            pending.as_ref().is_none_or(|known| known.contains(short))
+                && broker.namespace_dir().join(short).exists()
+        };
+        let mut still = BTreeSet::new();
+        for record in unreadable {
+            if left_open(record.short()) {
+                still.insert(record.short().to_owned());
+                report.unreadable.push(record.short().to_owned());
+            }
+        }
         for record in records {
             let short = record.bundle.short_hex();
-            let open = !record.intent.egress().forwards()
-                && (self.unread || self.failed.contains(&short))
-                && broker.namespace_dir().join(&short).exists();
-            if !open {
+            if record.intent.egress().forwards() || !left_open(&short) {
                 continue;
             }
             match attempt(&record) {
                 Attempt::Tried(Closed::Restored) => report.restored.push(short),
                 Attempt::Tried(Closed::ForwardingOff) => report.forwarding_off.push(short),
                 Attempt::Tried(Closed::Failed) => {
-                    still.push(short.clone());
+                    still.insert(short.clone());
                     report.failed.push(short);
                 }
-                Attempt::Later => still.push(short),
+                Attempt::Later => {
+                    still.insert(short);
+                }
                 Attempt::Dropped => {}
             }
         }
-        self.unread = false;
-        self.failed = still;
+        self.pending = Some(still);
         report
     }
 }
@@ -173,5 +181,43 @@ mod tests {
         let report = unread.retry(&broker, &accept);
         assert_eq!(report.restored, [short(&stuck), short(&closed)]);
         assert!(unread.is_empty());
+    }
+
+    /// A record that cannot be read says nothing about the windows of the other sandboxes, which
+    /// their own records are enough to close.
+    #[test]
+    fn a_damaged_record_leaves_open_only_the_window_of_its_own_bundle() {
+        let root = tempfile::tempdir().expect("state");
+        let broker = Broker::for_test(root.path());
+        let (damaged, readable) = (denied(&broker, 1), denied(&broker, 2));
+        let short = |record: &AssignmentRecord| record.bundle.short_hex();
+        let name = format!("{}-00000001.assigned", short(&damaged).repeat(4));
+        let file = root.path().join("ledger").join(name);
+        std::fs::write(&file, b"SOMANETLjunk").expect("damaged");
+
+        // The kernel refuses both ways to close the other bundle here, so its name says that
+        // the start tried.
+        let report = super::super::restore_base_rulesets(&broker).expect("listed");
+        assert_eq!(report.failed, [short(&readable)]);
+        assert_eq!(report.unreadable, [short(&damaged)]);
+
+        let accept = |_: &AssignmentRecord| Attempt::Tried(Closed::Restored);
+        for mut unrestored in [Unrestored::of(&report), Unrestored::unread()] {
+            let report = unrestored.retry(&broker, &accept);
+            assert_eq!(report.restored, [short(&readable)]);
+            assert_eq!(report.unreadable, [short(&damaged)]);
+            // The one that is closed is not rendered again, and the other is still to be.
+            assert_eq!(unrestored.retry(&broker, &accept).restored.len(), 0);
+            assert!(!unrestored.is_empty());
+
+            let bytes = std::fs::read(&file).expect("damaged");
+            std::fs::write(&file, damaged.encode()).expect("repaired");
+            assert_eq!(
+                unrestored.retry(&broker, &accept).restored,
+                [short(&damaged)]
+            );
+            assert!(unrestored.is_empty());
+            std::fs::write(&file, bytes).expect("damaged again");
+        }
     }
 }

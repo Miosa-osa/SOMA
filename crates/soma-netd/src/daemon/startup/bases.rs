@@ -15,8 +15,8 @@ use crate::{
 /// A window that was open when the previous broker ended has no timer and no record now, and the
 /// kernel kept its ruleset. Every bundle claimed with no egress is put back to that base before
 /// the first request is served, or has its forwarding switched off. A bundle for which neither
-/// worked, and every bundle when the ledger could not be read, is still as open as it was: it
-/// is returned here and tried again by [`super::prune_loop`] until it is closed or released.
+/// worked or whose record could not be read, and every bundle when the ledger could not be
+/// listed, is still as open as it was: it is returned here and tried again by [`super::prune_loop`] until it is closed or released.
 pub(in crate::daemon) fn restore_bases(broker: &Broker) -> Unrestored {
     match restore_base_rulesets(broker) {
         Ok(report) => {
@@ -43,6 +43,12 @@ fn report_restore(pass: &str, report: &RestoreReport) {
         eprintln!(
             "soma-netd: WARN: [{}] keep any egress window they had; they are tried again",
             report.failed.join(",")
+        );
+    }
+    if !report.unreadable.is_empty() {
+        eprintln!(
+            "soma-netd: WARN: the records of [{}] cannot be read; an egress window one of them had stays open until its record can be read or its network is removed",
+            report.unreadable.join(",")
         );
     }
 }

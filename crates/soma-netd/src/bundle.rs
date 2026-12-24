@@ -111,6 +111,28 @@ impl Broker {
         &self.profile
     }
 
+    /// Refuses an intent that was admitted under another profile than the served one, unless
+    /// `owner` was given exactly that intent for this Instance before.
+    ///
+    /// A sandbox whose guest restarts itself is claimed for by a machine host that keeps the
+    /// profile it was started with, and refusing it would end a sandbox that was served. Its
+    /// rules are rendered with the ranges protected now, which are dropped before any accept.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidProfile`] when the two digests differ.
+    pub(crate) fn admits(
+        &self,
+        instance: InstanceId,
+        owner: u32,
+        intent: &NetworkIntent,
+    ) -> Result<(), Error> {
+        if intent.profile() == self.prewarm.profile() || self.ledger.gave(instance, owner, intent) {
+            return Ok(());
+        }
+        Err(Error::InvalidProfile("not the one this broker serves"))
+    }
+
     /// Returns the ledger.
     #[must_use]
     pub const fn ledger(&self) -> &Ledger {
@@ -165,16 +187,15 @@ impl Broker {
 
     /// Atomically assigns one sterile bundle to an Instance.
     ///
-    /// # Errors
-    ///
     /// `claim` is the guest vsock CID and the kernel-derived user identity of the control peer
     /// making the claim; the identity is recorded durably, so a release after a broker restart
     /// is still bound to the peer that claimed the bundle.
     ///
     /// # Errors
     ///
-    /// Returns a ledger conflict or replay mismatch before any kernel change, or the first
-    /// typed failure afterwards, together with the bundle so the caller can release it.
+    /// Returns [`Error::InvalidProfile`] for an intent admitted under another profile, a ledger
+    /// conflict or a replay mismatch, each before any kernel change, or the first typed failure
+    /// afterwards, together with the bundle so the caller can release it.
     pub fn assign(
         &self,
         bundle: SterileBundle,
@@ -211,6 +232,7 @@ impl Broker {
         claim: (u32, u32),
     ) -> Result<AssignedParts, Error> {
         let (vsock_cid, owner) = claim;
+        self.admits(instance, owner, intent)?;
         let time_sample_nanos = now_nanos()?;
         let mut record = AssignmentRecord {
             bundle: bundle.id,

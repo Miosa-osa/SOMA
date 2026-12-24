@@ -23,6 +23,7 @@ mod names;
 mod ports;
 mod prune;
 mod record;
+mod survey;
 #[cfg(unix)]
 mod sync;
 

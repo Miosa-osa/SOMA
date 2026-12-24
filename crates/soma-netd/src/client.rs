@@ -37,9 +37,10 @@ pub use egress::EgressState;
 /// Why one broker exchange did not produce an answer the caller can use.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ClientError {
-    /// No broker is listening at the given path.
+    /// No broker this process may reach is listening at the given path.
     Unreachable,
-    /// The exchange was truncated, malformed, self-contradictory, or not answered in time.
+    /// The exchange was truncated, malformed, self-contradictory, not answered in time, or could
+    /// not be begun because this process or its host had no descriptor or memory left.
     ///
     /// The broker may still perform a request it did not answer.
     Protocol,
@@ -70,7 +71,8 @@ impl BrokerClient {
     ///
     /// Returns [`ClientError::Unreachable`] when no broker is listening there, which is the only
     /// condition a caller may read as "this host has no network broker", and
-    /// [`ClientError::Protocol`] when one is and does not take the connection in time.
+    /// [`ClientError::Protocol`] when one is and does not take the connection in time, or when
+    /// this process has no descriptor or memory left to ask with.
     pub fn connect_within(path: &Path, patience: Duration) -> Result<Self, ClientError> {
         dial::dial(path, patience).map(|socket| Self { socket })
     }

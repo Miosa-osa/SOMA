@@ -64,10 +64,11 @@ pub(crate) fn create(spec: TapSpec<'_>) -> Result<OwnedFd, Error> {
         .map_err(|_| Error::InvalidState("tap flags"))?;
     let mut data = [0; 24];
     data[..2].copy_from_slice(&flags.to_ne_bytes());
-    let req = ifreq(spec.name, data);
-    // SAFETY: `TUNSETIFF` reads one `struct ifreq`; `req` is a valid 40-byte local of that
-    // layout and the descriptor is an open `/dev/net/tun` handle.
-    let result = unsafe { libc::ioctl(fd.as_raw_fd(), libc::TUNSETIFF, &raw const req) };
+    let mut req = ifreq(spec.name, data);
+    // SAFETY: `TUNSETIFF` reads one `struct ifreq` and writes it back with the name it gave the
+    // device; `req` is a valid, exclusively borrowed 40-byte local of that layout and the
+    // descriptor is an open `/dev/net/tun` handle.
+    let result = unsafe { libc::ioctl(fd.as_raw_fd(), libc::TUNSETIFF, &raw mut req) };
     if result != 0 {
         return Err(Error::kernel(Step::TunSetIff));
     }

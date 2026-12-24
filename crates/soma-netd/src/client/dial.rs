@@ -31,7 +31,8 @@ pub(super) fn dial(path: &Path, patience: Duration) -> Result<OwnedFd, ClientErr
     // owned.
     let raw = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0) };
     if raw < 0 {
-        return Err(ClientError::Unreachable);
+        // This process or its host is short of something, which says nothing about a broker.
+        return Err(ClientError::Protocol);
     }
     // SAFETY: `raw` is a freshly created descriptor owned by nothing else.
     let socket = unsafe { OwnedFd::from_raw_fd(raw) };
@@ -45,12 +46,13 @@ pub(super) fn dial(path: &Path, patience: Duration) -> Result<OwnedFd, ClientErr
         )
     };
     if connected != 0 {
-        // A full backlog that did not drain in time is a broker that is there.
-        let full = std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock;
-        return Err(if full {
-            ClientError::Protocol
-        } else {
-            ClientError::Unreachable
+        return Err(match std::io::Error::last_os_error().raw_os_error() {
+            // A full backlog that did not drain in time is a broker that is there, and a
+            // shortage or a signal here says nothing about one.
+            Some(libc::EAGAIN | libc::EINTR | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM) => {
+                ClientError::Protocol
+            }
+            _ => ClientError::Unreachable,
         });
     }
     Ok(socket)

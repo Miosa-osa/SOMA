@@ -12,31 +12,10 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use super::{AssignmentRecord, Ledger, read_record};
+use super::Ledger;
 use crate::{Error, Step};
 
 impl Ledger {
-    /// Returns every assignment that has no release record, sorted by file name.
-    ///
-    /// Released assignments are skipped before they are read, so the cost follows what is
-    /// live rather than what was ever launched.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Kernel`] at [`Step::LedgerRead`] or [`Error::LedgerCorrupt`].
-    pub(crate) fn unreleased(&self) -> Result<Vec<AssignmentRecord>, Error> {
-        let mut records = Vec::new();
-        for stem in self.stems()? {
-            if self.root.join(format!("{stem}.released")).exists() {
-                continue;
-            }
-            if let Some(record) = read_record(&self.root.join(format!("{stem}.assigned")))? {
-                records.push(record);
-            }
-        }
-        Ok(records)
-    }
-
     /// Whether any record, assigned or released, belongs to a bundle with this short name.
     ///
     /// Kernel objects are named by the short form alone, so a new bundle must not share it

@@ -67,7 +67,9 @@ Two of those failures used to leave the broker serving in a state it took for se
 - A start that cannot read the ledger reserves no live lease index or conntrack zone.
   `Broker::prepare` now reads the ledger again before it hands out the first addresses, and refuses every bundle until that read succeeds, so no claim is taken and the pool stays empty for as long as the ledger is unreadable.
 - A bundle claimed with no egress whose base ruleset could not be rendered again, and whose forwarding could not be switched off either, keeps any window the previous process opened.
-  So does every such bundle when the start cannot read the ledger.
+  So does every such bundle when the start cannot list the ledger, and one whose own record cannot be read.
+  A record that cannot be read keeps open no window but its own bundle's: the others are closed from their own records.
+  As first built one such record left every window that was open at the restart open, with no timer, until an operator repaired the ledger.
   The prune thread tries those again every five seconds until each is closed or released.
   Only bundles a previous process assigned are tried, and of those none whose egress this process has changed.
   This process remembers each such change until the bundle is released, so the retry closes no window this process opened.
@@ -156,15 +158,101 @@ As first built both were refused as not assigned until the sandbox was relaunche
   One that restarted in between gives that bundle back when the repeat reaches it, as described above.
   As first built every such claim left its bundle held.
 
+### A claim made under another profile
+
+The host names the broker's profile in `SOMA_NETD_UPLINK`, `SOMA_NETD_RESOLVERS` and `SOMA_NETD_HOST_ADDRESSES`, and the broker takes its own from `--uplink`, `--resolver` and `--host-address`.
+The digest of a profile covers every one of these values and their order.
+
+- A claim whose intent was admitted under another profile than the broker serves is refused with `InvalidProfile`, protocol code 2, before it takes a bundle, and `Broker::assign` refuses one too.
+  The broker's log names the host's variables and its own flags in the line of the refusal.
+  An earlier bundle of the same claim is given back first, whatever profile it names.
+- One claim under another profile is served: that of a sandbox the broker, or one before it on the same state root, already served under exactly that intent.
+  The ledger answers this, from an assignment with the same Instance, owner and intent, released less than about an hour ago or not at all.
+  A guest that restarts itself needs it.
+  Its machine host reads the variables once, when it starts, releases the old bundle and claims a new one within seconds.
+  Refusing that claim would end the sandbox and delete its scratch workspace because an operator changed the profile while it ran.
+  The new bundle gets the rules of its intent under the protected ranges the broker serves now, which are dropped before anything is accepted, and the uplink served now.
+  It keeps the system resolvers its host was started with, as a sandbox that was not restarted does; one that is in a protected range now answers nothing.
+- As first built nothing compared the two at a claim.
+  The broker wrote its own digest beside the host's intent, and could not read that record again: after its next restart it prepared no bundle, restored no base ruleset and refused the release of that sandbox, until someone deleted the file.
+- The reader of an assignment no longer compares the two digests, so a record written that way is read, reserved and released as any other.
+  The digest of the intent itself is still verified.
+- `SOMA_NETD_HOST_ADDRESSES` takes IPv6 addresses as `--host-address` does.
+  Before, one such address emptied the host's list, so the host of a broker with an IPv6 host address could never name its profile.
+- A launch that stated no egress, which gets the public internet by default, still starts when its claim is refused, without a network, and its effective network says so.
+  It has none for as long as that machine runs.
+  A launch that asked for a network is refused.
+
+To change the profile, an operator does this in order:
+
+1. Stop sending every create, restore, fork and resume to the host, except those that state their egress as denied without a window.
+   Between the next two steps one that asked for a network is refused, and one that stated no egress is served without a network for good.
+   A resume of that kind also spends its Suspension, so it cannot be resumed again once the profiles agree.
+2. Restart `soma-netd` with the new flags.
+   Sandboxes that run keep their network, and can still be dialed, changed and released.
+   The restart closes every open egress window, and after a change of the uplink a window opened again carries no traffic until that sandbox is launched again, as described above.
+3. Restart every host process that launches, with the same values in the same order in its `SOMA_NETD_*` variables.
+4. Send launches again once one that asked for a network has started.
+
+Sandboxes started before the change need not be drained or replaced: the broker serves the claim of one whose guest restarts itself, as described above.
+One started in between without a network stays without one, and is replaced if it needs one.
+
+### A guest that restarts itself while the broker cannot serve it
+
+The broker can still fail the claim of such a restart for another reason, for example an assignment that cannot be read or no address left.
+
+- A sandbox that asked for a network is not started again.
+  It reads as lost, and its scratch workspace is deleted; a volume keeps its data.
+- A sandbox that stated no egress is started again without a network, also when it had one before.
+  No caller is told: what its create answered still says that it had one.
+  Its machine host writes a line that says so to its log.
+  It is left running and not ended, because ending it would delete the workspace that its guest can still read.
+
+### An assignment that cannot be read
+
+One unreleased assignment that cannot be read keeps a broker that starts from preparing any bundle, so every launch that needs a network is refused.
+That is needed for isolation: only that record says which conntrack zone, which addresses and which ports its bundle still holds in the kernel, and another sandbox could be given the same ones.
+A release of any other bundle is served as before, and the open window of any other bundle is closed as before.
+The host ports other sandboxes publish are still translated, but no process holds them until every record can be read.
+An egress window of the sandbox itself stays open, so an operator should not leave this for later.
+
+The start writes one line for each such record.
+
+- A record it calls damaged does not mend itself, and only such a record may be removed.
+- A record it says could not be read now failed with an error of the kernel, such as no descriptor left (24 or 23) or an input error (5), and may name a healthy sandbox.
+  It must not be removed.
+  The broker reads the ledger again for every bundle it is asked for, so launches are served once the cause is gone.
+
+A line about a damaged record begins with the name of its files, which is the bundle and its generation, and ends with the Instance the record names.
+The Instance is the `instance_id` of the sandbox.
+Those bytes may be damaged as well, so they are checked before anything is ended: with `SOMA_NETD_USAGE_SNAPSHOT` set, the snapshot file was not replaced since the ledger could not be read, and its entry whose `bundle` is the first eight characters of the file name states the `instance` too.
+If neither names a sandbox of the host, the bundle belongs to one that is not known, and the only safe procedure is to end every sandbox on the host that has a network first.
+
+An operator then does this in order:
+
+1. End the sandbox.
+   The host cannot confirm that its network is gone, so the end is reported as not complete, and stays so until step 4; that is not waited for.
+2. Stop the broker.
+3. Remove every file of the ledger that begins with the name in the line, and forget the host's tracked connections with `conntrack -F`.
+   That command also cuts the open connections of the other sandboxes on the host.
+4. Start the broker again.
+   It removes what the bundle left in the kernel, because a pin no record names and no process holds is one it reaps.
+   The end of the sandbox can then be asked for again.
+
+No process stays in the namespace of a sandbox, so the broker cannot tell that one still runs: if the files of a running sandbox are removed, step 4 takes its network away.
+This procedure was read from the code and not carried out.
+
 ### What a refused claim is to the caller
 
 `kind_for` in `crates/soma-local/src/backend/kvm/network.rs` turns the broker's protocol code into the failure of a launch.
 
-- Codes 5 to 8, 10, 13 and 16 are the broker's own failures: privilege, kernel, tool, ledger, transfer, and a state that has to settle first.
+- Codes 2, 5 to 8, 10, 13 and 16 are failures of the broker or of its configuration: a profile that is not the one the host names, privilege, kernel, tool, ledger, transfer, and a state that has to settle first.
   They are `BackendFailureKind::Unavailable`.
 - Code 3, no lease left, is `BackendFailureKind::CapacityExhausted`.
 - Every other code refuses what the request asked for and is `BackendFailureKind::WorkloadRejected`.
   Before, every code was, so a caller was told that a sound request was wrong.
+- A client that has no descriptor or memory left to connect with answers `ClientError::Protocol`, which is `Unavailable`.
+  Before, it answered `Unreachable`, which says that the host has no broker and is `BackendFailureKind::Unsupported`.
 
 The loopback listener answers the first two as `503 backend_unavailable` and `503 capacity_exhausted`, where it answered `400 workload_rejected`.
 A runner create that waits for its sandbox and named a network only the broker can give still answers a failure of the broker with the final `409 egress_unavailable`.
@@ -193,6 +281,7 @@ A runner create that answers early reports both as that `503`, as it did before.
 - The ledger's size follows what is live and what was released recently.
 - The ledger no longer proves a release older than the retention, and a short name can be used again after its record is pruned.
 - A caller of `record_release`, or one that builds a `ReleaseEvidence`, must be updated.
+- `RestoreReport` gains the public field `unreadable`, the bundles whose record could not be read, and `restore_base_rulesets` answers such a ledger with a report where it answered an error.
 - A caller may now see an incomplete release when only the ledger write failed, and must retry it as before.
 - The assignment format and the protocol version are unchanged.
   An assignment written before this change has no `.ports` file; it is recovered when every publication named its port, and is otherwise reported as a warning at start and left without an owner until it is released.
@@ -204,6 +293,7 @@ A runner create that answers early reports both as that `503`, as it did before.
   The replay syncs the directory before it answers, and stays incomplete while that fails; as first built it was answered complete at once, so a power loss could bring the assignment back.
   The lease index then stays reserved until the next broker restart.
 - Reconciliation still does not report a missing or extra publication table, because that needs a new drift code in the protocol.
+- A host and a broker whose profiles differ served launches before and refuse them now, until an operator makes the two agree.
 - A caller that publishes ports must treat protocol code 16 with the reason `published endpoints unowned` as a refusal to retry, and may still claim without publications.
 - A host that restarts its broker while it is short of descriptors serves no new publication until the shortage ends.
 - A claim can be refused `PortUnavailable` for a port nothing holds at that moment, when an unreleased assignment still translates it on an address that meets the claim's.
@@ -212,6 +302,13 @@ A runner create that answers early reports both as that `503`, as it did before.
 
 - The ledger lock, one broker for one state root, is what the retention, the in-memory index of short names and the recovered endpoints all rest on.
   The operating rule: stop the running broker before another build is started on the same state root, and never run two.
+- A broker built before the profile was compared at a claim cannot read an assignment written under another profile.
+  Such an assignment must be released before a rollback to one.
+  This broker writes one too, when a guest restarts itself in a sandbox older than a change of the profile.
+- On a host whose broker has an IPv6 `--host-address`, or whose profiles already differ, `soma-netd` and every host process that launches are upgraded and restarted together, in the order above.
+  A host process of an earlier build drops its whole `SOMA_NETD_HOST_ADDRESSES` when one entry is an IPv6 address, so it can never name the profile of such a broker.
+  Until it is upgraded, and after a rollback of the host processes alone, its launches that ask for a network are refused, and it reports that as `400 workload_rejected` and not as the `503`; those that stated no egress start without a network.
+  A machine host of an earlier build that outlives the upgrade is served when its guest restarts itself, as any other sandbox the ledger names.
 - A broker built before this change reads no `.ports` file and prunes nothing.
   After a rollback to one, an automatic host port is again without an owner after a restart, and released records accumulate until this build runs again.
 - A broker built before this change that is started over a ledger this build has pruned finds no record of a released bundle.
@@ -247,6 +344,13 @@ The authors of the later changes reported these tests as passing without privile
 - `addresses_a_previous_process_left_routed_are_given_out_only_once_they_are_free` and `a_route_no_wider_than_a_lease_takes_the_lease_it_is_in` cover which index is passed over, with route tables written by the tests.
 - `a_claim_whose_bundle_was_neither_delivered_nor_released_is_not_given_a_second_one` covers a bundle that could not be handed over, up to the refusal of the repeat; its release fails on a pin that is no namespace.
 - `a_claim_a_previous_process_assigned_is_not_given_a_second_bundle_beside_the_first` covers the checks of a claim asked again after a restart.
+- `a_sandbox_served_before_the_profile_changed_is_not_refused_when_its_guest_restarts` covers the claim of a sandbox the ledger names, and the refusal of the same claim by another user, for another Instance and with another intent.
+  The bundle it is given is a stand-in, so it shows that the profile check passes and not that a network works.
+- `a_damaged_record_leaves_open_only_the_window_of_its_own_bundle` covers the start and the retry over a ledger with one damaged record, with a stand-in for the kernel.
+- `only_a_damaged_record_is_called_damaged` covers the lines a start writes.
+- `a_claim_under_another_profile_is_refused_and_an_older_record_of_one_stays_readable` covers the refusal, that it spends no bundle, and a restart over a record an earlier broker wrote for such a claim.
+  The release in it writes the record only, because a teardown needs network administration rights.
+- `a_client_out_of_descriptors_does_not_answer_that_there_is_no_broker` runs the client in a process with no descriptor left.
 - `only_a_refusal_of_the_request_itself_is_a_rejected_workload` covers what a protocol code becomes.
 - `a_restarted_broker_builds_beside_a_stale_pool_and_answers_a_claim_with_one_bundle` in the live suite builds a bundle beside four stale ones, one of them without its lease route, and one assigned one, and then replays the claim of the assigned one through a restarted daemon.
   It passed with the rest of the live suite in private network, mount and process namespaces of a development container, not in the pinned live-test image.
