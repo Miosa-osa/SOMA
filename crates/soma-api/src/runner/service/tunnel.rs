@@ -80,7 +80,7 @@ impl Runner {
         timing.wait = waited;
         // Held while the guest is dialled; the tunnel itself keeps its sandbox alive by
         // reporting traffic, so the sandbox's own lifetime still ends it.
-        let _held = match self.sandboxes.hold(&id, principal) {
+        let held = match self.sandboxes.hold(&id, principal) {
             Ok(held) => held,
             Err(Unavailable::Busy) => {
                 return RunnerResponse::platform(&PlatformError::exec_busy());
@@ -95,7 +95,7 @@ impl Runner {
         };
         // The dial asks the machine's host, behind whatever command it is running, so it takes
         // one of the sandbox's places for as long as it holds a facade. The tunnel holds neither.
-        let backend = match self.admitted(principal, &instance_id, TurnUse::Work) {
+        let backend = match self.admitted_holding(principal, held, &instance_id, TurnUse::Work) {
             Ok(backend) => backend,
             Err(refused) => return *refused,
         };

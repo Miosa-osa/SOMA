@@ -18,6 +18,30 @@ const EGRESS_REFUSALS: [&str; 3] = [
     "backend_unavailable",
 ];
 
+/// What the facade call of one waiting create came to.
+type Launched = Result<(Result<CreateOutcome, &'static str>, CallTiming), Busy>;
+
+/// The create's journal line, completed from what its launch came to.
+///
+/// The answer takes its line and its status from here, and so does a create whose request went
+/// away, so the two cannot record one launch differently. `networked` says the create asked for a
+/// network only a broker can give.
+fn journaled(mut entry: Entry, outcome: &Launched, networked: bool) -> Entry {
+    match outcome {
+        Ok((Ok(created), _)) => {
+            entry.status = 201;
+            entry.launch = LaunchPreparation::of(created.receipt.preparation());
+        }
+        Ok((Err(code), _)) if networked && EGRESS_REFUSALS.contains(code) => entry.status = 409,
+        Ok((Err(_), _)) => entry.status = 503,
+        Err(_busy) => {
+            entry.status = 429;
+            entry.refusal = Some(RefusalKind::RuntimeBusy);
+        }
+    }
+    entry
+}
+
 impl Runner {
     /// Launches one sandbox, waits for it, and answers the create that asked for it.
     ///
@@ -25,6 +49,11 @@ impl Runner {
     /// parsed, and it runs here, on the same facade lease and the same call the launch was made
     /// on: the machine is the one that was just launched, and neither the command nor the create
     /// waits for a second lease to become free.
+    ///
+    /// A request that goes away does not stop that call, so the create's journal line is written
+    /// when the call ends whether or not anyone is left to answer (see [`detached`]). The
+    /// reservation stays the request's: dropped before the launch confirms the sandbox, it is
+    /// abandoned at once, and the line says that no sandbox was created.
     #[expect(
         clippy::too_many_lines,
         reason = "one create: the launch, the command it may carry, and every way it answers. Its                   pieces are named rather than split further, because the alternative is passing \
@@ -37,15 +66,6 @@ impl Runner {
         timing: &mut Timing,
     ) -> RunnerResponse {
         let id = &prepared.id;
-        let journal = |status: u16, sandbox: Option<&SandboxId>, project: Option<String>| {
-            Some(entry(
-                EntryKind::Create,
-                principal,
-                project,
-                sandbox,
-                status,
-            ))
-        };
         let request = match prepared
             .params
             .run
@@ -61,40 +81,64 @@ impl Runner {
                 self.sandboxes.abandon(id);
                 return with_journal(
                     RunnerResponse::platform(&error),
-                    journal(error.status, Some(id), prepared.project.clone()),
+                    Some(created_entry(principal, prepared, error.status)),
                 );
             }
         };
         let launch = prepared.launch.clone();
-        // The machine this builds belongs to the record, so the launch checks the record is
-        // still there when it finishes: see `abandoned_launch`.
+        // The machine this builds belongs to the record, so the launch settles the record itself,
+        // before the command runs and in one step with finding it still there. From then on the
+        // sandbox exists whether or not this request does; a record that has gone leaves the
+        // machine to be taken down here: see `abandoned_launch`.
         let sandboxes = std::sync::Arc::clone(&self.sandboxes);
         let owned = prepared.id.clone();
-        let outcome = prepared
-            .backend
-            .call(move |facade| {
-                if !facade.hosts_addressable_sandboxes() {
-                    return Err("durable_machine_hosting_missing");
-                }
-                // The receipt comes back so the answer can report the phases
-                // the launch evidence already timed; the runner itself does
-                // not read it for anything else.
-                let started = Instant::now();
-                let receipt = facade
-                    .launch(launch)
-                    .map(|launched| launched.receipt)
-                    .map_err(|failure| failure::launch_failed(&owned, started, &failure))?;
-                if !sandboxes.holds(&owned) {
-                    return Err(abandoned_launch(facade, &owned));
-                }
-                let run = request.map(|request| {
+        let backend = prepared.backend.clone();
+        let work = async move {
+            backend
+                .call(move |facade| {
+                    if !facade.hosts_addressable_sandboxes() {
+                        return Err("durable_machine_hosting_missing");
+                    }
+                    // The receipt comes back so the answer can report the phases
+                    // the launch evidence already timed; the runner itself does
+                    // not read it for anything else.
+                    let started = Instant::now();
+                    let receipt = facade
+                        .launch(launch)
+                        .map(|launched| launched.receipt)
+                        .map_err(|failure| failure::launch_failed(&owned, started, &failure))?;
+                    let Some(request) = request else {
+                        return if sandboxes.confirm(&owned) {
+                            Ok(CreateOutcome { receipt, run: None })
+                        } else {
+                            Err(abandoned_launch(facade, &owned))
+                        };
+                    };
+                    let Some(commanded) = sandboxes.confirm_commanded(&owned) else {
+                        return Err(abandoned_launch(facade, &owned));
+                    };
                     let started = Instant::now();
                     let outcome = facade.execute(request);
-                    (started.elapsed(), outcome)
-                });
-                Ok(CreateOutcome { receipt, run })
-            })
-            .await;
+                    let run = Some((started.elapsed(), outcome));
+                    drop(commanded);
+                    Ok(CreateOutcome { receipt, run })
+                })
+                .await
+        };
+        let networked = prepared.params.windowed
+            || prepared
+                .params
+                .egress
+                .is_some_and(EgressRequest::needs_broker);
+        let (paperwork, began) = (self.journal.clone(), Instant::now());
+        let unread = created_entry(principal, prepared, 0);
+        let orphaned = move |outcome: Launched| {
+            let mut unread = journaled(unread, &outcome, networked);
+            unread.ms = millis(began.elapsed());
+            paperwork.record(unread);
+        };
+        let outcome = detached::finish(work, orphaned).await.unwrap_or(Err(Busy));
+        let entry = journaled(created_entry(principal, prepared, 0), &outcome, networked);
         match outcome {
             Ok((Ok(created), call)) => {
                 timing.call = call;
@@ -109,9 +153,8 @@ impl Runner {
                     None => call.exec,
                 };
                 timing.launch = LaunchPhases::from_receipt(&created.receipt, launch_only);
-                timing.launch_preparation = LaunchPreparation::of(created.receipt.preparation());
+                timing.launch_preparation = entry.launch;
                 let finish_started = Instant::now();
-                self.sandboxes.confirm(id);
                 let body = self.created_body(
                     id,
                     &prepared.params,
@@ -123,10 +166,7 @@ impl Runner {
                 let runner_url = self.runner_url(self.config.host_tag);
                 with_journal(
                     RunnerResponse::new(201, body).header("soma-runner-url", runner_url),
-                    journal(201, Some(id), prepared.project.clone()).map(|mut entry| {
-                        entry.launch = timing.launch_preparation;
-                        entry
-                    }),
+                    Some(entry),
                 )
             }
             Ok((Err(code), call)) => {
@@ -138,38 +178,20 @@ impl Runner {
                 // once and plainly. The generic answer below is retryable, and a caller that
                 // retries a refused network gets the same refusal, or on another host more
                 // egress than it asked for.
-                if (prepared.params.windowed
-                    || prepared
-                        .params
-                        .egress
-                        .is_some_and(EgressRequest::needs_broker))
-                    && EGRESS_REFUSALS.contains(&code)
-                {
+                if entry.status == 409 {
                     let refusal = PlatformError::new(
                         409,
                         "egress_unavailable",
                         "this host cannot serve the requested network.egress; no sandbox was created",
                         false,
                     );
-                    return with_journal(
-                        RunnerResponse::platform(&refusal),
-                        journal(409, Some(id), prepared.project.clone()),
-                    );
+                    return with_journal(RunnerResponse::platform(&refusal), Some(entry));
                 }
-                with_journal(
-                    RunnerResponse::create_unavailable(),
-                    journal(503, Some(id), prepared.project.clone()),
-                )
+                with_journal(RunnerResponse::create_unavailable(), Some(entry))
             }
             Err(_busy) => {
                 self.sandboxes.abandon(id);
-                with_journal(
-                    RunnerResponse::runtime_busy(),
-                    journal(429, Some(id), prepared.project.clone()).map(|mut entry| {
-                        entry.refusal = Some(RefusalKind::RuntimeBusy);
-                        entry
-                    }),
-                )
+                with_journal(RunnerResponse::runtime_busy(), Some(entry))
             }
         }
     }

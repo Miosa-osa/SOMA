@@ -21,6 +21,7 @@ static FREED: Condvar = Condvar::new();
 enum Holder {
     /// So many launches; the state store decides between them.
     Launches(usize),
+    /// The release of a record, or a volume's one change: nothing else beside it.
     Release,
 }
 
@@ -63,6 +64,24 @@ pub fn releasing(instance: &InstanceId) -> Option<Identity> {
     }
     identities.insert(key.clone(), Holder::Release);
     Some(Identity(key))
+}
+
+/// Holds `volume` alone, after waiting for whatever else holds it.
+///
+/// An attach and a destroy each ask the host daemon and then write the volume's owner. Interleaved,
+/// a destroy would forget the owner of a volume an attach had just created again.
+#[must_use]
+pub(crate) fn volume(volume: &str) -> Identity {
+    // Apart from every sandbox identity, which is hexadecimal alone.
+    let key = format!("volume {}", volume.to_ascii_lowercase());
+    let mut identities = held();
+    while identities.contains_key(&key) {
+        identities = FREED
+            .wait(identities)
+            .unwrap_or_else(PoisonError::into_inner);
+    }
+    identities.insert(key.clone(), Holder::Release);
+    Identity(key)
 }
 
 impl Drop for Identity {

@@ -31,7 +31,7 @@ use crate::{
     envelope::ApiError,
     http::{request::Request, server::admit::turn_use},
     route::resolve,
-    runner::{backend::Backend, keys::Principal, public_wire::PlatformError},
+    runner::{backend::Backend, keys::Principal, public_wire::PlatformError, sandboxes::Held},
 };
 
 use super::{Runner, RunnerResponse};
@@ -58,6 +58,19 @@ impl Runner {
             .map_err(|busy| Box::new(RunnerResponse::platform(&over_share(&busy))))
     }
 
+    /// [`Self::admitted`] for a call on a sandbox the request holds: the hold goes with the
+    /// places, so it too lasts until the call has ended and not until its request has.
+    pub(super) fn admitted_holding(
+        &self,
+        principal: &Principal,
+        held: Held,
+        instance: &InstanceId,
+        turn_use: TurnUse,
+    ) -> Result<Backend, Box<RunnerResponse>> {
+        self.admitted(principal, instance, turn_use)
+            .map(|backend| backend.holding(held))
+    }
+
     /// The backend a request that starts a machine makes its calls on, or `None` when the runner
     /// already starts as many as it may.
     ///
@@ -73,11 +86,14 @@ impl Runner {
     pub(super) fn admitted_for(
         &self,
         principal: &Principal,
+        held: Held,
         request: &Request,
     ) -> Result<Backend, Box<RunnerResponse>> {
         match resolve(request).ok().as_ref().and_then(turn_use) {
-            Some((instance, turn_use)) => self.admitted(principal, instance, turn_use),
-            None => Ok(self.backend.clone()),
+            Some((instance, turn_use)) => {
+                self.admitted_holding(principal, held, instance, turn_use)
+            }
+            None => Ok(self.backend.clone().holding(held)),
         }
     }
 }

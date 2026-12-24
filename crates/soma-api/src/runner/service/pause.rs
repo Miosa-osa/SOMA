@@ -76,7 +76,7 @@ impl Runner {
             Err(response) => return *response,
         };
         timing.wait = waited;
-        let _held = match self.sandboxes.hold(&id, principal) {
+        let held = match self.sandboxes.hold(&id, principal) {
             Ok(held) => held,
             Err(refused) => return unavailable(&refused),
         };
@@ -86,7 +86,7 @@ impl Runner {
         let Ok(op_id) = operation_id(None) else {
             return RunnerResponse::runtime_busy();
         };
-        let backend = match self.admitted(principal, &instance_id, TurnUse::Work) {
+        let backend = match self.admitted_holding(principal, held, &instance_id, TurnUse::Work) {
             Ok(backend) => backend,
             Err(refused) => return *refused,
         };
@@ -161,7 +161,7 @@ impl Runner {
             Err(response) => return *response,
         };
         timing.wait = waited;
-        let _held = match self.sandboxes.hold(&id, principal) {
+        let held = match self.sandboxes.hold(&id, principal) {
             Ok(held) => held,
             Err(refused) => return unavailable(&refused),
         };
@@ -176,7 +176,7 @@ impl Runner {
         let Some(instance_id) = id.instance_id() else {
             return RunnerResponse::platform(&PlatformError::sandbox_not_found());
         };
-        let backend = match self.admitted(principal, &instance_id, TurnUse::Work) {
+        let backend = match self.admitted_holding(principal, held, &instance_id, TurnUse::Work) {
             Ok(backend) => backend,
             Err(refused) => return *refused,
         };

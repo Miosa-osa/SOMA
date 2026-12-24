@@ -44,7 +44,7 @@ impl Runner {
         };
         timing.wait = waited;
         // Held for the whole call, so a long terminal read never sees its sandbox reaped.
-        let _held = match self.sandboxes.hold(&id, principal) {
+        let held = match self.sandboxes.hold(&id, principal) {
             Ok(held) => held,
             Err(refused) => return unavailable(&refused),
         };
@@ -60,7 +60,7 @@ impl Runner {
             body.to_vec(),
         );
         // Counted exactly as the loopback listener counts the same request, before any facade.
-        let backend = match self.admitted_for(principal, &request) {
+        let backend = match self.admitted_for(principal, held, &request) {
             Ok(backend) => backend,
             Err(refused) => return *refused,
         };

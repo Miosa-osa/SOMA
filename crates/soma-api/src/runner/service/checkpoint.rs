@@ -8,9 +8,11 @@ mod refusal;
 #[cfg(test)]
 mod route_tests;
 
+use std::sync::Arc;
+
 use serde::Serialize;
 use soma::{GenerationId, InstanceId, OperationId};
-use soma_local::CheckpointReceipt;
+use soma_local::{CheckpointFailure, CheckpointReceipt};
 
 use crate::{
     admission::TurnUse,
@@ -99,29 +101,35 @@ impl Runner {
             return RunnerResponse::platform(&PlatformError::sandbox_not_found());
         };
         // A checkpoint asks the machine's host, behind whatever command it is running.
-        let backend = match self.admitted(principal, &instance_id, TurnUse::Work) {
+        let placed = held.owner.placement();
+        let image = self.sandboxes.image_of(&id);
+        let backend = match self.admitted_holding(principal, held, &instance_id, TurnUse::Work) {
             Ok(backend) => backend,
             Err(refused) => return *refused,
         };
-        let target = instance_id.clone();
-        let operation = op_id.clone();
+        let tenant_id = principal.key.tenant_id.clone();
+        let index = Arc::clone(&self.checkpoints);
+        // Indexed by the capture itself: one whose client went away is published all the same.
         let result = backend
-            .call(move |facade| facade.checkpoint(&target, &operation))
+            .call(move |facade| {
+                let receipt = facade.checkpoint(&instance_id, &op_id)?;
+                if let Ok(state_digest) = GenerationId::new(receipt.state_digest.clone()) {
+                    index.insert(RetainedCheckpoint {
+                        tenant_id,
+                        project_id: placed.project_id,
+                        scope_id: placed.scope_id,
+                        instance_id,
+                        checkpoint_id: receipt.checkpoint_id.clone(),
+                        state_digest,
+                        image,
+                    });
+                }
+                Ok::<_, CheckpointFailure>(receipt)
+            })
             .await;
         match result {
             Ok((Ok(receipt), call)) => {
                 timing.call = call;
-                if let Ok(state_digest) = GenerationId::new(receipt.state_digest.clone()) {
-                    self.checkpoints.insert(RetainedCheckpoint {
-                        tenant_id: principal.key.tenant_id.clone(),
-                        project_id: held.owner.project_id.clone(),
-                        scope_id: held.owner.scope_id.clone(),
-                        instance_id,
-                        checkpoint_id: receipt.checkpoint_id.clone(),
-                        state_digest,
-                        image: self.sandboxes.image_of(&id),
-                    });
-                }
                 let encoded = public_wire::encode(&CheckpointResponse {
                     checkpoint_id: &receipt.checkpoint_id,
                     id: &receipt.checkpoint_id,
@@ -170,21 +178,20 @@ impl Runner {
             Ok(target) => target,
             Err(response) => return *response,
         };
-        let target = instance_id.clone();
-        let ckpt = checkpoint_id.clone();
-        let digest = state_digest.clone();
+        let (target, discarded) = (instance_id.clone(), checkpoint_id.clone());
+        let tenant_id = principal.key.tenant_id.clone();
+        let index = Arc::clone(&self.checkpoints);
         let outcome = self
             .backend
-            .call(move |facade| facade.discard_checkpoint(&target, &ckpt, &digest))
+            .call(move |facade| {
+                facade.discard_checkpoint(&target, &discarded, &state_digest)?;
+                index.remove(&tenant_id, &target, discarded.as_str());
+                Ok::<_, CheckpointFailure>(())
+            })
             .await;
         match outcome {
             Ok((Ok(()), call)) => {
                 timing.call = call;
-                self.checkpoints.remove(
-                    &principal.key.tenant_id,
-                    &instance_id,
-                    checkpoint_id.as_str(),
-                );
                 let encoded = public_wire::encode(&DeleteCheckpointResponse {
                     checkpoint_id: &checkpoint_id,
                     deleted: true,

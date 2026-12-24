@@ -17,14 +17,14 @@ fn confirmed(sandboxes: &Sandboxes, created: Instant, lifetime: Lifetime) -> San
     let id = SandboxId::mint('3');
     let slot = Arc::new(AtomicI64::new(1));
     sandboxes.reserve(id.clone(), &owner("t-1", created, &slot), lifetime);
-    sandboxes.confirm(&id);
+    assert!(sandboxes.confirm(&id));
     id
 }
 
 /// The reaper does not end a sandbox under a command, so the deadline has to stop the next one.
 #[test]
 fn nothing_starts_on_a_sandbox_past_its_hard_deadline_but_its_destroy() {
-    let sandboxes = Sandboxes::new();
+    let sandboxes = Arc::new(Sandboxes::new());
     let now = Instant::now();
     let capped = Lifetime::from_seconds(0, Some(60));
     let created = now.checked_sub(Duration::from_secs(120)).expect("uptime");
@@ -64,7 +64,7 @@ fn nothing_starts_on_a_sandbox_past_its_hard_deadline_but_its_destroy() {
 
 #[test]
 fn a_lifetime_too_long_to_count_is_one_that_never_ends() {
-    let sandboxes = Sandboxes::new();
+    let sandboxes = Arc::new(Sandboxes::new());
     let now = Instant::now();
     let forever = Lifetime {
         idle: Some(Duration::MAX),
@@ -90,7 +90,7 @@ fn a_lifetime_too_long_to_count_is_one_that_never_ends() {
 /// A recovery that runs while the runner serves reads a listing a moment old.
 #[test]
 fn a_recovery_does_not_adopt_a_sandbox_this_process_created_and_gave_up() {
-    let sandboxes = Sandboxes::new();
+    let sandboxes = Arc::new(Sandboxes::new());
     let slot = Arc::new(AtomicI64::new(0));
     let id = SandboxId::mint('3');
     let creator = owner("t-1", Instant::now(), &slot);
@@ -160,7 +160,9 @@ fn a_prune_keeps_the_entries_a_recovery_says_are_still_owed() {
     let gone = confirmed(&before, Instant::now(), Lifetime::from_seconds(60, None));
     drop(before);
 
-    let after = Sandboxes::persisted(Ledger::open(&directory).expect("ledger"));
+    let after = Arc::new(Sandboxes::persisted(
+        Ledger::open(&directory).expect("ledger"),
+    ));
     after.prune_ledger(&HashSet::from([unreadable.clone()]));
     assert!(entry(&directory, &unreadable).exists());
     assert!(!entry(&directory, &gone).exists());

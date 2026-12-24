@@ -9,7 +9,7 @@ use soma::{DestroyMachineRequest, ExecutionReceipt, LaunchMachineRequest, Machin
 use crate::{
     facade::CommandOutcome,
     runner::{
-        backend::{Backend, Busy},
+        backend::{Backend, Busy, CallTiming},
         clock::iso8601_micros,
         idle::Lifetime,
         ids::SandboxId,
@@ -26,7 +26,8 @@ use super::routing::scope::EXEC_SCOPE;
 use crate::runner::{principal::Misplaced, sandboxes::Reservation};
 
 use super::{
-    Runner, RunnerResponse, TENANT_LABEL_PREFIX, Timing, command, entry, failure_code, millis,
+    Runner, RunnerResponse, TENANT_LABEL_PREFIX, Timing, command, detached, entry, failure_code,
+    millis,
     params::{CreateParams, EgressRequest},
     timing::LaunchPhases,
     with_journal,
@@ -149,7 +150,8 @@ impl Runner {
         };
         if prepared.params.wait_ready {
             // Nothing else holds this record until the launch settles it, so the reservation
-            // stays armed: if this request is dropped mid-launch, its slot goes back.
+            // stays armed: if this request is dropped mid-launch, its slot goes back. Dropped
+            // later, it finds a record that is the sandbox's and leaves it alone.
             self.create_and_wait(principal, &prepared, timing).await
         } else {
             // The answer hands the record to the launch, which owns its lifecycle from here.

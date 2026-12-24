@@ -43,15 +43,16 @@ impl Runner {
             Err(response) => return *response,
         };
         timing.wait = waited;
-        // Held for the whole call, so a sandbox is never reaped under a write in progress.
-        let _held = match self.sandboxes.hold(&id, principal) {
+        // Held until the last guest call has ended, also when the client went away first, so a
+        // sandbox is never reaped for being idle under a write in progress.
+        let held = match self.sandboxes.hold(&id, principal) {
             Ok(held) => held,
             Err(refused) => return unavailable(&refused),
         };
         let Some(instance_id) = id.instance_id() else {
             return RunnerResponse::platform(&PlatformError::sandbox_not_found());
         };
-        let backend = match self.admitted(principal, &instance_id, TurnUse::Work) {
+        let backend = match self.admitted_holding(principal, held, &instance_id, TurnUse::Work) {
             Ok(backend) => backend,
             Err(refused) => return *refused,
         };

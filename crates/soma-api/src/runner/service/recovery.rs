@@ -127,6 +127,7 @@ impl Runner {
         self.sandboxes.prune_ledger(&owed);
         // A restart loses every window's timer, so each adopted sandbox is told to deny: a window
         // that was open is closed, and one that holds none answers that it has nothing to change.
+        // This waits for the hosts for a bounded time in all; the rest are asked while it serves.
         self.close_recovered_windows(&adopted).await;
         // The checkpoint index died with the previous process too, and is read back from what
         // each adopted sandbox has published.

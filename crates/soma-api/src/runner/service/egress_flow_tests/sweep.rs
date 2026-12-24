@@ -32,7 +32,7 @@ fn instance(id: &str) -> String {
 }
 
 /// One more windowed sandbox of `token`'s tenant, with a window that has already run out.
-async fn lapsed(runner: &Runner, token: &str) -> String {
+pub(super) async fn lapsed(runner: &Runner, token: &str) -> String {
     let created = call_as(
         runner,
         token,
@@ -77,7 +77,7 @@ fn asked(engine: &Engine) -> usize {
     engine.egress_hosts.lock().expect("hosts").asked.len()
 }
 
-async fn until(what: &str, mut met: impl FnMut() -> bool) {
+pub(super) async fn until(what: &str, mut met: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !met() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
@@ -173,13 +173,16 @@ async fn a_window_the_host_did_not_confirm_waits_its_turn_and_no_longer() {
     let before = asked(&engine);
     let asks = || engine.egress_hosts.lock().expect("hosts").asked[before..].to_vec();
 
+    // The first close that fails hands its place to the other window, and the second to nobody.
+    refuse_one();
     refuse_one();
     swept(&runner).await;
-    let stuck = asks()[0].clone();
-    refuse_one();
-    swept(&runner).await;
-    assert_eq!(asks().len(), 2);
-    assert_ne!(asks()[1], stuck, "the other was found due before the retry");
+    assert_eq!(asks().len(), 2, "neither was tried again at once");
+    assert_ne!(
+        asks()[0],
+        asks()[1],
+        "the other was found due before the retry"
+    );
 
     // The retries fall due an interval after their closes ended, and these windows are found
     // due only then.

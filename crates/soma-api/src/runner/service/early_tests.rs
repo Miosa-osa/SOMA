@@ -40,6 +40,30 @@ fn slots(runner: &super::Runner) -> i64 {
     runner.keys().counter(TENANT).load(Ordering::Acquire)
 }
 
+/// Every line of the runner's journal. A test's own answers are never sent, so the lines are the
+/// ones written for requests that went away.
+fn lines(runner: &super::Runner) -> Vec<serde_json::Value> {
+    let journal = std::fs::read_to_string(runner.journal().path()).expect("journal");
+    journal
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("a journal line"))
+        .collect()
+}
+
+/// Asserts that the one line written so far is a create's, with this status, and returns it.
+async fn orphaned_create(runner: &super::Runner, status: u16) -> serde_json::Value {
+    settle("the create was never journaled", || {
+        runner.journal().written_offset() > 0
+    })
+    .await;
+    let lines = lines(runner);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["kind"], "create");
+    assert_eq!(lines[0]["status"], status);
+    assert_eq!(lines[0]["tenant_id"], TENANT);
+    lines[0].clone()
+}
+
 /// Waits until `settled` holds, or fails with `what` once the deadline passes.
 ///
 /// Some of a create finishes on another thread after the request is answered or dropped: the
@@ -258,6 +282,7 @@ async fn an_abandoned_create_takes_down_the_machine_it_was_building() {
         || engine.destroys.load(Ordering::SeqCst) > 0,
     )
     .await;
+    orphaned_create(&runner, 503).await;
     assert_eq!(
         engine.destroys.load(Ordering::SeqCst),
         1,

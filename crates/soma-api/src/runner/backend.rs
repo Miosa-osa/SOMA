@@ -14,6 +14,7 @@ use crate::{
     },
     envelope::ApiError,
     facade::SandboxFacade,
+    runner::sandboxes::Held,
     tenant::{MAX_TENANT_BYTES, identify},
 };
 
@@ -49,6 +50,8 @@ pub struct Backend {
     /// The runner's place for a create every call on this backend holds as long, when it is
     /// one that starts a machine.
     create: Option<Arc<OwnedSemaphorePermit>>,
+    /// The hold on its sandbox every call on this backend keeps as long.
+    held: Option<Arc<Held>>,
 }
 
 impl Backend {
@@ -60,6 +63,7 @@ impl Backend {
             turns: TurnAdmission::default(),
             turn: None,
             create: None,
+            held: None,
         }
     }
 
@@ -123,6 +127,19 @@ impl Backend {
         }
     }
 
+    /// This backend holding a sandbox as [`Sandboxes::hold`](super::sandboxes::Sandboxes::hold)
+    /// does.
+    ///
+    /// The sandbox is held by every call made on the backend, as the places are, so one whose
+    /// client went away while a write or a restore still runs on it is not ended for being idle.
+    #[must_use]
+    pub fn holding(self, held: Held) -> Self {
+        Self {
+            held: Some(Arc::new(held)),
+            ..self
+        }
+    }
+
     /// The bound on terminal reads that wait inside a guest while holding a facade.
     #[must_use]
     pub const fn terminal_waits(&self) -> &TerminalWaits {
@@ -161,7 +178,7 @@ impl Backend {
         call: impl FnOnce(&mut dyn SandboxFacade) -> R + Send + 'static,
     ) -> tokio::task::JoinHandle<Result<(R, CallTiming), Busy>> {
         let opener = Arc::clone(&self.opener);
-        let places = (self.turn.clone(), self.create.clone());
+        let places = (self.turn.clone(), self.create.clone(), self.held.clone());
         let queued = Instant::now();
         tokio::task::spawn_blocking(move || {
             // Declared before the lease so that they are dropped after it on every path: a place

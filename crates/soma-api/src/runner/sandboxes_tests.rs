@@ -33,18 +33,15 @@ fn ready_counted(
     slot: &Arc<AtomicI64>,
 ) -> SandboxId {
     let id = SandboxId::mint('3');
-    sandboxes.reserve(
-        id.clone(),
-        &owner(tenant, now, slot),
-        Lifetime::from_seconds(60, None),
-    );
-    sandboxes.confirm(&id);
+    let minute = Lifetime::from_seconds(60, None);
+    sandboxes.reserve(id.clone(), &owner(tenant, now, slot), minute);
+    assert!(sandboxes.confirm(&id));
     id
 }
 
 #[test]
 fn only_the_owning_tenant_reaches_a_sandbox() {
-    let sandboxes = Sandboxes::new();
+    let sandboxes = Arc::new(Sandboxes::new());
     let id = ready(&sandboxes, "t-1", Instant::now());
 
     assert_eq!(
@@ -63,7 +60,7 @@ fn only_the_owning_tenant_reaches_a_sandbox() {
 
 #[test]
 fn one_lifecycle_call_runs_at_a_time() {
-    let sandboxes = Sandboxes::new();
+    let sandboxes = Arc::new(Sandboxes::new());
     let id = ready(&sandboxes, "t-1", Instant::now());
 
     sandboxes.begin_command(&id, "t-1").expect("first command");
@@ -79,7 +76,7 @@ fn one_lifecycle_call_runs_at_a_time() {
 
 #[test]
 fn a_creating_sandbox_is_not_yet_addressable() {
-    let sandboxes = Sandboxes::new();
+    let sandboxes = Arc::new(Sandboxes::new());
     let slot = Arc::new(AtomicI64::new(1));
     let id = SandboxId::mint('3');
     sandboxes.reserve(
@@ -99,7 +96,7 @@ fn a_creating_sandbox_is_not_yet_addressable() {
 
 #[test]
 fn a_destroyed_sandbox_is_remembered_then_forgotten() {
-    let sandboxes = Sandboxes::new();
+    let sandboxes = Arc::new(Sandboxes::new());
     let now = Instant::now();
     let id = ready(&sandboxes, "t-1", now);
     sandboxes.begin_destroy(&id, "t-1").expect("destroy starts");
@@ -119,7 +116,7 @@ fn a_destroyed_sandbox_is_remembered_then_forgotten() {
 
 #[test]
 fn the_tenant_share_is_a_counter_given_back_once_per_sandbox() {
-    let sandboxes = Sandboxes::new();
+    let sandboxes = Arc::new(Sandboxes::new());
     let now = Instant::now();
     let policy = TenantPolicy {
         soma: true,
@@ -143,7 +140,7 @@ fn the_tenant_share_is_a_counter_given_back_once_per_sandbox() {
 
 #[test]
 fn expired_or_suspended_ready_sandboxes_are_claimed_once() {
-    let sandboxes = Sandboxes::new();
+    let sandboxes = Arc::new(Sandboxes::new());
     let now = Instant::now();
     let id = ready(&sandboxes, "t-1", now);
     let suspended = ready(&sandboxes, "t-2", now);
@@ -171,7 +168,7 @@ fn expired_or_suspended_ready_sandboxes_are_claimed_once() {
 /// A call that holds a sandbox keeps it from ending for being idle, and from nothing else.
 #[test]
 fn a_held_sandbox_still_ends_at_its_hard_deadline_and_on_suspension() {
-    let sandboxes = Sandboxes::new();
+    let sandboxes = Arc::new(Sandboxes::new());
     let now = Instant::now();
     let id = SandboxId::mint('3');
     sandboxes.reserve(
@@ -179,7 +176,7 @@ fn a_held_sandbox_still_ends_at_its_hard_deadline_and_on_suspension() {
         &owner("t-1", now, &Arc::new(AtomicI64::new(1))),
         Lifetime::from_seconds(10, Some(60)),
     );
-    sandboxes.confirm(&id);
+    assert!(sandboxes.confirm(&id));
     let held = sandboxes.hold(&id, "t-1").expect("held");
 
     let capped = sandboxes.claim_expired(now + Duration::from_secs(1_000), |_| None);
@@ -209,10 +206,11 @@ fn a_recovered_sandbox_keeps_the_lifetime_and_owner_it_was_created_with() {
     creator.project_id = Some("project-a".to_owned());
     // No idle timeout, and a cap an hour away.
     before.reserve(id.clone(), &creator, Lifetime::from_seconds(0, Some(3_600)));
-    before.confirm(&id);
+    assert!(before.confirm(&id));
     drop(before);
 
-    let after = Sandboxes::persisted(Ledger::open(&directory).expect("ledger"));
+    let after = Ledger::open(&directory).expect("ledger");
+    let after = Arc::new(Sandboxes::persisted(after));
     // What recovery knows without the ledger: the tenant label and a default idle timeout.
     let mut labelled = owner("t-1", Instant::now(), &slot);
     labelled.key_id = None;

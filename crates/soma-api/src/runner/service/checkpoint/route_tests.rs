@@ -122,3 +122,40 @@ async fn a_facade_that_cannot_list_checkpoints_keeps_the_ones_indexed_through_it
     assert_eq!(deleted.status, 200, "{:?}", body_of(&deleted));
     assert!(engine.checkpoints.lock().expect("checkpoints").is_empty());
 }
+
+/// A capture goes on when its client has gone. It used to be published and left out of the index,
+/// so its owner was answered `404 CHECKPOINT_NOT_FOUND` when it deleted the checkpoint by id.
+#[tokio::test]
+async fn a_capture_whose_client_went_away_is_indexed_all_the_same() {
+    let engine = Arc::new(Engine::default());
+    engine.checkpoint_enabled.store(true, Ordering::SeqCst);
+    let runner = runner(&engine, r#""*""#, "null");
+    let created = call(&runner, http::Method::POST, "/api/v1/sandboxes", "{}").await;
+    *engine.host_delay.lock().expect("delay") = std::time::Duration::from_millis(200);
+
+    // Polled once, which starts the capture, and dropped.
+    {
+        let id = created_id(&created);
+        let abandoned = capture(&runner, &id);
+        tokio::select! {
+            biased;
+            _ = abandoned => panic!("the capture was still to end"),
+            () = std::future::ready(()) => {}
+        }
+    }
+    let published = || {
+        let held = engine.checkpoints.lock().expect("checkpoints");
+        held.values()
+            .next()
+            .map(|receipt| receipt.checkpoint_id.clone())
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let indexed = || {
+        published().is_some_and(|id| runner.checkpoints.get(TENANT, None, id.as_str()).is_some())
+    };
+    while !indexed() {
+        let waited = std::time::Instant::now() < deadline;
+        assert!(waited, "published: {}", published().is_some());
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+}

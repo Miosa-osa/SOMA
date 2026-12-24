@@ -57,12 +57,12 @@ impl Runner {
     }
 
     /// The sandbox a request names, once it is the caller's, up, and held for the call.
-    pub(super) async fn egress_target<'a>(
-        &'a self,
+    pub(super) async fn egress_target(
+        &self,
         principal: &Principal,
         raw_id: &str,
         timing: &mut Timing,
-    ) -> Result<(SandboxId, soma::InstanceId, Held<'a>), Box<RunnerResponse>> {
+    ) -> Result<(SandboxId, soma::InstanceId, Held), Box<RunnerResponse>> {
         let id = self.addressed(raw_id)?;
         timing.wait = self.wait_for_launch(&id, principal).await?;
         let held = match self.sandboxes.hold(&id, principal) {

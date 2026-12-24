@@ -7,11 +7,19 @@ use std::{
 
 use soma_local::EgressSetFailure;
 
-use super::{body_of, network, open, runner, script, swept};
+use super::{
+    body_of, network, open, runner, script,
+    sweep::{lapsed, until},
+    swept,
+};
 use crate::runner::{
     ids::SandboxId,
-    keys::tests::TENANT,
-    service::{Runner, flow_tests::Engine, scope_tests::labelled},
+    keys::tests::{TENANT, TOKEN},
+    service::{
+        Runner,
+        flow_tests::{Engine, pooled_runner},
+        scope_tests::labelled,
+    },
 };
 
 /// A restarted runner whose one sandbox answered the recovery's deny with `failure`.
@@ -92,7 +100,8 @@ async fn an_open_behind_a_silent_host_is_answered_and_not_shut_by_the_recovery()
         .extend(ids.each_ref().map(|id| labelled(id, TENANT)));
     engine.egress_hosts.lock().expect("hosts").silent = [hosts[0].clone()].into();
     let asked = || engine.egress_hosts.lock().expect("hosts").asked.clone();
-    let runner = Arc::new(runner(&engine, r#""*""#, "null"));
+    // Too few facades to ask the second host beside the first, so the open comes before its turn.
+    let runner = Arc::new(pooled_runner(&engine, 4));
 
     let recovering = {
         let runner = Arc::clone(&runner);
@@ -115,4 +124,111 @@ async fn an_open_behind_a_silent_host_is_answered_and_not_shut_by_the_recovery()
     // The first was denied, and is windowed by its host's own answer.
     let known = network(&runner, ids[0].as_str()).await;
     assert_eq!(known["base"]["windowed"], true);
+}
+
+/// Lets every host answer when the test ends, so a failed assertion is not waited out behind one.
+struct Released<'a>(&'a Engine);
+
+impl Drop for Released<'_> {
+    fn drop(&mut self) {
+        self.0.egress_hosts.lock().expect("hosts").silent.clear();
+    }
+}
+
+/// The public sockets open once the recovery returns. It used to ask one host after the other and
+/// wait for each answer, so a few hosts busy with long commands kept a restarted runner from
+/// serving for as long as all of their waits together.
+#[tokio::test]
+async fn a_recovery_stops_waiting_for_silent_hosts_and_asks_the_rest_while_it_serves() {
+    let engine = Arc::new(Engine::default());
+    let ids: Vec<SandboxId> = (0..3).map(|_| SandboxId::mint('3')).collect();
+    let names = ids
+        .iter()
+        .map(|id| id.instance_id().expect("instance").as_str().to_owned());
+    let listed = ids.iter().map(|id| labelled(id, TENANT));
+    engine.listed.lock().expect("listed").extend(listed);
+    engine.egress_hosts.lock().expect("hosts").silent = names.collect();
+    let _released = Released(&engine);
+    let asked = || engine.egress_hosts.lock().expect("hosts").asked.len();
+    let runner = Arc::new(pooled_runner(&engine, 4));
+    let recovering = {
+        let runner = Arc::clone(&runner);
+        tokio::spawn(async move { runner.recover_sandboxes().await })
+    };
+    // Real time: only the recovery's own wait is on the clock paused below.
+    let until = async |what: &str, reached: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !reached() {
+            assert!(Instant::now() < deadline, "{what}");
+            tokio::task::yield_now().await;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    until("the first host was never asked", &|| asked() == 1).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(31)).await;
+    until("the recovery waits on", &|| recovering.is_finished()).await;
+    assert_eq!(asked(), 1, "every host was still silent");
+    assert!(recovering.await.expect("the recovery ends"));
+
+    engine.egress_hosts.lock().expect("hosts").silent.clear();
+    until("the rest were never asked", &|| {
+        ids.iter().all(|id| runner.windows.base(id).is_some())
+    })
+    .await;
+    assert_eq!(asked(), 3, "each once");
+}
+
+/// The place a recovered host gives back goes to the windows that have run out, and so does the
+/// one a failed close gives back. Both used to go to the next recovered host, so on a pool with
+/// one closer a window stayed open until every silent host of the backlog had given up.
+#[tokio::test]
+async fn a_window_that_ran_out_is_closed_before_the_next_recovered_host_is_asked() {
+    let engine = Arc::new(Engine::default());
+    let ids = [SandboxId::mint('3'), SandboxId::mint('3')];
+    let backlog = ids
+        .each_ref()
+        .map(|id| id.instance_id().expect("instance").as_str().to_owned());
+    let listed = ids.each_ref().map(|id| labelled(id, TENANT));
+    engine.listed.lock().expect("listed").extend(listed);
+    engine.egress_hosts.lock().expect("hosts").silent = backlog.clone().into();
+    let _released = Released(&engine);
+    let asked = || engine.egress_hosts.lock().expect("hosts").asked.clone();
+    let runner = Arc::new(pooled_runner(&engine, 4));
+    let recovering = {
+        let runner = Arc::clone(&runner);
+        tokio::spawn(async move { runner.recover_sandboxes().await })
+    };
+    until("the first host to be asked", || asked().len() == 1).await;
+    for _ in 0..2 {
+        lapsed(&runner, TOKEN).await;
+    }
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let before = asked().len();
+    // The recovered host confirms, and the first close after it does not.
+    let denied = Ok(soma_local::EgressSetOutcome {
+        open: false,
+        dns: false,
+        changed: true,
+    });
+    script(&engine, vec![denied, Err(EgressSetFailure::Unavailable)]);
+
+    engine
+        .egress_hosts
+        .lock()
+        .expect("hosts")
+        .silent
+        .remove(&backlog[0]);
+    until("the second host to be asked", || {
+        asked().last() == Some(&backlog[1])
+    })
+    .await;
+
+    let order = asked()[before..].to_vec();
+    assert_eq!(order.len(), 4, "two windows, one retry, then the backlog");
+    assert_ne!(order[0], order[1], "a failed close does not retry itself");
+    assert_eq!(order[2], order[0]);
+    assert!(runner.windows.expired(Instant::now()).is_empty());
+    engine.egress_hosts.lock().expect("hosts").silent.clear();
+    assert!(recovering.await.expect("the recovery ends"));
 }

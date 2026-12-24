@@ -9,6 +9,15 @@
 )]
 use super::*;
 
+/// The status of a create that answers once its launch has `begun`, as answer and journal say it.
+const fn early_status(begun: &LaunchState) -> u16 {
+    match begun {
+        LaunchState::Ready { .. } | LaunchState::Launched | LaunchState::Pending => 201,
+        LaunchState::Busy => 429,
+        LaunchState::Failed(_) | LaunchState::Lost => 503,
+    }
+}
+
 impl Runner {
     /// Answers a create as soon as its launch is under way, and leaves the launch to the sandbox.
     ///
@@ -35,7 +44,17 @@ impl Runner {
         // launch's phases are zero for the same reason, and appear in the `wait` segment of the
         // first call that waits for them.
         let waited = Instant::now();
-        let begun = create.begun().await;
+        // The launch goes on without this request, so the line is written without it as well.
+        let (paperwork, mut unread) = (self.journal.clone(), created_entry(principal, prepared, 0));
+        let orphaned = move |begun: LaunchState| {
+            unread.status = early_status(&begun);
+            unread.ms = millis(waited.elapsed());
+            paperwork.record(unread);
+        };
+        let begun = detached::finish(async move { create.begun().await }, orphaned)
+            .await
+            .unwrap_or(LaunchState::Lost);
+        let journal = Some(created_entry(principal, prepared, early_status(&begun)));
         timing.call.pool = waited.elapsed();
         timing.call.exec = Duration::ZERO;
         let state = match begun {
@@ -50,27 +69,18 @@ impl Runner {
             // statuses are the ones a synchronous create answers for the same failure, which is
             // what the sandbox's own record then reads back to every later call on it.
             LaunchState::Busy => {
-                return with_journal(
-                    RunnerResponse::runtime_busy(),
-                    Some(created_entry(principal, prepared, 429)),
-                );
+                return with_journal(RunnerResponse::runtime_busy(), journal);
             }
             LaunchState::Failed(code) => {
                 eprintln!("soma-api: runner create {} failed: {code}", prepared.id);
-                return with_journal(
-                    RunnerResponse::create_unavailable(),
-                    Some(created_entry(principal, prepared, 503)),
-                );
+                return with_journal(RunnerResponse::create_unavailable(), journal);
             }
             LaunchState::Lost => {
                 eprintln!(
                     "soma-api: runner create {} was lost before it reported",
                     prepared.id
                 );
-                return with_journal(
-                    RunnerResponse::create_unavailable(),
-                    Some(created_entry(principal, prepared, 503)),
-                );
+                return with_journal(RunnerResponse::create_unavailable(), journal);
             }
             // Under way, and `begun` returns nothing else: an arm for the type system, not for a
             // caller.
@@ -88,7 +98,7 @@ impl Runner {
         let runner_url = self.runner_url(self.config.host_tag);
         with_journal(
             RunnerResponse::new(201, body).header("soma-runner-url", runner_url),
-            Some(created_entry(principal, prepared, 201)),
+            journal,
         )
     }
 
@@ -103,7 +113,7 @@ impl Runner {
         let sandboxes = Arc::clone(&self.sandboxes);
         let id = prepared.id.clone();
         let launch = prepared.launch.clone();
-        let launch_id = prepared.id.clone();
+        let (registry, launch_id) = (Arc::clone(&self.sandboxes), prepared.id.clone());
         tokio::spawn(async move {
             let lease = sender.clone();
             let outcome = backend
@@ -111,25 +121,26 @@ impl Runner {
                     let _reported = lease.send(LaunchState::Launched);
                     if facade.hosts_addressable_sandboxes() {
                         let started = Instant::now();
-                        facade
+                        let receipt = facade
                             .launch(launch)
                             .map(|launched| launched.receipt)
                             .map_err(|failure| {
                                 super::failure::launch_failed(&launch_id, started, &failure)
-                            })
+                            })?;
+                        if !registry.confirm(&launch_id) {
+                            return Err(abandoned_launch(facade, &launch_id));
+                        }
+                        Ok(receipt)
                     } else {
                         Err("durable_machine_hosting_missing")
                     }
                 })
                 .await;
             let end = match outcome {
-                Ok(Ok((Ok(receipt), call))) => {
-                    sandboxes.confirm(&id);
-                    LaunchState::Ready {
-                        receipt: Box::new(receipt),
-                        call,
-                    }
-                }
+                Ok(Ok((Ok(receipt), call))) => LaunchState::Ready {
+                    receipt: Box::new(receipt),
+                    call,
+                },
                 Ok(Ok((Err(code), _))) => {
                     // The slot goes back now, as it does for a failed synchronous create; the
                     // record stays so the failure is readable rather than a `404` that hides it.

@@ -52,8 +52,10 @@ impl Runner {
             Err(response) => return *response,
         };
         let mut reservation = None;
-        let held = match self.sandboxes.hold(&id, principal) {
-            Ok(held) => Some(held),
+        // The hold, like the reservation below, is the restore's and not this request's, which
+        // may be dropped while the restore runs.
+        let backend = match self.sandboxes.hold(&id, principal) {
+            Ok(held) => backend.holding(held),
             Err(Unavailable::NotFound) => {
                 // Not held is two things: a sandbox this runner lost its record of, which the
                 // tenant label below may still vouch for, and one it records outside this key's
@@ -97,7 +99,7 @@ impl Runner {
                     return forward::unavailable(&Unavailable::Busy);
                 }
                 reservation = Some(Reservation::new(Arc::clone(&self.sandboxes), id.clone()));
-                None
+                backend
             }
             Err(error) => return forward::unavailable(&error),
         };
@@ -111,9 +113,8 @@ impl Runner {
                     image.clone().unwrap_or(stated)
                 });
                 if response.status == 200 {
-                    if let Some(mut reserved) = reservation {
-                        registry.confirm(&id);
-                        reserved.disarm();
+                    if let Some(reserved) = reservation {
+                        reserved.confirm();
                     }
                     if let Some(image) = image.and_then(|image| OciImage::parse(image).ok()) {
                         registry.launched_from(&id, image);
@@ -122,7 +123,6 @@ impl Runner {
                 response
             })
             .await;
-        drop(held);
         match result {
             Ok((response, call)) => {
                 timing.call = call;

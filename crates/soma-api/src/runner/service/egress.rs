@@ -32,6 +32,7 @@ use super::{Runner, RunnerResponse, Timing, outcome};
 
 mod change;
 mod read;
+mod recovery;
 mod sweep;
 mod turn;
 mod wire;
@@ -54,14 +55,14 @@ impl Runner {
             Ok(wanted) => wanted,
             Err(error) => return RunnerResponse::platform(&error),
         };
-        let (id, instance, _held) = match self.egress_target(principal, raw_id, timing).await {
+        let (id, instance, held) = match self.egress_target(principal, raw_id, timing).await {
             Ok(target) => target,
             Err(response) => return *response,
         };
         if !self.windows.is_windowed(&id) {
             return RunnerResponse::platform(&not_windowed());
         }
-        let backend = match self.admitted(principal, &instance, TurnUse::Work) {
+        let backend = match self.admitted_holding(principal, held, &instance, TurnUse::Work) {
             Ok(backend) => backend,
             Err(refused) => return *refused,
         };
@@ -111,11 +112,11 @@ impl Runner {
                 "window_id must be 1 to 64 letters, digits, '-', '_' or '.'",
             ));
         }
-        let (id, instance, _held) = match self.egress_target(principal, raw_id, timing).await {
+        let (id, instance, held) = match self.egress_target(principal, raw_id, timing).await {
             Ok(target) => target,
             Err(response) => return *response,
         };
-        let backend = match self.admitted(principal, &instance, TurnUse::Work) {
+        let backend = match self.admitted_holding(principal, held, &instance, TurnUse::Work) {
             Ok(backend) => backend,
             Err(refused) => {
                 self.windows.close_owed(&id, window_id);

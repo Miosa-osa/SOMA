@@ -191,3 +191,66 @@ async fn a_create_field_the_platform_does_not_define_is_still_refused_by_name() 
         "wait_readyy"
     );
 }
+
+/// A client that resets the stream while its command runs used to leave the machine running with
+/// no record: nothing listed it, counted it or ever ended it.
+#[tokio::test]
+async fn a_create_dropped_while_its_command_runs_keeps_the_sandbox_on_record() {
+    let engine = Arc::new(Engine::default());
+    *engine.exec_delay.lock().expect("delay") = Duration::from_millis(500);
+    let runner = runner(&engine, r#""*""#, "1");
+
+    {
+        let mut abandoned = Box::pin(create(&runner, r#"{"run":{"command":"sleep 1"}}"#));
+        tokio::select! {
+            biased;
+            _ = &mut abandoned => panic!("the command was still to end"),
+            () = settle("the command never started", || {
+                engine.execs.load(Ordering::SeqCst) == 1
+            }) => {}
+        }
+    }
+    assert_eq!(slots(&runner), 1, "the sandbox is still counted");
+    assert_eq!(runner.sandboxes().live(), 1);
+    let listed = runner.sandboxes().owned_by(TENANT);
+    let id = listed.first().expect("and listed").to_string();
+
+    // The control plane hears of the sandbox though its create was never answered.
+    let line = orphaned_create(&runner, 201).await;
+    assert_eq!(line["sandbox_id"], id.as_str());
+
+    // The command's end, not its request's, is what lets the next one start.
+    settle("the sandbox was never given back", || {
+        runner.sandboxes().begin_command(&listed[0], TENANT).is_ok()
+    })
+    .await;
+    runner.sandboxes().release(&listed[0]);
+    let path = format!("/api/v1/sandboxes/{id}");
+    let ended = call(&runner, http::Method::DELETE, &path, "").await;
+    assert_eq!(ended.status, 200);
+    assert_eq!(slots(&runner), 0);
+    assert_eq!(engine.destroys.load(Ordering::SeqCst), 1);
+}
+
+/// An early answer waits for its launch to begin, and a request dropped in that wait leaves a
+/// sandbox that lives as any other does.
+#[tokio::test]
+async fn an_early_create_dropped_before_its_answer_is_journaled() {
+    let engine = Arc::new(Engine::default());
+    let runner = runner(&engine, r#""*""#, "1");
+
+    {
+        // One poll hands the launch over, and nothing else has run by the time it is dropped.
+        let mut abandoned = Box::pin(create(&runner, r#"{"wait_ready":false}"#));
+        tokio::select! {
+            biased;
+            _ = &mut abandoned => panic!("the launch was still to begin"),
+            () = std::future::ready(()) => {}
+        }
+    }
+
+    let line = orphaned_create(&runner, 201).await;
+    let listed = runner.sandboxes().owned_by(TENANT);
+    assert_eq!(line["sandbox_id"], listed[0].as_str());
+    assert_eq!(slots(&runner), 1);
+}

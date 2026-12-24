@@ -5,7 +5,10 @@
 //! record or take it away; they are together because they all read the same fields, and apart
 //! from the collection because the collection is about serving calls, not about a record.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use soma::OciImage;
 
@@ -20,13 +23,13 @@ use crate::runner::{
 use super::Sandboxes;
 
 /// One call holding a sandbox (see [`Sandboxes::hold`]); dropping it lets the sweep back in.
-pub struct Held<'a> {
-    pub(super) sandboxes: &'a Sandboxes,
+pub struct Held {
+    pub(super) sandboxes: Arc<Sandboxes>,
     pub(super) id: SandboxId,
     pub owner: Owner,
 }
 
-impl Drop for Held<'_> {
+impl Drop for Held {
     fn drop(&mut self) {
         if let Some(record) = self.sandboxes.lock().get_mut(&self.id) {
             record.in_flight = record.in_flight.saturating_sub(1);

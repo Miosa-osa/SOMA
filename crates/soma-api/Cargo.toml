@@ -41,3 +41,7 @@ soma-version = { path = "../soma-version", version = "=1.0.0-alpha.6" }
 tokio = { version = "=1.53.3", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
 uuid = { version = "=1.27.0", features = ["v4"] }
+
+[dev-dependencies]
+# A paused clock, for the waits a test must not sit out.
+tokio = { version = "=1.53.3", features = ["test-util"] }

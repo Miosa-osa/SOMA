@@ -1,5 +1,6 @@
 //! The windows this runner closes on its own: the ones that ran out, and after a restart all of
-//! them, because the timers that would have closed them died with the previous process.
+//! them, because the timers that would have closed them died with the previous process
+//! (see `recovery`, whose asks take the places this sweep's closes do).
 //!
 //! Each close of a window that ran out runs as a task of its own, on a facade of its own, and
 //! the tasks are bounded by the pool the facades come from: [`WindowClosers`] gives a sixteenth
@@ -14,6 +15,11 @@
 //! holds every other window's close until its control call gives up. The windows found due by
 //! then, and for a sweep interval after, are closed before that host is asked again. The ones
 //! that run out later wait behind it, so a steady stream of them holds back no retry.
+//!
+//! A place a close or a recovery's ask gives back goes to the windows that have run out before it
+//! goes to a recovered sandbox. Only the windows whose last close failed let one of those go
+//! first, so neither a backlog of silent recovered hosts nor a window that will not close holds
+//! the other back for longer than one control call.
 //!
 //! The sweep is not part of the reaper. A reaper pass can wait on a destroy, and a window that
 //! has run out does not wait behind it.
@@ -34,7 +40,7 @@ use crate::{
     },
 };
 
-use super::{EgressTurns, Runner, change::Change};
+use super::{EgressTurns, Runner, change::Change, recovery::Recovery};
 
 /// Which closes are under way, and since when each due window has waited for one.
 #[derive(Debug, Default)]
@@ -43,19 +49,39 @@ pub(in crate::runner::service) struct Closing {
     /// The close tasks alive, each counted from before it is spawned until it has started
     /// whatever follows it.
     tasks: AtomicUsize,
+    /// What a recovery still has to ask, beside the closes: see `recovery`.
+    pub(super) recovery: Recovery,
 }
 
 #[derive(Debug, Default)]
 struct State {
     running: usize,
     tenants: HashMap<String, usize>,
-    /// The due windows, and since when each has waited to be closed: since a sweep first found
-    /// it due, or a sweep interval after the end of a close that left it due.
-    waiting: HashMap<SandboxId, Instant>,
+    /// The due windows, each waiting for its close.
+    waiting: HashMap<SandboxId, Waiting>,
+}
+
+/// One due window's wait for a close.
+#[derive(Clone, Copy, Debug)]
+struct Waiting {
+    /// When a sweep first found it due, or a sweep interval after a close that left it due.
+    since: Instant,
+    /// A close has already left it due.
+    retry: bool,
+}
+
+/// Which due windows a pass closes before the recovered sandboxes are asked.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Turn {
+    /// All of them.
+    Any,
+    /// The ones no close has failed for yet: what a close that failed hands its place to, so
+    /// that it starts neither its own retry nor another's.
+    Untried,
 }
 
 /// One close's place among the closers, until dropped.
-struct Place {
+pub(super) struct Place {
     closing: Arc<Closing>,
     tenant: String,
     freed: bool,
@@ -69,18 +95,28 @@ impl Closing {
     /// Puts `due` in the order its windows are closed in, the longest waiting first, as the
     /// loopback listener's sweep does. A window whose host did not confirm is therefore behind
     /// the windows found due before its retry was, and ahead of every one found due later,
-    /// however many of those there are. The record of a window that is no longer due is dropped.
-    fn order(&self, due: &mut [SandboxId], now: Instant) {
+    /// however many of those there are. The record of a window that is no longer due is dropped,
+    /// and only the windows whose `turn` this is are left in `due`.
+    fn order(&self, due: &mut Vec<SandboxId>, now: Instant, turn: Turn) {
         let listed: HashSet<&SandboxId> = due.iter().collect();
         let mut state = self.lock();
         state.waiting.retain(|id, _| listed.contains(id));
         drop(listed);
-        due.sort_by_cached_key(|id| *state.waiting.entry(id.clone()).or_insert(now));
+        due.sort_by_cached_key(|id| {
+            let found = Waiting {
+                since: now,
+                retry: false,
+            };
+            state.waiting.entry(id.clone()).or_insert(found).since
+        });
+        if turn == Turn::Untried {
+            due.retain(|id| state.waiting.get(id).is_none_or(|waiting| !waiting.retry));
+        }
     }
 
     /// Takes a place for a close of one of `tenant`'s windows, if the runner and the tenant
     /// each have one of `closers` left.
-    fn place(self: &Arc<Self>, tenant: &str, closers: WindowClosers) -> Option<Place> {
+    pub(super) fn place(self: &Arc<Self>, tenant: &str, closers: WindowClosers) -> Option<Place> {
         let mut state = self.lock();
         let held = state.tenants.get(tenant).copied().unwrap_or(0);
         if state.running >= closers.at_once || held >= closers.per_tenant {
@@ -104,7 +140,10 @@ impl Closing {
         if settled {
             state.waiting.remove(id);
         } else {
-            let retry = Instant::now() + REAP_INTERVAL;
+            let retry = Waiting {
+                since: Instant::now() + REAP_INTERVAL,
+                retry: true,
+            };
             state.waiting.insert(id.clone(), retry);
         }
     }
@@ -118,7 +157,7 @@ impl Closing {
 
 impl Place {
     /// Gives the place back, so the sweep the caller runs next can hand it on.
-    fn free(&mut self) {
+    pub(super) fn free(&mut self) {
         if std::mem::replace(&mut self.freed, true) {
             return;
         }
@@ -142,23 +181,24 @@ impl Drop for Place {
 
 /// What one sweep needs of the runner, owned, so a close outlives the call that started it.
 #[derive(Clone)]
-struct Sweep {
-    backend: Backend,
-    windows: Arc<Windows>,
-    turns: Arc<EgressTurns>,
+pub(super) struct Sweep {
+    pub(super) backend: Backend,
+    pub(super) windows: Arc<Windows>,
+    pub(super) turns: Arc<EgressTurns>,
     sandboxes: Arc<Sandboxes>,
-    closing: Arc<Closing>,
+    pub(super) closing: Arc<Closing>,
 }
 
 impl Sweep {
-    /// Starts a close for every window that has run out and has a place to be closed in.
+    /// Starts a close for every window that has run out, whose `turn` it is, and that has a
+    /// place to be closed in, and gives what places are left to the recovered sandboxes.
     ///
     /// A sandbox whose egress another call is changing right now, a close of this sweep
     /// included, is left to that call and to the next sweep.
-    fn run(&self) {
+    pub(super) fn run(&self, turn: Turn) {
         let now = Instant::now();
         let mut due = self.windows.expired(now);
-        self.closing.order(&mut due, now);
+        self.closing.order(&mut due, now, turn);
         let closers = self.backend.window_closers();
         for id in due {
             let Some(instance) = id.instance_id() else {
@@ -200,13 +240,13 @@ impl Sweep {
                 sweep.closing.ended(&id, settled);
                 place.free();
                 // A close that got somewhere hands its place on at once, so a tenant with many
-                // windows due does not have them closed one sweep apart. One that did not waits
-                // for the next sweep, and never starts its own retry.
-                if settled {
-                    sweep.run();
-                }
+                // windows due does not have them closed one sweep apart. One that did not hands
+                // it to a window no close has failed for, and never starts its own retry.
+                sweep.run(if settled { Turn::Any } else { Turn::Untried });
             });
         }
+        // After the windows that have run out, which are known to be open past their time.
+        self.ask_recovered();
     }
 }
 
@@ -218,55 +258,16 @@ impl Runner {
     /// that have waited longer and before the ones found due later; a sandbox that is gone has nothing left to close. Must be called
     /// on the runner's asynchronous runtime.
     pub fn sweep_windows(&self) {
+        self.sweep().run(Turn::Any);
+    }
+
+    pub(super) fn sweep(&self) -> Sweep {
         Sweep {
             backend: self.backend.clone(),
             windows: Arc::clone(&self.windows),
             turns: Arc::clone(&self.egress_turns),
             sandboxes: Arc::clone(&self.sandboxes),
             closing: Arc::clone(&self.egress_closing),
-        }
-        .run();
-    }
-
-    /// After a restart the runner does not know which windows were open, and the timers died with
-    /// it. Asking every recovered sandbox to deny closes whatever was open; a sandbox that holds
-    /// no window answers that there is nothing to change, which is ignored. The ones that
-    /// answered are windowed, and are recorded as such. One that answered with its egress still
-    /// open is windowed too, and is not shut: this pass records no window for it, so nothing
-    /// here asks it again, and it is logged for the operator.
-    ///
-    /// Each was recorded as one that may be windowed when it was adopted, and only its host's
-    /// own word changes that. Until its host has answered, and for good when it could not be
-    /// asked, an open asks the host instead of being refused.
-    ///
-    /// The hosts are asked one at a time, and the runner may be serving meanwhile, so each deny
-    /// holds its sandbox's turn as any other change does.
-    pub(in crate::runner::service) async fn close_recovered_windows(
-        &self,
-        recovered: &[SandboxId],
-    ) {
-        for id in recovered {
-            let Some(instance) = id.instance_id() else {
-                continue;
-            };
-            let turn = self.egress_turns.take(id).await;
-            let (windows, sandbox) = (Arc::clone(&self.windows), id.clone());
-            let asked = self
-                .backend
-                .call(move |facade| {
-                    let _turn = turn;
-                    Change {
-                        facade,
-                        windows: &windows,
-                        id: &sandbox,
-                        instance: &instance,
-                    }
-                    .recover();
-                })
-                .await;
-            if asked.is_err() {
-                eprintln!("soma-api: runner could not ask the host of {id} to deny its egress");
-            }
         }
     }
 

@@ -6,12 +6,13 @@
 //! rather than inventing an answer.
 
 use soma::InstanceId;
+use soma_hostd::FailureCode;
 
 use crate::{
     envelope::ApiError,
     facade::SandboxFacade,
     http::response::Response,
-    owners::{Access, Resource},
+    owners::{self, Access, Resource},
     tenant::TenantId,
     volumes::{VolumeBody, VolumeFailure, VolumeOperation},
 };
@@ -56,18 +57,36 @@ pub(super) fn serve<F: SandboxFacade + ?Sized>(
         }
     };
     let volume = request.volume_id.as_str();
-    let admitted = match operation {
+    let admitted = |facade: &F| match operation {
         VolumeOperation::Attach => attachable(facade, volume, tenant),
         VolumeOperation::Detach | VolumeOperation::Destroy | VolumeOperation::Read => {
             scope::require(facade, Resource::Volume, volume, tenant)
         }
     };
-    let served = admitted.and_then(|()| {
+    // One change of a volume at a time, from the look at its owner to the record of its answer. A
+    // caller with no claim on the volume is refused before it waits for one, and the owner is
+    // looked at again after the wait, which another change may have ended.
+    let alone = admitted(facade).and_then(|()| match operation {
+        VolumeOperation::Attach | VolumeOperation::Destroy => {
+            let alone = owners::volume(volume);
+            admitted(facade).map(|()| Some(alone))
+        }
+        VolumeOperation::Detach | VolumeOperation::Read => Ok(None),
+    });
+    let served = alone.and_then(|alone| {
         facade
             .volume(operation, &request)
-            .map_err(VolumeFailure::refusal)
+            .map_err(|failure| {
+                if operation == VolumeOperation::Attach && is_the_callers(facade, failure, &request)
+                {
+                    // Not recorded, it is recorded by the next attach refused this way.
+                    let _ignored = scope::claim(facade, Resource::Volume, volume, tenant);
+                }
+                failure.refusal()
+            })
+            .map(|report| (report, alone))
     });
-    let report = served.inspect_err(|_| {
+    let (report, _alone) = served.inspect_err(|_| {
         if reserved {
             scope::release(facade, Resource::Sandbox, instance);
         }
@@ -88,7 +107,8 @@ pub(super) fn serve<F: SandboxFacade + ?Sized>(
 ///
 /// Everything else on a volume is authorized by its owner record, so the record is written with
 /// [`scope::claim`] only once the host daemon, which compares the tenant with the volume's own record,
-/// has accepted the attach. Until then the caller has proved nothing and owns nothing.
+/// has accepted the attach, or refused it for the state of a volume it found to be the caller's
+/// ([`is_the_callers`]). Until then the caller has proved nothing and owns nothing.
 fn attachable<F: SandboxFacade + ?Sized>(
     facade: &F,
     volume: &str,
@@ -105,6 +125,26 @@ fn attachable<F: SandboxFacade + ?Sized>(
         }
         _ => Ok(()),
     }
+}
+
+/// Whether the host refused an attach only after it found the volume to be the caller's.
+///
+/// The daemon compares the tenant with the volume's own record before it repairs the filesystem,
+/// so a refused repair is of the caller's own volume: one whose create was interrupted, or whose
+/// filesystem is beyond repair. Its tenant owns it, and may destroy it. A volume the same attach
+/// failed to create is answered with the same code and is not there, so the host is asked.
+fn is_the_callers<F: SandboxFacade + ?Sized>(
+    facade: &mut F,
+    failure: VolumeFailure,
+    request: &VolumeBody,
+) -> bool {
+    let VolumeFailure::Refused(code) = failure else {
+        return false;
+    };
+    matches!(
+        FailureCode::from_wire(code),
+        Some(FailureCode::VolumeFsckFailed | FailureCode::VolumeRepairRefused)
+    ) && facade.volume(VolumeOperation::Read, request).is_ok()
 }
 
 /// Parses one volume request; a read takes its identity from the path and carries no body.

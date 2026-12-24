@@ -2,7 +2,10 @@
 
 use std::sync::Arc;
 
-use super::{Instant, Owner, SandboxId, Sandboxes, records::Phase, records::TOMBSTONE_RETENTION};
+use super::{
+    Instant, Owner, SandboxId, Sandboxes, records::Phase, records::Record,
+    records::TOMBSTONE_RETENTION,
+};
 
 /// The sandbox one create reserved, held until the request that reserved it is done with it.
 ///
@@ -33,6 +36,12 @@ impl Reservation {
     pub(in crate::runner) fn disarm(&mut self) {
         self.armed = false;
     }
+
+    /// Marks the reserved sandbox as created and ready for commands, by the launch that holds
+    /// its reservation: a reservation leaves its record alone until it is dropped or confirmed.
+    pub(in crate::runner) fn confirm(mut self) {
+        self.armed = !self.sandboxes.confirm(&self.id);
+    }
 }
 
 impl Drop for Reservation {
@@ -43,11 +52,23 @@ impl Drop for Reservation {
     }
 }
 
+/// The command a create runs on the machine it just built, until dropped.
+pub struct Commanded {
+    sandboxes: Arc<Sandboxes>,
+    id: SandboxId,
+}
+
+impl Drop for Commanded {
+    fn drop(&mut self) {
+        self.sandboxes.release(&self.id);
+    }
+}
+
 impl Sandboxes {
     /// Whether this host still holds any record for `id`, in any phase.
     ///
-    /// A launch that finishes after the request that asked for it has gone finds nothing here,
-    /// which is how it knows that the machine it just built has no owner.
+    /// The answer is old as soon as it is given. A launch learns whether its machine still has
+    /// an owner from [`Self::confirm`], which makes it so in the same step.
     #[must_use]
     pub(in crate::runner) fn holds(&self, id: &SandboxId) -> bool {
         self.lock().contains_key(id)
@@ -68,28 +89,61 @@ impl Sandboxes {
     /// whoever moved it, so this leaves it alone. It is called however a create request ends,
     /// including when the request is dropped rather than answered.
     pub(in crate::runner) fn abandon_reservation(&self, id: &SandboxId) {
-        let mut records = self.lock();
-        let reserved = records
-            .get(id)
-            .is_some_and(|record| matches!(record.phase, Phase::Creating));
-        if !reserved {
-            return;
-        }
-        let removed = records.remove(id);
-        drop(records);
-        if let Some(record) = removed {
-            // An admitted create that never settled leaves no other trace: the journal is written
-            // with the response, and this request never got one. Say what it reached and how long
-            // it had run, so the next incident is traceable rather than invisible.
+        if let Some(record) = self.unreserve(id) {
+            // The journal line of such a create says only that no sandbox was created, and a fork
+            // or a restore has none. Say what it reached and how long it had run, so the next
+            // incident is traceable rather than invisible.
             eprintln!(
                 "soma-api: runner create {id} was abandoned before it settled; tenant={} key={} phase=creating elapsed_ms={}",
                 record.owner.tenant_id,
                 record.owner.key_id.as_deref().unwrap_or("-"),
                 record.owner.created.elapsed().as_millis(),
             );
+        }
+    }
+
+    /// Removes a record that is still only a reservation, giving its tenant slot back.
+    pub(super) fn unreserve(&self, id: &SandboxId) -> Option<Record> {
+        let mut records = self.lock();
+        records
+            .get(id)
+            .filter(|record| matches!(record.phase, Phase::Creating))?;
+        let removed = records.remove(id);
+        drop(records);
+        if let Some(record) = &removed {
             record.owner.give_back_slot();
             self.settle(id);
         }
+        removed
+    }
+
+    /// Moves a record whose machine was just built on to `next`, if it is still waiting for one.
+    pub(super) fn launched(&self, id: &SandboxId, next: Phase) -> bool {
+        let mut records = self.lock();
+        let Some(record) = records
+            .get_mut(id)
+            .filter(|record| matches!(record.phase, Phase::Creating | Phase::Starting(_)))
+        else {
+            return false;
+        };
+        record.phase = next;
+        true
+    }
+
+    /// Marks a reserved sandbox as created with a command already on it, as [`Self::confirm`]
+    /// does, or answers nothing when its reservation is gone.
+    ///
+    /// Nothing else starts on the sandbox, and the reaper does not end it, until the command's
+    /// guard is dropped, however that comes about.
+    #[must_use = "a machine whose reservation is gone belongs to nobody"]
+    pub(in crate::runner) fn confirm_commanded(
+        self: &Arc<Self>,
+        id: &SandboxId,
+    ) -> Option<Commanded> {
+        self.launched(id, Phase::Busy).then(|| Commanded {
+            sandboxes: Arc::clone(self),
+            id: id.clone(),
+        })
     }
 
     /// Notes an id a create of this process has just reserved.

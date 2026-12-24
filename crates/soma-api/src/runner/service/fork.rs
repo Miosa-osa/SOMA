@@ -33,8 +33,8 @@ struct ForkBody {
 /// The fork's operation, its checkpoint, the image to launch and the shape, if one was stated.
 type Parsed = (OperationId, OperationId, OciImage, Option<MachineShape>);
 
-enum ForkDestination<'a> {
-    Existing(Held<'a>),
+enum ForkDestination {
+    Existing(Held),
     New(Reservation),
 }
 
@@ -95,9 +95,10 @@ impl Runner {
         let Some(instance) = destination.instance_id() else {
             return RunnerResponse::runtime_busy();
         };
-        let (_held, reservation) = match self.reserve_fork(principal, &destination, placed) {
-            Ok(ForkDestination::Existing(held)) => (Some(held), None),
-            Ok(ForkDestination::New(reservation)) => (None, Some(reservation)),
+        // Either is the launch's from here and not this request's, which may be dropped under it.
+        let (backend, reservation) = match self.reserve_fork(principal, &destination, placed) {
+            Ok(ForkDestination::Existing(held)) => (backend.holding(held), None),
+            Ok(ForkDestination::New(reservation)) => (backend, Some(reservation)),
             Err(response) => return *response,
         };
         let registry = Arc::clone(&self.sandboxes);
@@ -122,9 +123,8 @@ impl Runner {
                     destination.as_str(),
                 );
                 if response.status == 200 {
-                    if let Some(mut reservation) = reservation {
-                        registry.confirm(&destination);
-                        reservation.disarm();
+                    if let Some(reservation) = reservation {
+                        reservation.confirm();
                     }
                     registry.launched_from(&destination, image);
                 }
@@ -190,7 +190,7 @@ impl Runner {
         principal: &Principal,
         destination: &SandboxId,
         placed: Placement,
-    ) -> Result<ForkDestination<'_>, Box<RunnerResponse>> {
+    ) -> Result<ForkDestination, Box<RunnerResponse>> {
         match self.sandboxes.hold(destination, principal) {
             Ok(held) => return Ok(ForkDestination::Existing(held)),
             Err(Unavailable::NotFound) => {}

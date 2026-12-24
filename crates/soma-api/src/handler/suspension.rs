@@ -2,7 +2,7 @@
 //! one as a new sandbox, and discard one.
 
 use serde::{Deserialize, Serialize};
-use soma::{InstanceId, OciImage, OperationId};
+use soma::{InstanceId, ManagedFailure, OciImage, OperationId, StateStoreFailureKind};
 use soma_local::{ResumeRequest, SuspendRequest, SuspensionFailure};
 
 use super::{
@@ -17,6 +17,12 @@ use crate::http::response::Response;
 use crate::owners::{Resource, launching};
 use crate::tenant::{TenantId, identify};
 use crate::wire::operation_id;
+
+mod at_work;
+mod sizing;
+
+use at_work::Suspending;
+use sizing::Lowered;
 
 /// How long a Suspension is kept when the caller does not say: seven days.
 const DEFAULT_RETENTION_SECS: u64 = 7 * 24 * 60 * 60;
@@ -91,32 +97,21 @@ pub(super) fn suspend<F: SandboxFacade + ?Sized>(
             .map_err(|_| scope::unavailable())?,
         None => None,
     };
+    let operation_id = operation_id(body.operation_id)?;
+    // Before the host is asked anything: it would answer a repeat only once the first is done.
+    let _suspending = Suspending::begin(&operation_id, instance_id).ok_or_else(|| {
+        super::destroy::ending_error(&ManagedFailure::StateStore(StateStoreFailureKind::Conflict))
+    })?;
     let request = SuspendRequest {
-        operation_id: operation_id(body.operation_id)?,
+        operation_id,
         instance_id: instance_id.clone(),
         tenant: owner.unwrap_or_else(|| tenant.as_str().to_owned()),
         image: image(body.image)?,
         retention_secs: body.retention_secs.unwrap_or(DEFAULT_RETENTION_SECS),
     };
-    // A capture holds no plugged memory, so a sandbox that grew is first given back to its boot
-    // size; the guest gives back only what it is not using, and what it keeps makes the suspension
-    // refuse with the sandbox still running. Its automatic sizing stops for the capture, and is
-    // given back when the sandbox was not suspended after all.
-    let sizing = crate::autosize::view(instance_id).policy;
-    crate::autosize::set(instance_id, None);
-    if let Ok(current) = facade.resize(instance_id, soma_local::ResizeRequest::default())
-        && current.memory.plugged_mb > 0
-    {
-        let shrink = soma_local::ResizeRequest {
-            cpu_count: None,
-            memory_mb: Some(current.memory.booted_mb),
-        };
-        let _ignored = facade.resize(instance_id, shrink);
-    }
+    let lowered = Lowered::before(facade, instance_id);
     let suspended = facade.suspend(&request).map_err(|failure| {
-        if sizing.is_some() && matches!(failure, SuspensionFailure::Managed(_)) {
-            crate::autosize::set(instance_id, sizing);
-        }
+        lowered.give_back(facade, instance_id, &failure);
         match &failure {
             SuspensionFailure::Managed(managed) => super::destroy::ending_error(managed),
             other => refusal(other),

@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    sync::{Mutex, atomic::Ordering},
+    sync::{Arc, Mutex, atomic::Ordering},
     time::{Duration, Instant},
 };
 
@@ -17,7 +17,7 @@ mod reservation;
 
 pub use records::{Held, TOMBSTONE_RETENTION};
 use records::{Phase, Record};
-pub use reservation::Reservation;
+pub use reservation::{Commanded, Reservation};
 
 /// The runner's own record of which tenant owns each sandbox on this host.
 ///
@@ -93,11 +93,14 @@ impl Sandboxes {
         }
     }
 
-    /// Marks a reserved sandbox as created and ready for commands.
-    pub fn confirm(&self, id: &SandboxId) {
-        if let Some(record) = self.lock().get_mut(id) {
-            record.phase = Phase::Ready;
-        }
+    /// Marks a reserved sandbox as created and ready for commands, if it is still reserved.
+    ///
+    /// `false` is a launch that built a machine no record is waiting for, which whoever launched
+    /// it has to take down. The look and the change are one step under the table's lock, so a
+    /// reservation is either given up before it or no longer the request's to give up.
+    #[must_use = "a machine whose reservation is gone belongs to nobody"]
+    pub fn confirm(&self, id: &SandboxId) -> bool {
+        self.launched(id, Phase::Ready)
     }
 
     /// Hands a reserved sandbox over to the launch a create has answered `201` for.
@@ -133,18 +136,17 @@ impl Sandboxes {
         self.settle(id);
     }
 
-    /// Forgets a reservation whose create failed, giving its tenant slot back.
+    /// Forgets a reservation whose create failed, giving its tenant slot back. A record that has
+    /// moved on from its reservation has a machine, and stays.
     pub fn abandon(&self, id: &SandboxId) {
-        let removed = self.lock().remove(id);
-        if let Some(record) = removed {
-            record.owner.give_back_slot();
-            self.settle(id);
-        }
+        let _forgotten = self.unreserve(id);
     }
 
     /// Holds a sandbox the caller owns for one inspect, file or terminal call until the
     /// guard drops: a counter, not the exclusive Busy phase, so such calls still overlap with
     /// each other and with a command. It keeps the sweep away; its end restarts the timer.
+    /// A call that outlives its request is made on a backend that carries the guard
+    /// ([`crate::runner::backend::Backend::holding`]).
     ///
     /// # Errors
     ///
@@ -152,10 +154,10 @@ impl Sandboxes {
     /// there to be held, whether or not the reaper has reached it yet
     /// ([`Unavailable::Overdue`]).
     pub fn hold<'a>(
-        &self,
+        self: &Arc<Self>,
         id: &SandboxId,
         caller: impl Into<Caller<'a>>,
-    ) -> Result<Held<'_>, Unavailable> {
+    ) -> Result<Held, Unavailable> {
         let caller = caller.into();
         let mut records = self.lock();
         let record = records
@@ -171,7 +173,7 @@ impl Sandboxes {
                 record.clock.touch(now);
                 record.in_flight += 1;
                 Ok(Held {
-                    sandboxes: self,
+                    sandboxes: Arc::clone(self),
                     id: id.clone(),
                     owner: record.owner.clone(),
                 })

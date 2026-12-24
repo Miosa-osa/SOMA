@@ -10,9 +10,10 @@
 )]
 mod support;
 
-use std::sync::mpsc::channel;
+use std::{sync::mpsc::channel, time::Duration};
 
 use soma_api::owners::{Owners, Resource};
+use soma_hostd::FailureCode;
 use support::{FIXTURE_INSTANCE_ID, FakeFacade, Mode, as_tenant, call};
 
 const OWNER: &str = "wl-desktop-proof";
@@ -62,7 +63,7 @@ fn an_attach_in_flight_authorizes_nothing_until_the_host_accepts_it() {
             answer
                 .send((second.volume_operations.len(), second.volume_calls.len()))
                 .expect("the test waits");
-            !refused
+            refused.then_some(FailureCode::VolumeBusy)
         };
         first.volume_meanwhile = Some(Box::new(meanwhile));
 
@@ -76,6 +77,77 @@ fn an_attach_in_flight_authorizes_nothing_until_the_host_accepts_it() {
         );
         std::fs::remove_dir_all(&root).expect("the owner records were on disk");
     }
+}
+
+/// The daemon repairs a volume only after it found the caller to be its tenant. The records are
+/// gone after a reboot, and a tenant whose damaged volume was refused could not destroy it: every
+/// attach was refused and every destroy answered that it owns no such volume.
+#[test]
+fn a_volume_too_damaged_to_attach_can_still_be_destroyed_by_its_tenant() {
+    for (refusal, exists, owned) in [
+        (FailureCode::VolumeFsckFailed, true, true),
+        (FailureCode::VolumeRepairRefused, true, true),
+        // The attach failed to create it.
+        (FailureCode::VolumeFsckFailed, false, false),
+        // Said before the daemon has compared anything the caller could not have guessed.
+        (FailureCode::VolumeBusy, true, false),
+    ] {
+        let mut facade = FakeFacade::new(Mode::Succeed);
+        facade.volume_bound = exists.then(|| (VOLUME.to_owned(), FIXTURE_INSTANCE_ID.to_owned()));
+        facade.volume_meanwhile = Some(Box::new(move || Some(refusal)));
+        let attach = as_tenant(OTHER, "POST", "/v1/volumes/attach", &volume_body("1"));
+        let (status, body) = call(&mut facade, &attach);
+        assert_ne!(status, 200, "{body}");
+        assert_eq!(
+            facade.owners.owner(Resource::Volume, VOLUME).expect("read"),
+            owned.then(|| OTHER.to_owned()),
+            "{refusal:?} {exists}"
+        );
+
+        let destroy = as_tenant(OTHER, "POST", "/v1/volumes/destroy", &volume_body("2"));
+        let (status, body) = call(&mut facade, &destroy);
+        assert_eq!(status, if owned { 200 } else { 404 }, "{body}");
+    }
+}
+
+/// An attach that creates a volume anew while the destroy of the old one is still being answered.
+/// The destroy used to forget the owner the attach had just recorded, and the tenant could then
+/// neither destroy nor detach the volume it had been given.
+#[test]
+fn an_attach_beside_a_destroy_of_the_same_volume_keeps_its_owner() {
+    let root = std::env::temp_dir().join(format!("soma-volume-beside-{}", std::process::id()));
+    let _absent = std::fs::remove_dir_all(&root);
+    let owners = Owners::in_directory(root.clone());
+    let mut destroying = FakeFacade::new(Mode::Succeed);
+    destroying.owners = Owners::in_directory(root.clone());
+    owners
+        .claim(Resource::Volume, VOLUME, OTHER)
+        .expect("claim");
+    let (answer, answered) = channel();
+    let attaching = Owners::in_directory(root.clone());
+    destroying.volume_meanwhile = Some(Box::new(move || {
+        let (ended, end) = channel();
+        std::thread::spawn(move || {
+            let mut facade = FakeFacade::new(Mode::Succeed);
+            facade.owners = attaching;
+            let attach = as_tenant(OTHER, "POST", "/v1/volumes/attach", &volume_body("1"));
+            let _ignored = answer.send(call(&mut facade, &attach).0);
+            let _ignored = ended.send(());
+        });
+        // An attach that does not wait for this destroy ends in here, whatever the machine's
+        // load does to the length of this wait.
+        let _waited = end.recv_timeout(Duration::from_millis(300));
+        None
+    }));
+
+    let destroy = as_tenant(OTHER, "POST", "/v1/volumes/destroy", &volume_body("2"));
+    let (status, body) = call(&mut destroying, &destroy);
+    assert_eq!(status, 200, "{body}");
+    let attached = answered.recv_timeout(Duration::from_secs(20));
+    assert_eq!(attached, Ok(200), "the attach follows the destroy");
+    let owner = owners.owner(Resource::Volume, VOLUME).expect("read");
+    assert_eq!(owner.as_deref(), Some(OTHER));
+    std::fs::remove_dir_all(&root).expect("the owner records were on disk");
 }
 
 /// A sandbox under an identity another tenant's volume is bound to ends without touching or naming

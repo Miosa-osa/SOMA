@@ -95,8 +95,8 @@ pub struct FakeFacade {
     /// What happens elsewhere in the service while the host works on the next resize.
     pub resize_meanwhile: Option<Box<dyn FnOnce() + Send>>,
     /// What happens elsewhere while the host daemon works on the next volume operation, and
-    /// whether the daemon then accepts that operation.
-    pub volume_meanwhile: Option<Box<dyn FnOnce() -> bool + Send>>,
+    /// what the daemon then refuses that operation with, if anything.
+    pub volume_meanwhile: Option<Box<dyn FnOnce() -> Option<soma_hostd::FailureCode> + Send>>,
     /// What the host daemon answers when a start asks for the volume of an Instance.
     binding: Option<soma_api::volumes::VolumeBinding>,
     /// Every Instance whose volume a start asked about.

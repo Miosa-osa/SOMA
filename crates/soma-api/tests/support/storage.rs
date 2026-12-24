@@ -119,10 +119,9 @@ impl SandboxStorage for FakeFacade {
     ) -> Result<VolumeReport, VolumeFailure> {
         self.volume_operations.push(operation.name());
         if let Some(meanwhile) = self.volume_meanwhile.take()
-            && !meanwhile()
+            && let Some(refusal) = meanwhile()
         {
-            let busy = soma_hostd::FailureCode::VolumeBusy as u16;
-            return Err(VolumeFailure::Refused(busy));
+            return Err(VolumeFailure::Refused(refusal as u16));
         }
         let named = (body.volume_id.clone(), body.instance_id.clone());
         match operation {
@@ -134,6 +133,16 @@ impl SandboxStorage for FakeFacade {
                 }
                 _ => self.volume_bound = None,
             },
+            // Read after an attach that bound nothing.
+            VolumeOperation::Read
+                if self.volume_bound.is_none()
+                    && self
+                        .volume_operations
+                        .contains(&VolumeOperation::Attach.name()) =>
+            {
+                let missing = soma_hostd::FailureCode::VolumeMissing as u16;
+                return Err(VolumeFailure::Refused(missing));
+            }
             _ => {}
         }
         Ok(VolumeReport {
