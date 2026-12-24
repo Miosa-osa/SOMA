@@ -82,10 +82,29 @@ case "$remote" in
         read -r -a words <<<"${inner%\'}"
         exec bash "$GATE_HELPER" "${words[@]:1}"
         ;;
-    *"'systemctl reboot'") echo reboot >>"$STUB_LOG.host" ;;
+    # A reboot: the host still answers with its old boot id, then not at all, then with a new one.
+    # STUB_STUCK is a host that refuses, one that ignores it, or one that never comes back.
+    *"'systemctl reboot'")
+        echo reboot >>"$STUB_LOG.host"
+        case "${STUB_STUCK:-}" in
+            refused) echo 'Access denied' >&2; exit 1 ;;
+            ignored) ;;
+            gone) printf 'old\ndown\n' >"$STUB_LOG.boot" ;;
+            # The connection dies with the host, as it can when the reboot works.
+            *) printf 'old\ndown\nboot-%s\n' "$RANDOM$RANDOM" >"$STUB_LOG.boot"; exit 255 ;;
+        esac
+        ;;
+    *"'cat /proc/sys/kernel/random/boot_id'")
+        now="$(head -1 "$STUB_LOG.boot")"
+        [[ "$(wc -l <"$STUB_LOG.boot")" -eq 1 ]] || sed -i 1d "$STUB_LOG.boot"
+        [[ "$now" != down ]] || exit 255
+        printf '%s\n' "$now"
+        ;;
+    *"'systemctl show soma-api.service -p InvocationID --value'") cat "$STUB_LOG.invocation" ;;
     *"'systemctl is-system-running --wait'") echo rebooted >>"$STUB_LOG.host" ;;
     *"'systemctl restart soma-api.service && systemctl is-active --wait soma-api.service'")
-        echo api-restart >>"$STUB_LOG.host" ;;
+        echo api-restart >>"$STUB_LOG.host"
+        [[ "${STUB_STUCK:-}" == ignored ]] || printf '%s\n' "$RANDOM$RANDOM" >"$STUB_LOG.invocation" ;;
     *) printf 'the stub host does not know: %s\n' "$remote" >&2; exit 97 ;;
 esac
 STUB
@@ -107,7 +126,9 @@ elif method == "POST" and route.endswith("/commands"):
     script = json.loads(body)["arguments"][1].replace("/workspace/", os.environ["GUEST"] + "/")
     ran = subprocess.run(["/bin/sh", "-c", script], capture_output=True, check=False)
     data = base64.b64encode(ran.stdout).decode()
-    sys.stdout.write(json.dumps({"result": {"stdout": {"encoding": "base64", "data": data}}}))
+    ended = json.loads(os.environ.get("STUB_ENDED", "null")) or {"exited": {"code": ran.returncode}}
+    result = {"execution": ended, "stdout": {"encoding": "base64", "data": data}}
+    sys.stdout.write(json.dumps({"result": result}))
 elif method == "POST" and route == "sandboxes":
     with open(os.environ["STUB_LOG"] + ".start", "w") as start:
         start.write(body)
@@ -118,8 +139,10 @@ else:
     sys.exit(f"the stub API does not know: {method} {route}")
 sys.stdout.write("\n" + status)
 STUB
+echo old >"$STUB_LOG.boot"
+echo first >"$STUB_LOG.invocation"
 printf '#!/bin/sh\nprintf "%%064d\\n" 0\n' >"$WORK/bin/openssl"
-# The adapter waits half a minute for a reboot to begin.
+# The adapter waits between two looks at a host that is rebooting.
 printf '#!/bin/sh\nexit 0\n' >"$WORK/bin/sleep"
 chmod +x "$WORK/bin/curl" "$WORK/bin/openssl" "$WORK/bin/sleep"
 ADAPTER_FILE="$(echo "$WORK"/reports/*.adapter.sh)"
@@ -147,6 +170,23 @@ for call in 'write 1 /workspace/note x' 'read 1 /workspace/note' 'exec 1 true' '
     if STUB_HTTP=500 adapter $call >/dev/null 2>&1; then fail "a refused '$call' was reported as done"; fi
 done
 
+# The API answers 200 for a command that failed in the guest, and the call fails all the same:
+# whether it exited with a status or never came to an exit.
+for call in 'write 1 /workspace/absent/note x' 'read 1 /workspace/absent' 'exec 1 false'; do
+    # shellcheck disable=SC2086 # the words of one call
+    if adapter $call >/dev/null 2>&1; then fail "'$call' failed in the guest and was reported as done"; fi
+done
+for ended in '"timed_out"' '{"signaled":{"signal":9}}'; do
+    if STUB_ENDED="$ended" adapter exec 1 true >/dev/null 2>&1; then
+        fail "a command that ended as $ended was reported as done"
+    fi
+done
+# A reboot the host refused, ignored or never came back from is not a reboot.
+for stuck in refused ignored gone; do
+    if STUB_STUCK="$stuck" adapter reboot gate >/dev/null 2>&1; then fail "a reboot that was $stuck passed"; fi
+    echo old >"$STUB_LOG.boot"
+done
+
 python3 - "$vcpus" "$STUB_LOG.create" "$STUB_LOG.start" <<'PY' || fail 'the shapes differ'
 import json, sys
 created = json.load(open(sys.argv[2]))
@@ -164,6 +204,12 @@ for gate in 2 3; do
     PATH="$WORK/bin:$PATH" "$TEST_REPO_ROOT/scripts/persistence-gate.sh" --adapter "$ADAPTER_FILE" \
         --sandbox 1 --runtime-digest d --host gate --gate "$gate" >"$WORK/gate.out" 2>&1 ||
         fail "gate $gate is red through the generated adapter: $(cat "$WORK/gate.out")"
+    # The same gate on a host where the reboot and the restart do nothing.
+    if STUB_STUCK=ignored PATH="$WORK/bin:$PATH" "$TEST_REPO_ROOT/scripts/persistence-gate.sh" \
+        --adapter "$ADAPTER_FILE" --sandbox 1 --runtime-digest d --host gate --gate "$gate" \
+        >"$WORK/gate.out" 2>&1; then
+        fail "gate $gate passed on a host that was not disrupted"
+    fi
 done
 
 # A red gate still leaves its report, and its status still reaches the caller.

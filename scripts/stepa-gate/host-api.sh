@@ -4,7 +4,8 @@
 # stepa-gate.sh installs it there, and the adapter it generates names every arm below; the two are
 # held together by scripts/tests/stepa-gate-contract.sh, which drives each adapter call through
 # this file.
-# A call the API did not answer with success exits non-zero with the answer on stderr.
+# A call the API did not answer with success exits non-zero with the answer on stderr, and so does
+# a command that did not run to its end in the guest and exit zero there.
 
 set -euo pipefail
 URL="${SOMA_GATE_URL:-127.0.0.1:18787}"
@@ -20,8 +21,14 @@ command_() {
     printf '%s' "${answer}" | sed '$d' | python3 -c '
 import base64, json, sys
 d = json.load(sys.stdin); r = d.get("result") if isinstance(d, dict) else None; r = r if isinstance(r, dict) else {}
-o = r.get("stdout") or {}
-sys.stdout.write(base64.b64decode(o.get("data","")).decode("utf-8","replace") if o.get("encoding") == "base64" else (o.get("data") or ""))
+def text(name):
+    o = r.get(name) or {}
+    return base64.b64decode(o.get("data","")).decode("utf-8","replace") if o.get("encoding") == "base64" else (o.get("data") or "")
+# Only an exit has a code; a signal, a timeout or no result at all has none.
+e = r.get("execution"); x = e.get("exited") if isinstance(e, dict) else None
+if not isinstance(x, dict) or x.get("code") != 0:
+    sys.exit("the guest command did not exit zero: %s %s" % (json.dumps(e), text("stderr")))
+sys.stdout.write(text("stdout"))
 '
 }
 # One call whose answer body the harness does not read.

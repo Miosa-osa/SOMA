@@ -24,6 +24,10 @@
 #   ADAPTER start  SANDBOX                # starts the sandbox again
 #   ADAPTER reboot HOST                   # reboots the host and waits for it back (gate 2 only)
 #   ADAPTER api-restart HOST              # restarts soma-api and waits for it back (gate 3 only)
+#   ADAPTER boot-id HOST                  # prints an identity every boot of the host changes
+#   ADAPTER api-id HOST                   # prints an identity every start of soma-api changes
+# The script compares the last two around the reboot and the restart, so a disruption that did not
+# happen is a red gate whatever the adapter reported.
 # Every adapter call must be idempotent enough to be run once; the script does not retry.
 
 set -euo pipefail
@@ -36,7 +40,7 @@ EVIDENCE_DIR=""
 GATE=0
 
 usage() {
-    sed -n '3,32p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '3,31p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 die() {
@@ -72,7 +76,11 @@ if [[ "$GATE" == 2 || "$GATE" == 3 || "$GATE" == 0 ]]; then
 fi
 
 MARKER="/workspace/persistence-gate-marker"
-PAYLOAD="step-a-$(date -u +%Y%m%dT%H%M%SZ)"
+RUN="step-a-$(date -u +%Y%m%dT%H%M%SZ)"
+readonly RUN
+# What the marker holds. Each gate writes its own, so a file an earlier gate left cannot stand in
+# for a write that did not happen.
+PAYLOAD=""
 
 RESULT="pass"
 FIRST_FAILURE=""
@@ -87,6 +95,30 @@ fail() {
 step() {
     printf '+ %s\n' "$*"
     "$@"
+}
+
+write_marker() {
+    PAYLOAD="$RUN-${1// /-}"
+    step "$ADAPTER" write "$SANDBOX" "$MARKER" "$PAYLOAD" || { fail "$1 write"; return 1; }
+}
+
+# Asks for a disruption of the host and proves that it happened: what `identity` names must be
+# another one afterwards. The file and the sandbox come back just as well when nothing happened.
+disrupt() {
+    local gate="$1" call="$2" identity="$3" before after
+    if ! before="$("$ADAPTER" "$identity" "$HOST")" || [[ -z "$before" ]]; then
+        fail "$gate the adapter could not read $identity before the $call"
+        return 1
+    fi
+    step "$ADAPTER" "$call" "$HOST" || { fail "$gate $call"; return 1; }
+    if ! after="$("$ADAPTER" "$identity" "$HOST")" || [[ -z "$after" ]]; then
+        fail "$gate the adapter could not read $identity after the $call"
+        return 1
+    fi
+    if [[ "$after" == "$before" ]]; then
+        fail "$gate the $call did not happen: $identity is still $before"
+        return 1
+    fi
 }
 
 digest_of() {
@@ -114,7 +146,7 @@ expect_marker() {
 # Gate 1: write, stop, start on the same host, file present and process gone.
 gate_1() {
     printf '\n==> gate 1: write, stop, start, same host\n'
-    step "$ADAPTER" write "$SANDBOX" "$MARKER" "$PAYLOAD" || { fail "gate 1 write"; return; }
+    write_marker "gate 1" || return 0
     # The sleeper leaves the command's process group and gives its output up. A process that
     # stays in the group is killed when the command ends, and one that keeps the command's
     # output open holds the command until its timeout, so neither would be running at the stop.
@@ -141,9 +173,9 @@ gate_1() {
 # Gate 2: write, stop, reboot the host, start, file present.
 gate_2() {
     printf '\n==> gate 2: write, stop, host reboot, start\n'
-    step "$ADAPTER" write "$SANDBOX" "$MARKER" "$PAYLOAD" || { fail "gate 2 write"; return; }
+    write_marker "gate 2" || return 0
     step "$ADAPTER" stop "$SANDBOX" || { fail "gate 2 stop"; return; }
-    step "$ADAPTER" reboot "$HOST" || { fail "gate 2 reboot"; return; }
+    disrupt "gate 2" reboot boot-id || return 0
     step "$ADAPTER" start "$SANDBOX" || { fail "gate 2 start"; return; }
     expect_marker "gate 2" "the sidecar rebuild did not recover the volume"
 }
@@ -151,8 +183,8 @@ gate_2() {
 # Gate 3: a running sandbox survives a soma-api restart with its file present.
 gate_3() {
     printf '\n==> gate 3: soma-api restart mid-run\n'
-    step "$ADAPTER" write "$SANDBOX" "$MARKER" "$PAYLOAD" || { fail "gate 3 write"; return; }
-    step "$ADAPTER" api-restart "$HOST" || { fail "gate 3 api-restart"; return; }
+    write_marker "gate 3" || return 0
+    disrupt "gate 3" api-restart api-id || return 0
     local answer
     answer="$("$ADAPTER" exec "$SANDBOX" 'echo alive' || true)"
     if [[ "$answer" != *alive* ]]; then

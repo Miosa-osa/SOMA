@@ -86,8 +86,20 @@ refused 'a run for main that the next push cancels' \
     /^  cancel-in-progress:/ { print "  cancel-in-progress: true"; next }
     { print }'
 # The release step asks the history for the last workload change, which one commit cannot answer.
-refused 'an image job with a checkout one commit deep' \
-    'must check out the whole history in its image job' rl-workload.yml '
+refused 'an archive job with a checkout one commit deep' \
+    'must check out the whole history in its archive job' rl-workload.yml '
     !/^ +fetch-depth: 0$/ { print }'
+
+# A release that GitHub refuses must not stop the KVM job, whichever way the two are tied.
+refused 'a KVM job that needs the archive job' \
+    'must publish its release in a job the kvm job does not need' rl-workload.yml '
+    /^  [^ #]/ { in_kvm = ($0 == "  kvm:") }
+    in_kvm && /^    needs:/ { print "    needs: [image, archive]"; next }
+    { print }'
+refused 'a release made in the image job' \
+    'must publish its release in a job the kvm job does not need' rl-workload.yml '
+    { print }
+    $0 == "  image:" { in_image = 1 }
+    in_image && /^    steps:/ { print "      - run: gh release create early"; in_image = 0 }'
 
 printf 'workflow check contract passed\n'

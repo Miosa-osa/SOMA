@@ -129,12 +129,24 @@ if ! grep -qxF "  cancel-in-progress: \${{ github.event_name == 'pull_request' }
         .github/workflows/rl-workload.yml >&2
     failed=1
 fi
-# The release step of the image job reads the history, and the default checkout has one commit.
+# The archive job reads the history, and the default checkout has one commit.
 if ! awk '
-    /^  [^ #]/ { in_image = ($0 == "  image:") }
-    in_image && /^ +fetch-depth: 0$/ { found = 1 }
+    /^  [^ #]/ { in_archive = ($0 == "  archive:") }
+    in_archive && /^ +fetch-depth: 0$/ { found = 1 }
     END { exit !found }' .github/workflows/rl-workload.yml; then
-    printf '%s must check out the whole history in its image job\n' \
+    printf '%s must check out the whole history in its archive job\n' \
+        .github/workflows/rl-workload.yml >&2
+    failed=1
+fi
+# A release GitHub refuses must not stop the KVM job. That job needs the image job alone, which
+# needs nothing, so it is enough that the release is made in neither of them.
+if ! awk '
+    /^  [^ #]/ { job = $1 }
+    job == "kvm:" && $0 == "    needs: image" { needs_image = 1 }
+    job == "image:" && /^    needs:/ { wrong = 1 }
+    (job == "kvm:" || job == "image:") && /gh release|contents: write/ { wrong = 1 }
+    END { exit wrong || !needs_image }' .github/workflows/rl-workload.yml; then
+    printf '%s must publish its release in a job the kvm job does not need\n' \
         .github/workflows/rl-workload.yml >&2
     failed=1
 fi

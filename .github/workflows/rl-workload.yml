@@ -39,15 +39,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      contents: write # Upload the public image archive as a release asset.
+      contents: read
       packages: write # Publish the verified OCI image on main pushes.
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The release step asks the history which commit last changed the workload.
-          fetch-depth: 0
 
       - name: Build image
         run: |
@@ -102,8 +100,26 @@ jobs:
           docker push "$IMAGE:main"
           docker buildx imagetools inspect "$IMAGE:$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
 
+  # A job of its own that the kvm job does not need: a release GitHub refuses must not cost the only
+  # run of the end to end check on real KVM.
+  archive:
+    name: Publish a public image archive
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # Upload the public image archive as a release asset.
+      packages: read # Pull the image this run verified and published.
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The release step asks the history which commit last changed the workload.
+          fetch-depth: 0
+
       - name: Publish a public image archive
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -117,6 +133,9 @@ jobs:
           tag="rl-frozenlake-${commit:0:12}"
           archive=soma-rl-frozenlake-linux-amd64.tar.gz
           if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            printf '%s' "$GH_TOKEN" |
+              docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+            docker pull --quiet "$IMAGE:$GITHUB_SHA"
             docker tag "$IMAGE:$GITHUB_SHA" soma-rl-frozenlake:release
             docker save soma-rl-frozenlake:release | gzip -n > "$archive"
             sha256sum "$archive" > "$archive.sha256"

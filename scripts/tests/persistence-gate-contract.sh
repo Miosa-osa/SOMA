@@ -23,7 +23,8 @@ set -euo pipefail
 state="${FAKE_STATE:?}"
 action="$1"
 case "$action" in
-    write) printf '%s' "$4" >"$state/file" ;;
+    # A fake whose disk takes one write and then drops the rest, reporting each as done.
+    write) [[ "${FAKE_FROZEN:-0}" == 1 && -e "$state/file" ]] || printf '%s' "$4" >"$state/file" ;;
     read)
         [[ "${FAKE_UNREADABLE:-0}" != 1 ]] || { printf 'the fake cannot read\n' >&2; exit 2; }
         cat "$state/file" 2>/dev/null || true
@@ -44,7 +45,10 @@ case "$action" in
         : >"$state/stopped"
         [[ "${FAKE_SURVIVOR:-0}" == 1 ]] || rm -f -- "$state/running"
         ;;
-    start|reboot|api-restart) : ;;
+    start) : ;;
+    reboot|api-restart) [[ "${FAKE_UNDISTURBED:-0}" == 1 ]] || printf 'x' >>"$state/$action" ;;
+    boot-id) printf 'boot-'; cat "$state/reboot" 2>/dev/null || true ;;
+    api-id) printf 'api-'; cat "$state/api-restart" 2>/dev/null || true ;;
     *) exit 2 ;;
 esac
 ADAPTER
@@ -120,6 +124,31 @@ grep -q 'could not look for a surviving process' "$WORK/out.txt" || {
 # A green gate 3: exec answers and the file is present after the api restart.
 run_gate pass 3 "$WORK/good" 0 --adapter "$WORK/adapter" --sandbox sb-1 \
     --runtime-digest deadbeef --host host-11 --gate 3
+
+# Every gate in one run, as the Step A sequence asks for them.
+mkdir "$WORK/all" "$WORK/frozen" "$WORK/undisturbed"
+run_gate pass 0 "$WORK/all" 0 --adapter "$WORK/adapter" --sandbox sb-1 \
+    --runtime-digest deadbeef --host host-11 --gate 0
+
+# A write that did not happen is not hidden by the file an earlier gate left.
+FAKE_FROZEN=1 run_gate fail 0 "$WORK/frozen" 0 --adapter "$WORK/adapter" --sandbox sb-1 \
+    --runtime-digest deadbeef --host host-11 --gate 0
+if grep -q 'FAIL: gate 1' "$WORK/out.txt" || ! grep -q 'FAIL: gate 2 .*recover the volume' "$WORK/out.txt"; then
+    printf 'a dropped write was not caught by the gate that made it:\n' >&2
+    cat "$WORK/out.txt" >&2
+    exit 1
+fi
+
+# An adapter that reports a reboot or a restart that did not happen turns its gate red.
+for gate in 2 3; do
+    FAKE_UNDISTURBED=1 run_gate fail "$gate" "$WORK/undisturbed" 0 --adapter "$WORK/adapter" \
+        --sandbox sb-1 --runtime-digest deadbeef --host host-11 --gate "$gate"
+    grep -q "FAIL: gate $gate the .* did not happen" "$WORK/out.txt" || {
+        printf 'gate %s is red for another reason:\n' "$gate" >&2
+        cat "$WORK/out.txt" >&2
+        exit 1
+    }
+done
 
 # A missing adapter is a usage error, not a red gate.
 status=0

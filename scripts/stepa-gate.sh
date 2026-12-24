@@ -251,8 +251,21 @@ case "\$1" in
     stop)  ssh "\${JUMP}" "sudo -n ssh -o BatchMode=yes root@\${HOST} '\${TOOLS}/stepa-api.sh delete \$2'" ;;
     # On stdin: the host's shell would expand the braces of a shape given as an argument.
     start) printf '%s' "\${SHAPE}" | ssh "\${JUMP}" "sudo -n ssh -o BatchMode=yes root@\${HOST} '\${TOOLS}/stepa-api.sh create-stdin \$2 \${REFERENCE} \${VOLUME}'" ;;
-    reboot) ssh "\${JUMP}" "sudo -n ssh -o BatchMode=yes root@\${HOST} 'systemctl reboot'" >/dev/null 2>&1 || true
-            sleep 30
+    boot-id) ssh "\${JUMP}" "sudo -n ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 root@\${HOST} 'cat /proc/sys/kernel/random/boot_id'" ;;
+    api-id) ssh "\${JUMP}" "sudo -n ssh -o BatchMode=yes root@\${HOST} 'systemctl show soma-api.service -p InvocationID --value'" ;;
+    reboot) before="\$("\$0" boot-id "\$2")"
+            # A reboot that works can cut this connection, so its status decides nothing: the
+            # boot id does. The host answers with the old one while it is still going down.
+            ssh "\${JUMP}" "sudo -n ssh -o BatchMode=yes -o ServerAliveInterval=5 root@\${HOST} 'systemctl reboot'" >/dev/null \
+                || printf 'the reboot request exited %s\n' "\$?" >&2
+            after=""
+            for _ in {1..120}; do
+                sleep 5
+                after="\$("\$0" boot-id "\$2" 2>/dev/null)" || after=""
+                [[ -z "\${after}" || "\${after}" == "\${before}" ]] || break
+            done
+            [[ -n "\${after}" && "\${after}" != "\${before}" ]] \
+                || { printf '%s did not come back under another boot id than %s\n' "\${HOST}" "\${before}" >&2; exit 1; }
             ssh "\${JUMP}" "sudo -n ssh -o BatchMode=yes root@\${HOST} 'systemctl is-system-running --wait'" >/dev/null ;;
     api-restart) ssh "\${JUMP}" "sudo -n ssh -o BatchMode=yes root@\${HOST} 'systemctl restart soma-api.service && systemctl is-active --wait soma-api.service'" >/dev/null ;;
     *) printf 'unknown adapter call %s\n' "\$1" >&2; exit 2 ;;
