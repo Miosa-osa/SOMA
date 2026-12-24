@@ -26,8 +26,11 @@
 #   ADAPTER api-restart HOST              # restarts soma-api and waits for it back (gate 3 only)
 #   ADAPTER boot-id HOST                  # prints an identity every boot of the host changes
 #   ADAPTER api-id HOST                   # prints an identity every start of soma-api changes
-# The script compares the last two around the reboot and the restart, so a disruption that did not
-# happen is a red gate whatever the adapter reported.
+#   ADAPTER runtime-digest HOST           # prints the sha256 of the binary soma-api runs from
+# The script compares the two identities around the reboot and the restart, so a disruption that did not
+# happen is a red gate whatever the adapter reported. A reboot and a restart start whatever binary is
+# installed by then, so when a host is named the last call is made after the gates, and any digest but
+# --runtime-digest is a red gate: the evidence would name a binary that did not serve all of it.
 # Every adapter call must be idempotent enough to be run once; the script does not retry.
 
 set -euo pipefail
@@ -40,7 +43,7 @@ EVIDENCE_DIR=""
 GATE=0
 
 usage() {
-    sed -n '3,31p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '3,34p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 die() {
@@ -199,6 +202,14 @@ case "$GATE" in
     3) gate_3 ;;
     0) gate_1; gate_2; gate_3 ;;
 esac
+
+if [[ -n "$HOST" ]]; then
+    if ! SERVING="$("$ADAPTER" runtime-digest "$HOST")" || [[ -z "$SERVING" ]]; then
+        fail "the adapter could not read runtime-digest after the gates"
+    elif [[ "$SERVING" != "$RUNTIME_DIGEST" ]]; then
+        fail "soma-api runs from binary $SERVING after the gates, not from $RUNTIME_DIGEST"
+    fi
+fi
 
 if [[ -n "$EVIDENCE_DIR" ]]; then
     mkdir -p "$EVIDENCE_DIR"

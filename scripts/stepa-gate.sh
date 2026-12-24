@@ -194,7 +194,9 @@ if [[ "${STORE_REF}" != "${REFERENCE}" ]]; then
     # Compressed on the wire: an entry measures 41 GB of real data here, minutes compressed.
     # A root of its own: the installer walks generations/ref-*/ and verifies every entry it finds,
     # so a host holding other sets would pay for each, and a slow set would block this gate.
-    ssh "${JUMP}" "sudo -n bash -c 'ssh -o BatchMode=yes root@${BUILD} \"tar --sparse -C /srv/soma/stepa-prepared -czf - ${ENTRY}\" | ssh -o BatchMode=yes root@${HOST} \"rm -rf ${STAGING}/generations/${ENTRY} && mkdir -p ${STAGING}/generations && tar -xzf - -C ${STAGING}/generations\"'" \
+    # pipefail, because the manifest is made from what arrived: files the sending tar could not read
+    # would be missing from both.
+    ssh "${JUMP}" "sudo -n bash -o pipefail -c 'ssh -o BatchMode=yes root@${BUILD} \"tar --sparse -C /srv/soma/stepa-prepared -czf - ${ENTRY}\" | ssh -o BatchMode=yes root@${HOST} \"rm -rf ${STAGING}/generations/${ENTRY} && mkdir -p ${STAGING}/generations && tar -xzf - -C ${STAGING}/generations\"'" \
         || die "could not carry ${ENTRY} to ${HOST}"
     # The installer verifies every file against the manifest beside the set, the same one
     # push-to-host.sh writes; a hand-carried entry has to carry it too or the step refuses.
@@ -253,6 +255,8 @@ case "\$1" in
     start) printf '%s' "\${SHAPE}" | ssh "\${JUMP}" "sudo -n ssh -o BatchMode=yes root@\${HOST} '\${TOOLS}/stepa-api.sh create-stdin \$2 \${REFERENCE} \${VOLUME}'" ;;
     boot-id) ssh "\${JUMP}" "sudo -n ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 root@\${HOST} 'cat /proc/sys/kernel/random/boot_id'" ;;
     api-id) ssh "\${JUMP}" "sudo -n ssh -o BatchMode=yes root@\${HOST} 'systemctl show soma-api.service -p InvocationID --value'" ;;
+    # Of the process that serves, not of the bundle: the bundle on disk may not be what was started.
+    runtime-digest) ssh "\${JUMP}" "sudo -n ssh -o BatchMode=yes root@\${HOST} 'sha256sum /proc/\\\$(systemctl show soma-api -p MainPID --value)/exe'" | cut -d' ' -f1 ;;
     reboot) before="\$("\$0" boot-id "\$2")"
             # A reboot that works can cut this connection, so its status decides nothing: the
             # boot id does. The host answers with the old one while it is still going down.
@@ -277,8 +281,8 @@ ssh "${JUMP}" "sudo -n ssh -o BatchMode=yes root@${HOST} 'mkdir -p ${TOOLS} && c
     || die "could not place the API helper on ${HOST}"
 
 say "running the gate harness"
-# Of the process that serves, not of the bundle: the bundle on disk may not be what was started.
-RUNTIME_DIGEST="$(on_host "p=\$(systemctl show soma-api -p MainPID --value); sha256sum /proc/\${p}/exe | cut -d' ' -f1" | tr -d '\r')"
+# The harness asks again after the gates, which restart the service, and is red on another answer.
+RUNTIME_DIGEST="$("${HELPER}" runtime-digest "${HOST}")" || RUNTIME_DIGEST=""
 [[ "${RUNTIME_DIGEST}" =~ ^[0-9a-f]{64}$ ]] || die "could not hash the running soma-api on ${HOST}"
 status=0
 gate_and_report "${SCRIPT_DIR}/persistence-gate.sh" --adapter "${HELPER}" --sandbox "${INSTANCE}" \

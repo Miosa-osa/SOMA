@@ -48,7 +48,7 @@ said="${*//\\/}"
 printf '%s\n' "$said" >>"$STUB_LOG"
 case "$said" in
     # The host's own shell runs this one, against a service that is a process of this test.
-    *MainPID*sha256sum*)
+    *sha256sum*MainPID*)
         eval "words=(${2#sudo -n })"
         exec bash -c "${words[-1]}"
         ;;
@@ -57,7 +57,10 @@ case "$said" in
     *SOMA_GENERATION_STORE*) echo /store ;;
     *SOMA_HOSTD_VOLUME_KEY_FILE*) echo /key ;;
     */generation.id*) printf 'sha256:%064d\n' 0 ;;
-    *'cat /store/'*/reference*) echo stub:1 ;;
+    *'cat /store/'*/reference*) echo "${STUB_REFERENCE-stub:1}" ;;
+    # The jump host's own shell runs the carry, and the build host cannot read all of the entry.
+    'jump '*'tar --sparse'*) eval "${2#sudo -n }" ;;
+    *root@build*'tar --sparse'*) exit 2 ;;
     *'rand -hex 32'*) printf '%064d\n' 0 ;;
     *'rand -hex 16'* | *uuidgen*) printf '%032d\n' 0 ;;
     *'cat >'*stepa-api.sh*) cat >/dev/null; exit "${STUB_PLACED:-1}" ;;
@@ -71,6 +74,14 @@ said="$(PATH="$WORK/bin:$PATH" SOMA_JUMP=jump SOMA_GATE_HOST=gate SOMA_BUILD_HOS
 [[ "$said" == *'could not place the API helper'* ]] || fail "the sequence stopped early: $said"
 vcpus="$(sed -n 's/.*SOMA_PREPARE_VCPUS=\([0-9]*\) .*prepare-generation.sh.*/\1/p' "$STUB_LOG")"
 [[ -n "$vcpus" ]] || fail 'the recapture does not say how many vCPUs to boot'
+
+# An entry the build host could not read whole is not carried as if it were.
+mkdir "$WORK/carry"
+said="$(STUB_REFERENCE='' PATH="$WORK/bin:$PATH" SOMA_JUMP=jump SOMA_GATE_HOST=gate \
+    SOMA_BUILD_HOST=build SOMA_PROTECTED_HOSTS=other "$TEST_REPO_ROOT/scripts/stepa-gate.sh" \
+    --reference stub:1 --skip-recapture --report-dir "$WORK/carry" 2>&1)" &&
+    fail 'the sequence went on after a carry that failed'
+[[ "$said" == *'could not carry'* ]] || fail "a carry that lost files was accepted: $said"
 
 # The report names the binary of the running service, and a service that is not running ends the
 # sequence. Gate 1 is red against this stub, which does not matter here.
@@ -127,6 +138,7 @@ case "$remote" in
         printf '%s\n' "$now"
         ;;
     *"'systemctl show soma-api.service -p InvocationID --value'") cat "$STUB_LOG.invocation" ;;
+    *"'sha256sum /proc/"*MainPID*) printf '%s  exe\n' "${STUB_DIGEST:-d}" ;;
     *"'systemctl is-system-running --wait'") echo rebooted >>"$STUB_LOG.host" ;;
     *"'systemctl restart soma-api.service && systemctl is-active --wait soma-api.service'")
         echo api-restart >>"$STUB_LOG.host"
@@ -236,6 +248,15 @@ for gate in 2 3; do
         >"$WORK/gate.out" 2>&1; then
         fail "gate $gate passed on a host that was not disrupted"
     fi
+    # The same gate on a host that came back with another binary.
+    echo old >"$STUB_LOG.boot"
+    if STUB_DIGEST=e PATH="$WORK/bin:$PATH" "$TEST_REPO_ROOT/scripts/persistence-gate.sh" \
+        --adapter "$ADAPTER_FILE" --sandbox 1 --runtime-digest d --host gate --gate "$gate" \
+        >"$WORK/gate.out" 2>&1; then
+        fail "gate $gate passed for a binary that no longer serves"
+    fi
+    [[ "$(grep -c '^FAIL:' "$WORK/gate.out")" -eq 1 ]] && grep -q 'runs from binary e after' "$WORK/gate.out" ||
+        fail "gate $gate is red for another reason than its binary: $(cat "$WORK/gate.out")"
 done
 
 # A red gate still leaves its report, and its status still reaches the caller.

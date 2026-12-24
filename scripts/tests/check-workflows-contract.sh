@@ -90,6 +90,11 @@ refused 'an archive job with a checkout one commit deep' \
     'must check out the whole history in its archive job' rl-workload.yml '
     !/^ +fetch-depth: 0$/ { print }'
 
+# A save that failed inside a pipe is seen only by a shell that runs with pipefail.
+refused 'an image saved through a pipe without pipefail' \
+    'must name bash as the shell, before run, of the step that saves the image' rl-workload.yml '
+    !/^        shell: bash$/ { print }'
+
 # A release that GitHub refuses must not stop the KVM job, whichever way the two are tied.
 refused 'a KVM job that needs the archive job' \
     'must publish its release in a job the kvm job does not need' rl-workload.yml '

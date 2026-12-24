@@ -49,6 +49,10 @@ case "$action" in
     reboot|api-restart) [[ "${FAKE_UNDISTURBED:-0}" == 1 ]] || printf 'x' >>"$state/$action" ;;
     boot-id) printf 'boot-'; cat "$state/reboot" 2>/dev/null || true ;;
     api-id) printf 'api-'; cat "$state/api-restart" 2>/dev/null || true ;;
+    # A fake told so restarts into a binary installed since the gates began.
+    runtime-digest)
+        if [[ "${FAKE_REPLACED:-0}" == 1 && -e "$state/api-restart" ]]; then printf 'cafe\n'; else printf 'deadbeef\n'; fi
+        ;;
     *) exit 2 ;;
 esac
 ADAPTER
@@ -149,6 +153,18 @@ for gate in 2 3; do
         exit 1
     }
 done
+
+# A restart into another binary turns the run red, and its evidence says which one served last.
+mkdir "$WORK/replaced"
+FAKE_REPLACED=1 run_gate fail 0 "$WORK/replaced" 0 --adapter "$WORK/adapter" --sandbox sb-1 \
+    --runtime-digest deadbeef --host host-11 --gate 0 --evidence "$WORK/replaced"
+grep -q '^result=fail$' "$WORK/replaced/persistence-gate-0.txt" &&
+    grep -q '^first_failure=soma-api runs from binary cafe after the gates' \
+        "$WORK/replaced/persistence-gate-0.txt" || {
+    printf 'a binary replaced during the gates was not recorded as the failure:\n' >&2
+    cat "$WORK/out.txt" >&2
+    exit 1
+}
 
 # A missing adapter is a usage error, not a red gate.
 status=0

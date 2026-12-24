@@ -122,6 +122,9 @@ jobs:
       - name: Publish a public image archive
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        # Named, because only a named bash runs with pipefail: without it an image save that failed
+        # would release the part of the archive it wrote, with a checksum that matches.
+        shell: bash
         run: |
           # The archive is released under the last commit that changed the workload or this
           # workflow, by whichever run gets here first. A push that left the workload alone

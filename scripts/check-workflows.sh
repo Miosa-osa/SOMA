@@ -138,6 +138,17 @@ if ! awk '
         .github/workflows/rl-workload.yml >&2
     failed=1
 fi
+# The step that saves the image pipes it into the archive, and only a step that names bash runs with
+# pipefail: without it a save that failed releases a cut archive with a checksum that matches.
+if ! awk '
+    /^      - / { named = 0 }
+    /^        shell: bash$/ { named = 1 }
+    /docker save .*\|/ && !named { wrong = 1 }
+    END { exit wrong }' .github/workflows/rl-workload.yml; then
+    printf '%s must name bash as the shell, before run, of the step that saves the image\n' \
+        .github/workflows/rl-workload.yml >&2
+    failed=1
+fi
 # A release GitHub refuses must not stop the KVM job. That job needs the image job alone, which
 # needs nothing, so it is enough that the release is made in neither of them.
 if ! awk '
