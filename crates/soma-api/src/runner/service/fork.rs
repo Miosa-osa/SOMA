@@ -119,7 +119,7 @@ impl Runner {
                 let launch = LaunchMachineRequest::new(op_id, instance, image.clone(), shape)
                     .with_ephemeral_writeback(config.launch.ephemeral_writeback)
                     .with_huge_pages(config.launch.huge_pages)
-                    .with_dedicated_cpu(config.launch.dedicated_cpu())
+                    .with_cpu_tier(config.launch.cpu_tier())
                     .with_name(owner);
                 let response = checkpoint::fork_as(
                     facade,

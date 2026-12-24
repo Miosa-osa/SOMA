@@ -211,9 +211,9 @@ fn a_capture_refusal_is_named_as_the_callers_api_version_names_it() {
         };
         let before = (409, "checkpoint_refused".into(), false.into());
         assert_eq!(answered(&identified("POST", &path, &body)), before);
-        assert_eq!(answered(&stating("1.15", "POST", &path, &body)), before);
+        assert_eq!(answered(&stating("1.17", "POST", &path, &body)), before);
         assert_eq!(
-            answered(&stating("1.16", "POST", &path, &body)),
+            answered(&stating("1.18", "POST", &path, &body)),
             (409, named.into(), false.into())
         );
     }

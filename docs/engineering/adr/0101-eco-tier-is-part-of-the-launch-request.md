@@ -4,7 +4,7 @@ Status: Proposed
 
 ## Context
 
-[ADR 0092](0092-eco-cpu-tier.md) added the `eco` CPU tier and the `result.cpu_tier` member of a create answer.
+[ADR 0080](0080-eco-cpu-tier-cgroup-weight.md) added the `eco` CPU tier, and [ADR 0092](0092-eco-cpu-tier.md) the `result.cpu_tier` member of a create answer.
 The engine recognises a repeated launch by its operation identity and a fingerprint of the request.
 The fingerprint covered the workload, the Instance, the name, the shape and windowed egress, and not the tier.
 
@@ -27,7 +27,12 @@ Adding `dedicated` would refuse the restart of every dedicated workspace created
 
 ## Compatibility
 
-No record written by an earlier release is affected, because no earlier release admitted `eco`.
+A build at API 1.16 or before this decision admitted `eco` and recorded the launch without it, and such a record is not told from that of a shared launch.
+An exact repeat of an `eco` create that such a build recorded is refused once with `409 state_conflict` after an upgrade, and the machine goes on running.
+A stopped workspace that such a build launched as `eco` is refused a start that names `eco`, and starts when the start names no tier, at the shared weight.
+Taking the older record for an `eco` one would answer a repeat with a tier the machine may not have, so it is refused.
+After a rollback the older build refuses a start of a workspace this build launched as `eco`.
+No other record is affected.
 The refusal uses a status and a code that a repeated create could already receive.
 
 ## Consequences

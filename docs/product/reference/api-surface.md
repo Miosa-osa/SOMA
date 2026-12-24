@@ -28,7 +28,7 @@ An unidentified request is refused as unidentified first, so a caller with no te
 
 `GET /v1/version` returns the API version, the build identity, and every protocol the service speaks, in the `soma.api.v1` envelope with the operation `service.version`.
 It needs a tenant identity like every route and no sandbox facade.
-From 1.16 the answer carries `executable_digest`, the text `sha256:` and the lowercase hexadecimal SHA-256 of the executable image the answering process runs.
+From 1.18 the answer carries `executable_digest`, the text `sha256:` and the lowercase hexadecimal SHA-256 of the executable image the answering process runs.
 It is the running image and not the file now at the installed path, so a caller that installed a release can tell whether that release is what answers.
 It is `null` when the image cannot be read, and on a host that is not Linux ([ADR 0100](../../engineering/adr/0100-host-facts-are-read-from-the-running-service.md)).
 
@@ -133,8 +133,10 @@ The link is dropped on that failure, and the next call opens a new one.
 | 1.12 | sha256:e5089911157f648a95f9f35d47a523c6890bc6347a916b4efb7802b634486737 | Adds opt-in `ephemeral_writeback` and `huge_pages` fields to `POST /v1/sandboxes` for dedicated ephemeral compute workloads. |
 | 1.13 | sha256:152096a5dce1bd47d28c28dd995f88270673d453d06c3d5ed15709baf1463987 | Adds optional `cpu_tier` (`shared` or `dedicated`) to `POST /v1/sandboxes` to disable opportunistic CPU bursting for dedicated-tier sandboxes. |
 | 1.14 | sha256:665e3e83dafd63456138e2fcad67389065e5a00ff682271859aec952eae876db | Adds platform-only `POST /v1/prepared/generations` to verify and atomically publish (or locally compile, certify, and publish) prepared Generations into `SOMA_GENERATION_STORE`. |
-| 1.15 | sha256:1605b0e90877038e0e9360b7deee47131ae58a2bd4365270c5eff567882a4442 | Makes `GET /v1/capacity`, `POST /v1/prepared/prune` and `PUT /v1/prewarm` platform-only, and adds the refusals `sandbox_busy`, `connection_limit` and `request_timeout`, a per-tenant `runtime_busy`, and `resize_unavailable` and `unsupported_backend` on autosize (ADR 0079). |
-| 1.16 | sha256:ea3dd253401cffdf564a0941e2ae548d21aab9c9e28a3c1bfc3b52614d849172 | Adds optional `keep_alive` and `require_prepared` to `POST /v1/sandboxes` with the refusal `409 prepared_pool_short`, and `revision` and `if_revision` on the prewarm routes with the refusal `409 revision_mismatch` (ADR 0090). It also carries the other additions of the same round, which their own sections and ADRs describe. Adds optional `rootfs_tar_sha256` and `reuse_existing` to `POST /v1/prepared/generations`, which a service before 1.16 refuses as unknown fields, and `oci_manifest_digest` to `PreparedSummary` on that route and on `GET /v1/prepared` (ADR 0094). Adds the retryable refusal `409 operation_in_progress` for a sandbox between two states (ADR 0091), and the `cpu_tier` value `eco` with `result.cpu_tier` in the create answer (ADR 0092). Adds `GET /v1/sandboxes/{instance}/checkpoints`, `discard_checkpoints` and `retained_checkpoints` on `DELETE /v1/sandboxes/{instance}`, optional `shape` and `name` on restore and fork with the refusal `409 shape_not_recorded`, and the capture refusals `sandbox_paused`, `memory_plugged` and `volume_not_attached` (ADR 0093). Adds optional `turn_wait_ms` on the terminal routes with the retryable refusal `429 turn_busy`, a `result` carrying the captured output on `413 output_limit` and `504 guest_timeout` of a command, and `terminal` limits in `GET /v1/version` (ADR 0095). Adds `executable_digest` to `GET /v1/version` and `volume_store` to `GET /v1/capacity` (ADR 0100). Adds optional `keep_alive` to restore, fork and the suspension resume, and the refusal `422 prepared_not_offered` for a `require_prepared` create that a host never serves from its pool (ADR 0102). |
+| 1.15 | sha256:f86105f4c23a88df811558c51016c9b1d55f1301095ea47d97ecd5d617835752 | Adds opt-in `keep_alive` to `POST /v1/sandboxes` to disable the machine host's 30-minute idle shutdown ceiling for always-on sandboxes. |
+| 1.16 | sha256:5af3cfe973ed3423cb1591780a2415a5dd9034db6e17aae9774b98416c1b8217 | Adds `eco` as a third `cpu_tier` value on `POST /v1/sandboxes` (`shared`, `dedicated`, or `eco`) to enforce low cgroup `cpu.weight = 50` for idle-burst eco sandboxes. |
+| 1.17 | sha256:65235991b2a17e2e3b4f94d3abba85c77e846c39a619e11f89ea5bcaba4c9ca3 | Makes `GET /v1/capacity`, `POST /v1/prepared/prune` and `PUT /v1/prewarm` platform-only, and adds the refusals `sandbox_busy`, `connection_limit` and `request_timeout`, a per-tenant `runtime_busy`, and `resize_unavailable` and `unsupported_backend` on autosize (ADR 0115). |
+| 1.18 | sha256:2ecdf3bbad610abfc5a2edd1558cecd63f32d36233bb70d465e744e834fc7b78 | Adds optional `require_prepared` to `POST /v1/sandboxes` with the refusal `409 prepared_pool_short`, and `revision` and `if_revision` on the prewarm routes with the refusal `409 revision_mismatch` (ADR 0090). It also carries the other additions of the same round, which their own sections and ADRs describe. Adds optional `rootfs_tar_sha256` and `reuse_existing` to `POST /v1/prepared/generations`, which a service before 1.18 refuses as unknown fields, and `oci_manifest_digest` to `PreparedSummary` on that route and on `GET /v1/prepared` (ADR 0094). Adds the retryable refusal `409 operation_in_progress` for a sandbox between two states (ADR 0091), and `result.cpu_tier` in the answer to a create that names `cpu_tier` (ADR 0092). Adds `GET /v1/sandboxes/{instance}/checkpoints`, `discard_checkpoints` and `retained_checkpoints` on `DELETE /v1/sandboxes/{instance}`, optional `shape` and `name` on restore and fork with the refusal `409 shape_not_recorded`, and the capture refusals `sandbox_paused`, `memory_plugged` and `volume_not_attached` (ADR 0093). Adds optional `turn_wait_ms` on the terminal routes with the retryable refusal `429 turn_busy`, a `result` carrying the captured output on `413 output_limit` and `504 guest_timeout` of a command, and `terminal` limits in `GET /v1/version` (ADR 0095). Adds `executable_digest` to `GET /v1/version` and `volume_store` to `GET /v1/capacity` (ADR 0100). Adds optional `keep_alive` to restore, fork and the suspension resume, and the refusal `422 prepared_not_offered` for a `require_prepared` create that a host never serves from its pool (ADR 0102). |
 
 The upstream development branch numbered these additions 1.1 through 1.3 before integration.
 The integrated API continues the resident lifecycle sequence and serves both sets of routes starting at 1.8.
@@ -145,7 +147,7 @@ The surface of the current version, one fact per line: the API version, the enve
 The digest in the table above is the SHA-256 of this block's text.
 
 ```text
-api 1.16
+api 1.18
 envelope soma.api.v1 error operation receipt result schema status
 route DELETE /v1/checkpoints/imports/{import} checkpoint.import.abort
 route DELETE /v1/sandboxes/{instance} sandbox.destroy
@@ -210,7 +212,7 @@ body AutosizeBody enabled min_cpu max_cpu min_memory_mb max_memory_mb
 body CheckpointCommitBody owner receipt absent tenant
 body CheckpointExportBody owner receipt artifact
 body ControlBody operation_id
-body CreateSandboxBody image volume_id shape name instance_id operation_id ephemeral_writeback huge_pages keep_alive require_prepared cpu_tier network
+body CreateSandboxBody image volume_id shape name instance_id operation_id ephemeral_writeback huge_pages cpu_tier keep_alive require_prepared network
 body DestroyBody operation_id discard_checkpoints
 body DiscardBody checkpoint_id(required) state_digest(required)
 body FilesystemBody path content recursive to offset length mode create shorten parents atomic operation_id
@@ -244,7 +246,7 @@ The runner applies its tenant ownership check before forwarding a resume request
 
 `POST /v1/sandboxes/{instance}/restore` accepts `operation_id`, `checkpoint_id`, `image`, and optional `shape` and `name`.
 The workload fields must identify the original admitted Generation, shape, and name.
-From 1.16 a request that leaves `shape` or `name` out restores with the one the sandbox's record holds, and a request that states either is still held to it exactly ([ADR 0093](../../engineering/adr/0093-recorded-launch-shape-and-honest-checkpoint-lifecycle.md)).
+From 1.18 a request that leaves `shape` or `name` out restores with the one the sandbox's record holds, and a request that states either is still held to it exactly ([ADR 0093](../../engineering/adr/0093-recorded-launch-shape-and-honest-checkpoint-lifecycle.md)).
 A request that states no `shape` for a sandbox whose record holds none is answered `409 shape_not_recorded`.
 The sandbox must have completed a stop and the checkpoint must belong to that sandbox.
 A successful response reports `ready` for the same Instance after the worker has authenticated and proved command readiness.
@@ -271,11 +273,11 @@ The request must use the source owner's bearer key and an isolated shape.
 
 ## Capture refusals and the list of published checkpoints
 
-`POST /v1/sandboxes/{instance}/checkpoints` answers `409` for a capture the host refuses, and the code names the cause to a request that states `soma-api-version` 1.16 or later.
+`POST /v1/sandboxes/{instance}/checkpoints` answers `409` for a capture the host refuses, and the code names the cause to a request that states `soma-api-version` 1.18 or later.
 A request that states an earlier version, or no version, is answered `409 checkpoint_refused` for each of the three named causes, as those versions answered them.
 `sandbox_paused` is a paused sandbox, `memory_plugged` is a guest that kept memory added after boot, and `volume_not_attached` is a declared durable volume that is not attached.
 `checkpoint_refused` remains for a cause the host does not name, and is the only one of the four that a later attempt may not meet.
-A machine whose holding process was built before 1.16 still answers `checkpoint_refused` for all four.
+A machine whose holding process was built before 1.18 still answers `checkpoint_refused` for all four.
 The public runner's `POST /api/v1/sandboxes/{id}/checkpoints` takes no version, and answers `409 checkpoint_refused` for all four; for the three named causes `error.details.cause` is `sandbox_paused`, `memory_plugged` or `volume_not_attached`.
 
 `GET /v1/sandboxes/{instance}/checkpoints` answers `instance_id` and `checkpoints`, the receipt of every checkpoint the sandbox has published on this host, ordered by `checkpoint_id`.
@@ -285,9 +287,9 @@ A service that has no way to list checkpoints answers `409 checkpoint_unsupporte
 
 ## Destroy a sandbox that has checkpoints
 
-`DELETE /v1/sandboxes/{instance}` accepts an empty body, or `operation_id` and from 1.16 `discard_checkpoints`.
+`DELETE /v1/sandboxes/{instance}` accepts an empty body, or `operation_id` and from 1.18 `discard_checkpoints`.
 A sandbox with a published checkpoint is stopped and its record and checkpoints are kept, so they stay restorable and forkable.
-From 1.16 the answer carries `retained_checkpoints`, a list of `checkpoint_id` and `state_digest`; any entry means the sandbox was stopped and kept.
+From 1.18 the answer carries `retained_checkpoints`, a list of `checkpoint_id` and `state_digest`; any entry means the sandbox was stopped and kept.
 The `state` is `destroyed` in both cases.
 Such a destroy does not wait for a running command: it releases the machine under the command, the command fails, and the stop is still recorded with the checkpoints kept ([ADR 0105](../../engineering/adr/0105-bounded-termination-waits-and-launch-settlement.md)).
 On the KVM host it meets the limit described under [Limits a caller can meet](#limits-a-caller-can-meet).
@@ -320,7 +322,7 @@ DELETE /v1/checkpoints/imports/{import} removes the stage and what it received.
 ## Fork from a checkpoint
 
 The trusted host control plane sends POST /v1/sandboxes/{instance}/fork with the source checkpoint_id, the original image and shape, an operation_id, a distinct child instance_id, and the recorded source tenant name.
-From 1.16 `shape` and `name` may be left out, and the child then takes the shape and name the source's record holds.
+From 1.18 `shape` and `name` may be left out, and the child then takes the shape and name the source's record holds.
 The source must have been created with a tenant name and the child must use the same isolated network shape.
 The source can remain running.
 A successful reply reports ready for the exact child instance.
@@ -328,10 +330,10 @@ Retry with the same values to recover the original receipt.
 
 ## A sandbox between two states
 
-A sandbox whose record is between two states answers `409 operation_in_progress`, which is retryable, to a request that states `soma-api-version` 1.16 or later ([ADR 0091](../../engineering/adr/0091-unfinished-operations-answer-operation-in-progress.md)).
+A sandbox whose record is between two states answers `409 operation_in_progress`, which is retryable, to a request that states `soma-api-version` 1.18 or later ([ADR 0091](../../engineering/adr/0091-unfinished-operations-answer-operation-in-progress.md)).
 A request that states an earlier version, or no version, is answered as those versions answered the condition: `409 state_conflict` with `retryable` false.
-Such a caller cannot tell an unfinished operation from a settled refusal, so a caller that reconciles a create must state 1.16.
-A service that serves a minor below 1.16 refuses a request that states 1.16 with `400 api_version_unsupported` before any route runs, so a caller that states it reads `GET /v1/version` first, or handles that `400` by stating the minor the answer's `soma-api-version` header names.
+Such a caller cannot tell an unfinished operation from a settled refusal, so a caller that reconciles a create must state 1.18.
+A service that serves a minor below 1.18 refuses a request that states 1.18 with `400 api_version_unsupported` before any route runs, so a caller that states it reads `GET /v1/version` first, or handles that `400` by stating the minor the answer's `soma-api-version` header names.
 The record is in that condition while a create is launching the machine, while a stop or a destroy is tearing it down, and, for filesystem and terminal calls only, while a command runs.
 `GET /v1/sandboxes/{instance}`, the command route, the filesystem and terminal routes and `POST /v1/sandboxes/{instance}/stop` can answer it, and so can a create whose earlier interrupted launch could not be cleaned up.
 A create repeated with the same request while its first launch is still running answers it too, and rolls nothing back; the same create sent again after the launch answered is replayed.
@@ -342,7 +344,7 @@ The code does not say that a process is still working: a record a dead process l
 Only `404 machine_not_found` means that the sandbox is absent.
 A caller that gives up on a launch sends `DELETE /v1/sandboxes/{instance}`, which rolls back a launch that never finished and answers `404 machine_not_found` when there is nothing to destroy.
 A `DELETE`, a stop or a suspension sent while the launch is still running waits for it, and is answered `429 turn_busy` when the launch has not answered within the 30 seconds a termination waits.
-A request that does not state `soma-api-version` 1.16 or later is answered the retryable `500 state_store_failure` in its place.
+A request that does not state `soma-api-version` 1.18 or later is answered the retryable `500 state_store_failure` in its place.
 It never rolls back a machine the host is still building.
 A stop or a suspension so refused changed nothing, and the launch goes on.
 A `DELETE` so refused has claimed the launch: the launch does not publish its machine, rolls it back, and its create or start is answered `409 state_conflict` with `retryable` false.
@@ -350,34 +352,35 @@ The same create sent again is answered `409 replay_unavailable`, a start sent ag
 A claimed launch that could not roll back stays between two states and refuses every create and start with `409 state_conflict`, and the `DELETE` sent again rolls it back.
 A sandbox that keeps checkpoints then still lists as launching until the start that was claimed is sent again, which puts it back to stopped and is refused, or until its checkpoints are discarded with it.
 A `DELETE` that gave up while the service has no record of the sandbox is answered `404 machine_not_found`; a create that had not yet written its record goes on.
-For a request that states 1.16 or later, `409 state_conflict` means only a sandbox whose state is settled and forbids the operation.
+For a request that states 1.18 or later, `409 state_conflict` means only a sandbox whose state is settled and forbids the operation.
 The public runner's callers state no `soma-api-version`, so the `filesystem` and `terminal` calls it forwards are answered `409 state_conflict` for this condition.
 
 ## CPU tier
 
 `cpu_tier` on `POST /v1/sandboxes` accepts `shared`, `dedicated` and `eco`, and an absent field launches as `shared`.
 `dedicated` caps the machine at its allocation with no bursting.
-`eco` keeps the burst ceiling of a shared machine and takes half the fair share, a cgroup `cpu.weight` of 50 for each allocated vCPU instead of 100, so it yields to its neighbours only while the host is contended ([ADR 0092](../../engineering/adr/0092-eco-cpu-tier.md)).
+`eco`, which 1.16 added, keeps the burst ceiling of a shared machine and takes a cgroup `cpu.weight` of 50 whatever its allocation, where the other tiers take 100 for each allocated vCPU, so it yields to its neighbours only while the host is contended ([ADR 0080](../../engineering/adr/0080-eco-cpu-tier-cgroup-weight.md)).
 A word outside the three is refused with `400 invalid_input`, as `eco` was before it was added.
-A create that names `cpu_tier` is answered with `result.cpu_tier`, the word it named, and a create that names none has no such member.
+From 1.18 a create that names `cpu_tier` is answered with `result.cpu_tier`, the word it named, and a create that names none has no such member ([ADR 0092](../../engineering/adr/0092-eco-cpu-tier.md)).
 The member shows that the service read the field and admitted the launch with that tier.
 It is not a reading of the machine's cgroup: a host with no cgroup leaf for the machine, or a kernel without `cpu.weight`, accepts the tier, writes nothing and still answers the word.
 A create repeated with the same `operation_id` and with `eco` added or removed is refused with `409 state_conflict`, so the answer never names an eco tier the running machine was not launched with ([ADR 0101](../../engineering/adr/0101-eco-tier-is-part-of-the-launch-request.md)).
 A repeat that changes between `shared` and `dedicated` is still answered as the first launch, with the word the repeat named.
 A sandbox with a volume that was created as `eco` starts again only when the start names `eco`.
+One that a service at 1.16 created as `eco` is on record without its tier: it starts again only when the start names another tier or none, and is refused with `409 state_conflict` when the start names `eco`.
 A restore, a fork and a resume from a suspension launch at the shared tier.
 
 ## Keep a sandbox alive and require a prepared machine
 
-`POST /v1/sandboxes` accepts two optional booleans, both `false` when absent ([ADR 0090](../../engineering/adr/0090-keep-alive-required-preparation-and-prewarm-revision.md)).
-A caller that sends either names `1.16` in `soma-api-version`, so an older service answers `400 api_version_unsupported` instead of refusing an unknown field.
+`POST /v1/sandboxes` accepts two optional booleans, both `false` when absent: `keep_alive` from 1.15 ([ADR 0079](../../engineering/adr/0079-keep-alive-and-jailed-host-liveness.md)) and `require_prepared` from 1.18 ([ADR 0090](../../engineering/adr/0090-keep-alive-required-preparation-and-prewarm-revision.md)).
+A caller that sends either names the version that added it in `soma-api-version`, so an older service answers `400 api_version_unsupported` instead of refusing an unknown field.
 
 `keep_alive` set to `true` asks the host not to end the machine for idleness.
 Without it a machine that receives no request for 30 minutes is ended by its host, and any request that names the sandbox, an inspection included, starts the 30 minutes again.
-With it the machine ends when it is stopped or destroyed, when its guest ends, or when its host process dies.
+With it the machine ends when it is stopped or destroyed, when its guest ends, or when its host process or its jailed worker dies.
 The field is not stated back in the answer, and a service that accepts it honours it.
 No record holds the field, so it covers only the machine the request starts.
-`POST /v1/sandboxes/{instance}/restore`, `POST /v1/sandboxes/{instance}/fork` and `POST /v1/suspensions/{suspension}/resume` each start a new machine host and accept the same optional `keep_alive`, `false` when absent ([ADR 0102](../../engineering/adr/0102-required-preparation-refusals-and-keep-alive-on-relaunch.md)).
+`POST /v1/sandboxes/{instance}/restore`, `POST /v1/sandboxes/{instance}/fork` and `POST /v1/suspensions/{suspension}/resume` each start a new machine host and accept the same optional `keep_alive` from 1.18, `false` when absent ([ADR 0102](../../engineering/adr/0102-required-preparation-refusals-and-keep-alive-on-relaunch.md)).
 A restore, a fork or a resume that leaves it out returns the machine to the 30 minute idle ceiling, whatever its create asked for, so a caller that keeps a sandbox alive states the field on each of them.
 A sandbox with a volume that is stopped and started again by a create is kept only when that create states the field, and it may state it whether or not the first create did.
 A guest that reboots is started again by the same machine host and stays kept.
@@ -408,7 +411,7 @@ A `PUT` without `if_revision` replaces the set whatever it is.
 
 ## Name a sandbox's network and open an egress window
 
-From 1.16 the loopback listener serves the `network` object and the egress window routes the public runner serves ([ADR 0096](../../engineering/adr/0096-egress-windows-on-the-loopback-listener.md)).
+From 1.18 the loopback listener serves the `network` object and the egress window routes the public runner serves ([ADR 0096](../../engineering/adr/0096-egress-windows-on-the-loopback-listener.md)).
 The answers are in the loopback envelope: every member named below is under `result`, where the runner answers the same member at the top level of its body.
 
 `POST /v1/sandboxes` accepts an optional `network` object with a required `egress` of `denied`, `internet` or `unrestricted`, and an optional `windowed` that defaults to `false`.
@@ -489,7 +492,7 @@ The host may not have confirmed the release of everything the sandbox held, whic
 The caller has nothing to do for it: the service asks the host again when it retires the sandbox's record, first about ten minutes after the sandbox ended and then every minute, and keeps the record until the host confirms or answers that it holds nothing of the sandbox.
 The machine host that can name what is owed leaves by itself after ten minutes, so by the first of those requests it has usually left, and what it could not release may then stay on the host ([ADR 0096](../../engineering/adr/0096-egress-windows-on-the-loopback-listener.md)).
 A stop or a `DELETE` of the sandbox asks at once, and fails while the host does not confirm.
-A create, a resume or a fork into the same identity asks as well, which can take up to 120 seconds, and while the host does not confirm it is answered `409 operation_in_progress`, or `409 state_conflict` when the request states no API version from 1.16 on.
+A create, a resume or a fork into the same identity asks as well, which can take up to 120 seconds, and while the host does not confirm it is answered `409 operation_in_progress`, or `409 state_conflict` when the request states no API version from 1.18 on.
 A sandbox that cannot be suspended is answered `501 unsupported_backend` and runs on: one in a jail, one that was cold booted or launched from a checkpoint, one that is paused, one whose guest does not give back the memory it was resized to above what it started with, and one whose Generation declares a volume, whether or not its launch named one ([ADR 0034](../../engineering/adr/0034-per-sandbox-state-and-suspension.md)).
 A paused sandbox stays paused.
 The service takes a resized sandbox back to its starting memory before it suspends it, and asks for the earlier size again when the sandbox was not suspended.
@@ -514,13 +517,13 @@ A resume whose machine ran and was not published leaves the Suspension in use: e
 
 `GET /v1/capacity`, `POST /v1/prepared/prune` and `PUT /v1/prewarm` read or change what every tenant on the host shares, so they answer the `soma-platform` tenant only.
 Any other caller receives `403 platform_only`.
-Before 1.15 these three answered every identified caller; [ADR 0079](../../engineering/adr/0079-platform-only-host-routes-and-admission-refusals.md) records why that changed within the major and what to change first.
+Before 1.17 these three answered every identified caller; [ADR 0115](../../engineering/adr/0115-platform-only-host-routes-and-admission-refusals.md) records why that changed within the major and what to change first.
 `GET /v1/prewarm` stays open to every identified caller.
 Its answer is the same for every tenant and describes the whole host: the memory budget and what is committed of it, every target with its image reference, Generation and memory, the counts of machines prepared, claimed and missed for each, and under `uncovered_demand` the image reference and memory of launches that no target covered.
 A tenant can therefore read which images the host keeps warm and which images other tenants launch there, with how often.
-That is a known limit and waits for a decision, which ADR 0079 and the pending decisions list record.
+That is a known limit and waits for a decision, which ADR 0115 and the pending decisions list record.
 
-From 1.16 `GET /v1/capacity` carries `volume_store`, what `soma-hostd` says about taking a new durable volume ([ADR 0100](../../engineering/adr/0100-host-facts-are-read-from-the-running-service.md)).
+From 1.18 `GET /v1/capacity` carries `volume_store`, what `soma-hostd` says about taking a new durable volume ([ADR 0100](../../engineering/adr/0100-host-facts-are-read-from-the-running-service.md)).
 It is an object of `encrypted`, `available_mib`, `reserve_mib` and `accepts_new_volumes`.
 `accepts_new_volumes` is true when the volume root is on the host's encrypted data mount and is not below its reserve, which is what an attach that creates a volume checks.
 `available_mib` is `null` when the daemon could not measure the root, and the daemon does not refuse a create for that.
@@ -537,7 +540,7 @@ A cause the guest reported is in the document's `refusal`, one of `not_found`, `
 A refusal is final for the same request: the guest was reached and declined.
 `failed` is every cause the guest does not name, a full filesystem among them.
 
-Since 1.16 ([ADR 0087](../../engineering/adr/0087-paged-listings-directory-modes-and-atomic-replace.md)):
+Since 1.18 ([ADR 0087](../../engineering/adr/0087-paged-listings-directory-modes-and-atomic-replace.md)):
 
 - `filesystem/list` accepts `offset`, the number of entries to skip.
   One listing carries at most 1024 entries, and fewer when names are long.
@@ -553,14 +556,14 @@ Since 1.16 ([ADR 0087](../../engineering/adr/0087-paged-listings-directory-modes
   The new file keeps the old one's permission bits, or gets `0o644`, and belongs to the guest agent's user.
 - A `mode` on mkdir and an `atomic` write need a guest agent of API level 2, and an older one refuses them `unsupported`.
 
-A request that states none of these fields is served exactly as before 1.16.
+A request that states none of these fields is served exactly as before 1.18.
 
 ## Limits a caller can meet
 
 A request whose head or body takes longer than 60 seconds in all to arrive receives `408 request_timeout`, and its connection is closed.
 A restore and a resume from a suspension count toward the concurrent create limit, and receive the same `503 runtime_busy` with `Retry-After: 0`.
 On the public runner a create, a fork and a restore hold their place in the runner's own create limit until the launch has ended, also when the create was answered early or its client went away, and one beyond the limit is answered `429 runtime_busy`.
-A restore there of a sandbox the runner has no record of is answered `429 runtime_busy` as well while a restarted runner has not yet recovered its sandboxes, and so is a fork that states an `operation_id` and whose new sandbox the runner has no record of ([ADR 0080](../../engineering/adr/0080-runner-project-scope-and-lifetime-ledger.md)).
+A restore there of a sandbox the runner has no record of is answered `429 runtime_busy` as well while a restarted runner has not yet recovered its sandboxes, and so is a fork that states an `operation_id` and whose new sandbox the runner has no record of ([ADR 0116](../../engineering/adr/0116-runner-project-scope-and-lifetime-ledger.md)).
 Commands, filesystem calls and terminal calls wait for one turn at their sandbox.
 A read of one sandbox, a pause, a resume, a checkpoint, an egress open or close and the dial of a tunnel take no turn, but each asks the sandbox's machine host, which answers one request at a time, so behind a running command each waits on a worker as those calls do and is counted with them.
 So do `GET` and `PATCH .../resources` and `GET` and `PUT .../autosize`, which are counted the same way.
@@ -579,7 +582,7 @@ The destroy the runner's reaper sends for an expired sandbox is the runner's own
 A runner call beyond its sandbox's share is answered `429 SANDBOX_BUSY` and one beyond its tenant's share `429 TENANT_BUSY`, before any worker is taken; both are retryable and carry `retry_after_ms`.
 A place on the runner is held until the call it was taken for has ended, whether or not its caller is still connected.
 A stop, a suspension or a destroy waits at most 30 seconds for another operation, most often a running command, to let go of its sandbox, and then receives `429 turn_busy`.
-`turn_busy` on these three routes is sent to a request that states `soma-api-version` 1.16 or later; a request that states an earlier version, or none, receives `500 state_store_failure` with `retryable` true, which is what the same conflict answered before 1.16.
+`turn_busy` on these three routes is sent to a request that states `soma-api-version` 1.18 or later; a request that states an earlier version, or none, receives `500 state_store_failure` with `retryable` true, which is what the same conflict answered before 1.18.
 A stop so refused changed nothing, and a suspension so refused ended nothing but may leave the sandbox with less memory, as [Suspend a sandbox and resume it](#suspend-a-sandbox-and-resume-it) says; a destroy so refused has already closed the sandbox to new commands, or claimed the launch it waited behind, and the same destroy sent again finishes it.
 A stop or a suspension that was still releasing the machine when a destroy gave up behind it is answered `500 state_store_failure`, and the destroy sent again records the end.
 A destroy does not wait for a running command to end by itself: it asks the backend to release the machine under it.
@@ -649,9 +652,9 @@ A tag reused for a rebuilt root filesystem therefore ends in `409 reference_conf
 A compile that finds the reference claimed when it commits is answered under the same conditions.
 Every other repeat is compiled, and a different Generation for a claimed reference is `409 reference_conflict`.
 
-`rootfs_tar_sha256` and `reuse_existing` are read from 1.16.
-The request body refuses unknown fields, so a service before 1.16 answers a request that carries either with `400 invalid_input`, as it answers any body it cannot read, on every publish.
-A caller that sends either names `1.16` in `soma-api-version`, so an older service answers `400 api_version_unsupported` instead, or reads `GET /v1/version` first and leaves the fields out for a service below 1.16.
-`oci_manifest_digest` in `PreparedSummary` is absent before 1.16, and a caller that needs it treats an absent field as unknown.
+`rootfs_tar_sha256` and `reuse_existing` are read from 1.18.
+The request body refuses unknown fields, so a service before 1.18 answers a request that carries either with `400 invalid_input`, as it answers any body it cannot read, on every publish.
+A caller that sends either names `1.18` in `soma-api-version`, so an older service answers `400 api_version_unsupported` instead, or reads `GET /v1/version` first and leaves the fields out for a service below 1.18.
+`oci_manifest_digest` in `PreparedSummary` is absent before 1.18, and a caller that needs it treats an absent field as unknown.
 
 Every directory in `SOMA_GENERATION_STORE` whose name starts with `.incoming` is staging and is never read as an entry.

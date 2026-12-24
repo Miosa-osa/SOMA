@@ -51,8 +51,7 @@ impl MacBackend {
         )
         .with_ephemeral_writeback(request.ephemeral_writeback())
         .with_huge_pages(request.huge_pages())
-        .with_dedicated_cpu(request.dedicated_cpu())
-        .with_eco_cpu(request.eco_cpu());
+        .with_cpu_tier(request.cpu_tier());
         self.launch(&concrete)
     }
 }

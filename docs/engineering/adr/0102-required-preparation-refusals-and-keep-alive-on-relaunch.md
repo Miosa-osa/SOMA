@@ -4,7 +4,7 @@ Status: Proposed
 
 ## Context
 
-[ADR 0090](0090-keep-alive-required-preparation-and-prewarm-revision.md) added `keep_alive` and `require_prepared` to a create.
+[ADR 0079](0079-keep-alive-and-jailed-host-liveness.md) added `keep_alive` to a create, and [ADR 0090](0090-keep-alive-required-preparation-and-prewarm-revision.md) added `require_prepared`.
 A review of that work found four places where what it promised did not hold.
 
 A create refused with `409 prepared_pool_short` was said to leave the `instance_id` free to be created again.
@@ -73,7 +73,8 @@ A caller that keeps a sandbox alive therefore states the field on every request 
 
 ## Compatibility
 
-Three optional request fields, one new error code and one new failure kind, all within API minor 1.16, which no release has shipped.
+Three optional request fields, one new error code and one new failure kind, all within API minor 1.18, which no release has shipped.
+The three request fields are the `keep_alive` of a restore, a fork and a resume; the one on a create is that of API 1.15.
 The new code is answered only to a create that sets `require_prepared`, and only where the earlier build answered `409 prepared_pool_short` for a request it would never serve.
 A caller that matches on that earlier code and status to retry elsewhere no longer retries these, which is the correction.
 
@@ -81,8 +82,9 @@ A caller that matches on that earlier code and status to retry elsewhere no long
 `soma_local::ResumeRequest` gains the public field `keep_alive`, so code that builds one by naming its fields must name it.
 The refusal a machine host can name gains `prepared_not_offered`; no host sends it, because the requirement is decided in the process that admits the launch.
 
-A sandbox created with `keep_alive` by a build of this round before this decision has a plain fingerprint, so its exact repeat that states the field is refused once after an upgrade.
-No such build was released.
+A sandbox created with `keep_alive` by a build at API 1.15 or 1.16 has a plain fingerprint, so its exact repeat that states the field is refused once with `409 state_conflict` after an upgrade, and the machine goes on running.
+A stopped one starts either way, because a start is matched with or without the field.
+A build before this decision refuses the start of a stopped sandbox that this build launched with `keep_alive`, because it knows only the plain fingerprint.
 
 ## Trust
 

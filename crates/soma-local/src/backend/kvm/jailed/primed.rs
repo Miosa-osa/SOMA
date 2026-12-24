@@ -155,10 +155,11 @@ impl PrimedJailed {
         } else {
             None
         };
-        if (launching.vcpus != self.booted_vcpus
-            || launching.tuning.dedicated_cpu
-            || launching.tuning.eco_cpu)
-            && let Some(handle) = self.handle.as_ref()
+        if needs_cpu_share_update(
+            launching.vcpus,
+            self.booted_vcpus,
+            launching.tuning.cpu_tier,
+        ) && let Some(handle) = self.handle.as_ref()
         {
             let share = launching
                 .tuning
@@ -271,6 +272,16 @@ impl Drop for PrimedJailed {
             super::release::reconcile_unasked(handle);
         }
     }
+}
+
+/// Whether claiming a prewarmed worker (prepared as full-shape `Shared`) must rewrite its cgroup
+/// CPU limits for `launching_vcpus` and `cpu_tier`.
+pub(in crate::backend::kvm) const fn needs_cpu_share_update(
+    launching_vcpus: u16,
+    booted_vcpus: u16,
+    cpu_tier: soma::CpuTier,
+) -> bool {
+    launching_vcpus != booted_vcpus || !cpu_tier.is_shared()
 }
 
 #[cfg(test)]

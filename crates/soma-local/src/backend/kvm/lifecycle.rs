@@ -60,11 +60,8 @@ pub(super) struct Live {
     pub(super) vcpus: u16,
     /// The vCPUs the machine is limited to now.
     pub(super) cpu_limit: u16,
-    /// Whether this sandbox runs in dedicated CPU tier (strict `cpu.max`, no bursting).
-    pub(super) dedicated_cpu: bool,
-    /// Whether this sandbox runs in the eco CPU tier (half the fair share), kept so a live
-    /// resize plans the same weight the launch did.
-    pub(super) eco_cpu: bool,
+    /// CPU scheduling tier (`shared`, `dedicated`, or `eco`).
+    pub(super) cpu_tier: soma::CpuTier,
     /// The memory the machine booted with, in MiB.
     pub(super) memory_mib: u64,
     /// Whether this machine holds a bundle whose egress may be opened and closed.
@@ -72,7 +69,7 @@ pub(super) struct Live {
 }
 
 mod extras;
-pub(in crate::backend::kvm) use extras::{LaunchExtras, LaunchTuning};
+pub(in crate::backend::kvm) use extras::{LaunchExtras, LaunchTuning, is_shared_tier};
 
 impl KvmBackend {
     /// Starts an operation's clock, if nothing has started it.
@@ -253,8 +250,7 @@ impl KvmBackend {
             network: observed.clone(),
             vcpus: booted_vcpus,
             cpu_limit,
-            dedicated_cpu: tuning.dedicated_cpu,
-            eco_cpu: tuning.eco_cpu,
+            cpu_tier: tuning.cpu_tier,
             memory_mib: boot_mib,
             windowed,
         });

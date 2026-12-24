@@ -4,7 +4,7 @@ Status: Proposed
 
 ## Context
 
-[ADR 0079](0079-platform-only-host-routes-and-admission-refusals.md) bounds how long a stop, a suspension or a destroy holds a pooled facade, and records the HTTP answers.
+[ADR 0115](0115-platform-only-host-routes-and-admission-refusals.md) bounds how long a stop, a suspension or a destroy holds a pooled facade, and records the HTTP answers.
 The fixes that made that true added public items to the `soma` and `soma-local` crates, and changed what one backend answer means.
 A review found that no decision recorded them, although a public interface and a trust assumption change only with one.
 
@@ -23,7 +23,7 @@ One that gives up fails with `ManagedFailure::StateStore(StateStoreFailureKind::
 `LocalRuntime::bound_termination_wait` sets the same bound on the runtime's engine.
 An engine that is never given a bound waits as before.
 
-A stop that waits for commands, or a suspension, that gave up changed neither the record nor the machine; what the loopback API asks of a sandbox's memory before it suspends is apart from this (ADR 0079).
+A stop that waits for commands, or a suspension, that gave up changed neither the record nor the machine; what the loopback API asks of a sandbox's memory before it suspends is apart from this (ADR 0115).
 A destroy, and a stop that ends commands, are answered from the record they read as they give up, as the section on what such a termination answers records.
 An earlier revision of this decision said such a termination "had already recorded that the Instance is ending".
 That was false behind a launch, behind another stop that then failed, and over a record that was absent or of an ended Instance.
@@ -281,19 +281,19 @@ Two builds on one state root at the same time were not tested.
   A stop, a destroy, a create or a resume under the same identity, and the release of the record by the retention sweep each ask the backend again under the Instance turn (`crates/soma/src/engine/managed_termination/owed.rs`).
   The record says `Suspended` while they ask, and once the backend confirms it is the same suspension with a complete cleanup, which a stop then answers with and a destroy replaces.
   A stop or a destroy the backend does not confirm fails, and leaves the suspension on record.
-  A create or a resume the backend does not confirm for answers `RecoveryRequired`, which the loopback API answers `409 operation_in_progress` to a request that states API 1.16 or later and `409 state_conflict` to any other, and once the backend confirms it launches.
+  A create or a resume the backend does not confirm for answers `RecoveryRequired`, which the loopback API answers `409 operation_in_progress` to a request that states API 1.18 or later and `409 state_conflict` to any other, and once the backend confirms it launches.
   It can wait as long for the backend's answer as a destroy does.
   As first built, a create over such a record was refused as a final conflict until a destroy or the sweep had asked.
   A stop or a destroy that gives up waiting for the turn over such a record answers the store's `Conflict` and records nothing, because the Instance has already ended.
   A repeat of the suspension itself is answered from the record and asks for nothing.
   As first built, a stop, which is also what a destroy that keeps checkpoints sends, answered from the receipt as success with the release still owed, and a destroy that died while it asked left a record that a second unconfirmed release turned back to active.
   Before, an unconfirmed network release failed the suspension after the machine was gone, and the capture was thrown away.
-- The loopback API answers a termination's `StateStore(Conflict)` as `429 turn_busy` to a request that states API 1.16 or later and as the retryable `500 state_store_failure` to any other, and the runner answers its destroy as `409 SANDBOX_BUSY`, as ADR 0079 records.
+- The loopback API answers a termination's `StateStore(Conflict)` as `429 turn_busy` to a request that states API 1.18 or later and as the retryable `500 state_store_failure` to any other, and the runner answers its destroy as `409 SANDBOX_BUSY`, as ADR 0115 records.
 - A destroy that keeps checkpoints interrupts a running command.
 - A backend outside this repository that refuses command contexts must override `delivers_command_context`.
 - A destroy, a stop or a suspension sent during a launch waits for the launch, where a destroy used to roll it back at once.
 - A create, a restore or a start that finds the turn held over the record of an ended Instance waits up to 2 seconds for it and is then answered `RecoveryRequired`, where it was answered `OperationConflict` at once.
-  The loopback API answers that as `409 operation_in_progress` to a request that states 1.16 or later and as `409 state_conflict` to any other (ADR 0091).
+  The loopback API answers that as `409 operation_in_progress` to a request that states 1.18 or later and as `409 state_conflict` to any other (ADR 0091).
 - A stop that ends commands and gives up behind a launch claims the launch, where it recorded nothing.
   On the loopback API that is the `DELETE` of a sandbox with published checkpoints.
 - A create on a store that keeps the default `StateStore::turn_within` waits behind whatever holds the Instance turn.

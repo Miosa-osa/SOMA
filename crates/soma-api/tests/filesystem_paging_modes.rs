@@ -1,4 +1,4 @@
-//! The filesystem route fields of API 1.16: a listing offset, a directory mode, and an atomic
+//! The filesystem route fields of API 1.18: a listing offset, a directory mode, and an atomic
 //! write (ADR 0087).
 
 #[allow(

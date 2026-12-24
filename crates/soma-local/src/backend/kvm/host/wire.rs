@@ -11,6 +11,7 @@ mod refusal;
 pub(super) use exchange::{Answer, Call};
 pub(super) use refusal::Refusal;
 
+use crate::backend::kvm::lifecycle::is_shared_tier;
 use serde::{Deserialize, Serialize};
 use soma::{
     EffectiveNetwork, GenerationId, InstanceId, MachineShape, OperationId, PreparationClass,
@@ -112,13 +113,13 @@ pub(super) struct LaunchWire {
     /// Opt-in transparent hugepages (`MADV_HUGEPAGE`) for guest RAM on dedicated compute VMs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) huge_pages: bool,
-    /// Disable opportunistic CPU bursting (`cpu_tier == "dedicated"`).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(super) dedicated_cpu: bool,
-    /// Half the fair CPU share under contention (`cpu_tier == "eco"`).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(super) eco_cpu: bool,
-    /// The host must not end this machine because nobody addressed it (ADR 0090).
+    /// CPU scheduling tier (`"shared"`, `"dedicated"`, or `"eco"`).
+    ///
+    /// Written only for a tier other than the default, as `windowed` is: a host that predates it
+    /// refuses the frame, and this host refuses the `dedicated_cpu` an older parent writes.
+    #[serde(default, skip_serializing_if = "is_shared_tier")]
+    pub(super) cpu_tier: soma::CpuTier,
+    /// Disable the host's idle shutdown ceiling for always-on sandboxes (ADR 0079).
     ///
     /// Written only when set, as `windowed` is: a host that predates it refuses the frame, so a
     /// machine asked to stay is never held by a host that would reap it.
@@ -135,16 +136,14 @@ impl LaunchWire {
         let LaunchTuning {
             ephemeral_writeback,
             huge_pages,
-            dedicated_cpu,
-            eco_cpu,
+            cpu_tier,
             keep_alive,
             // Decided by the process that admitted the launch.
             require_prepared: _,
         } = tuning;
         self.ephemeral_writeback = ephemeral_writeback;
         self.huge_pages = huge_pages;
-        self.dedicated_cpu = dedicated_cpu;
-        self.eco_cpu = eco_cpu;
+        self.cpu_tier = cpu_tier;
         self.keep_alive = keep_alive;
     }
 
@@ -153,8 +152,7 @@ impl LaunchWire {
         LaunchTuning {
             ephemeral_writeback: self.ephemeral_writeback,
             huge_pages: self.huge_pages,
-            dedicated_cpu: self.dedicated_cpu,
-            eco_cpu: self.eco_cpu,
+            cpu_tier: self.cpu_tier,
             keep_alive: self.keep_alive,
             // Decided by the process that admitted the launch.
             require_prepared: false,
@@ -234,48 +232,4 @@ pub(super) enum Ready {
 }
 
 #[cfg(test)]
-mod context_tests {
-    use super::Call;
-    use crate::backend::kvm::evidence::WireContext;
-
-    #[test]
-    fn a_context_crosses_the_host_channel_as_its_own_call() {
-        let context = WireContext {
-            environment: vec![(b"A".to_vec(), b"1".to_vec())],
-            working_directory: Some(b"/work".to_vec()),
-            user: None,
-            stdin: b"in".to_vec(),
-        };
-        let call = Call::ExecuteInContext {
-            instance_id: soma::InstanceId::new("22222222222222222222222222222222").expect("id"),
-            program: b"/bin/true".to_vec(),
-            arguments: Vec::new(),
-            timeout_ms: 1_000,
-            max_output_bytes: 1_024,
-            context: context.clone(),
-        };
-        let line = serde_json::to_string(&call).expect("encodes");
-        assert!(line.contains("execute_in_context"));
-        match serde_json::from_str::<Call>(&line).expect("decodes") {
-            Call::ExecuteInContext { context: got, .. } => assert!(got == context),
-            _ => panic!("the call changed variant on the way"),
-        }
-    }
-
-    /// A host built before contexts existed names no such variant, so it refuses the line
-    /// instead of running the command without the environment the caller asked for. This is the
-    /// property the separate variant exists to keep: the plain `Execute` shape never gains a
-    /// field an old host would ignore.
-    #[test]
-    fn the_plain_execute_call_carries_no_context_field() {
-        let call = Call::Execute {
-            instance_id: soma::InstanceId::new("22222222222222222222222222222222").expect("id"),
-            program: b"/bin/true".to_vec(),
-            arguments: Vec::new(),
-            timeout_ms: 1_000,
-            max_output_bytes: 1_024,
-        };
-        let line = serde_json::to_string(&call).expect("encodes");
-        assert!(!line.contains("context") && !line.contains("environment"));
-    }
-}
+mod context_tests;

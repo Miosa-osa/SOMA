@@ -73,6 +73,10 @@ pub enum Call {
 ///
 /// It exists so every route can be proved without KVM, and so a test can assert that a refused
 /// route never reached the engine at all.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each flag is an independent fact a test sets or reads"
+)]
 pub struct FakeFacade {
     mode: Mode,
     pub calls: Vec<Call>,
@@ -103,8 +107,10 @@ pub struct FakeFacade {
     pub volume_calls: Vec<String>,
     /// The volume attachment the last launch carried.
     pub launched_volume: Option<soma::VolumeAttachment>,
-    /// Whether each launch asked the engine for the eco CPU tier, in order.
-    pub launched_eco: Vec<bool>,
+    /// Whether the last launch asked to disable the host idle ceiling.
+    pub launched_keep_alive: bool,
+    /// The CPU scheduling tier the last launch carried.
+    pub launched_cpu_tier: soma::CpuTier,
     /// The volume the host answers that this Instance owns.
     pub owned: Option<soma_api::volumes::OwnedVolume>,
     /// Every volume operation the routes asked for, by name.
@@ -130,6 +136,8 @@ pub struct FakeFacade {
     pub command_running: Option<Box<dyn FnOnce() + Send>>,
     /// How the sandbox behind the terminal routes is occupied.
     pub terminal: TerminalMode,
+    /// Optional host capacity reported by `GET /v1/capacity`.
+    host_capacity: Option<soma_local::capacity::HostCapacity>,
 }
 
 /// What a terminal call meets at the sandbox.
@@ -165,7 +173,8 @@ impl FakeFacade {
             binding: None,
             volume_calls: Vec::new(),
             launched_volume: None,
-            launched_eco: Vec::new(),
+            launched_keep_alive: false,
+            launched_cpu_tier: soma::CpuTier::Shared,
             owned: None,
             volume_operations: Vec::new(),
             volume_bound: None,
@@ -179,6 +188,7 @@ impl FakeFacade {
             command_failure: None,
             command_running: None,
             terminal: TerminalMode::default(),
+            host_capacity: None,
         }
     }
 
@@ -208,6 +218,13 @@ impl FakeFacade {
     #[must_use]
     pub fn resizing(mut self, outcome: soma_api::ResizeOutcome) -> Self {
         self.resize_outcome = Some(outcome);
+        self
+    }
+
+    /// A facade reporting `capacity` on `GET /v1/capacity`.
+    #[must_use]
+    pub fn with_capacity(mut self, capacity: soma_local::capacity::HostCapacity) -> Self {
+        self.host_capacity = Some(capacity);
         self
     }
 

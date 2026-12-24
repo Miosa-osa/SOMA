@@ -133,7 +133,7 @@ fn a_directory_too_deep_to_name_a_socket_in_is_not_addressable() {
     );
 }
 
-fn launch_wire(skip_warm: bool) -> LaunchWire {
+pub(super) fn launch_wire(skip_warm: bool) -> LaunchWire {
     launch_wire_with(skip_warm, false)
 }
 
@@ -156,8 +156,7 @@ fn launch_wire_with(skip_warm: bool, windowed: bool) -> LaunchWire {
         resume: None,
         ephemeral_writeback: false,
         huge_pages: false,
-        dedicated_cpu: false,
-        eco_cpu: false,
+        cpu_tier: soma::CpuTier::Shared,
         keep_alive: false,
     }
 }
@@ -272,6 +271,9 @@ fn a_hosted_windowed_launch_is_only_served_attached_to_a_bundle() {
 }
 
 mod abandoned;
+mod cpu_tier;
+mod keep_alive;
+mod liveness;
 mod naming;
 mod records;
 mod settle;

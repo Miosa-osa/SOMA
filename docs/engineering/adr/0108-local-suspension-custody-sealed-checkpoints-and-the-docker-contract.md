@@ -47,7 +47,7 @@ Before, every attempt drew a random identity, so a repeat staged an empty direct
   What keeps another tenant out is the tenant in the sealed header, as before.
   A repeat for another tenant is answered as a Suspension that does not exist.
 - A repeat that arrives while the first attempt is still at work is answered `StateStore(Conflict)` at once and touches nothing of it.
-  The loopback API answers that as the `429 turn_busy` or the retryable `500 state_store_failure` of [ADR 0079](0079-platform-only-host-routes-and-admission-refusals.md), by the version the request states.
+  The loopback API answers that as the `429 turn_busy` or the retryable `500 state_store_failure` of [ADR 0115](0115-platform-only-host-routes-and-admission-refusals.md), by the version the request states.
 - An operation used again after the Instance was launched again is refused as `OperationConflict`, with nothing read, while the Suspension it named before is still here.
 - A caller that states no operation cannot repeat it: the loopback API draws one for each such request.
 - A repeat is still answered with a store failure when nothing is held any more: the Suspension was resumed, discarded or swept, its seal failed or was cut short by a crash after the machine ended, or an older build sealed it under a random identity.

@@ -23,7 +23,7 @@ A discard needs the checkpoint's `state_digest`, which only the lost answer carr
 ## Decision
 
 Three of the four changes are additions to API 1.x, and a request or response that was valid before is still valid.
-The fourth, a capture refusal that names its cause, replaces the code of three existing conditions, so it is sent only to a request that states 1.16 or later, as its section records.
+The fourth, a capture refusal that names its cause, replaces the code of three existing conditions, so it is sent only to a request that states 1.18 or later, as its section records.
 An earlier revision of this decision called all four additions and sent the new codes to every caller.
 
 ### Restore and fork take the shape and name from the record
@@ -68,7 +68,7 @@ The discards and the destroy are not one transaction: a request that fails betwe
 
 ### A capture refusal names its cause
 
-`CheckpointFailure` gains `Paused`, `MemoryPlugged` and `VolumeNotAttached`, answered as `409 sandbox_paused`, `409 memory_plugged` and `409 volume_not_attached` to a request that states API 1.16 or later.
+`CheckpointFailure` gains `Paused`, `MemoryPlugged` and `VolumeNotAttached`, answered as `409 sandbox_paused`, `409 memory_plugged` and `409 volume_not_attached` to a request that states API 1.18 or later.
 `409 checkpoint_refused` remains for a cause the host does not name.
 The status is the one all four had, so a caller that reads only the status sees no change.
 The three causes were answered `409 checkpoint_refused` before they had codes, so a new code for them is not an addition to a caller that matches on the old one.
@@ -97,7 +97,7 @@ One route that does either atomically would need a new admission path in the eng
 
 ## Consequences
 
-- The API version is 1.16.
+- The API version is 1.18.
 - A control plane no longer needs its own copy of the rule that derives a sandbox's name or shape.
 - `ControlBody` no longer describes a destroy; `DestroyBody` does.
 - A caller that keeps a snapshot must leave `discard_checkpoints` out and discard by id later, which it can do only while it still addresses the stopped sandbox.
@@ -113,6 +113,6 @@ One route that does either atomically would need a new admission path in the eng
 `a_stopped_instance_restores_with_the_shape_its_record_holds` drives the engine's public interface with an in-memory store and a test backend.
 `tests/checkpoints.rs` in `soma-api` drives the four routes through the HTTP parser and router against a route double.
 `a_listing_holds_each_published_receipt_and_refuses_one_filed_under_another_name` reads a temporary directory laid out as the checkpoint root.
-`a_capture_refusal_is_named_as_the_callers_api_version_names_it` in `crates/soma-api/tests/checkpoints.rs` drives the capture route through `handle` for a request that states no version, one that states 1.15 and one that states 1.16, against a route double that refuses with each cause.
+`a_capture_refusal_is_named_as_the_callers_api_version_names_it` in `crates/soma-api/tests/checkpoints.rs` drives the capture route through `handle` for a request that states no version, one that states 1.17 and one that states 1.18, against a route double that refuses with each cause.
 The unit test in `crates/soma-api/src/handler/checkpoint/refusal.rs` pins the status and code of each refusal on both sides of that gate.
 Nothing was run on KVM: no capture was refused by a real paused machine, by plugged memory or by a detached volume, and no destroy discarded a real checkpoint.

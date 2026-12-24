@@ -61,6 +61,12 @@ impl KvmBackend {
             .and_then(|live| live.held.jail_leaf())
     }
 
+    /// Whether `instance` still has a live underlying VM worker.
+    pub(in crate::backend::kvm) fn worker_alive(&mut self, instance: &InstanceId) -> bool {
+        self.live_for(instance)
+            .is_some_and(|live| live.held.worker_alive())
+    }
+
     pub(in crate::backend::kvm) fn running_for(
         &mut self,
         instance: &InstanceId,

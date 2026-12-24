@@ -18,6 +18,9 @@ mod idle;
 mod named;
 mod owed;
 mod requests;
+mod restart;
+
+pub(in crate::backend::kvm) use guest_end::worker_is_running;
 
 use std::{
     io,
@@ -29,6 +32,7 @@ use std::{
 };
 
 use soma::BackendFailureKind;
+use soma_kvm::x86_64::GuestEnd;
 
 use crate::backend::kvm::{
     KvmBackend,
@@ -112,7 +116,9 @@ pub(super) fn serve_machine(
         super::warm::warm(&mut backend, &instance);
     }
     let _ignored = std::fs::remove_file(guest_end::shutdown_marker(socket));
-    answer_until_released(listener, socket, &mut backend, (request, prepared))
+    let mut restart =
+        |backend: &mut KvmBackend| restart::relaunch(backend, request, prepared).is_ok();
+    answer_until_released(listener, socket, &mut backend, (request, &mut restart))
 }
 
 /// Builds the one machine this host will hold.
@@ -151,7 +157,7 @@ fn answer_until_released(
     listener: &UnixListener,
     socket: &Path,
     backend: &mut KvmBackend,
-    (request, prepared): (&LaunchWire, &prepared::PreparedGeneration),
+    (request, restart): (&LaunchWire, restart::Restart<'_>),
 ) -> i32 {
     let instance = &request.instance_id;
     let activity = Arc::new(AtomicU64::new(0));
@@ -181,14 +187,21 @@ fn answer_until_released(
         let Some(call) = requests::receive(&stream) else {
             continue;
         };
-        if matches!(call, Call::Shutdown) {
+        let ends = match call {
             // It may have waited behind a request that used the machine after it was sent.
-            if idle::ends(request.keep_alive, idle::idle_secs(&activity, started)) {
-                break;
-            }
-            continue;
+            Call::Shutdown => Some(idle::ends(
+                request.keep_alive,
+                idle::idle_secs(&activity, started),
+            )),
+            // The end of a machine asked to stay as well: nothing is left to keep.
+            Call::WorkerEnded => Some(worker.ended()),
+            _ => None,
+        };
+        match ends {
+            Some(true) => break,
+            Some(false) => continue,
+            None => idle::stamp(&activity, started),
         }
-        idle::stamp(&activity, started);
         watch.settle(backend, instance);
         if let Call::SetEgress {
             instance_id,
@@ -203,7 +216,7 @@ fn answer_until_released(
             if !reboot {
                 let _ignored = std::fs::write(guest_end::shutdown_marker(socket), b"");
             }
-            if guest_ended(backend, socket, (request, prepared), reboot) {
+            if restart::guest_ended(backend, socket, instance, reboot.then_some(&mut *restart)) {
                 worker.now(backend.worker_pid(instance));
                 guest_end::watch(socket.to_path_buf(), worker.pid());
                 watch.rebind(backend.egress_denier(instance));
@@ -240,11 +253,15 @@ fn answer_until_released(
         }
         let is_inspect = matches!(call, Call::Inspect { .. });
         let answer = requests::perform(backend, call);
-        if is_inspect
-            && matches!(answer, Answer::Refused(_))
-            && guest_end::observed_power_off(worker.pid())
-        {
-            let _ignored = std::fs::write(guest_end::shutdown_marker(socket), b"");
+        if is_inspect && matches!(answer, Answer::Refused(_)) {
+            let end = guest_end::note_observed(worker.pid(), socket);
+            // The machine is gone, so the name goes before the caller hears the refusal, which it
+            // reads from its connection closing, and its next look finds no host. A restart is
+            // left to the watcher, whose message is on its way.
+            if end != Some(GuestEnd::Reboot) && !backend.worker_alive(instance) {
+                let _ignored = jail_record::release(backend, instance, Force::Immediately, socket);
+                return owed::leave(listener, socket, (backend, instance), watch, Some(stream));
+            }
         }
         let _ignored = channel::answer(&stream, &answer);
         idle::stamp(&activity, started);
@@ -255,36 +272,11 @@ fn answer_until_released(
     owed::leave(listener, socket, (backend, instance), watch, None)
 }
 
-/// Releases the machine its guest ended, and answers whether a restart started it again.
-///
-/// What the machine held on this host is released either way. A restart starts it again only
-/// over a release that proved every jail the record names gone, and only as a machine whose jail
-/// is written down: otherwise this host leaves, and the record it leaves is what the jails are
-/// reclaimed from.
-fn guest_ended(
-    backend: &mut KvmBackend,
-    socket: &Path,
-    (request, prepared): (&LaunchWire, &prepared::PreparedGeneration),
-    reboot: bool,
-) -> bool {
-    let instance = &request.instance_id;
-    let released = jail_record::release(backend, instance, Force::Immediately, socket);
-    if !reboot || released.is_err() {
-        return false;
-    }
-    if guest_end::relaunch(backend, request, prepared).is_err() {
-        jail_record::note_left(socket);
-        return false;
-    }
-    if jail_record::note(socket, backend, instance).is_ok() {
-        return true;
-    }
-    let _ignored = jail_record::release(backend, instance, Force::Immediately, socket);
-    false
-}
-
 /// Reports a launch that never produced a machine, on the one stream the client is reading.
 pub(super) fn refuse(kind: BackendFailureKind) -> i32 {
     let _ignored = channel::write_line(&mut io::stdout(), &Ready::Refused(kind.into()));
     REFUSED
 }
+
+#[cfg(test)]
+mod worker_tests;

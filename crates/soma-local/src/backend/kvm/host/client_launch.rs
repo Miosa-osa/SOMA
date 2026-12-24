@@ -230,8 +230,7 @@ fn handshake(
         // Written by `carry` below, the one place that names every tuning option.
         ephemeral_writeback: false,
         huge_pages: false,
-        dedicated_cpu: false,
-        eco_cpu: false,
+        cpu_tier: soma::CpuTier::Shared,
         keep_alive: false,
     };
     request.carry(context.tuning);

@@ -41,7 +41,7 @@ The result was a running machine that nothing tracked, on a volume the control p
 
 ## Decision
 
-`soma-api` reports `ManagedStateError::RecoveryRequired` as `409 operation_in_progress` with `retryable` true, on every loopback `/v1` route that can return it, to a request that states `soma-api-version` 1.16 or later.
+`soma-api` reports `ManagedStateError::RecoveryRequired` as `409 operation_in_progress` with `retryable` true, on every loopback `/v1` route that can return it, to a request that states `soma-api-version` 1.18 or later.
 A request that states an earlier version, or no version, is answered `409 state_conflict` with `retryable` false, as before this decision.
 The other state refusals keep `409 state_conflict` with `retryable` false for every caller.
 
@@ -60,10 +60,10 @@ The CLI and the MCP server keep `state_conflict` for this condition, because nei
 ## Compatibility
 
 The status stays 409 for every caller.
-A service that serves an API minor below 1.16 refuses a request that states 1.16 with `400 api_version_unsupported` before any route runs, as it refuses any version it does not serve.
-A caller that states 1.16 for this code therefore reads `GET /v1/version` first, or treats that `400` as a host that does not know the code and sends the request again stating the minor the host answered with.
+A service that serves an API minor below 1.18 refuses a request that states 1.18 with `400 api_version_unsupported` before any route runs, as it refuses any version it does not serve.
+A caller that states 1.18 for this code therefore reads `GET /v1/version` first, or treats that `400` as a host that does not know the code and sends the request again stating the minor the host answered with.
 An earlier revision of this decision did not say so.
-A caller that matches on the code `state_conflict` keeps matching an unfinished operation, because it does not state 1.16: the code and `retryable` change only for a request that states 1.16 or later.
+A caller that matches on the code `state_conflict` keeps matching an unfinished operation, because it does not state 1.18: the code and `retryable` change only for a request that states 1.18 or later.
 An earlier revision of this decision sent the new code to every caller and filed it as an addition.
 It was not one: it took an existing condition away from a code that existing callers match on.
 
@@ -72,24 +72,24 @@ A failure translated outside a request, as for the runner's log lines and the de
 The public runner forwards its `filesystem` and `terminal` calls to `crate::handle` with no stated version, so the runner's own callers keep `409 state_conflict` too.
 The runner's surface is versioned by the runner protocol and not by `soma-api-version`, so its callers have no way to say that they know the new code.
 
-The cost is that the caller this decision was made for is protected only once it states 1.16.
+The cost is that the caller this decision was made for is protected only once it states 1.18.
 A control plane that sends no `soma-api-version`, or an earlier one, still reads `409 state_conflict` on an inspection of a launching sandbox, and still cannot tell it from a launch that ended.
 
 ## Consequences
 
-- A caller that reconciles a launch must state `soma-api-version: 1.16` or later on the requests it reconciles with.
+- A caller that reconciles a launch must state `soma-api-version: 1.18` or later on the requests it reconciles with.
 - A caller must treat `operation_in_progress` as "ask again", and only `404 machine_not_found` as absence.
 - A caller that gives up on a launch must send `DELETE /v1/sandboxes/{instance}` before it releases anything the launch may hold.
-  While the launch is still running that `DELETE` waits, and on `soma-api` is answered `429 turn_busy` after 30 seconds, or the retryable `500 state_store_failure` when the request does not state 1.16, so the caller sends it again until it is answered as a destroy or as `404 machine_not_found`.
+  While the launch is still running that `DELETE` waits, and on `soma-api` is answered `429 turn_busy` after 30 seconds, or the retryable `500 state_store_failure` when the request does not state 1.18, so the caller sends it again until it is answered as a destroy or as `404 machine_not_found`.
 - A create repeated while its own launch is still running no longer replaces that launch: it is answered as in progress and the caller asks again.
 - A create over the record of an ended Instance waits up to 2 seconds for whatever holds the turn, and is then answered as in progress.
-- A caller that states 1.16 must handle `400 api_version_unsupported` from a host that serves an earlier minor.
+- A caller that states 1.18 must handle `400 api_version_unsupported` from a host that serves an earlier minor.
 - The limitation recorded in `README-pending-decisions.md` under "Tell a running command from an abandoned one" applies here too: the code cannot say whether the operation is alive.
 
 ## Evidence
 
 `an_unfinished_operation_has_its_own_retryable_code_from_the_version_that_added_it` in `crates/soma-api/src/failure/logging_tests.rs` pins both codes and which stated version reads which.
-`a_sandbox_between_two_states_is_named_as_the_callers_api_version_names_it` in `crates/soma-api/tests/between_states.rs` drives an inspection through `handle` with no version, with 1.15 and with 1.16.
+`a_sandbox_between_two_states_is_named_as_the_callers_api_version_names_it` in `crates/soma-api/tests/between_states.rs` drives an inspection through `handle` with no version, with 1.17 and with 1.18.
 `a_destroy_still_waiting_when_a_launch_ends_releases_the_machine_it_built` in `crates/soma/tests/durable_lifecycle/destroy_behind_launch.rs` holds a launch at a gate in the test backend, keeps a destroy without a bound waiting for the turn, and checks that the destroy is still waiting and nothing was cleaned before the launch is let go.
 The test it replaces only had a destroy that had already given up before the launch ended.
 `a_create_over_an_ended_instance_waits_for_a_call_that_is_only_reading_its_record` in the same file pins the wait over an ended Instance.

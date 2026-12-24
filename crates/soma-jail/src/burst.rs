@@ -15,6 +15,9 @@ pub const CPU_WEIGHT_MIN: u32 = 1;
 pub const CPU_WEIGHT_MAX: u32 = 10_000;
 /// Fair-share weight granted per allocated vCPU (matches the Linux cgroup v2 default of 100).
 pub const CPU_WEIGHT_PER_VCPU: u32 = 100;
+/// Low `cpu.weight` assigned to idle-burst `eco` sandboxes so they yield host CPU under
+/// contention to `shared` (`100 * vcpus`) and `dedicated` VMs.
+pub const CPU_WEIGHT_ECO: u32 = 50;
 
 /// Computes the proportional Linux cgroup v2 `cpu.weight` for `vcpus`, clamped to `1..=10000`.
 #[must_use]
@@ -100,20 +103,6 @@ impl CpuBurstMode {
     }
 }
 
-impl CpuSharePlan {
-    /// This plan with half the fair-share weight when `eco`, and unchanged otherwise.
-    ///
-    /// Only `cpu.weight` changes: the machine keeps its quota and loses ground to its neighbours
-    /// only while the host is contended. The result stays inside the range Linux accepts.
-    #[must_use]
-    pub fn eco(mut self, eco: bool) -> Self {
-        if eco {
-            self.cpu_weight = (self.cpu_weight / 2).clamp(CPU_WEIGHT_MIN, CPU_WEIGHT_MAX);
-        }
-        self
-    }
-}
-
 /// Complete cgroup v2 CPU scheduling parameters computed for a sandbox.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CpuSharePlan {
@@ -129,20 +118,25 @@ pub struct CpuSharePlan {
     pub cpu_weight: u32,
 }
 
+impl CpuSharePlan {
+    /// Replaces `cpu_weight` with `weight`, clamped to the Linux cgroup v2 range `1..=10000`.
+    #[must_use]
+    pub const fn with_cpu_weight(mut self, weight: u32) -> Self {
+        let clamped = if weight < CPU_WEIGHT_MIN {
+            CPU_WEIGHT_MIN
+        } else if weight > CPU_WEIGHT_MAX {
+            CPU_WEIGHT_MAX
+        } else {
+            weight
+        };
+        self.cpu_weight = clamped;
+        self
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn an_eco_plan_halves_the_weight_and_keeps_the_quota() {
-        let shared = CpuBurstMode::Elastic.plan(2, 8, 32);
-        let eco = shared.eco(true);
-        assert_eq!((shared.cpu_weight, eco.cpu_weight), (200, 100));
-        assert_eq!(eco.cpu_max, shared.cpu_max);
-        assert_eq!(eco.cpu_max_burst_us, shared.cpu_max_burst_us);
-        assert_eq!(shared.eco(false), shared);
-        assert_eq!(CpuBurstMode::Strict.plan(1, 1, 1).eco(true).cpu_weight, 50);
-    }
 
     #[test]
     fn elastic_mode_bursts_small_sandbox_to_boot_shape_on_32_thread_host() {
@@ -232,6 +226,26 @@ mod tests {
         assert_eq!(cpu_weight_for_vcpus(8), 800);
         assert_eq!(cpu_weight_for_vcpus(100), CPU_WEIGHT_MAX);
         assert_eq!(cpu_weight_for_vcpus(u16::MAX), CPU_WEIGHT_MAX);
+    }
+
+    #[test]
+    fn eco_weight_override_keeps_burst_quota_and_clamps_bounds() {
+        assert_eq!(CPU_WEIGHT_ECO, 50);
+        let one = CpuBurstMode::Elastic
+            .plan(1, 8, 32)
+            .with_cpu_weight(CPU_WEIGHT_ECO);
+        assert_eq!(one.cpu_weight, 50);
+        assert_eq!(one.burst_vcpus, 8);
+        assert_eq!(one.cpu_max.quota_us, 800_000);
+
+        let eight = CpuBurstMode::Elastic
+            .plan(8, 8, 32)
+            .with_cpu_weight(CPU_WEIGHT_ECO);
+        assert_eq!(eight.cpu_weight, 50);
+        assert_eq!(eight.burst_vcpus, 8);
+
+        assert_eq!(one.with_cpu_weight(0).cpu_weight, CPU_WEIGHT_MIN);
+        assert_eq!(one.with_cpu_weight(u32::MAX).cpu_weight, CPU_WEIGHT_MAX);
     }
 
     #[test]

@@ -122,6 +122,12 @@ pub(in crate::backend::kvm::host) enum Call {
         /// A restart, which the host answers by starting the same Instance again in place.
         reboot: bool,
     },
+    /// The jailed worker holding the machine ended and its guest did not end it: a crash, an
+    /// out-of-memory kill, a kill from outside. The host's own watcher sends it (ADR 0090).
+    ///
+    /// Apart from `Shutdown`, which a machine asked to stay answers by carrying on. A host of a
+    /// build before it does not name the variant and refuses the line.
+    WorkerEnded,
 }
 
 /// Which stream of a running command a chunk belongs to.

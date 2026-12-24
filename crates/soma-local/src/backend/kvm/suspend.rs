@@ -26,7 +26,7 @@ impl KvmBackend {
             None => self.suspend_resident(&instance, staging),
             Some(directory) => match host::suspend(&directory, &instance, staging) {
                 Ok(suspended) => Ok(suspended),
-                Err(failure @ HostFailure::Absent) => Err(self.host_kind(failure, &instance)),
+                Err(failure @ HostFailure::Absent) => Err(Self::host_kind(failure)),
                 Err(HostFailure::Refused(kind)) => Err(kind),
             },
         };

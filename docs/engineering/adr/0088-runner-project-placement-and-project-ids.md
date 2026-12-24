@@ -2,11 +2,11 @@
 
 Status: Proposed
 
-Amends [ADR 0080](0080-runner-project-scope-and-lifetime-ledger.md).
+Amends [ADR 0116](0116-runner-project-scope-and-lifetime-ledger.md).
 
 ## Context
 
-ADR 0080 confined a project-scoped key to the sandboxes of its projects, with one stated gap: a sandbox with no project answered to every key of its tenant.
+ADR 0116 confined a project-scoped key to the sandboxes of its projects, with one stated gap: a sandbox with no project answered to every key of its tenant.
 A scoped key's create that named no project made such a sandbox, and so did an unscoped key's.
 The control plane feeds a workspace-pinned key as a key scoped to that one workspace, so a pinned key could command and destroy any sandbox that had been created without a `project_id`, whichever workspace it belonged to on the platform.
 The routes that reach durable state for a sandbox the runner holds no record of trusted the tenant label alone, for every key.
@@ -43,7 +43,7 @@ A ledger entry written without `scope_id` reads as having none.
 
 ### Who a sandbox with no project answers to
 
-`Caller::owns` in `crates/soma-api/src/runner/owner.rs` and `Projects::reaches` replace the second rule of ADR 0080.
+`Caller::owns` in `crates/soma-api/src/runner/owner.rs` and `Projects::reaches` replace the second rule of ADR 0116.
 
 - A sandbox with a placed scope entry answers to the scoped keys whose scope holds that entry, and to every unscoped key of its tenant.
 - A sandbox with no project and no placed entry answers to every unscoped key of its tenant.
@@ -80,9 +80,9 @@ An answer that is not `200` is logged with up to 200 printable characters of its
 ## Upgrade and rollback
 
 - A lifetime ledger entry gains `scope_id`, and an entry without it reads as having none, so this build reads every entry an earlier build wrote.
-- A runner built from `main` has no ledger, and the rule for a rollback to it is in ADR 0080: the ledger is cleared before this build starts again.
+- A runner built from `main` has no ledger, and the rule for a rollback to it is in ADR 0116: the ledger is cleared before this build starts again.
   The sandboxes then recovered have no project and no placed entry, so each answers only to the unscoped keys of its tenant until it ends.
-- A runner built with the ledger of ADR 0080 and without this decision exists only as an intermediate build of the same round, and it is the hazard this section records.
+- A runner built with the ledger of ADR 0116 and without this decision exists only as an intermediate build of the same round, and it is the hazard this section records.
   It reads an entry that carries `scope_id` and ignores the member, because the entry does not refuse unknown members.
   It writes a sandbox's entry again when it settles the sandbox's record, and the entry it writes has no `scope_id`.
   After a rollback to such a build and a later upgrade, a sandbox whose entry was rewritten has lost its placed entry: it answers to the unscoped keys of its tenant and to the scoped key that created it, and to no other key of the scope it was placed in.

@@ -123,6 +123,9 @@ impl KvmBackend {
         let Some(live) = self.live_for(instance) else {
             return Err(self.absent_kind(instance));
         };
+        if !live.held.worker_alive() {
+            return Err(BackendFailureKind::Unavailable);
+        }
         let network = live.network.clone();
         let state = if live.paused {
             MachineState::Paused

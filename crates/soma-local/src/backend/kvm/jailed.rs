@@ -25,6 +25,11 @@ mod release;
 mod restore_inputs;
 mod workspace;
 
+#[cfg(test)]
+pub(super) use build::cgroup_limits;
+#[cfg(test)]
+pub(super) use primed::needs_cpu_share_update;
+
 use std::{fs::File, time::Duration};
 
 use soma::{BackendFailureKind, InstanceId};
@@ -71,6 +76,10 @@ pub(super) struct Jailed {
     pub(super) poisoned: bool,
     /// What a release left behind when it could not prove the jail gone, for the next one.
     unproven: Option<release::Unproven>,
+    #[cfg(test)]
+    test_pid: Option<i32>,
+    #[cfg(test)]
+    pub(in crate::backend::kvm) test_worker_alive: bool,
 }
 
 /// Everything one jailed launch is built from.
@@ -180,6 +189,10 @@ impl Jailed {
             attestation: outcome::UNATTESTED,
             poisoned: false,
             unproven: None,
+            #[cfg(test)]
+            test_pid: None,
+            #[cfg(test)]
+            test_worker_alive: true,
         };
         jailed.attestation = jailed.admit(anchors, launching.instance)?;
         let mut declared = DeclaredDevices::new(devices.overlay(), devices.net());
@@ -201,6 +214,12 @@ impl Jailed {
     /// A handle over a control socket whose far end a test plays, with no jail behind it.
     #[cfg(test)]
     pub(super) fn for_test(socket: soma_jail::ControlSocket) -> Self {
+        Self::for_test_with_pid(socket, None)
+    }
+
+    /// A test handle reporting a synthetic host worker PID when exercising PID attribution.
+    #[cfg(test)]
+    pub(super) fn for_test_with_pid(socket: soma_jail::ControlSocket, pid: Option<i32>) -> Self {
         Self {
             handle: None,
             control: control::Control::adopt(socket),
@@ -222,6 +241,8 @@ impl Jailed {
             },
             poisoned: false,
             unproven: None,
+            test_pid: pid,
+            test_worker_alive: true,
         }
     }
 

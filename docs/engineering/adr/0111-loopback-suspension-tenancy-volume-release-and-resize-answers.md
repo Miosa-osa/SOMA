@@ -70,8 +70,8 @@ A sandbox the host does not hold is still `404 machine_not_found`, and one that 
 ## Compatibility
 
 `resize_not_applied` and `sandbox_not_running` are new error codes on existing routes.
-They were added in the round that made the API minor 1.16, and `docs/product/reference/api-surface.md` describes them.
-The narrowing of who may resume or discard a Suspension is a narrowing under that document's compatibility rule, made within major 1 for the same reason as the gates of [ADR 0079](0079-platform-only-host-routes-and-admission-refusals.md): the listener is reached only through a trusted caller that states the tenant.
+They were added in the round that made the API minor 1.18, and `docs/product/reference/api-surface.md` describes them.
+The narrowing of who may resume or discard a Suspension is a narrowing under that document's compatibility rule, made within major 1 for the same reason as the gates of [ADR 0115](0115-platform-only-host-routes-and-admission-refusals.md): the listener is reached only through a trusted caller that states the tenant.
 The surface digest covers routes and request fields and not error codes, so it is unchanged by them.
 The `429 sandbox_busy` to a keyed change sent beside another is sent whatever version the request states: it is a retryable refusal the route's admission already used, where the request waited before.
 The refusals of a volume attach and of the other volume routes that ADR 0053 records use codes those routes already answered, and are not gated either.

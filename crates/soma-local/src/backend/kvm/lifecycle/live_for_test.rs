@@ -36,8 +36,7 @@ impl Live {
             .expect("network"),
             vcpus: 1,
             cpu_limit: 1,
-            dedicated_cpu: false,
-            eco_cpu: false,
+            cpu_tier: soma::CpuTier::Shared,
             memory_mib: 512,
             windowed: false,
         }

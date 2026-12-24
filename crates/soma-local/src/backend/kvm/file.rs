@@ -25,8 +25,9 @@ impl KvmBackend {
         let instance = request.instance_id().clone();
         let answer = match self.hosted_directory() {
             None => self.file_resident(&instance, request.operation()),
-            Some(directory) => host::file(&directory, &instance, request.operation())
-                .map_err(|failure| self.host_kind(failure, &instance)),
+            Some(directory) => {
+                host::file(&directory, &instance, request.operation()).map_err(Self::host_kind)
+            }
         };
         let answer = answer.map_err(|kind| self.fail(operation, kind))?;
         Ok(FileObservation::new(operation.clone(), instance, answer))

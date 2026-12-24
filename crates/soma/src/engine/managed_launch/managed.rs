@@ -147,8 +147,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         .with_resume(request.resume())
         .with_ephemeral_writeback(request.ephemeral_writeback)
         .with_huge_pages(request.huge_pages)
-        .with_dedicated_cpu(request.dedicated_cpu)
-        .with_eco_cpu(request.eco_cpu)
+        .with_cpu_tier(request.cpu_tier)
         .with_keep_alive(request.keep_alive)
         .with_require_prepared(request.require_prepared);
         let recovery_checkpoint = match &locked {

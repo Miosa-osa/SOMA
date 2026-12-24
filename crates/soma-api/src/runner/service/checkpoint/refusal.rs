@@ -22,7 +22,7 @@ pub(super) fn checkpoint_not_found() -> RunnerResponse {
 /// version, so there is nothing to tell a caller that knows the named causes from one written
 /// when every refused capture answered this one code, and a code such a caller has never seen
 /// is not an addition to it (ADR 0091, ADR 0093). `details` is one, and carries the cause under
-/// the name the loopback listener gives it as a code to the callers that state 1.16.
+/// the name the loopback listener gives it as a code to the callers that state 1.18.
 fn capture_refused(cause: Option<(&'static str, &'static str)>) -> PlatformError {
     let unnamed = "the sandbox did not meet checkpoint capture requirements";
     let message = cause.map_or(unnamed, |(_, message)| message);

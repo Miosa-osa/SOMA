@@ -67,15 +67,23 @@ pub(super) fn watch(
     activity: Arc<AtomicU64>,
     started: Instant,
 ) -> bool {
-    if keep_alive {
-        return false;
-    }
+    !keep_alive && watch_every(socket, listener, activity, started, (CEILING, TICK))
+}
+
+/// The same for a machine not asked to stay, with the ceiling and how often it is compared.
+fn watch_every(
+    socket: PathBuf,
+    listener: Option<UnixListener>,
+    activity: Arc<AtomicU64>,
+    started: Instant,
+    (ceiling, tick): (Duration, Duration),
+) -> bool {
     thread::Builder::new()
         .name("soma-machine-idle".to_owned())
         .spawn(move || {
             loop {
-                thread::sleep(TICK);
-                if !ends(false, idle_secs(&activity, started)) {
+                thread::sleep(tick);
+                if idle_secs(&activity, started) < ceiling.as_secs() {
                     continue;
                 }
                 match UnixStream::connect(&socket) {
@@ -127,5 +135,20 @@ mod tests {
         };
         assert!(!watched(true));
         assert!(watched(false));
+    }
+
+    #[test]
+    fn the_watch_of_an_idle_machine_asks_its_host_to_shut_down() {
+        let directory = tempfile::tempdir().expect("directory");
+        let socket = directory.path().join("host.sock");
+        let listener = UnixListener::bind(&socket).expect("the host binds its name");
+        let activity = Arc::new(AtomicU64::new(0));
+        let often = (Duration::ZERO, Duration::from_millis(10));
+
+        assert!(watch_every(socket, None, activity, Instant::now(), often));
+
+        let (stream, _) = listener.accept().expect("the watch connects");
+        let call = channel::hear(&stream, Duration::from_secs(10), 1024);
+        assert!(matches!(call, Some(Call::Shutdown)));
     }
 }

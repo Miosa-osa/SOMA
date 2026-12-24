@@ -11,7 +11,7 @@ A caller with a shorter timeout reads that wait as a dead terminal and closes it
 
 A terminal read that waits for output holds a pooled facade for the whole wait.
 A client relaying a terminal reads again as soon as it is answered, so each open terminal holds one facade nearly all of the time, whether or not anyone is typing.
-The bounds of [ADR 0079](0079-platform-only-host-routes-and-admission-refusals.md) are per sandbox and per tenant, and do not see one read at each of many sandboxes.
+The bounds of [ADR 0115](0115-platform-only-host-routes-and-admission-refusals.md) are per sandbox and per tenant, and do not see one read at each of many sandboxes.
 With as many idle terminals as workers, every other request on the host is refused `503 runtime_busy`.
 
 A command that ran past its output allowance is answered `413 output_limit`, and one past its deadline `504 guest_timeout`.
@@ -52,8 +52,8 @@ A forwarded read beyond the bound is served by the runner the way the loopback l
 `Server-Timing` on such an answer sums the `pool` and `exec` of its reads, and leaves the sleeps between them out of both.
 
 The service gives its runner the loopback listener's count through `runner::spawn`, which takes the listener's `CreateAdmission` and shares it with `Backend::sharing`.
-As first built, the library offered `runner::spawn` without an admission and `runner::spawn_on` with a backend the caller had built; both are gone, so a runner cannot be started with a count of its own (ADR 0079).
-`Backend::sharing` hands over the listener's bounds on turn-taking calls with the count of waiting reads (ADR 0079); it replaces `Backend::with_terminal_waits`, which this decision first added and no release carried.
+As first built, the library offered `runner::spawn` without an admission and `runner::spawn_on` with a backend the caller had built; both are gone, so a runner cannot be started with a count of its own (ADR 0115).
+`Backend::sharing` hands over the listener's bounds on turn-taking calls with the count of waiting reads (ADR 0115); it replaces `Backend::with_terminal_waits`, which this decision first added and no release carried.
 `runner::spawn` and `Backend::new` are unchanged, and a runner started with them counts its reads against a bound of its own, sized for the default pool of 512 workers.
 `admission::PolledRead` is the part both surfaces share: which request is a waiting read, the read each poll sends, and whether an answer ends the wait.
 

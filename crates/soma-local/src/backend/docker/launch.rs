@@ -109,7 +109,7 @@ impl DockerBackend {
             instance: request.instance_id().as_str(),
             vcpus: request.shape().vcpu_count(),
             memory_mib: request.shape().memory_mib(),
-            eco_cpu: request.eco_cpu(),
+            eco_cpu: request.cpu_tier().is_eco(),
             network_mode,
             image: &prepared.image,
         });

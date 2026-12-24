@@ -55,7 +55,8 @@ impl SandboxFacade for FakeFacade {
         request: LaunchMachineRequest,
     ) -> Result<LifecycleOutcome, ManagedFailure> {
         self.launched_volume = request.volume().cloned();
-        self.launched_eco.push(request.eco_cpu());
+        self.launched_keep_alive = request.keep_alive();
+        self.launched_cpu_tier = request.cpu_tier();
         self.egress.windowed = request.windowed_egress();
         if self.swept_while_launching {
             soma_api::retention::TerminalRecords::release(self, request.instance_id())
@@ -174,6 +175,10 @@ impl SandboxFacade for FakeFacade {
         _request: DestroyMachineRequest,
     ) -> Result<LifecycleOutcome, ManagedFailure> {
         self.lifecycle(Call::Destroy)
+    }
+
+    fn capacity(&mut self) -> Option<soma_local::capacity::HostCapacity> {
+        self.host_capacity.clone()
     }
 
     fn restore_owner(

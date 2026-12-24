@@ -19,10 +19,10 @@ pub(super) fn create<F: SandboxFacade + ?Sized>(
     // read the field from one that never did. It is the word of the request, not a weight read
     // from the machine: the engine refuses a replay that adds or removes `eco` (ADR 0101), and
     // whether a cgroup took the weight is not known here.
-    let cpu_tier =
-        crate::wire::CpuTier::parse(body.cpu_tier.as_deref())?.map(crate::wire::CpuTier::word);
+    let named_tier = body.cpu_tier.is_some();
     let network = body.network;
     let (instance_id, request) = body.into_facade()?;
+    let cpu_tier = named_tier.then(|| request.cpu_tier().as_str());
     // The identity is the caller's before anything is built on it, and a create that fails
     // gives a newly taken identity back.
     let held = launching(&instance_id);

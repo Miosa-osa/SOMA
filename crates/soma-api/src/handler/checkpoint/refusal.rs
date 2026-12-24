@@ -132,7 +132,7 @@ mod tests {
         for (cause, _) in causes {
             assert_eq!(code(cause), (409, "checkpoint_refused", false));
         }
-        let headers = vec![(API_VERSION_HEADER.to_owned(), "1.16".to_owned())];
+        let headers = vec![(API_VERSION_HEADER.to_owned(), "1.18".to_owned())];
         let request = Request::from_parts(
             Method::Post,
             "/v1/sandboxes".to_owned(),

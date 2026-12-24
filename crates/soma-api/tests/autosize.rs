@@ -110,7 +110,7 @@ fn a_suspension_that_gave_up_waiting_gives_the_range_back() {
     let mut facade = FakeFacade::new(Mode::TurnBusy);
     let path = format!("/v1/sandboxes/{}/suspend", instance.as_str());
 
-    let (status, body) = call(&mut facade, &stating("1.16", "POST", &path, ""));
+    let (status, body) = call(&mut facade, &stating("1.18", "POST", &path, ""));
 
     assert_eq!(status, 429, "{body}");
     assert_eq!(view(&instance).policy, Some(policy));

@@ -50,7 +50,7 @@ As first built they were added under version 3, and a review found the number un
 A stated mode and a replacement need guest API level 2, and are answered `unsupported` by an older guest before any part of them is sent.
 A listing offset needs no level, because both listing requests have always carried one.
 
-The API version becomes 1.16.
+The API version becomes 1.18.
 
 ## Consequences
 

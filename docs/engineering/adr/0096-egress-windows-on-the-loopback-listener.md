@@ -65,7 +65,7 @@ The runner's rules changed with that turn, and these hold for the runner only.
 - A window's `ttl` runs from when the open gets the sandbox's egress turn, not from when the request arrived.
 - A second open or close on one sandbox waits for the first instead of running beside it.
 - An open that finds no free facade answers `runtime_busy` having asked the host nothing and recorded nothing; before, it could record a window and then send a deny.
-- A close refused for want of a place in the sandbox's share (ADR 0079) or of a facade marks the caller's own open window due at once, so the sweep closes it whether or not the caller asks again.
+- A close refused for want of a place in the sandbox's share (ADR 0115) or of a facade marks the caller's own open window due at once, so the sweep closes it whether or not the caller asks again.
 - A close that names another window than the one on record leases a facade before it answers `409 egress_window_mismatch`; the host is still not asked.
 - A deny the host answers with the egress still open is a failed change: the close answers `502 egress_flip_failed`, the window stays recorded and due, and the sweep asks again.
   Before, the runner recorded such a window as closed.
@@ -123,7 +123,7 @@ A sandbox with no running machine answers `404 machine_not_found`, the code the 
 
 ## Consequences
 
-- The API version is 1.16.
+- The API version is 1.18.
   The additions are a request field, a response member, three routes and new error codes, so the major is unchanged.
 - `Windows::created` now keeps a window that is already recorded.
   A create replayed for a running sandbox would otherwise drop the record of an open window, and nothing would close it.
@@ -206,7 +206,7 @@ A sandbox with no running machine answers `404 machine_not_found`, the code the 
   One machine host that does not answer therefore delays no other sandbox's window, where its tenant has a second close.
   Two of one tenant delay that tenant's other windows for as long as their control calls wait, and no other tenant's.
   Other tenants' windows wait only while all eight closes are held, which takes unanswering hosts of at least four tenants at once; a window that becomes due then is closed by the first sweep after one of the eight has ended.
-  The sweep's closes take no tenant's admission place, so up to a sixteenth of the pool, and never more than eight facades, can be held by them beside the shares ADR 0079 describes.
+  The sweep's closes take no tenant's admission place, so up to a sixteenth of the pool, and never more than eight facades, can be held by them beside the shares ADR 0115 describes.
   In a pool of sixteen workers or more, one tenant's shares and the sweep together leave at least a sixteenth of the workers to other tenants' requests.
   A pool of fewer than 128 workers has one close for a tenant, so one unanswering host delays that tenant's other windows for as long as its control call waits.
   A pool of fewer than 32 workers has one close in all: one unanswering host delays every other window on the runner that long, the windows found due by then are closed before that host is asked again, and each further host that does not answer adds as much.
@@ -223,7 +223,7 @@ A sandbox with no running machine answers `404 machine_not_found`, the code the 
   A service that also serves the public runner makes the loopback listener's denies first, so its start may take 30 seconds for each.
 - The library surface of `soma_api::egress` changed with the restart fix: the free functions `recover` and `close_expired`, which only tests called, are removed, `Sweep::pass` is public, and `failure::Answering` and `failure::IN_PROGRESS_SINCE` are new (ADR 0091).
   `SandboxFacade::holds_egress_windows` is a new trait method whose default answers `true`, and `LocalRuntime::holds_egress_windows` is new in `soma-local`; existing implementors compile unchanged.
-  `failure::named_codes_known` is new and public: it says whether the request being answered states 1.16 or later, and `failure::IN_PROGRESS_SINCE` now stands for the capture codes of ADR 0093 and `turn_busy` on the ending routes of ADR 0079 as well as for `operation_in_progress`.
+  `failure::named_codes_known` is new and public: it says whether the request being answered states 1.18 or later, and `failure::IN_PROGRESS_SINCE` now stands for the capture codes of ADR 0093 and `turn_busy` on the ending routes of ADR 0115 as well as for `operation_in_progress`.
   On the runner, `Runner::reap` no longer closes windows, `Runner::sweep_windows` does, and an embedder that drove `reap` alone to close windows must call both.
   The runner's `Sandboxes::recover` takes a fourth argument, a closure run under the table's lock as the sandbox is adopted, and returns whether it was adopted.
 - Against `main`, the loopback listener's wait at the start of a hosted KVM runtime is new: `main` asked for no deny on that listener's behalf.

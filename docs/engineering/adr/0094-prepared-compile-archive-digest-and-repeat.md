@@ -80,9 +80,9 @@ That was wrong: the entry does record its source manifest, and a control plane t
 ### Wire compatibility
 
 `PublishPreparedRequest` refuses unknown fields.
-A service before 1.16 refuses a request that carries `rootfs_tar_sha256` or `reuse_existing` with `400 invalid_input`, as a body it cannot read.
-A caller gates the two fields on `GET /v1/version`, or names `1.16` in `soma-api-version` and is answered `400 api_version_unsupported` by an older service.
-Both fields have defaults and the summary only gains a field, so a caller written before 1.16 is served as before.
+A service before 1.18 refuses a request that carries `rootfs_tar_sha256` or `reuse_existing` with `400 invalid_input`, as a body it cannot read.
+A caller gates the two fields on `GET /v1/version`, or names `1.18` in `soma-api-version` and is answered `400 api_version_unsupported` by an older service.
+Both fields have defaults and the summary only gains a field, so a caller written before 1.18 is served as before.
 
 ### Staging names are not entries
 

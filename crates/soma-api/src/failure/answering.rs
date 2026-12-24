@@ -10,12 +10,12 @@ use crate::{
 /// The first API version whose callers are sent the refusal codes that version added for
 /// conditions an earlier one already answered: `operation_in_progress` (ADR 0091), the capture
 /// refusals `sandbox_paused`, `memory_plugged` and `volume_not_attached` (ADR 0093), and
-/// `turn_busy` from a stop, a suspension or a destroy (ADR 0079).
+/// `turn_busy` from a stop, a suspension or a destroy (ADR 0115).
 ///
 /// A caller that states an earlier version, or none, was written against a service that
 /// answered each of those conditions with another code, and is still answered that way: a code
 /// it has never seen is not an addition to a caller that matches on the old one.
-pub const IN_PROGRESS_SINCE: ApiVersion = ApiVersion::new(1, 16);
+pub const IN_PROGRESS_SINCE: ApiVersion = ApiVersion::new(1, 18);
 
 thread_local! {
     /// Whether the request this thread is answering states [`IN_PROGRESS_SINCE`] or later.

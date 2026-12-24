@@ -112,6 +112,7 @@ pub(super) fn perform(backend: &mut KvmBackend, call: Call) -> Answer {
         | Call::SetEgress { .. }
         | Call::Shutdown
         | Call::GuestEnded { .. }
+        | Call::WorkerEnded
         | Call::Tunnel { .. }
         | Call::ExecuteStreaming { .. } => Answer::Refused(BackendFailureKind::Unsupported.into()),
     }

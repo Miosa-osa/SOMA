@@ -47,3 +47,44 @@ fn a_sandbox_its_guest_shut_down_reads_as_stopped_by_the_guest() {
     assert_eq!(body["result"]["state"], "stopped");
     assert_eq!(body["result"]["reason"], "guest_shutdown");
 }
+
+#[test]
+fn capacity_does_not_count_sandboxes_whose_machine_host_is_absent() {
+    use soma::{BackendKind, InstanceId, SandboxEntry, SandboxLiveness, SandboxPhase};
+    use soma_local::capacity::{HOST_RESERVE_MIB, HostCapacity};
+
+    let live = SandboxEntry::new(
+        InstanceId::new(FIXTURE_INSTANCE_ID).expect("fixture id"),
+        SandboxPhase::Active,
+        BackendKind::LinuxKvm,
+        None,
+        SandboxLiveness::Live,
+    );
+    let dead = SandboxEntry::new(
+        InstanceId::new("33333333333333333333333333333333").expect("dead id"),
+        SandboxPhase::Active,
+        BackendKind::LinuxKvm,
+        None,
+        SandboxLiveness::Absent,
+    );
+    let mut facade = FakeFacade::new(Mode::Succeed)
+        .holding(vec![live, dead])
+        .with_capacity(HostCapacity {
+            cpus: 8,
+            load_1m: Some(0.1),
+            memory_total_mib: Some(32_768),
+            memory_available_mib: Some(24_576),
+            reserve_mib: HOST_RESERVE_MIB,
+            state_disk: None,
+            generation_disk: None,
+        });
+    let request = identified("GET", "/v1/capacity", "");
+
+    let (status, body) = call(&mut facade, &request);
+
+    assert_eq!(status, 200);
+    assert_eq!(
+        body["result"]["running_sandboxes"], 1,
+        "a durable record whose machine host vanished must not be counted as running"
+    );
+}

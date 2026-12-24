@@ -4,10 +4,13 @@ Status: Proposed
 
 ## Context
 
+[ADR 0079](0079-keep-alive-and-jailed-host-liveness.md) decides `keep_alive` on a create, which API 1.15 shipped, and that a host ends when its jailed worker dies.
+This decision was made beside it on another branch and is reduced here to what it adds: what a shutdown request means to a kept machine, how a host is told of a dead worker, `require_prepared`, and the prewarm revision.
+
 Three gaps in the loopback API made a control plane guess, and each guess could lose a machine or a setting.
 
 A machine host ends a machine nobody has addressed for 30 minutes, so that a client that died between create and destroy does not leak one.
-A control plane that runs always-on machines sent `keep_alive` on create, and every build refused the field as unknown.
+A control plane that runs always-on machines sent `keep_alive` on create, and every build before API 1.15 refused the field as unknown.
 The caller then created the machine without it and kept it alive by reading it every ten minutes, so a control-plane outage longer than the ceiling ended machines whose records still said running.
 
 A create is served by a prepared machine when the host has one for the shape, and restores a machine on demand when it has none.
@@ -20,11 +23,21 @@ Each saw its own readback, so neither could tell.
 
 ## Decision
 
-`POST /v1/sandboxes` accepts two optional booleans, both `false` when absent.
+`POST /v1/sandboxes` accepts `require_prepared` beside the `keep_alive` of ADR 0079, both optional booleans that are `false` when absent.
 
 `keep_alive` asks the host not to end the machine for idleness.
 The machine host starts no idle watch for it, and a shutdown request on its socket is answered by carrying on.
-The machine ends when its caller stops or destroys it, when its guest ends, or when the host process dies.
+The machine ends when its caller stops or destroys it, when its guest ends, or when its jailed worker or its host process dies.
+
+ADR 0079 has the watcher of a jailed worker send the idle shutdown when the worker ends without its guest having ended it.
+A shutdown request ends only a host that is idle by then, so on that message a host whose worker had crashed stayed, holding its socket name and reading as live, and one asked to stay never ended.
+The watcher therefore sends a message of its own, `worker_ended`, and the loop answers it by releasing what is left and ending, whatever the machine was launched with.
+The loop first reads from the worker itself that it ended, so a message that reaches the host of another machine under the same name ends nothing.
+The message is sent only by a host to its own socket, and a host built before it refuses the line as a call it does not know.
+An inspection that finds the machine gone ends the host too, and this host releases the machine first and gives up its name last.
+It then closes the connection without an answer, which the caller reads as an unavailable machine, and the caller's next look finds no host.
+A host whose network lease the broker did not confirm released keeps its name and stays to ask again (ADR 0096), so there the caller is told of a failure and not yet of a lost machine.
+
 Any identified caller may set it, as any identified caller may create a sandbox: the machine still counts against capacity, and its record is still listed, stopped and destroyed like any other.
 A caller that sets it owns the machine until it ends it, so it must keep the identity it created.
 The field covers the machine that create starts and is not recorded; ADR 0102 says what a restore, a fork and a resume do.
@@ -52,15 +65,15 @@ A caller treats it as opaque.
 
 ## Compatibility
 
-All of it is additive under the rule in `docs/product/reference/api-surface.md`: two optional request fields on create, one optional request field and one response field on prewarm, and two new error codes that only a request carrying a new field can receive.
-The fields arrive with API minor 1.16, and a caller that needs one names `1.16` in `soma-api-version`, so an older host refuses with `400 api_version_unsupported` instead of an unknown-field `400`.
+All of it is additive under the rule in `docs/product/reference/api-surface.md`: one optional request field on create, one optional request field and one response field on prewarm, and two new error codes that only a request carrying a new field can receive.
+They arrive with API minor 1.18, and a caller that needs one names `1.18` in `soma-api-version`, so an older host refuses with `400 api_version_unsupported` instead of an unknown-field `400`.
 
-`soma::LaunchMachineRequest` and `soma::LaunchRequest` gain `with_keep_alive` and `with_require_prepared`, and `soma::BackendFailureKind` gains `PreparedPoolShort`.
+`soma::LaunchMachineRequest` and `soma::LaunchRequest` gain `with_require_prepared`, and `soma::BackendFailureKind` gains `PreparedPoolShort`.
 The enum is exhaustive, so a backend or surface outside this repository that matches on it must add the arm.
 `soma_local::PrewarmStatus` gains `revision`, `soma_local::PrewarmError` gains `RevisionMismatch`, and `soma_local::set_prewarm_targets_if` is new beside `set_prewarm_targets`.
 
 The launch frame between `soma-api` and a machine host carries `keep_alive` only when it is set.
-A machine host built before this decision refuses a frame that carries it, so a machine asked to stay is never held by a host that would reap it.
+A machine host built before ADR 0079 refuses a frame that carries it, so a machine asked to stay is never held by a host that would reap it.
 
 ## Trust
 
@@ -78,3 +91,5 @@ Removing it needs a guest protocol decision and a KVM run.
 
 None of this was exercised on a KVM host.
 The tests cover the request path, the pool claim, the idle decision, the wire frame, the revision and the refusal mapping, on a host without `/dev/kvm`.
+`a_host_ends_with_its_dead_worker` and `a_host_asked_to_stay_ends_with_its_dead_worker_too` in `crates/soma-local/src/backend/kvm/host/serve/worker_tests.rs` drive the serve loop and its watcher over a child process that lives and is then killed.
+`a_refused_inspection_of_a_dead_machine_returns_once_its_host_cannot_be_found` in the same file holds the order in which an inspection ends one.

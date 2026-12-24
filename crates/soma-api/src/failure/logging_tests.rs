@@ -9,7 +9,7 @@ fn a_server_failure_names_its_cause_on_the_log() {
 }
 
 /// A record a launch or teardown still holds is not the settled refusal a conflict is, to a
-/// request that states 1.16 or later. The code is new in 1.16, so every other request, and a
+/// request that states 1.18 or later. The code is new in 1.18, so every other request, and a
 /// failure translated outside any request, keeps the code those callers match on.
 #[test]
 fn an_unfinished_operation_has_its_own_retryable_code_from_the_version_that_added_it() {
@@ -35,16 +35,18 @@ fn an_unfinished_operation_has_its_own_retryable_code_from_the_version_that_adde
     for (stated, expected) in [
         (None, before),
         (Some("1"), before),
-        (Some("1.15"), before),
+        // What 1.16 released is what a caller that states it is answered.
+        (Some("1.16"), before),
+        (Some("1.17"), before),
         (Some("not a version"), before),
-        (Some("1.16"), since),
-        (Some(" 1.17 "), since),
+        (Some("1.18"), since),
+        (Some(" 1.19 "), since),
     ] {
         let answering = Answering::request(&stating(stated));
         assert_eq!(between(), expected, "{stated:?}");
         assert_eq!(answer(ManagedStateError::OperationConflict), before);
         // A request served inside another ends without ending the outer one.
-        drop(Answering::request(&stating(Some("1.16"))));
+        drop(Answering::request(&stating(Some("1.18"))));
         assert_eq!(between(), expected, "{stated:?} after an inner request");
         drop(answering);
         assert_eq!(between(), before, "{stated:?} does not outlive its request");

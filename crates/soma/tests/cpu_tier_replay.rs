@@ -4,8 +4,8 @@
 mod support;
 
 use soma::{
-    Engine, InstanceId, LaunchMachineRequest, MachineShape, ManagedFailure, ManagedStateError,
-    OciImage, OperationId,
+    CpuTier, Engine, InstanceId, LaunchMachineRequest, MachineShape, ManagedFailure,
+    ManagedStateError, OciImage, OperationId,
 };
 use support::{Mode, TestBackend};
 
@@ -16,7 +16,7 @@ fn launch(eco: bool) -> LaunchMachineRequest {
         OciImage::parse("node:22").expect("image"),
         MachineShape::new(1, 1_024, 8_192).expect("shape"),
     )
-    .with_eco_cpu(eco)
+    .with_cpu_tier(if eco { CpuTier::Eco } else { CpuTier::Shared })
 }
 
 #[test]

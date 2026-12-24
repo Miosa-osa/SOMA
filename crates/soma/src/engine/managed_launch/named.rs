@@ -27,7 +27,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             request.machine_name.as_ref(),
             &request.shape,
             request.windowed,
-            request.eco_cpu,
+            request.cpu_tier.is_eco(),
         );
         // Joined only when there is one, so every launch that resumes nothing keeps the
         // fingerprint it was recorded under before a Suspension joined it.

@@ -4,8 +4,8 @@ Status: Proposed
 
 ## Context
 
-The public runner changed several things a client or the control plane can observe, in the same rounds as [ADR 0080](0080-runner-project-scope-and-lifetime-ledger.md), and none had a record.
-ADR 0080 keeps the project scope, the lifetime ledger and the hard deadline.
+The public runner changed several things a client or the control plane can observe, in the same rounds as [ADR 0116](0116-runner-project-scope-and-lifetime-ledger.md), and none had a record.
+ADR 0116 keeps the project scope, the lifetime ledger and the hard deadline.
 This record keeps the rest.
 
 ## Decision
@@ -135,7 +135,7 @@ A sandbox the ledger does not know is recovered with no project, so its checkpoi
 
 The journal's line format and the feed protocol are unchanged, so a runner of either build reads what the other wrote.
 A runner built before this change journals a stalled stream with status 200, so a reader of the journal cannot tell from an older line whether output was dropped.
-The lifetime ledger's rule is in ADR 0080.
+The lifetime ledger's rule is in ADR 0116.
 
 ## Evidence
 

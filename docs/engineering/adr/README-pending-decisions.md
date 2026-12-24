@@ -4,7 +4,7 @@ This list holds decisions that a round of defect fixes raised and deliberately d
 Each needs an owner to choose, and then an ADR before the code changes.
 Remove an entry when its ADR is written.
 
-The ADRs from the same rounds, 0079 to 0114, and the amendment to ADR 0031 are proposed and also wait for approval.
+The ADRs from the same rounds, 0081 to 0116, and the amendment to ADR 0031 are proposed and also wait for approval.
 ADRs 0049, 0053 and 0055, which are proposed as well, gained sentences in the latest round.
 None of them was run on KVM.
 
@@ -15,7 +15,7 @@ None of them was run on KVM.
 `GET /v1/prewarm` answers every identified caller with the same host-wide document.
 It names every image the host keeps warm, with its Generation, memory and claim counts, and under `uncovered_demand` the images launched on the host that no target covered.
 Those counts come from every tenant's launches, so one tenant reads what others run and how often.
-[ADR 0079](0079-platform-only-host-routes-and-admission-refusals.md) made the write platform-only and left the read open.
+[ADR 0115](0115-platform-only-host-routes-and-admission-refusals.md) made the write platform-only and left the read open.
 Decide whether the read becomes platform-only, which narrows the route for callers that read it today, or answers a tenant with a document reduced to what that tenant may know.
 
 ### Tell a running command from an abandoned one
@@ -111,14 +111,9 @@ Decide when the default becomes on, which needs every control plane in service t
 
 A sandbox created with `cpu_tier` `dedicated` or `eco` is launched at the shared tier when it is restored from a checkpoint, forked, or resumed from a suspension, because those request bodies carry no tier and the durable record does not hold one.
 Decide whether the tier belongs in the durable record, which changes its encoding, or in those request bodies, which leaves it to the caller to repeat.
-[ADR 0092](0092-eco-cpu-tier.md) adds `eco` and leaves this as it was for `dedicated`.
+[ADR 0080](0080-eco-cpu-tier-cgroup-weight.md) adds `eco` and leaves this as it was for `dedicated`.
 `keep_alive` has the same gap, and [ADR 0102](0102-required-preparation-refusals-and-keep-alive-on-relaunch.md) closes it in the request bodies only: a restore, a fork and a resume accept the field and a caller must repeat it.
 Decide the two together, because a record that holds one launch option can hold the other.
-
-### Accept the eco CPU tier on the public runner
-
-The loopback create accepts `cpu_tier` `eco` and the public runner's create does not.
-Decide whether a runner key may ask for it, and whether the runner's configuration can force a tier as it does for `dedicated`.
 
 ### Enforce a destination allowlist on the host
 
@@ -227,6 +222,9 @@ The one rule that covers all of them: before a process of a new build is started
 | Instance records under a state root | A build from before terminations took the Instance turn ends an Instance without holding it, and a new process that wins the turn concludes the other died and runs the same cleanup beside it. A build from before a launch took the turn launches without holding it. A launching record that a termination claimed carries `ending`, and a failed launch sent again over an unsettled attempt, or whose machine was released instead of published, carries `relaunched`; an older build refuses either record as corrupt, so it can neither inspect, launch over nor destroy that Instance. The same holds for the record of a suspension whose release did not complete, which an older build does not write. | [ADR 0105](0105-bounded-termination-waits-and-launch-settlement.md) |
 | Suspensions under a state root | An older process takes no claim, writes no mark and holds no lock on its plaintext, so a new process can resume the same Suspension, and its sweep removes plaintext the older process is using. An unreleased build of this branch reads `ran` only on the line after the mark, so a claim file of mark, `unsure`, `ran` reads there as not run. A resume an older build recorded names no Suspension: sent again here it is refused and its Suspension stays busy until it is discarded or expires. A resume this build recorded is launched a second time by an older build when its machine is gone. An older build seals under random identities, so this build does not recognise the repeat of a suspension an older one took. | [ADR 0108](0108-local-suspension-custody-sealed-checkpoints-and-the-docker-contract.md), [ADR 0105](0105-bounded-termination-waits-and-launch-settlement.md) |
 | Machine host socket names in the host directory | The directory lock excludes only processes of the new build. An older process unlinks a name it could not connect to, and an older machine host unlinks its Instance's name by path when it leaves, so it can take the name of a new host. The displaced host notices within about fifteen seconds, stops serving, kills its jailed worker even while it runs a command, and releases its machine; until then two hosts can hold a machine for one Instance. A host whose machine is not in a jail first finishes the request it is serving, which for a command is at most five minutes. A caller that stays connected and stops reading its answer can hold a host of this build for two and a half minutes more, and an older one without a limit, before it releases the machine. | [ADR 0108](0108-local-suspension-custody-sealed-checkpoints-and-the-docker-contract.md) |
+| The launch message between `soma-api` or `soma` and a machine host, as when an upgrade replaces the binary under a running service | A launch at the shared tier without `keep_alive` is written alike by every build and is served. A tier crosses as `cpu_tier`; builds before API 1.16 wrote `dedicated_cpu` and an unreleased build of this branch `eco_cpu`. A host refuses a member it does not know, so a `dedicated`, `eco` or kept launch between such builds is refused, in either direction, and none runs at another tier or under the idle ceiling. | [ADR 0080](0080-eco-cpu-tier-cgroup-weight.md), [ADR 0092](0092-eco-cpu-tier.md) |
+| Machine hosts of an older build whose jailed worker dies | A host tells its own loop of a dead worker with a message only this build knows, and an older host refuses the line. A host from before API 1.15 stops watching its worker at once and stays after a crash until it is idle or destroyed. One at API 1.15 or 1.16 ends itself. A host of an unreleased build of this branch does not end one asked to stay. | [ADR 0090](0090-keep-alive-required-preparation-and-prewarm-revision.md) |
+| Launch records under a state root that name `eco` or `keep_alive` | A build at API 1.15 or 1.16 records neither in the launch fingerprint. After the upgrade an exact repeat of such a create is refused once, and a stopped workspace created as `eco` starts only when the start names no tier. After a rollback the older build refuses to start a workspace this build launched with either. | [ADR 0101](0101-eco-tier-is-part-of-the-launch-request.md), [ADR 0102](0102-required-preparation-refusals-and-keep-alive-on-relaunch.md) |
 | Egress windows of machine hosts that keep running | A machine host started by an older build has no second socket and no deadline, so a close for its sandbox waits behind a running command and nothing closes its window while no service runs. A `soma-netd` of an older build applies an open whose client has gone and answers a deny beside it as not assigned, so an open it is slow to apply can land after the deny. A `.deny` name a killed host left stays after a rollback, and does no harm. | [ADR 0096](0096-egress-windows-on-the-loopback-listener.md) |
 | Jail leaves under a cgroup root | An older launcher holds no lock on its leaves, so they look unowned, and `JailLedger::recover` would kill what is in them. A release of an Instance that finds neither a host nor a jail record does exactly that to the leaf named after the Instance, so it ends the worker of an older machine host that still runs. A launch for such an Instance kills nothing and is refused while that leaf holds a process. An older machine host writes no jail record, and the leaf of a prepared worker it claimed has a name that cannot be derived, so a release of its Instance after it has gone answers complete without having looked at that jail. | [ADR 0085](0085-jail-leaf-ownership-lock.md), [ADR 0098](0098-volume-destroy-names-its-instance-and-launch-ownership-switch.md) |
 | Staging under `.incoming` of a prepared store | An older publisher holds no lock on its staging directory, so the next publish of a new build removes it while it is being filled. | [ADR 0113](0113-prepared-publish-bounds-sparse-holes-and-locks-its-staging.md) |
@@ -241,13 +239,13 @@ Four further effects of an upgrade or a rollback are not two processes misreadin
 - `soma-hostd`: an Instance an older daemon launched has no Running record, and the first start of the new build tears its worker down as an interrupted Launch (ADR 0109, read from the code).
   Upgrade the daemon when it owns no Instance.
 - Runner lifetimes: an older runner neither reads nor writes the lifetime ledger, so after a rollback and a second upgrade the entries on disk are stale.
-  Clear `lifetimes/` in the journal directory before starting the new build again ([ADR 0080](0080-runner-project-scope-and-lifetime-ledger.md)).
+  Clear `lifetimes/` in the journal directory before starting the new build again ([ADR 0116](0116-runner-project-scope-and-lifetime-ledger.md)).
 - Guest agent and `soma-vmm` worker: a Generation keeps the agent it was built with and a running worker keeps its binary, so the rules of [ADR 0084](0084-guest-operation-replay-window.md), [ADR 0106](0106-a-command-ends-when-its-group-lets-go-of-its-output.md) and [ADR 0107](0107-jail-drops-supplementary-groups-and-worker-has-no-request-bound.md) reach a sandbox only when its Generation is rebuilt or its worker replaced.
 - Runner and machine hosts: a runner from before the stream limit waits for a slow reader without one, and a machine host of this build that keeps running gives such a caller up after two and a half minutes.
   After a rollback of the runner alone, an HTTP client that holds one command stream for longer in total costs its owner the running sandbox.
   End the machine hosts of this build before the older runner serves ([ADR 0049](0049-incremental-command-output.md)).
 
-The control plane order for the platform-only routes is a separate matter and is in ADR 0079 under "Deployment order".
+The control plane order for the platform-only routes is a separate matter and is in ADR 0115 under "Deployment order".
 [ADR 0114](0114-mcp-backend-choice-and-a-stop-that-may-be-sent-again.md) records which sandboxes `soma` and `soma-mcp` no longer reach by default after an upgrade.
 
 Decide whether the rule above is enough, or whether a new build should refuse to start beside an older one, which needs a marker the older build already writes or a new prefix for the shared names.
@@ -291,5 +289,7 @@ These were found while the records above were written and are not yet fixed.
 - The sync of a jail record adds to every launch of a jailed machine in a machine host, and its cost was not measured (ADR 0098).
 - The line of `LocalRuntime::destroy_machine` that refuses a destroy whose checkpoint listing failed has no test, because a runtime with hosted machines cannot be opened without KVM (ADR 0104).
 - A machine whose create was abandoned is asked to end once, and one whose destroy fails runs on uncounted until its host has been idle for 30 minutes or the runner restarts; asking again needs something that remembers such machines after their record is gone (ADR 0112).
-- A restore and a fork on the public runner are bounded by the create limit and by no tenant's share of the workers (ADR 0079).
+- A restore and a fork on the public runner are bounded by the create limit and by no tenant's share of the workers (ADR 0115).
+- A guest that restarts itself is started again by its host from its Generation alone: a machine that was restored, forked or resumed comes back without the disk it had, and a volume that was detached meanwhile is attached again (ADR 0090).
+  A jailed machine reaches this since its worker is watched until it ends.
 - A Docker container created for the `eco` tier was never started, so the weight the kernel gives it was not observed (ADR 0092).

@@ -1,4 +1,4 @@
-# 0079 - Platform-only host routes and admission refusals
+# 0115 - Platform-only host routes and admission refusals
 
 Status: Proposed
 
@@ -44,7 +44,7 @@ The service refuses work it cannot admit instead of letting it hold the pool:
   Two stops or suspensions may wait at one sandbox, and two destroys beside them, so stops waiting behind a command never keep a destroy out.
   One tenant may have a sixteenth of the workers, and at least one, waiting on stops and suspensions, and as much again on destroys.
   The next request receives `429 sandbox_busy` or `503 runtime_busy`, as a command does.
-- A stop, a suspension or a destroy waits at most 30 seconds for another operation to let go of its sandbox, and then receives `429 turn_busy` when its request states API 1.16 or later.
+- A stop, a suspension or a destroy waits at most 30 seconds for another operation to let go of its sandbox, and then receives `429 turn_busy` when its request states API 1.18 or later.
   A request that states an earlier version, or none, receives the retryable `500 state_store_failure` that the same conflict answered before.
   A stop that gave up changed nothing.
   A suspension that gave up ended nothing, but the service had already asked for the sandbox's starting memory, and a guest that does not take the memory back is left with less ([ADR 0108](0108-local-suspension-custody-sealed-checkpoints-and-the-docker-contract.md)).
@@ -94,18 +94,18 @@ Autosize answers `503 resize_unavailable`, which is retryable, for a sandbox it 
 
 ## Compatibility
 
-The new error codes are additions, so the API minor becomes 1.15.
+The new error codes are additions, so the API minor becomes 1.17.
 The three `403` gates and the autosize status change from `404` to `503` are narrowing under the compatibility rule in `docs/product/reference/api-surface.md`, which asks for a new major.
 This decision makes a one-time exception and keeps major 1.
 Serving the old behavior beside the new one would keep the hole open, and the listener is reached only through a trusted caller that chooses the tenant it states.
 
 The same two codes became new answers on the size, automatic sizing and volume routes in that round.
 They are sent there whatever version the request states, because they refuse for load a request that waited before.
-The bounds on stops, suspensions and destroys were added after 1.15, in the round that made the minor 1.16.
+The bounds on stops, suspensions and destroys were added after 1.17, in the round that made the minor 1.18.
 `429 sandbox_busy` and `503 runtime_busy` already existed and are new answers on three existing routes.
-`429 turn_busy` did not exist before 1.16: that round added it for the terminal routes (ADR 0095) and for these three.
+`429 turn_busy` did not exist before 1.18: that round added it for the terminal routes (ADR 0095) and for these three.
 On a stop, a suspension or a destroy it names a condition that was already answered, a turn that was not free in time or a record another request changed first, which was the retryable `500 state_store_failure`.
-A changed status for an existing condition is not an addition, so `turn_busy` is sent on these routes only to a request that states 1.16 or later, through the mechanism ADR 0091 describes for `operation_in_progress`.
+A changed status for an existing condition is not an addition, so `turn_busy` is sent on these routes only to a request that states 1.18 or later, through the mechanism ADR 0091 describes for `operation_in_progress`.
 A request that states an earlier version, or none, is still answered `500 state_store_failure` with `retryable` true.
 An earlier revision of this decision sent `429 turn_busy` to every caller and said the code already existed.
 
@@ -114,16 +114,16 @@ An earlier revision of this decision sent `429 turn_busy` to every caller and sa
 This decision breaks every caller that does not send the platform tenant on `PUT /v1/prewarm`, `POST /v1/prepared/prune` or `GET /v1/capacity`: each receives `403 platform_only`.
 The MIOSA control plane must send the platform identity, the tenant `soma-platform`, on all three before any host runs this build.
 
-A control plane that calls any of the three routes must state the `soma-platform` tenant before a host runs 1.15.
-A caller that sets the prewarm targets under a tenant name of its own is refused by 1.15, and the host then keeps whatever targets it already had.
-Hosts at 1.14 and earlier accept `soma-platform` on all three routes, so the caller can change first with no loss.
+A control plane that calls any of the three routes must state the `soma-platform` tenant before a host runs 1.17.
+A caller that sets the prewarm targets under a tenant name of its own is refused by 1.17, and the host then keeps whatever targets it already had.
+Hosts at 1.16 and earlier accept `soma-platform` on all three routes, so the caller can change first with no loss.
 
 1. Deploy the caller that states `soma-platform` for `PUT /v1/prewarm`, `POST /v1/prepared/prune` and `GET /v1/capacity`.
-2. Confirm on a 1.14 host that its prewarm targets are still set.
-3. Deploy 1.15 to the hosts.
+2. Confirm on a 1.16 host that its prewarm targets are still set.
+3. Deploy 1.17 to the hosts.
 
-Do not deploy 1.15 to a host whose control plane has not completed the first step.
-Rolling a host back to 1.14 needs no change in the caller.
+Do not deploy 1.17 to a host whose control plane has not completed the first step.
+Rolling a host back to 1.16 needs no change in the caller.
 
 ## Consequences
 
@@ -131,7 +131,7 @@ A tenant can no longer read the host's load, empty its warm pool, or release its
 A tenant can still read what the host keeps warm and which images are launched on it without a warm machine, through `GET /v1/prewarm`.
 A client that sends more concurrent requests to one sandbox than its share must handle `429 sandbox_busy` by retrying; before, it waited for the turn or received `503` when the pool was full.
 A two-worker service lets one sandbox have one such request in flight, so a service meant for concurrent use of one sandbox needs at least five workers to reach the floor of four.
-A stop of a sandbox whose command runs longer than 30 seconds is answered `429 turn_busy`, or the retryable `500 state_store_failure` when its request does not state 1.16, and must be sent again, or replaced by a destroy; before, it waited for the command.
+A stop of a sandbox whose command runs longer than 30 seconds is answered `429 turn_busy`, or the retryable `500 state_store_failure` when its request does not state 1.18, and must be sent again, or replaced by a destroy; before, it waited for the command.
 A stop that waits does not queue ahead of commands already waiting for the same sandbox, so a caller that keeps sending commands can keep a stop waiting, and a destroy is what ends such a sandbox.
 A runner client must handle `429 TENANT_BUSY` on a destroy by waiting `retry_after_ms` and sending it again; before, a runner destroy was never refused for its tenant's share.
 A runner client must handle `429 SANDBOX_BUSY` and `429 TENANT_BUSY` on its commands, file calls, read of one sandbox, pause, resume, checkpoint, egress and tunnel routes by waiting `retry_after_ms` and sending the call again; before, those calls waited on a worker, and one tenant could hold all of them.
@@ -155,7 +155,7 @@ The authors of the later bounds reported these tests as passing, against a route
   It stops at the first route that is not refused, so that failure says nothing of the routes after it: the automatic sizing routes and the volume operations that name their sandbox in the body were not left uncounted on their own to see the test fail.
 - `a_volume_with_its_share_of_reads_waiting_refuses_the_next_and_another_volume_is_read` covers the read of a volume, and its author reported that it fails when that read is not counted.
 - `a_tenant_with_its_share_of_requests_waiting_is_refused_and_another_tenant_is_served` covers the bound for one tenant on commands, through the real accept loop with eight workers.
-- `an_ending_the_facade_gave_up_waiting_for_is_answered_as_the_callers_version_names_it` covers the stop, suspension and destroy routes, for a request that states 1.16, one that states 1.15 and one that states no version.
+- `an_ending_the_facade_gave_up_waiting_for_is_answered_as_the_callers_version_names_it` covers the stop, suspension and destroy routes, for a request that states 1.18, one that states 1.17 and one that states no version.
 - `a_bounded_stop_gives_up_while_a_command_runs_and_succeeds_once_it_has_ended` covers the engine's bounded wait.
 - `a_destroy_that_gave_up_waiting_is_answered_busy_and_finished_by_its_repeat` and `an_expired_sandbox_whose_destroy_gave_up_is_ended_by_a_later_sweep` cover the runner.
 - `file_calls_at_one_sandbox_are_held_to_its_share_of_the_pool`, `a_caller_that_goes_away_keeps_its_place_until_its_call_ends`, `commands_and_forwarded_calls_are_held_to_the_tenants_share_of_the_pool` and `calls_that_wait_for_the_machines_host_are_held_to_the_sandboxes_share` in `crates/soma-api/src/runner/service/turn_tests.rs` cover the runner, on a real pool of facades wired through `Backend::sharing` and a fake host.

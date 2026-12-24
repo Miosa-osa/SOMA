@@ -8,15 +8,16 @@
 //! - `ratio:<M>`: burst up to at most `max(allocated * M, M)` vCPUs, bounded by booted vCPUs and
 //!   host headroom.
 //!
-//! Sandboxes launched with `cpu_tier == "dedicated"` (`dedicated_cpu = true`) always enforce
-//! [`CpuBurstMode::Strict`] regardless of `SOMA_CPU_BURST`.
-//!
-//! Sandboxes launched with `cpu_tier == "eco"` keep the host's burst mode and take half the
-//! fair-share weight, which a caller applies with [`CpuSharePlan::eco`] on the plan from here.
+//! Sandboxes launched with `cpu_tier == "dedicated"` always enforce [`CpuBurstMode::Strict`]
+//! regardless of `SOMA_CPU_BURST`. Sandboxes launched with `cpu_tier == "eco"` keep the host's
+//! elastic burst mode while pinning cgroup `cpu.weight` to [`soma_jail::CPU_WEIGHT_ECO`] (`50`)
+//! so idle-burst eco VMs physically yield host CPU to `shared` (`100 * vcpus`) and `dedicated`
+//! VMs under contention.
 
 use std::sync::OnceLock;
 
-use soma_jail::{CpuBurstMode, CpuSharePlan};
+use soma::CpuTier;
+use soma_jail::{CPU_WEIGHT_ECO, CpuBurstMode, CpuSharePlan};
 
 /// Environment variable selecting the host's CPU burst policy.
 const ENV_VAR: &str = "SOMA_CPU_BURST";
@@ -47,15 +48,9 @@ fn host_cpus() -> u16 {
 pub(in crate::backend::kvm) fn plan(
     allocated_vcpus: u16,
     booted_vcpus: u16,
-    dedicated_cpu: bool,
+    cpu_tier: CpuTier,
 ) -> CpuSharePlan {
-    plan_with_mode(
-        mode(),
-        allocated_vcpus,
-        booted_vcpus,
-        host_cpus(),
-        dedicated_cpu,
-    )
+    plan_with_mode(mode(), allocated_vcpus, booted_vcpus, host_cpus(), cpu_tier)
 }
 
 /// Computes a [`CpuSharePlan`] for explicit policy inputs (used by tests as well as [`plan`]).
@@ -65,12 +60,15 @@ pub(super) fn plan_with_mode(
     allocated_vcpus: u16,
     booted_vcpus: u16,
     host_cpus: u16,
-    dedicated_cpu: bool,
+    cpu_tier: CpuTier,
 ) -> CpuSharePlan {
-    let effective = if dedicated_cpu {
-        CpuBurstMode::Strict
-    } else {
-        host_mode
+    let effective = match cpu_tier {
+        CpuTier::Dedicated => CpuBurstMode::Strict,
+        CpuTier::Shared | CpuTier::Eco => host_mode,
     };
-    effective.plan(allocated_vcpus, booted_vcpus, host_cpus)
+    let share = effective.plan(allocated_vcpus, booted_vcpus, host_cpus);
+    match cpu_tier {
+        CpuTier::Eco => share.with_cpu_weight(CPU_WEIGHT_ECO),
+        CpuTier::Shared | CpuTier::Dedicated => share,
+    }
 }
