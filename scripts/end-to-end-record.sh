@@ -13,10 +13,16 @@
 # ACCEPT_UNVERIFIED.
 
 # A detail string goes into a JSON field on one line, so control characters are dropped, tabs and
-# newlines become spaces, quotes and backslashes are escaped, and the result is cut to a bound.
+# newlines become spaces, and the text is cut to a bound before it is escaped: a cut made after
+# could leave half an escape, or half a character, and with it a record no JSON parser reads.
 bound() {
-    tr -d '\000-\010\013\014\016-\037' | tr '\n\t' '  ' \
-        | sed 's/\\/\\\\/g; s/"/\\"/g' | cut -c1-200
+    python3 -c '
+import json, re, sys
+text = sys.stdin.buffer.read().decode("utf-8", "replace")
+text = re.sub(r"[\x00-\x1f]", "", re.sub(r"[\n\t]", " ", text))[:200]
+if text:
+    sys.stdout.buffer.write((json.dumps(text, ensure_ascii=False)[1:-1] + "\n").encode())
+'
 }
 
 record() {

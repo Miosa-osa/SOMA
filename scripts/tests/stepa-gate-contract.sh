@@ -38,6 +38,21 @@ expect_refusal 'the gate host gate.example is a protected' \
 expect_refusal 'the build host build.example is a protected' \
     SOMA_JUMP=jump SOMA_GATE_HOST=gate SOMA_BUILD_HOST=build.example SOMA_PROTECTED_HOSTS='other build'
 
+# What the API asks of the identities in a request: `soma::OperationId` and `soma::InstanceId` are
+# 32 lowercase hex digits that are not all zero, and the fingerprint of an attach is 64.
+cat >"$WORK/bin/ids-accepted" <<'STUB'
+#!/usr/bin/env python3
+import json, re, sys
+
+body = json.load(sys.stdin)
+for field in ("operation_id", "instance_id", "volume_id", "request_fingerprint"):
+    length = 64 if field == "request_fingerprint" else 32
+    value = body.get(field, "1" * length)
+    if not re.fullmatch("[0-9a-f]{%d}" % length, value) or not value.strip("0"):
+        sys.exit(f"{field} is not {length} lowercase hex digits: {value}")
+STUB
+chmod +x "$WORK/bin/ids-accepted"
+
 # The recapture boots the vCPUs the create and the adapter's restart ask for. The stub answers each
 # host command up to the placing of the API helper, where the sequence stops. It answers a probe it
 # does not know with success, which is what the preflight wants of a healthy host; the adapter's
@@ -52,8 +67,11 @@ case "$said" in
         eval "words=(${2#sudo -n })"
         exec bash -c "${words[-1]}"
         ;;
-    *'-X POST'*/v1/sandboxes*) cat >"$STUB_LOG.create"; printf '{}\n201\n' ;;
-    *'-X POST'*) cat >/dev/null; printf '{}\n200\n' ;;
+    *'-X POST'*)
+        # The create is the last request of the sequence, so its body is the one kept.
+        cat >"$STUB_LOG.create"
+        ids-accepted <"$STUB_LOG.create" 2>&1 && printf '{}\n200\n' || printf '\n400\n'
+        ;;
     *SOMA_GENERATION_STORE*) echo /store ;;
     *SOMA_HOSTD_VOLUME_KEY_FILE*) echo /key ;;
     */generation.id*) printf 'sha256:%064d\n' 0 ;;
@@ -61,8 +79,8 @@ case "$said" in
     # The jump host's own shell runs the carry, and the build host cannot read all of the entry.
     'jump '*'tar --sparse'*) eval "${2#sudo -n }" ;;
     *root@build*'tar --sparse'*) exit 2 ;;
-    *'rand -hex 32'*) printf '%064d\n' 0 ;;
-    *'rand -hex 16'* | *uuidgen*) printf '%032d\n' 0 ;;
+    *'rand -hex 32'*) printf '%064d\n' 1 ;;
+    *'rand -hex 16'* | *uuidgen*) printf '%032d\n' 1 ;;
     *'cat >'*stepa-api.sh*) cat >/dev/null; exit "${STUB_PLACED:-1}" ;;
 esac
 STUB
@@ -158,6 +176,9 @@ route = url.split("/v1/", 1)[1]
 status = os.environ.get("STUB_HTTP", "200")
 with open(os.environ["STUB_LOG"] + ".api", "a") as log:
     log.write(f"{method} {route}\n")
+if status == "200" and body:
+    accepted = subprocess.run(["ids-accepted"], input=body.encode(), check=False)
+    status = "200" if accepted.returncode == 0 else "400"
 if status != "200":
     sys.stdout.write('{"error":"refused"}')
 elif method == "POST" and route.endswith("/commands"):
@@ -179,43 +200,48 @@ sys.stdout.write("\n" + status)
 STUB
 echo old >"$STUB_LOG.boot"
 echo first >"$STUB_LOG.invocation"
-printf '#!/bin/sh\nprintf "%%064d\\n" 0\n' >"$WORK/bin/openssl"
+# `openssl rand -hex N` prints N bytes, which is twice as many digits.
+# shellcheck disable=SC2016 # the stub expands it
+printf '#!/bin/sh\nprintf "%%0$((2 * $3))d\\n" 1\n' >"$WORK/bin/openssl"
 # The adapter waits between two looks at a host that is rebooting.
 printf '#!/bin/sh\nexit 0\n' >"$WORK/bin/sleep"
 chmod +x "$WORK/bin/curl" "$WORK/bin/openssl" "$WORK/bin/sleep"
 ADAPTER_FILE="$(echo "$WORK"/reports/*.adapter.sh)"
+SANDBOX="$(printf '%032d' 2)"
 adapter() { PATH="$WORK/bin:$PATH" "$ADAPTER_FILE" "$@"; }
 
-adapter write 1 /workspace/note "it's \$HOME; two  spaces" || fail 'the adapter could not write'
+adapter write "$SANDBOX" /workspace/note "it's \$HOME; two  spaces" || fail 'the adapter could not write'
 [[ "$(cat "$GUEST/note")" == "it's \$HOME; two  spaces" ]] || fail 'the write changed the content'
-[[ "$(adapter read 1 /workspace/note)" == "it's \$HOME; two  spaces" ]] ||
+[[ "$(adapter read "$SANDBOX" /workspace/note)" == "it's \$HOME; two  spaces" ]] ||
     fail 'the adapter did not read back what it wrote'
-[[ "$(adapter exec 1 'echo alive')" == alive ]] || fail 'the adapter did not run a command'
-adapter stop 1 || fail 'the adapter could not stop'
-adapter start 1 || fail 'the adapter could not start'
+[[ "$(adapter exec "$SANDBOX" 'echo alive')" == alive ]] || fail 'the adapter did not run a command'
+adapter stop "$SANDBOX" || fail 'the adapter could not stop'
+adapter start "$SANDBOX" || fail 'the adapter could not start'
 adapter reboot gate || fail 'the adapter could not reboot'
 adapter api-restart gate || fail 'the adapter could not restart the API'
 diff <(printf 'reboot\nrebooted\napi-restart\n') "$STUB_LOG.host" ||
     fail 'the host was not asked to reboot and to restart the API, once each and in that order'
-diff <(printf 'POST sandboxes/1/commands\n%.0s' 1 2 3; printf 'DELETE sandboxes/1\nPOST sandboxes\n') \
+diff <(printf 'POST sandboxes/%s/commands\n' "$SANDBOX" "$SANDBOX" "$SANDBOX"
+    printf 'DELETE sandboxes/%s\nPOST sandboxes\n' "$SANDBOX") \
     "$STUB_LOG.api" || fail 'the adapter made other API calls than the five asked of it'
 status=0
-adapter erase 1 2>/dev/null || status=$?
+adapter erase "$SANDBOX" 2>/dev/null || status=$?
 [[ "$status" -eq 2 ]] || fail "a call the adapter does not know exited $status"
 # An answer that is not a success fails the call, whichever call it is.
-for call in 'write 1 /workspace/note x' 'read 1 /workspace/note' 'exec 1 true' 'stop 1' 'start 1'; do
+for call in "write $SANDBOX /workspace/note x" "read $SANDBOX /workspace/note" "exec $SANDBOX true" \
+    "stop $SANDBOX" "start $SANDBOX"; do
     # shellcheck disable=SC2086 # the words of one call
     if STUB_HTTP=500 adapter $call >/dev/null 2>&1; then fail "a refused '$call' was reported as done"; fi
 done
 
 # The API answers 200 for a command that failed in the guest, and the call fails all the same:
 # whether it exited with a status or never came to an exit.
-for call in 'write 1 /workspace/absent/note x' 'read 1 /workspace/absent' 'exec 1 false'; do
+for call in "write $SANDBOX /workspace/absent/note x" "read $SANDBOX /workspace/absent" "exec $SANDBOX false"; do
     # shellcheck disable=SC2086 # the words of one call
     if adapter $call >/dev/null 2>&1; then fail "'$call' failed in the guest and was reported as done"; fi
 done
 for ended in '"timed_out"' '{"signaled":{"signal":9}}'; do
-    if STUB_ENDED="$ended" adapter exec 1 true >/dev/null 2>&1; then
+    if STUB_ENDED="$ended" adapter exec "$SANDBOX" true >/dev/null 2>&1; then
         fail "a command that ended as $ended was reported as done"
     fi
 done
@@ -225,7 +251,7 @@ for stuck in refused ignored gone; do
     echo old >"$STUB_LOG.boot"
 done
 
-python3 - "$vcpus" "$STUB_LOG.create" "$STUB_LOG.start" <<'PY' || fail 'the shapes differ'
+python3 - "$vcpus" "$STUB_LOG.create" "$STUB_LOG.start" "$SANDBOX" <<'PY' || fail 'the shapes differ'
 import json, sys
 created = json.load(open(sys.argv[2]))
 restarted = json.load(open(sys.argv[3]))
@@ -233,25 +259,25 @@ assert created["shape"] == restarted["shape"], "the restart asks for another sha
 assert created["shape"]["vcpu_count"] == int(sys.argv[1]), "the recapture boots other vCPUs"
 for field in ("image", "volume_id"):
     assert created[field] == restarted[field], f"the restart names another {field}"
-assert restarted["instance_id"] == "1"
+assert restarted["instance_id"] == sys.argv[4]
 PY
 
 # The harness itself, through the generated adapter and the helper: the two gates that need no
 # process table pass when the file comes back, which no gate could while the helper had no read.
 for gate in 2 3; do
     PATH="$WORK/bin:$PATH" "$TEST_REPO_ROOT/scripts/persistence-gate.sh" --adapter "$ADAPTER_FILE" \
-        --sandbox 1 --runtime-digest d --host gate --gate "$gate" >"$WORK/gate.out" 2>&1 ||
+        --sandbox "$SANDBOX" --runtime-digest d --host gate --gate "$gate" >"$WORK/gate.out" 2>&1 ||
         fail "gate $gate is red through the generated adapter: $(cat "$WORK/gate.out")"
     # The same gate on a host where the reboot and the restart do nothing.
     if STUB_STUCK=ignored PATH="$WORK/bin:$PATH" "$TEST_REPO_ROOT/scripts/persistence-gate.sh" \
-        --adapter "$ADAPTER_FILE" --sandbox 1 --runtime-digest d --host gate --gate "$gate" \
+        --adapter "$ADAPTER_FILE" --sandbox "$SANDBOX" --runtime-digest d --host gate --gate "$gate" \
         >"$WORK/gate.out" 2>&1; then
         fail "gate $gate passed on a host that was not disrupted"
     fi
     # The same gate on a host that came back with another binary.
     echo old >"$STUB_LOG.boot"
     if STUB_DIGEST=e PATH="$WORK/bin:$PATH" "$TEST_REPO_ROOT/scripts/persistence-gate.sh" \
-        --adapter "$ADAPTER_FILE" --sandbox 1 --runtime-digest d --host gate --gate "$gate" \
+        --adapter "$ADAPTER_FILE" --sandbox "$SANDBOX" --runtime-digest d --host gate --gate "$gate" \
         >"$WORK/gate.out" 2>&1; then
         fail "gate $gate passed for a binary that no longer serves"
     fi

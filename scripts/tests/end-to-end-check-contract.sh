@@ -37,6 +37,13 @@ if (( $(printf 'x%.0s' {1..400} | bound | wc -c) != 201 )); then
     printf 'bound did not hold the detail string to 200 characters\n' >&2
     exit 1
 fi
+# The bound falls on a quote, and then inside a character of two bytes: both stay valid JSON.
+for tail in '"' $'\xc3\xa9'; do
+    printf '%0199d%s%s' 0 "$tail" "$tail" | bound | python3 -c '
+import json, sys
+assert len(json.loads(b"\"" + sys.stdin.buffer.read().rstrip(b"\n") + b"\"")) == 200
+' || { printf 'a detail cut at %s is not a JSON string\n' "$tail" >&2; exit 1; }
+done
 
 expect_run() {
     local name="$1" expected="$2" actual status=0

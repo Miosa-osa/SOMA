@@ -147,7 +147,7 @@ The order is the one in the code:
    The PIT is required: without it the guest's local APIC timer is never calibrated and a `nanosleep` in `/init` never returns.
 4. Bind the five device models to the fixed MMIO bus in `crates/soma-kvm/src/x86_64/devices.rs`.
 5. Map and register the launch page as memory slot 1.
-6. Compose the kernel command line in `crates/soma-kvm/src/x86_64/cmdline.rs` and load the kernel segments, the initramfs, and the PVH boot pages into RAM.
+6. Compose the kernel command line in `crates/soma-kvm/src/cmdline.rs` and load the kernel segments, the initramfs, and the PVH boot pages into RAM.
 7. Create vCPU 0, install the CPUID template with `KVM_SET_CPUID2`, and install the contract's 32-bit protected-mode registers with `RBX` pointing at the PVH start page.
 8. Register the serial irqfd on GSI 4, one edge-triggered irqfd per device slot on GSIs 5 through 9, and one ioeventfd per queue-notify address with `datamatch` equal to the queue index.
 

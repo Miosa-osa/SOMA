@@ -230,7 +230,7 @@ say "volume attached"
 
 say "creating the persistent sandbox"
 CREATE="$(printf '{"image":"%s","instance_id":"%s","operation_id":"%s","volume_id":"%s","shape":%s}' \
-    "${REFERENCE}" "${INSTANCE}" "$(on_host 'openssl rand -hex 32' | tr -d '\r')" "${VOLUME}" "${SHAPE}" | api POST /v1/sandboxes)"
+    "${REFERENCE}" "${INSTANCE}" "$(on_host 'openssl rand -hex 16' | tr -d '\r')" "${VOLUME}" "${SHAPE}" | api POST /v1/sandboxes)"
 printf '%s\n' "${CREATE}" | sed '$d' >"${EVIDENCE}.create.json"
 CODE="$(printf '%s' "${CREATE}" | tail -1)"
 [[ "${CODE}" == "200" || "${CODE}" == "201" ]] || die "the create was refused with http ${CODE}: $(printf '%s' "${CREATE}" | sed '$d' | head -c 300)"

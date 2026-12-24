@@ -43,6 +43,6 @@ case "$1" in
     exec-stdin) script="$(cat)"; command_ "$2" "${script}" ;;
     delete) plain -X DELETE "http://${URL}/v1/sandboxes/$2" ;;
     create-stdin) shape="$(cat)"; plain -H 'content-type: application/json' -X POST "http://${URL}/v1/sandboxes" \
-                -d "{\"image\":\"$3\",\"instance_id\":\"$2\",\"operation_id\":\"$(openssl rand -hex 32)\",\"volume_id\":\"$4\",\"shape\":${shape}}" ;;
+                -d "{\"image\":\"$3\",\"instance_id\":\"$2\",\"operation_id\":\"$(openssl rand -hex 16)\",\"volume_id\":\"$4\",\"shape\":${shape}}" ;;
     *) printf 'unknown helper call %s\n' "$1" >&2; exit 2 ;;
 esac
