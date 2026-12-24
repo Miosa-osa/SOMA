@@ -1,7 +1,4 @@
-use super::{
-    DirectoryVolumes, IO_FAILURE, ORIGIN, SIDECAR_FILE, Staging, VOLUME_FILE, clone_sparse,
-    open_archive,
-};
+use super::{DirectoryVolumes, IO_FAILURE, ORIGIN, SIDECAR_FILE, open_archive};
 use crate::{
     Request, RequestFingerprint, VolumeError, VolumeSidecar, VolumeState,
     volume::{CheckpointVolumeBinding, MAX_TENANT_BYTES, WorkspaceImportRequest},
@@ -45,13 +42,8 @@ impl DirectoryVolumes {
         if let Some(existing) = self.replayed_workspace(request, &intent)? {
             return Ok(existing);
         }
-        let pending = Staging::new(&self.root)?;
-        clone_sparse(
-            archive()?,
-            &pending.path.join(VOLUME_FILE),
-            u64::from(target.size_class_gib) << 30,
-            request.digest.as_bytes(),
-        )?;
+        let pending =
+            self.stage_copy(archive()?, target.size_class_gib, request.digest.as_bytes())?;
         pending.write(ORIGIN, &intent)?;
 
         let mut state = self.turn(&[target.volume], &[target.instance])?;
@@ -193,6 +185,14 @@ mod tests {
                 tenant: "tenant-alpha".to_owned(),
             },
         };
+        let full = open().with_reserve(u64::MAX);
+        assert!(matches!(
+            full.install_verified_workspace(&request, || File::open(&archive)
+                .map_err(|_| IO_FAILURE)),
+            Err(VolumeError::Capacity(_))
+        ));
+        assert_eq!(fs::read_dir(&volumes).unwrap().count(), 0);
+
         let binding = store
             .install_verified_workspace(&request, || File::open(&archive).map_err(|_| IO_FAILURE))
             .unwrap();

@@ -104,3 +104,24 @@ fn the_readiness_read_agrees_with_what_an_attach_that_creates_a_volume_answers()
     assert!(!unencrypted.readiness().encrypted);
     assert!(!unencrypted.readiness().accepts_new_volumes());
 }
+
+/// Two copies that ran together were both admitted on the same free bytes. A copy keeps nobody
+/// waiting meanwhile: a volume is created beside it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_copy_is_admitted_on_what_the_copies_under_way_leave_and_holds_up_no_create() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let volumes = with_repairs(&directory, Box::new(CleanRepair));
+    let free = volumes.readiness().free_bytes.expect("measured");
+    let volumes = volumes.with_reserve(free / 4);
+
+    let copying = volumes.promise_room(free / 2).expect("half of it fits");
+    assert!(volumes.readiness().free_bytes.expect("measured") < free / 4 * 3);
+    assert!(matches!(
+        volumes.promise_room(free / 2).map(|_| ()),
+        Err(VolumeError::Capacity(_))
+    ));
+    volumes.attach(&attach(1, 1, 1, 10)).expect("attaches");
+    drop(copying);
+    volumes.promise_room(free / 2).expect("room again");
+}

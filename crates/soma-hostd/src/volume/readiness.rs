@@ -9,7 +9,8 @@
 pub struct StoreReadiness {
     /// Whether the volume root is on this host's encrypted data mount.
     pub encrypted: bool,
-    /// The bytes an unprivileged writer may still use on the volume root, when it was measured.
+    /// The bytes an unprivileged writer may still use on the volume root, less what the copies
+    /// under way may yet write, when it was measured.
     pub free_bytes: Option<u64>,
     /// The free bytes the root keeps for the volumes it already holds.
     pub reserve_bytes: u64,

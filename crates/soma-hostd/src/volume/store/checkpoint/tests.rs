@@ -286,6 +286,8 @@ fn a_large_sparse_checkpoint_skips_holes_via_seek_data_and_verifies_v2_digest() 
         hasher.update(span);
         hasher.update(&block);
     }
+    #[cfg(target_os = "linux")]
+    assert_eq!(super::copied_bytes(&source, length), Ok(128 * 1024));
     let target_path = stage.path.join("huge-sparse.img");
     clone_sparse(source, &target_path, length, &hasher.finalize().into()).unwrap();
     let target = fs::File::open(&target_path).unwrap();

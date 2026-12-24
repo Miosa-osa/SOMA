@@ -129,10 +129,24 @@ Offline filesystem repair acquires the same lock and refuses a volume held by a 
 
 The daemon holds one index of all its volumes, and does not hold it while `mkfs.ext4` or `e2fsck` runs.
 It marks the volume and the Instance the tool runs for, and every other request that names either waits until the tool has ended: an attach, a detach, a destroy, an open, a recovery and a read alike.
-A request for another volume of another Instance does not wait, with one exception: volumes are created one at a time.
+It waits at most 60 seconds, and is then answered `VolumeBusy` and has changed nothing in the store, so it can be sent again.
+Neither tool has a deadline, because an `e2fsck` stopped half way through a repair can leave the filesystem worse than it found it.
+A tool that never ends therefore keeps its volume busy, and the connection of the request it runs for, until it is ended by hand; a hung `mkfs.ext4` keeps every create and every copy of a saved disk on the host busy as well.
+As first built the waits had no limit either, so each request that met such a tool kept its connection, also after its client had left.
+The HTTP service lets one attach or destroy of a volume at a time through to the daemon, also between two services on the same state root, until the daemon has answered it.
+The next one waits there for at most 60 seconds too, and is then answered `VolumeBusy` without having reached the daemon; as first built it waited without a limit and kept a connection and one of the service's bounded engine clients.
+The two limits follow each other, so such a request can take 120 seconds before it is refused, and one that creates a volume 60 more.
+The first request itself has no limit, because it waits for its own tool.
+A request for another volume of another Instance does not wait, with one exception: attaches create volumes one at a time.
 A create holds that turn from the reading of the volume root's free space until its `mkfs.ext4` has ended, so the next create measures what the one before it left.
 Creates that ran together would all be admitted on the same free bytes and could use up the reserve that existing volumes grow into.
-An attach that creates a volume therefore waits for the creates before it, and a request that names its volume or its Instance waits with it.
+An attach that creates a volume therefore waits for the creates before it, at most 60 seconds as well, and a request that names its volume or its Instance waits with it.
+A clone, an import and the staging of a restore copy a saved disk to the volume root, and are admitted under the same reserve.
+Each takes the same turn to measure the room, for the data the saved disk holds in whole 64 KiB blocks, and is refused with the capacity code of the daemon when the root would be below its reserve after it.
+It gives the turn back before it copies, because a copy can take minutes, and the bytes it was admitted for are taken off the free space of every later measurement until it has ended.
+What it has written meanwhile counts twice, so a second copy or a create can be refused although it would just have fitted, and is admitted once the first has ended.
+The free space the daemon reports to a placer is less those bytes too.
+As first built these three copies were not measured at all, and one could take the root below the reserve.
 The `e2fsck` after a create is outside that turn, and an attach of a volume that exists never waits for a create of another one.
 As first built the index was held during both tools, so a check of one tenant's volume held up every volume request of the host.
 Checks of different volumes now run at the same time, and nothing but the daemon's limit of 1024 connections bounds how many; what that costs a host under many attaches at once was not measured.
@@ -144,6 +158,9 @@ A live attach of a volume whose file is locked is refused as `VolumeBusy` too, w
 
 `nothing_reads_or_changes_a_volume_while_it_is_checked` in `crates/soma-hostd/src/volume/store/tests/checking.rs` holds a check open and sends a read, an attach, a detach and a destroy.
 `a_create_measures_the_room_only_after_the_create_before_it_has_used_its_part` in the same file holds a create open and sends a second one, with a stub in place of `mkfs.ext4`; no root was filled up to its reserve.
+`a_request_that_waited_too_long_for_a_tool_is_refused_as_busy_and_the_tool_goes_on` in the same file shortens the wait and holds a stubbed check and a stubbed create open past it; no real tool was made to hang.
+`a_change_that_waited_too_long_for_another_is_refused_as_busy` in `crates/soma-api/src/handler/volumes.rs` and `a_volume_another_service_keeps_is_given_up_on_and_left_free_here` in `crates/soma-api/src/owners/tests.rs` do the same for the wait in the service, within one process and by the lock file.
+`a_copy_is_admitted_on_what_the_copies_under_way_leave_and_holds_up_no_create` in `crates/soma-hostd/src/volume/store/tests/capacity.rs` covers the bytes set aside for a copy, and `verified_cold_import_is_detached_durable_and_cannot_overwrite_later_data` in `crates/soma-hostd/src/volume/store/checkpoint/import.rs` starts with the refusal of one; the clone and the restore take the same step and have no such test of their own.
 `a_volume_stays_locked_while_its_tool_outlives_this_process` in `crates/soma-hostd/src/volume/tool.rs` uses a shell script in place of `e2fsck`; no daemon was killed during a real check.
 The daemon also starts no tool while it takes or gives back a volume's lock, because a child that is being started holds a copy of every open file; no test provokes that moment.
 Nothing was run on KVM.

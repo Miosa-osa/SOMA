@@ -21,7 +21,7 @@ use swap::{publish, require_worker_lock, rollback, verify_stage};
 
 use super::{
     CheckpointVolumeBinding, DirectoryVolumes, IO_FAILURE, Request, Staging, VOLUME_FILE,
-    VolumeError, VolumeState, clone_sparse, open_archive,
+    VolumeError, VolumeState, open_archive,
 };
 use crate::{
     OperationId,
@@ -85,14 +85,12 @@ impl DirectoryVolumes {
             self.require_unstaged_workspace(owner.volume)?;
             drop(original_file);
             drop(state);
-            let pending = Staging::new(&self.root)?;
-            let staged = pending.path.join(VOLUME_FILE);
-            clone_sparse(
+            let pending = self.stage_copy(
                 archive()?,
-                &staged,
-                u64::from(owner.size_class_gib) << 30,
+                owner.size_class_gib,
                 request.checkpoint.digest.as_bytes(),
             )?;
+            let staged = pending.path.join(VOLUME_FILE);
             let intent = Intent {
                 fingerprint,
                 original,

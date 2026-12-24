@@ -8,16 +8,24 @@
 //! it then sees is what the check left.
 //! A check's holder waits for another's only to create a volume, and the create it waits for waits
 //! for no check, so no two of them wait on each other.
+//! A tool is given no deadline, because one stopped half way through a repair can leave the
+//! filesystem worse than it found it. Its waiters have one: they are refused as busy, having
+//! changed nothing, and do not hold a connection each for as long as a tool hangs.
 
 use std::{
     collections::BTreeMap,
     ops::{Deref, DerefMut},
     path::Path,
     sync::{MutexGuard, PoisonError},
+    time::Duration,
 };
 
 use super::{DirectoryVolumes, RepairReceipt, VolumeError, VolumeSidecar, serve::refusal};
 use crate::{InstanceId, VolumeId, volume::tool::no_tool_starting};
+
+/// The longest a request waits for a check of a volume it names, and for its turn at the root's
+/// room.
+pub(super) const PATIENCE: Duration = Duration::from_secs(60);
 
 /// Every volume the store holds, and the ones a filesystem tool works on.
 pub(super) struct Index {
@@ -25,6 +33,10 @@ pub(super) struct Index {
     /// Each volume being checked, with the Instance it is checked for: a volume that is created or
     /// taken over is recorded under that Instance only once its check passed.
     checks: Vec<(VolumeId, InstanceId)>,
+    /// Whether a request has the turn at the root's room; see [`super::room`].
+    pub(super) measuring: bool,
+    /// The bytes the copies under way may yet write to the root.
+    pub(super) promised: u64,
 }
 
 impl Index {
@@ -32,6 +44,8 @@ impl Index {
         Self {
             volumes,
             checks: Vec::new(),
+            measuring: false,
+            promised: 0,
         }
     }
 
@@ -120,7 +134,7 @@ impl Drop for Check<'_> {
             .unwrap_or_else(PoisonError::into_inner);
         index.checks.retain(|(volume, _)| *volume != self.volume);
         drop(index);
-        self.store.checked.notify_all();
+        self.store.ended.notify_all();
     }
 }
 
@@ -131,16 +145,30 @@ impl DirectoryVolumes {
         volumes: &[VolumeId],
         instances: &[InstanceId],
     ) -> Result<Turn<'_>, VolumeError> {
-        let index = self
-            .checked
-            .wait_while(self.lock_index()?, |index| {
-                index.checked(volumes, instances)
-            })
-            .map_err(|_| VolumeError::Ledger("state lock"))?;
+        let index = self.wait_while(
+            |index| index.checked(volumes, instances),
+            "a check of the volume has not ended",
+        )?;
         Ok(Turn {
             index,
             _no_tool: no_tool_starting(),
         })
+    }
+
+    /// The index once `held` no longer says so, or a refusal as busy when that takes too long.
+    pub(super) fn wait_while(
+        &self,
+        held: impl Fn(&Index) -> bool,
+        busy: &'static str,
+    ) -> Result<MutexGuard<'_, Index>, VolumeError> {
+        let (index, waited) = self
+            .ended
+            .wait_timeout_while(self.lock_index()?, self.patience, |index| held(index))
+            .map_err(|_| VolumeError::Ledger("state lock"))?;
+        if waited.timed_out() {
+            return Err(VolumeError::Busy(busy));
+        }
+        Ok(index)
     }
 
     /// The index whatever is being checked, for the request that checks.

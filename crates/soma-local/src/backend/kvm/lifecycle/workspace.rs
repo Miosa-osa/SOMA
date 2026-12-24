@@ -3,13 +3,14 @@
 use std::{
     num::NonZeroU64,
     path::{Path, PathBuf},
+    thread,
     time::{Duration, Instant},
 };
 
 use soma::{BackendFailureKind, InstanceId, VolumeAttachment};
 use soma_guest::WorkspaceOutcome;
 use soma_hostd::{
-    AttachFrame, DetachFrame, Reply, Request, client::HostClient, volume::VolumeState,
+    AttachFrame, DetachFrame, FailureCode, Reply, Request, client::HostClient, volume::VolumeState,
 };
 use soma_vmm::sandbox::WorkspaceChange;
 
@@ -26,6 +27,9 @@ type Transition = Result<Reply, BackendFailureKind>;
 /// check of the same volume that another request started, so they share one limit. The host
 /// answers nobody meanwhile, so it is not longer.
 const CONFIRMED_WITHIN: Duration = Duration::from_secs(120);
+
+/// How long a restart leaves the store alone after an answer that the volume is busy.
+const ASK_AGAIN_AFTER: Duration = Duration::from_secs(1);
 
 /// What a machine's workspace device stands on, read when its guest ends it to start again.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -79,10 +83,20 @@ fn owned_volume(
     let instance = soma_hostd::InstanceId::from_hex(instance.as_str())
         .map_err(|_| BackendFailureKind::WorkloadRejected)?;
     let asked = Instant::now();
-    let ask = |request| {
-        HostClient::connect_within(socket, limit.saturating_sub(asked.elapsed()))
-            .and_then(|host| host.call(&request))
-            .map_err(|_| BackendFailureKind::Unavailable)
+    // The store refuses a request that waited for another one's check as busy, sooner than this
+    // limit and having changed nothing, so it is asked again for as long as there is time.
+    let ask = |request| -> Transition {
+        loop {
+            let reply = HostClient::connect_within(socket, limit.saturating_sub(asked.elapsed()))
+                .and_then(|host| host.call(&request))
+                .map_err(|_| BackendFailureKind::Unavailable)?;
+            let busy =
+                matches!(reply, Reply::Failed(code) if code == FailureCode::VolumeBusy as u16);
+            if !busy || asked.elapsed() + ASK_AGAIN_AFTER >= limit {
+                return Ok(reply);
+            }
+            thread::sleep(ASK_AGAIN_AFTER);
+        }
     };
     // Opening a volume attaches it, so whether it is attached is read before.
     let owned = match ask(Request::VolumeOwned { instance })? {

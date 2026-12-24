@@ -92,6 +92,33 @@ fn next_data_extent(_file: &File, from: u64, length: u64) -> Result<ExtentProbe,
     }
 }
 
+/// The next whole blocks a copy reads from `from` on, or `None` when only a hole is left.
+fn next_blocks(file: &File, from: u64, length: u64) -> Result<Option<(u64, u64)>, VolumeError> {
+    Ok(match next_data_extent(file, from, length)? {
+        ExtentProbe::Eof => None,
+        ExtentProbe::Unsupported => Some((from, length)),
+        ExtentProbe::Data { start, end } => {
+            let aligned_start = (start / SPARSE_BLOCK_U64) * SPARSE_BLOCK_U64;
+            let aligned_end = end
+                .div_ceil(SPARSE_BLOCK_U64)
+                .saturating_mul(SPARSE_BLOCK_U64)
+                .min(length);
+            Some((aligned_start, aligned_end))
+        }
+    })
+}
+
+/// The most bytes [`clone_sparse`] writes for `source`: every block that holds some data.
+#[cfg(target_os = "linux")]
+pub(super) fn copied_bytes(source: &File, length: u64) -> Result<u64, VolumeError> {
+    let (mut bytes, mut offset) = (0, 0);
+    while let Some((start, end)) = next_blocks(source, offset, length)? {
+        bytes += end - start;
+        offset = end;
+    }
+    Ok(bytes)
+}
+
 pub(super) fn clone_sparse(
     source: File,
     target: &Path,
@@ -132,17 +159,8 @@ fn copy_and_verify(
     let mut buffer = vec![0_u8; COPY_BUFFER_BYTES];
     let mut offset = 0_u64;
     while offset < length {
-        let (range_start, range_end) = match next_data_extent(source, offset, length)? {
-            ExtentProbe::Eof => break,
-            ExtentProbe::Unsupported => (offset, length),
-            ExtentProbe::Data { start, end } => {
-                let aligned_start = (start / SPARSE_BLOCK_U64) * SPARSE_BLOCK_U64;
-                let aligned_end = end
-                    .div_ceil(SPARSE_BLOCK_U64)
-                    .saturating_mul(SPARSE_BLOCK_U64)
-                    .min(length);
-                (aligned_start, aligned_end)
-            }
+        let Some((range_start, range_end)) = next_blocks(source, offset, length)? else {
+            break;
         };
         let mut cursor = range_start;
         while cursor < range_end {

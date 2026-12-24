@@ -13,6 +13,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     sync::{Condvar, Mutex},
+    time::Duration,
 };
 
 use crate::{OperationId, RequestFingerprint, VolumeId};
@@ -44,13 +45,13 @@ pub struct DirectoryVolumes {
     /// A host without one must not hold a persistent volume, because the file would sit on
     /// unencrypted disk: an attach is refused rather than a tenant's bytes written.
     encrypted: bool,
-    /// Free bytes the volume root keeps for the volumes it already holds; see `require_room`.
+    /// Free bytes the volume root keeps for the volumes it already holds; see [`room`].
     reserve: u64,
     index: Mutex<index::Index>,
-    /// Notified when a volume's check ends; see [`index`].
-    checked: Condvar,
-    /// Held by the one create that measures the root's room and then uses it.
-    creating: Mutex<()>,
+    /// Notified when a volume's check or the turn at the root's room ends; see [`index`].
+    ended: Condvar,
+    /// How long a request waits for one of those before it is refused.
+    patience: Duration,
     operations: Mutex<BTreeMap<OperationId, RequestFingerprint>>,
 }
 
@@ -137,10 +138,10 @@ impl DirectoryVolumes {
             repairs,
             keys,
             encrypted,
-            reserve: serve::create::VOLUME_ROOT_RESERVE,
+            reserve: room::VOLUME_ROOT_RESERVE,
             index: Mutex::new(index::Index::new(state)),
-            checked: Condvar::new(),
-            creating: Mutex::new(()),
+            ended: Condvar::new(),
+            patience: index::PATIENCE,
             operations: Mutex::new(BTreeMap::new()),
         };
         store.resume_destroys();
@@ -148,7 +149,7 @@ impl DirectoryVolumes {
         Ok(store)
     }
 
-    /// Sets the free bytes a new volume must leave on the volume root.
+    /// Sets the free bytes a new volume or a copy must leave on the volume root.
     #[must_use]
     pub const fn with_reserve(mut self, bytes: u64) -> Self {
         self.reserve = bytes;
@@ -283,6 +284,7 @@ impl VolumeRepair for CleanRepair {
 mod checkpoint;
 mod index;
 mod reclaim;
+mod room;
 mod scan;
 mod serve;
 mod workspace;

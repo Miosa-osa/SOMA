@@ -140,6 +140,11 @@ As first built both were refused as not assigned until the sandbox was relaunche
   The peer never learned of the earlier bundle, or it would not ask, so nothing uses it.
   One that forwards was activated, and the claim is then refused, protocol code 16, because a machine may run on it.
   The claim is also refused, and the earlier bundle kept, when that cannot be read from the kernel or the bundle cannot be verified gone, so one operation never holds two bundles.
+- The same holds for a bundle this process assigned and could not hand over, when its release was not complete either.
+  The claim asked again finishes that release first, and is refused while it cannot be finished.
+  Nobody was given that bundle, so whether it was activated is not asked.
+  As first built that claim was given a second bundle, and the first stayed assigned.
+  A claim that is not asked again leaves such a bundle assigned, as before.
   An earlier version of this record said a replayed claim was refused after a restart.
   In fact it was given a second bundle, and the first stayed assigned.
 
@@ -240,6 +245,7 @@ The authors of the later changes reported these tests as passing without privile
 - `a_claim_that_no_machine_can_use_is_given_back` covers a claim without its TAP, one whose control message was cut short, and one whose first reply was lost, against a stand-in for the broker.
   None of it was run on KVM.
 - `addresses_a_previous_process_left_routed_are_given_out_only_once_they_are_free` and `a_route_no_wider_than_a_lease_takes_the_lease_it_is_in` cover which index is passed over, with route tables written by the tests.
+- `a_claim_whose_bundle_was_neither_delivered_nor_released_is_not_given_a_second_one` covers a bundle that could not be handed over, up to the refusal of the repeat; its release fails on a pin that is no namespace.
 - `a_claim_a_previous_process_assigned_is_not_given_a_second_bundle_beside_the_first` covers the checks of a claim asked again after a restart.
 - `only_a_refusal_of_the_request_itself_is_a_rejected_workload` covers what a protocol code becomes.
 - `a_restarted_broker_builds_beside_a_stale_pool_and_answers_a_claim_with_one_bundle` in the live suite builds a bundle beside four stale ones, one of them without its lease route, and one assigned one, and then replays the claim of the assigned one through a restarted daemon.

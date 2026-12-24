@@ -4,7 +4,9 @@
 //! so these prove which disk is chosen or refused, not that a guest boots on it.
 
 use soma::{BackendFailureKind, InstanceId};
-use soma_hostd::{AttachFrame, DetachFrame, OperationId, Reply, Request, RequestFingerprint};
+use soma_hostd::{
+    AttachFrame, DetachFrame, FailureCode, OperationId, Reply, Request, RequestFingerprint,
+};
 use soma_jail::ControlSocket;
 
 use super::{Duration, Live, Path, PathBuf, VolumeState, Workspace, call, owned_volume};
@@ -126,10 +128,10 @@ fn a_detached_volume_is_not_attached_again_by_a_guest_restart() {
     );
 }
 
-/// Listens as the daemon does, answers `replies`, one connection and [`THOUGHT`] each, and then
+/// Listens as the daemon does, answers `replies`, one connection and `thought` each, and then
 /// takes one more request that it never answers. It gives up after [`SILENCE`], so a caller with no limit fails
 /// its test and does not hang it.
-fn falls_silent(socket: &Path, replies: Vec<Reply>) {
+fn falls_silent(socket: &Path, replies: Vec<Reply>, thought: Duration) {
     use rustix::net::{
         AddressFamily, RecvFlags, SendFlags, SocketAddrUnix, SocketType, accept, bind, listen,
         recv, send, socket as open,
@@ -142,7 +144,7 @@ fn falls_silent(socket: &Path, replies: Vec<Reply>) {
         for reply in replies {
             let connection = accept(&listener).expect("a request");
             recv(&connection, &mut [0_u8; 512], RecvFlags::empty()).expect("read");
-            std::thread::sleep(THOUGHT);
+            std::thread::sleep(thought);
             send(&connection, &reply.encode(), SendFlags::empty()).expect("answered");
         }
         let _unanswered = accept(&listener);
@@ -166,7 +168,7 @@ fn a_store_that_stops_answering_does_not_hold_the_host() {
     for replies in [vec![], vec![owned]] {
         let directory = tempfile::tempdir().expect("directory");
         let socket = directory.path().join("hostd.sock");
-        falls_silent(&socket, replies);
+        falls_silent(&socket, replies, THOUGHT);
         let started = std::time::Instant::now();
 
         let disk = owned_volume(&instance, GIB, &socket, limit);
@@ -174,4 +176,37 @@ fn a_store_that_stops_answering_does_not_hold_the_host() {
         assert_eq!(disk.err(), Some(BackendFailureKind::Unavailable));
         assert!(started.elapsed() < limit + THOUGHT, "one limit holds both");
     }
+}
+
+/// The store lets a request wait for another one's check for less time than a restart has, and a
+/// machine whose volume was only being checked was lost.
+#[test]
+fn a_busy_volume_is_asked_for_again_until_the_limit() {
+    let instance = InstanceId::new("b5".repeat(16)).expect("instance");
+    let volume = soma_hostd::VolumeId::new([7; 16]).expect("volume");
+    let busy = Reply::Failed(FailureCode::VolumeBusy as u16);
+    let owned = Reply::VolumeOwned {
+        volume,
+        state: VolumeState::Attached.code(),
+    };
+    let opened = Reply::VolumeOpened {
+        volume,
+        size_class_gib: GIB,
+        path: "/volume".to_owned(),
+        repair: 0,
+        exit_code: 0,
+    };
+    let directory = tempfile::tempdir().expect("directory");
+    let ask = |name: &str, replies, limit| {
+        let socket = directory.path().join(name);
+        falls_silent(&socket, replies, Duration::ZERO);
+        owned_volume(&instance, GIB, &socket, limit)
+    };
+
+    let replies = vec![busy.clone(), owned, busy.clone(), opened];
+    let disk = ask("ends.sock", replies, SILENCE).expect("the volume, once it is free");
+    assert_eq!(&disk.id, volume.as_bytes());
+
+    let disk = ask("stays.sock", vec![busy; 9], Duration::from_millis(1500));
+    assert_eq!(disk.err(), Some(BackendFailureKind::ResourceConflict));
 }

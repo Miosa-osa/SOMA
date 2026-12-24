@@ -163,3 +163,31 @@ fn a_create_measures_the_room_only_after_the_create_before_it_has_used_its_part(
         assert_eq!(created.expect("attaches").volume, volume(byte));
     }
 }
+
+/// A tool that hangs keeps its own request and no other: those that wait for it are refused after
+/// a while, and it goes on to its end.
+#[test]
+fn a_request_that_waited_too_long_for_a_tool_is_refused_as_busy_and_the_tool_goes_on() {
+    for held in [2, 9] {
+        let (_work, mut volumes, begun, end) = slow();
+        Arc::get_mut(&mut volumes).expect("one owner").patience = WATCHED;
+        let hanging = asked(&volumes, move |volumes| {
+            volumes.attach(&attach(held, held, 1, 10))
+        });
+        begun.recv_timeout(ANSWERED).expect("the tool began");
+
+        let read = asked(&volumes, move |volumes| volumes.inspect(volume(held)));
+        let read = read.recv_timeout(ANSWERED / 2).expect("answered");
+        assert!(matches!(read, Err(VolumeError::Busy(_))));
+        // Only the create of volume 9 is still in the way of another one.
+        let another = asked(&volumes, |volumes| volumes.attach(&attach(3, 3, 2, 10)));
+        let another = another.recv_timeout(ANSWERED / 2).expect("answered");
+        assert_eq!(matches!(another, Err(VolumeError::Busy(_))), held == 9);
+        assert_eq!(volumes.inspect(volume(3)).is_ok(), held == 2);
+
+        end.send(()).expect("ends");
+        let attached = hanging.recv_timeout(ANSWERED).expect("answered");
+        assert_eq!(attached.expect("attaches").volume, volume(held));
+        volumes.attach(&attach(3, 3, 2, 10)).expect("asked again");
+    }
+}

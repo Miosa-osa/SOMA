@@ -28,6 +28,8 @@ use crate::{
     volume::{CheckpointVolumeBinding, CheckpointVolumeRequest, placement},
 };
 use sparse_copy::clone_sparse;
+#[cfg(target_os = "linux")]
+use sparse_copy::copied_bytes;
 use stage::Staging;
 #[cfg(target_os = "linux")]
 pub(super) use stage::remove_interrupted_stage;
@@ -79,13 +81,7 @@ impl DirectoryVolumes {
         // Copying a large disk can take minutes. Do not hold the store lock while reading it.
         drop(state);
         let archive = open_archive(request.source, request.checkpoint)?;
-        let pending = Staging::new(&self.root)?;
-        clone_sparse(
-            archive,
-            &pending.path.join(VOLUME_FILE),
-            u64::from(source.size_class_gib) << 30,
-            request.digest.as_bytes(),
-        )?;
+        let pending = self.stage_copy(archive, source.size_class_gib, request.digest.as_bytes())?;
         pending.write(ORIGIN, &intent)?;
 
         let mut state = self.turn(&[id], &[request.source, request.destination])?;
@@ -121,6 +117,23 @@ impl DirectoryVolumes {
         state.insert(id, restored);
         self.finish_copy(id)?;
         Ok(binding)
+    }
+
+    /// Copies a saved disk beside the volumes, once the root has room for all of it.
+    ///
+    /// The turn at the room is not held during the copy, which can take minutes.
+    fn stage_copy(
+        &self,
+        archive: File,
+        size_class_gib: u32,
+        digest: &[u8; 32],
+    ) -> Result<Staging, VolumeError> {
+        let length = u64::from(size_class_gib) << 30;
+        // Dropped after a failed copy has been removed, and once a finished one is on the disk.
+        let _promised = self.promise_room(copied_bytes(&archive, length)?)?;
+        let pending = Staging::new(&self.root)?;
+        clone_sparse(archive, &pending.path.join(VOLUME_FILE), length, digest)?;
+        Ok(pending)
     }
 
     fn finish_copy(&self, volume: VolumeId) -> Result<(), VolumeError> {

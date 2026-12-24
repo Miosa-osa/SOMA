@@ -7,8 +7,9 @@
 //! A replay that changes any bound field is a mismatch rather than a second lease, and a
 //! replay from another peer identity is refused, so one operation can never hold two network
 //! identities.
-//! A bundle a previous process assigned to the same claim is given back before another is taken: the
-//! claim is asked again only when no reply named that bundle, and its TAP went with the process.
+//! A bundle a previous process assigned to the same claim, or one this process could neither hand
+//! over nor release, is given back before another is taken: the claim is asked again only when no
+//! reply named that bundle, and its TAP is gone.
 
 use std::{
     fs::File,
@@ -79,7 +80,7 @@ pub(super) fn claim(
     }
     let abandon = |state: &State| state.abandon(identity);
     if let Err(error) = settle_earlier(state, peer, request) {
-        eprintln!("soma-netd: claim refused: a previous process assigned it a bundle: {error}");
+        eprintln!("soma-netd: claim refused: an earlier bundle of it is not given back: {error}");
         abandon(state);
         return Reply::Failed(error_code(&error));
     }
@@ -105,14 +106,23 @@ pub(super) fn claim(
                     "soma-netd: claim refused: bundle {} could not be assigned: {error}",
                     bundle.id().short_hex()
                 );
-                let record = (bundle.leases().guest.index(), bundle.zone());
-                if release_sterile(&state.broker, *bundle, Vec::new()).recyclable {
-                    state.broker.recycle(record.0, record.1);
-                }
-                abandon(state);
+                let slot = (bundle.id(), bundle.generation());
+                let held = (bundle.leases().guest.index(), bundle.zone());
+                let evidence = release_sterile(&state.broker, *bundle, Vec::new());
+                state.refuse(identity, slot, held, &evidence);
                 return Reply::Failed(error_code(&error));
             }
         };
+    hand_over(state, connection, peer, assigned)
+}
+
+/// Gives the peer its new bundle, or takes the bundle back when it cannot be delivered.
+pub(super) fn hand_over(
+    state: &State,
+    connection: &OwnedFd,
+    peer: PeerIdentity,
+    assigned: Assigned,
+) -> Reply {
     match deliver_descriptor(connection, &assigned) {
         Ok(reply) => {
             state.own(Owned {
@@ -123,11 +133,12 @@ pub(super) fn claim(
         }
         Err(error) => {
             eprintln!("soma-netd: claim refused: the frame path could not be delivered: {error}");
-            let record = assigned.record().clone();
-            if release(&state.broker, assigned).recyclable {
-                state.recycle(&record);
-            }
-            abandon(state);
+            let record = assigned.record();
+            let identity = (record.instance, record.operation);
+            let slot = (record.bundle, record.generation);
+            let held = (record.lease_index, record.zone);
+            let evidence = release(&state.broker, assigned);
+            state.refuse(identity, slot, held, &evidence);
             Reply::Failed(error_code(&error))
         }
     }

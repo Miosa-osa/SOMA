@@ -113,6 +113,8 @@ struct Maps {
     operations: BTreeMap<(InstanceId, OperationId), Slot>,
     /// Claims being built, so two concurrent copies of one claim cannot take two bundles.
     pending: BTreeSet<(InstanceId, OperationId)>,
+    /// The bundle each refused claim could not release; see `claim::earlier`.
+    refused: BTreeMap<(InstanceId, OperationId), Slot>,
     /// Slots a request holds out of `assigned` while it does kernel work on them.
     busy: BTreeSet<Slot>,
     /// The intent in force on each bundle a previous process assigned whose egress this one changed.

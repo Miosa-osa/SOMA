@@ -1,10 +1,15 @@
 //! A claim asked again of a broker that did not make its first assignment.
 
-use super::{record, state};
+use super::{assigned, record, state};
 use crate::{
     AssignmentRecord, Error, NetworkIntent, PeerIdentity, Reply,
-    daemon::{State, claim::claim},
-    error_code, seqpacket_pair,
+    daemon::{
+        State,
+        claim::{claim, hand_over},
+    },
+    error_code,
+    namespace::NetNamespace,
+    seqpacket_pair,
 };
 
 /// Claims as `record` was claimed, but by `peer` and with `vsock_cid`.
@@ -40,6 +45,41 @@ fn a_claim_a_previous_process_assigned_is_not_given_a_second_bundle_beside_the_f
     ));
     let unreleased = ledger.unreleased().expect("ledger");
     assert_eq!(unreleased, [earlier]);
+    let maps = state.maps();
+    assert!(maps.pending.is_empty() && maps.busy.is_empty());
+}
+
+/// The bundle of a claim that could not be delivered and whose release did not end stays the
+/// claim's: asked again, the claim finishes that release or is refused, and takes no second one.
+#[test]
+fn a_claim_whose_bundle_was_neither_delivered_nor_released_is_not_given_a_second_one() {
+    let root = tempfile::tempdir().expect("state");
+    let state = state(root.path());
+    // As a start does, so what follows is an assignment of this process.
+    state.broker.reserve_assigned().expect("ledger");
+    let ledger = state.broker.ledger();
+    let first = record(4, 33);
+    ledger.record_assignment(&first).expect("assigned");
+    // A pin that is no namespace fails the release whatever privilege the test has.
+    let pins = root.path().join("ns");
+    std::fs::create_dir_all(&pins).expect("pins");
+    let pin = pins.join(first.bundle.short_hex());
+    std::fs::write(&pin, b"").expect("pin");
+    let mut undeliverable = assigned(first.clone());
+    undeliverable.bundle.namespace = NetNamespace::open(&pin).expect("stand-in");
+
+    let (connection, _peer_end) = seqpacket_pair().expect("pair");
+    let peer = PeerIdentity::new(first.owner, 0, 1);
+    let refused = hand_over(&state, &connection, peer, undeliverable);
+    assert!(matches!(refused, Reply::Failed(_)));
+    assert_eq!(ledger.unreleased(), Ok(vec![first.clone()]));
+
+    std::fs::write(&pin, b"").expect("pin");
+    assert_eq!(
+        ask(&state, &first, first.owner, 33),
+        Reply::Failed(error_code(&Error::InvalidState("not gone")))
+    );
+    assert_eq!(ledger.unreleased(), Ok(vec![first]));
     let maps = state.maps();
     assert!(maps.pending.is_empty() && maps.busy.is_empty());
 }
