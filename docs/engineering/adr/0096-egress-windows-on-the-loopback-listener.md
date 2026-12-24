@@ -132,9 +132,8 @@ A sandbox with no running machine answers `404 machine_not_found`, the code the 
   The host's deadline is that ceiling and not the caller's own `ttl_ms`: an open does not carry its `ttl_ms` to the host, so the caller's shorter time is kept only by the close its service sends.
   Carrying it would add a field to `EgressSetRequest` or a new call, and is not done.
   The ceiling is `soma_local::MAX_EGRESS_WINDOW`, a new public constant, and a caller of `LocalRuntime::set_egress_machine` must not record a window longer than it.
-  `soma-api` states the same fifteen minutes a second time, as `MAX_WINDOW` in `crates/soma-api/src/runner/windows.rs`, and nothing ties the two: if that one were raised alone the host would close first, which fails closed, while the service still reported the window as open.
+  `MAX_WINDOW` in `crates/soma-api/src/runner/windows.rs` is that constant, so the service never records a window for longer than the ceiling.
   The runner has the same gap and the same bound.
-  The module comment of `crates/soma-api/src/egress.rs` still says that nothing closes a window in that gap and that the host holds no timer; it is out of date and this record is what holds.
 - A close does not wait for a command the sandbox is running.
   The machine host answers a close on a second socket beside its own, served by a thread that holds no machine, so a window that runs out during a command is closed when the sweep asks and not when the command ends.
   A machine host started by a build before this has no second socket and no deadline: a close for its sandbox waits behind the running command, for as long as that host runs.

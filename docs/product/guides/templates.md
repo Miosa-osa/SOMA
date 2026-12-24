@@ -91,7 +91,7 @@ Run `scripts/build-soma.sh` and `scripts/build-fs-tools.sh` first for the kernel
 the tools. Launch the result by pointing the backend at the parent directory:
 
 ```console
-$ SOMA_GENERATION_STORE=/srv/soma/prepared SOMA_ALLOW_UNCERTIFIED_GENERATION=1 \
+$ SOMA_GENERATION_STORE=/srv/soma/prepared \
     soma --backend kvm run debian:12-slim -- /bin/sh -c 'echo hello from soma'
 ```
 

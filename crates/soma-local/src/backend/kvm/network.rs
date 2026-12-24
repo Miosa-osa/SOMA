@@ -137,13 +137,12 @@ impl Egress {
         }
     }
 
-    /// How this Instance's activation is to be spent: now, or off the launch path.
+    /// Which thread asks the broker to activate this Instance's network.
     ///
-    /// A deferred activation returns the broker half as a job the session runs in the
-    /// background; everything that needs the network waits for it. The default is deferred,
-    /// because the broker's answer is the part of a create that grows with concurrency.
-    /// `SOMA_ASYNC_ACTIVATION=0` restores the synchronous exchange, which is how the two are
-    /// compared on a host.
+    /// A deferred activation, the default, hands the broker half to the session as a job for
+    /// its own thread. `SOMA_ASYNC_ACTIVATION=0` asks from the launching thread instead. Neither
+    /// lets a launch return early: the session settles the job before it reports the machine
+    /// ready, so a create takes as long as the broker takes to answer either way (ADR 0086).
     pub(super) fn activation(
         &mut self,
         receipt: &ActivationReceipt,
@@ -176,7 +175,7 @@ impl Egress {
     }
 }
 
-/// Whether activation runs off the launch path; on unless `SOMA_ASYNC_ACTIVATION` says `0`.
+/// Whether the session's own thread asks the broker; on unless `SOMA_ASYNC_ACTIVATION` says `0`.
 fn deferred_activation() -> bool {
     static MODE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *MODE.get_or_init(|| std::env::var("SOMA_ASYNC_ACTIVATION").map_or(true, |value| value != "0"))

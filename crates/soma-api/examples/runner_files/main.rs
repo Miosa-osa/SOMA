@@ -6,7 +6,6 @@
 //!
 //! ```sh
 //! SOMA_GENERATION_STORE=<prepared store> SOMA_HEAD_DIR=<head directory> \
-//! SOMA_ALLOW_UNCERTIFIED_GENERATION=1 \
 //! cargo run --release -p soma-api --example runner_files -- <state root> [image] [memory_mib] [storage_mib]
 //! ```
 //!

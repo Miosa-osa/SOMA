@@ -250,26 +250,18 @@ Decide whether the rule above is enough, or whether a new build should refuse to
 
 These were found while the records above were written and are not yet fixed.
 
-- The comment on `activation` in `crates/soma-local/src/backend/kvm/network.rs` still describes a launch that returns before its network is proven; [ADR 0086](0086-launch-reports-only-a-proven-network.md) names it.
-- The module comment of `crates/soma-api/examples/runner_files/main.rs` still tells its reader to export `SOMA_ALLOW_UNCERTIFIED_GENERATION`, which no code reads.
-  The scripts no longer export it, and the benchmark harness under `benchmarks/local_alpha` no longer reads it or forwards it to the engines it starts.
-  An earlier revision of this list and of the claim ledger said no code read it while that harness still did.
-  The harness's provenance keeps the member `allow_uncertified_generation` and always records it false, so retained results still validate; retained evidence logs still name the variable, as a record of what was set at the time.
-  The launch command in `docs/product/guides/templates.md` still sets it, to no effect.
 - A sandbox reached through the wrong backend is refused as a state-store failure of kind `Corrupt`, which reads as a damaged store (ADR 0114).
 - The verification gate of [ADR 0034](0034-per-sandbox-state-and-suspension.md) that asks for two concurrent resumes of one Suspension contradicts the code, which resumes a Suspension once (ADR 0108).
 - No test was found for the two `409` answers of a resize (ADR 0111).
-- The directory trees in `docs/engineering/architecture/module-map.md` still list seven files that no longer exist under those names: `request.rs` and `platform.rs` of `soma-vmm`, `x86_64/cmdline.rs`, `x86_64/cpuid.rs` and `virtio/devices/block/backend.rs` of `soma-kvm`, and `generation/process/capture.rs` and `generation/process/supervise.rs` of `soma-generation`.
 - The seven Docker lifecycle tests in `crates/soma-local/tests/docker_lifecycle.rs` are ignored without a Docker daemon and no gate runs them.
 - Every launch that ends in its own failure with its cleanup complete settles as `NeverRan`, which says no machine was published and not that no guest ran: a launch whose guest booted and failed its readiness, and one the backend answered and the engine refused, settle the same as one the backend refused before it built anything.
   The record keeps neither the failure's kind nor how far the backend came, and the `Backend` trait has no contract for it, so telling them apart needs a new backend interface (ADR 0105).
-- The machine host's own deadline for an egress window is the fifteen minute ceiling and not the caller's `ttl_ms`, because an open does not carry it; `soma-api` states the same ceiling a second time in `MAX_WINDOW`, and the module comment of `crates/soma-api/src/egress.rs` still says the host holds no timer (ADR 0096).
+- The machine host's own deadline for an egress window is the fifteen minute ceiling and not the caller's `ttl_ms`, because an open does not carry it (ADR 0096).
 - No test drives a workspace start that a termination claimed, and none drives the file store's turn from two processes (ADR 0105).
 - No test launches a machine from a Suspension, so the order in which a resume notes its mark as `unsure` and launches is read from the code and not run (ADR 0105).
 - At the runner's recovery, a sandbox whose deny the host answers while still open is logged and never asked again, because the runner records a deny as owed only for a failed open (ADR 0096).
 - An automatic host port of a network assignment written before ports were recorded is unknown to the ledger, so a later claim can still be given it; closing that needs the port read back from the kernel's translation table (ADR 0083).
 - A jail leaves no record beside a socket when its host is killed between building it and writing the record, when it is prewarmed for no Instance, and when the process holds its own machine (ADR 0098).
 - The line of `LocalRuntime::destroy_machine` that refuses a destroy whose checkpoint listing failed has no test, because a runtime with hosted machines cannot be opened without KVM (ADR 0104).
-- `crates/soma-local/src/backend/kvm/jailed/primed/tests/pairing.rs` builds its unpaired worker with control protocol 3 written as a literal, so since the protocol became 4 that worker is refused for its protocol as well as for the release the test names (ADR 0087).
 - A restore and a fork on the public runner are bounded by the create limit and by no tenant's share of the workers (ADR 0079).
 - A Docker container created for the `eco` tier was never started, so the weight the kernel gives it was not observed (ADR 0092).

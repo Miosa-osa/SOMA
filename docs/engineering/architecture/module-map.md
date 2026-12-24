@@ -137,7 +137,12 @@ crates/soma-vmm/src/
   lib.rs
   ids.rs
   spec.rs
-  request.rs
+  request/
+    mod.rs
+    command.rs
+    error.rs
+    lifecycle.rs
+    limits.rs
   error.rs
   receipt.rs
   machine/
@@ -147,7 +152,16 @@ crates/soma-vmm/src/
     stop.rs
     fault.rs
   operation.rs
-  platform.rs
+  platform/
+    mod.rs
+    interface.rs
+    kvm.rs
+    kvm/
+    outcome.rs
+    progress.rs
+    readiness.rs
+    restore.rs
+    unavailable.rs
   tests/
     execute.rs
     launch.rs
@@ -184,9 +198,9 @@ The types are technical dimensions rather than hardcoded product tiers.
 Provider plans, quota policy, host placement, NUMA selection, and billing remain outside the VMM.
 Generation and host compatibility constrain valid dimensions without silently rounding to another shape.
 
-### `request.rs`
+### `request/`
 
-`request.rs` owns `Launch`, `Execute`, and `Stop` plus their validated fields.
+`request/` owns `Launch`, `Execute`, and `Stop` plus their validated fields.
 It binds every mutating request to an `OperationId`.
 Phase 0 replay compares the complete Rust request structurally because no canonical wire encoding or request fingerprint exists yet.
 Phase 0 accepts logical identities, an exact Generation and Machine specification, and bounded command values rather than host paths, TAP names, device names, and provider credentials.
@@ -240,9 +254,9 @@ No other Phase 0 operation repeats work under the same `OperationId`.
 This module does not become a host-wide durable journal.
 The node-local allocator owns unassigned worker and resource inventory, while cross-process operation durability and fleet recovery remain operator responsibilities.
 
-### `platform.rs`
+### `platform/`
 
-`platform.rs` is the private seam through which the Machine lifecycle obtains host behavior.
+`platform/` is the private seam through which the Machine lifecycle obtains host behavior.
 The production adapter will delegate Linux x86_64 KVM capability work to `soma-kvm` when that adapter is implemented.
 A deterministic adapter may exercise the same Machine interface in platform-neutral tests without pretending to certify KVM behavior.
 
@@ -279,9 +293,10 @@ crates/soma-kvm/src/
   x86_64/
     boot_info.rs
     channel.rs
-    cmdline.rs
     console_tap.rs
-    cpuid.rs
+    cpuid/
+      mod.rs
+      tests.rs
     devices.rs
     elf.rs
     elf/
@@ -356,7 +371,11 @@ crates/soma-kvm/src/
       service.rs
       block.rs
       block/
-        backend.rs
+        backend/
+          mod.rs
+          detached.rs
+          memory.rs
+          reads_tests.rs
         execute.rs
         hostile_tests.rs
         identity_tests.rs
@@ -531,7 +550,7 @@ Every read and write is range-checked against registered regions before any byte
 
 `devices/` holds the five v1 device models behind that seam, each as one parser over validated chains, one backend seam that accepts only validated operations, and one fixed little-endian identity record with a version byte.
 `devices/segments.rs` copies bytes between validated chain segments and host buffers through the checked guest-memory seam, and `devices/service.rs` is the budgeted loop that pops chains, hands them to a `ChainHandler`, publishes used lengths, skips hostile chains with a counter, and stops the device with `DEVICE_NEEDS_RESET` on a fault.
-`devices/block.rs` is virtio-blk for the immutable root and private overlay roles with a request parser in `block/request.rs`, execution in `block/execute.rs`, and the `BlockBackend` seam with a positional-I/O file backend in `block/backend.rs`.
+`devices/block.rs` is virtio-blk for the immutable root and private overlay roles with a request parser in `block/request.rs`, execution in `block/execute.rs`, and the `BlockBackend` seam with a positional-I/O file backend in `block/backend/`.
 `block/backend/detached.rs` declares an admitted private-head shape without holding storage authority, while `block/attachment.rs` replaces it only with an exact-capacity writable backend after assignment.
 `devices/net.rs` is virtio-net with the all-zero 12-byte header check in `net/frame.rs`, the `NetBackend` seam with a preopened TAP backend and a shared-queue loopback in `net/backend.rs`, and buffer-first receive delivery in `net/rx.rs` behind a host-controlled link gate.
 `devices/vsock.rs` is virtio-vsock with header validation in `vsock/packet.rs`, checked credit accounting in `vsock/credit.rs`, the single-connection `HostEndpoint` in `vsock/connection.rs`, guest-to-host handling in `vsock/tx.rs`, packet selection in `vsock/outbound.rs`, and receive and event delivery in `vsock/rx.rs`.
@@ -679,10 +698,8 @@ crates/soma-generation/src/
   generation/overlay/tools.rs
   generation/overlay/verify.rs
   generation/process.rs
-  generation/process/capture.rs
   generation/process/control.rs
   generation/process/pinned.rs
-  generation/process/supervise.rs
   generation/publish.rs
   generation/request.rs
   generation/tar_stream.rs
@@ -1208,7 +1225,7 @@ These names are ownership decisions rather than permission to create empty crate
 ## Internal seams and adapters
 
 An internal seam is justified when behavior actually varies or when it protects a deep unsafe responsibility.
-The initial real variation is target host access through `platform.rs`, the development-only macOS runtime boundary, and deterministic test adapters.
+The initial real variation is target host access through `platform/`, the development-only macOS runtime boundary, and deterministic test adapters.
 Future seams require evidence from at least two meaningful adapters or a security reason that makes isolation independently valuable.
 
 Mocks that restate each implementation call are rejected.

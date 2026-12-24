@@ -17,8 +17,9 @@
 //! asked for it: a window that was open is closed, and a sandbox that holds none answers that it
 //! has nothing to change. A sandbox that does not answer stays owed, and the sweep keeps asking.
 //! A host whose backend can hold no window is not asked: nothing there is owed a deny.
-//! Between the end of one process and the start of the next nothing closes a window; the host's
-//! broker holds no timer of its own.
+//! Between the end of one process and the start of the next no window is closed at its own time.
+//! The machine host closes it at the longest time a window may have
+//! ([`soma_local::MAX_EGRESS_WINDOW`]); the host's broker holds no timer of its own.
 
 use std::{
     collections::HashSet,

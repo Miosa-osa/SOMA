@@ -17,7 +17,9 @@ use std::{
 use super::ids::SandboxId;
 
 /// The longest a window may stay open. A caller that needs longer opens another.
-pub const MAX_WINDOW: Duration = Duration::from_mins(15);
+///
+/// It is the ceiling the machine host itself closes a window at, so none is recorded for longer.
+pub const MAX_WINDOW: Duration = soma_local::MAX_EGRESS_WINDOW;
 /// The longest `window_id` a caller may name.
 pub const MAX_WINDOW_ID_BYTES: usize = 64;
 

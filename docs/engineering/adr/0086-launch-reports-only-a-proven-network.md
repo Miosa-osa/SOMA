@@ -26,8 +26,6 @@ A jailed worker is not affected: `soma-local` already activated its network sync
   Latency figures measured on that path with deferral on exclude that time and are not comparable with this build.
 - A network refusal is now a failed launch instead of a failed first command.
 - `SOMA_ASYNC_ACTIVATION` no longer changes when a launch returns, only which thread asks the broker.
-  A remaining item: the comment on `activation` in `crates/soma-local/src/backend/kvm/network.rs` still says a deferred activation runs in the background while everything that needs the network waits for it, and that setting the variable to `0` restores the synchronous exchange.
-  Both read as if a launch could return before its network is proven, which is no longer so; the comment is to be corrected when that file is next changed.
 - Returning early again needs a new decision, and a state other than ready to publish until the session has settled.
 
 ## Evidence
