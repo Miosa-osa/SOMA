@@ -210,6 +210,7 @@ mod keyring;
 mod reclaim;
 mod repair;
 mod takeover;
+mod unfinished;
 
 use repair::Recording;
 

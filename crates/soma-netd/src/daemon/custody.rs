@@ -11,9 +11,18 @@
 
 use std::time::{Duration, Instant};
 
-use crate::{AssignmentRecord, Error};
+use crate::{Assigned, AssignmentRecord, Error, InstanceId, OperationId};
 
 use super::{Owned, Slot, State};
+
+/// The refusal of a request that found another one working on its slot for its whole patience.
+pub(super) const IN_FLIGHT: Error = Error::InvalidState("assignment in flight");
+
+/// The Instance and Launch operation one assignment holds.
+pub(super) fn operation_of(assigned: &Assigned) -> (InstanceId, OperationId) {
+    let record = assigned.record();
+    (record.instance, record.operation)
+}
 
 /// What became of an attempt to take the slot of a bundle for background work.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -58,7 +67,7 @@ impl State {
         let mut maps = self.maps();
         while maps.busy.contains(&slot) {
             let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-                return Err(Error::InvalidState("assignment in flight"));
+                return Err(IN_FLIGHT);
             };
             let waited = self.settled.wait_timeout(maps, left);
             maps = waited.unwrap_or_else(std::sync::PoisonError::into_inner).0;

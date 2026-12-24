@@ -59,8 +59,9 @@ impl DirectoryVolumes {
     ///
     /// # Errors
     ///
-    /// Returns the underlying [`io::Error`] when a directory cannot be created, a sidecar cannot
-    /// be read, or the mount table cannot be read to certify the root.
+    /// Returns the underlying [`io::Error`] when a directory cannot be created or listed, or the
+    /// mount table cannot be read to certify the root. A volume whose sidecar cannot be read is
+    /// named on the log, kept, and served to nobody.
     pub fn open(
         root: &Path,
         records: &Path,
@@ -98,8 +99,9 @@ impl DirectoryVolumes {
 
     /// Opens the store as [`Self::open_uncertified`] does, with the keyring the caller states.
     ///
-    /// The keyring is part of opening because opening finishes interrupted destroys, and one
-    /// finished against another keyring would leave the real key behind with no record of it.
+    /// The keyring is part of opening because opening finishes interrupted destroys and takes back
+    /// interrupted creates, and one finished against another keyring would leave the real key
+    /// behind with no record of it.
     ///
     /// # Errors
     ///
@@ -117,33 +119,13 @@ impl DirectoryVolumes {
             fs::create_dir_all(root)?;
         }
         fs::create_dir_all(records)?;
-        let mut state = BTreeMap::new();
-        let entries = match fs::read_dir(root) {
-            Ok(entries) => Some(entries),
-            Err(error) if !encrypted && error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error),
-        };
-        for entry in entries.into_iter().flatten() {
-            let entry = entry?;
-            if entry
-                .file_name()
-                .to_str()
-                .and_then(|name| VolumeId::from_hex(name).ok())
-                .is_none()
-            {
-                #[cfg(target_os = "linux")]
-                if encrypted {
-                    checkpoint::remove_interrupted_stage(&entry)?;
-                }
-                continue;
-            }
-            let path = entry.path().join(SIDECAR_FILE);
-            if let Ok(bytes) = fs::read(&path)
-                && let Ok(sidecar) = VolumeSidecar::decode(&bytes)
-            {
-                state.insert(sidecar.volume, sidecar);
-            }
+        if encrypted {
+            scan::undo_unfinished_creates(root, records, keys.as_ref());
         }
+        let scan::Scan {
+            volumes: state,
+            unreadable,
+        } = scan::scan(root, encrypted)?;
         reclaim::forget_ended(records, &state);
         let store = Self {
             root: root.to_path_buf(),
@@ -156,6 +138,7 @@ impl DirectoryVolumes {
             operations: Mutex::new(BTreeMap::new()),
         };
         store.resume_destroys();
+        store.report_unreadable(&unreadable);
         Ok(store)
     }
 
@@ -293,6 +276,7 @@ impl VolumeRepair for CleanRepair {
 #[cfg(any(target_os = "linux", all(unix, test)))]
 mod checkpoint;
 mod reclaim;
+mod scan;
 mod serve;
 mod workspace;
 

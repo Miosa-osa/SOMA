@@ -81,44 +81,35 @@ fn projection_rejects_sterile_after_assignment_and_records_after_death() {
     assert!(entry.was_assigned);
     assert_eq!(entry.last_step, Some(TransferStep::Identity));
     assert_eq!(entry.phase, Phase::Assigned);
-    ledger
-        .append(&record_at(RecordKind::Sterile, 1, claimed()))
-        .expect("append");
     assert_eq!(
-        ledger.entries(),
+        ledger.append(&record_at(RecordKind::Sterile, 1, claimed())),
         Err(LedgerError::Invariant {
             worker,
             kind: RecordKind::Sterile,
         })
     );
-    let dir = tempfile::tempdir().expect("tempdir");
-    let ledger = Ledger::open(dir.path()).expect("ledger");
-    ledger
-        .append(&record(RecordKind::Sterile, 2))
-        .expect("append");
     assert!(matches!(
-        ledger.entries(),
-        Err(LedgerError::Invariant {
-            kind: RecordKind::Sterile,
-            ..
-        })
+        ledger.append(&record(RecordKind::Sterile, 2)),
+        Err(LedgerError::Invariant { .. })
     ));
-    let dir = tempfile::tempdir().expect("tempdir");
-    let ledger = Ledger::open(dir.path()).expect("ledger");
-    for kind in [
-        RecordKind::Constructing,
-        RecordKind::ConstructFailed,
-        RecordKind::Sterile,
-    ] {
+    for kind in [RecordKind::Constructing, RecordKind::ConstructFailed] {
         ledger.append(&record(kind, 3)).expect("append");
     }
+    let dead = ledger.entry(record(RecordKind::Dead, 3).worker);
     assert!(matches!(
-        ledger.entries(),
+        ledger.append(&record(RecordKind::Suspect, 3)),
         Err(LedgerError::Invariant {
-            kind: RecordKind::Sterile,
+            kind: RecordKind::Suspect,
             ..
         })
     ));
+    assert_eq!(ledger.entry(record(RecordKind::Dead, 3).worker), dead);
+    // What was refused was not written, so the ledger still opens and still serves.
+    let entries = ledger.entries().expect("entries");
+    drop(ledger);
+    let reopened = Ledger::open(dir.path()).expect("reopen");
+    assert_eq!(reopened.records().expect("records").len(), 7);
+    assert_eq!(reopened.entries(), Ok(entries));
 }
 
 #[test]
@@ -127,7 +118,7 @@ fn projection_rejects_records_that_skip_a_phase_or_move_the_lease_generation() {
         let dir = tempfile::tempdir().expect("tempdir");
         let ledger = Ledger::open(dir.path()).expect("ledger");
         for record in records {
-            ledger.append(record).expect("append");
+            ledger.append(record)?;
         }
         ledger.entries().map(|entries| entries.len())
     };

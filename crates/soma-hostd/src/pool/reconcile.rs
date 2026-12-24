@@ -125,10 +125,20 @@ impl<L: WorkerLauncher, R: ResourceBroker> Pool<L, R> {
         let entries = self.ledger().entries()?;
         let boot = self.launcher().boot();
         let mut report = ReconcileReport::default();
-        for entry in entries.values() {
-            if !entry.phase.is_nonterminal() || self.find_slot(entry.worker).is_some() {
+        for worker in entries.into_keys() {
+            // In this order. A worker of this process gives up its slot only after its last
+            // record, so one with no slot whose entry is open now has no owner left that could
+            // close it meanwhile. The listing above says only which workers to ask about.
+            if self.find_slot(worker).is_some() {
                 continue;
             }
+            let current = self.ledger().entry(worker)?;
+            let Some(entry) = current
+                .as_ref()
+                .filter(|entry| entry.phase.is_nonterminal())
+            else {
+                continue;
+            };
             report.suspects += 1;
             let key = self.digest();
             self.record(
@@ -160,7 +170,7 @@ impl<L: WorkerLauncher, R: ResourceBroker> Pool<L, R> {
             let retain = entry.phase == Phase::Running && unproven;
             let mut capacity_restored = false;
             let (disposition, complete) = if retain {
-                let launched = self.ledger().shape_of(entry.key)?;
+                let launched = self.ledger().shape_of(entry.key);
                 let (fitted, reserved) = self.retain(entry, launched);
                 capacity_restored = reserved;
                 (ReconcileDisposition::Retained, fitted)

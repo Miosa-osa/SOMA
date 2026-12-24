@@ -2,7 +2,9 @@
 
 use std::path::Path;
 
-use super::super::{DirectoryVolumes, VolumeError, VolumeRecordKind, VolumeSidecar, VolumeState};
+use super::super::{
+    DirectoryVolumes, VolumeError, VolumeRecordKind, VolumeSidecar, VolumeState, scan,
+};
 use crate::VolumeId;
 use crate::volume::repair::CreateError;
 
@@ -21,11 +23,11 @@ impl DirectoryVolumes {
         file: &Path,
     ) -> Result<(), VolumeError> {
         self.require_room()?;
-        let fresh = !self.directory(volume).exists();
         self.begin_create(volume)?;
         let created = self.create_steps(volume, sidecar, file);
-        if created.is_err() && fresh {
-            self.undo_create(volume);
+        if created.is_err() {
+            // What is left when this fails too is removed by the next open.
+            scan::undo_create(&self.root, &self.records, self.keys.as_ref(), volume);
         }
         created
     }
@@ -34,6 +36,9 @@ impl DirectoryVolumes {
     ///
     /// An unfinished destroy of the same id is known only by its last record, so a create on top
     /// of it would hide the key that destroy still owes.
+    /// Anything already at the volume's path is a volume whose sidecar the store could not read.
+    /// A create over it would write the caller's tenant into the sidecar of another tenant's data
+    /// and replace its key, so it is refused before anything is written.
     pub(in crate::volume::store) fn begin_create(
         &self,
         volume: VolumeId,
@@ -41,22 +46,15 @@ impl DirectoryVolumes {
         if self.destroy_interrupted(volume) {
             return Err(VolumeError::Busy("a delete is in progress"));
         }
+        if self.occupied(volume) {
+            return Err(VolumeError::Busy("the volume path already holds data"));
+        }
         let fresh = !self.records.join(volume.hex()).exists();
         let begun = self.transition(VolumeRecordKind::CreateBegin, volume);
         if begun.is_err() && fresh {
             self.forget(volume);
         }
         begun
-    }
-
-    /// Takes back what a create that failed had written: its sidecar and directory, its key and
-    /// its records. Left there, the sidecar named a volume with no filesystem the next time the
-    /// store opened. Only a directory this create made is removed, so a path that already held
-    /// data (`Occupied`) is never touched.
-    fn undo_create(&self, volume: VolumeId) {
-        let _ = std::fs::remove_dir_all(self.directory(volume));
-        let _ = self.keys.destroy(volume);
-        self.forget(volume);
     }
 
     /// Refuses a new volume when the volume root has less free space than its reserve.
@@ -114,8 +112,8 @@ impl DirectoryVolumes {
 
     /// Creates the volume's file and filesystem at the class it was admitted with.
     ///
-    /// A refusal here is a volume that does not exist: the file is left as it was found, so a
-    /// later attach retries rather than inheriting a half-created volume.
+    /// A refusal here is a volume that does not exist: the create is taken back whole, so a later
+    /// attach retries rather than inheriting a half-created volume.
     fn make(&self, volume: VolumeId, file: &Path, class_gib: u32) -> Result<(), VolumeError> {
         let bytes = u64::from(class_gib) * GIB;
         self.repairs

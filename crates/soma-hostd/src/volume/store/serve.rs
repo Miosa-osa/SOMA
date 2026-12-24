@@ -129,6 +129,15 @@ impl VolumeStore for DirectoryVolumes {
         let file = self.file(request.volume);
         if existing.is_none() {
             self.create_volume(request.volume, &mut sidecar, &file)?;
+            // It exists from here on, whatever the rest of this attach answers. One the index did
+            // not hold could be neither attached again nor destroyed before a restart.
+            state.insert(
+                request.volume,
+                VolumeSidecar {
+                    state: VolumeState::Detached,
+                    ..sidecar.clone()
+                },
+            );
         }
         let receipt = self.repairs.repair(request.volume, &file);
         if !receipt.is_usable() {

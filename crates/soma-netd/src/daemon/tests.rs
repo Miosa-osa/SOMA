@@ -14,7 +14,7 @@ use std::{
 use soma::{HostBind, HostPort, PortPublication, TransportProtocol};
 use soma_guest::LaunchNetwork;
 
-use super::{Owned, Slot, State, startup, teardown};
+use super::{Owned, Slot, State, startup};
 use crate::{
     Assigned, AssignmentRecord, Broker, BundleNames, EgressClass, Error, Ipam, NetworkIntent,
     PeerIdentity, PortReservation, Reply, Step, SterileBundle, derive_macs, ingress,
@@ -119,6 +119,7 @@ fn no_socket(_: &PortPublication, _: u16) -> Result<PortReservation, Error> {
 }
 
 mod egress;
+mod release;
 mod restore;
 mod unowned;
 
@@ -194,7 +195,7 @@ fn a_start_binds_published_ports_again_and_every_complete_release_gives_them_up(
         .expect("release record");
     let peer = PeerIdentity::new(published.owner, 0, 1);
     assert_eq!(
-        teardown::release_request(&state, peer, slot),
+        release::asked(&state, peer, slot),
         Reply::Released { complete: true }
     );
     take(&publication, port).expect("a released bundle's host port is free again");

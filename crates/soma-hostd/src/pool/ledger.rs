@@ -9,6 +9,7 @@
 //! One process owns the directory at a time, and the records of long-closed workers are
 //! retired, so all that grows with the age of the host is sixteen bytes per retired operation.
 
+mod claim;
 mod error;
 mod files;
 mod fold;
@@ -22,11 +23,12 @@ use std::{
     fs::{self, File},
     path::{Path, PathBuf},
     sync::{
-        Mutex, MutexGuard,
+        Condvar, Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
     },
 };
 
+pub use claim::ClaimRecord;
 pub use error::LedgerError;
 pub use record::{RECORD_LEN, Record, RecordKind, now_nanos};
 
@@ -34,10 +36,7 @@ use fold::fold;
 use index::Index;
 use tombstones::Tombstones;
 
-use crate::{
-    InstanceId, LeaseGeneration, OperationId, PoolKeyDigest, RequestFingerprint, ValidShape,
-    WorkerId, WorkerLedgerEntry,
-};
+use crate::{InstanceId, OperationId, PoolKeyDigest, ValidShape, WorkerId, WorkerLedgerEntry};
 
 /// How many closed, once-claimed workers keep their records.
 ///
@@ -50,37 +49,6 @@ const RETAINED_CLOSED: usize = 4096;
 /// amount.
 const RETIRE_BATCH: usize = 64;
 
-/// One claim as the ledger recorded it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ClaimRecord {
-    /// The operation.
-    pub operation: OperationId,
-    /// The fingerprint.
-    pub fingerprint: RequestFingerprint,
-    /// The worker.
-    pub worker: WorkerId,
-    /// The lease generation.
-    pub lease_generation: LeaseGeneration,
-    /// The claim class code.
-    pub class: u8,
-}
-
-impl ClaimRecord {
-    /// Reads the claim one record states, when it states one.
-    fn of(record: &Record) -> Option<Self> {
-        if record.kind != RecordKind::Claiming {
-            return None;
-        }
-        Some(Self {
-            operation: record.operation?,
-            fingerprint: record.fingerprint?,
-            worker: record.worker,
-            lease_generation: record.lease_generation,
-            class: record.detail,
-        })
-    }
-}
-
 /// One ledger directory, owned exclusively for as long as this value lives.
 #[derive(Debug)]
 pub struct Ledger {
@@ -89,6 +57,8 @@ pub struct Ledger {
     /// The projection the hot paths read instead of the directory; it also serializes a
     /// retirement against a listing of the directory.
     index: Mutex<Index>,
+    /// Wakes an append waiting for an earlier record of the same worker to be written.
+    written: Condvar,
     /// The operations whose records were retired; taken after `index` where both are held.
     tombstones: Mutex<Tombstones>,
     /// The closed workers kept before the oldest are retired.
@@ -129,6 +99,7 @@ impl Ledger {
             root: root.to_path_buf(),
             next: AtomicU64::new(highest + 1),
             index: Mutex::new(index),
+            written: Condvar::new(),
             tombstones: Mutex::new(tombstones),
             retained,
             _owner: owner,
@@ -145,13 +116,30 @@ impl Ledger {
 
     /// Appends one record durably and returns its sequence number.
     ///
+    /// The record is checked against its worker's last one, and no other record of that worker is
+    /// written until this one is, so a caller that acts on an entry which has moved on, or whose
+    /// own earlier append failed, is refused here and can never write a ledger no start will read.
+    ///
     /// # Errors
     ///
-    /// Returns [`LedgerError::Contended`] when the name exists or [`LedgerError::Write`].
+    /// Returns [`LedgerError::Invariant`], with nothing written, for a record that may not follow
+    /// the worker's last one, [`LedgerError::Contended`] when the name exists, or
+    /// [`LedgerError::Write`].
     pub fn append(&self, record: &Record) -> Result<u64, LedgerError> {
-        let seq = self.next.fetch_add(1, Ordering::AcqRel);
-        files::append(&self.root, seq, record)?;
         let mut index = self.index();
+        while !index.begin(record)? {
+            index = self
+                .written
+                .wait(index)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        let seq = self.next.fetch_add(1, Ordering::AcqRel);
+        drop(index);
+        let written = files::append(&self.root, seq, record);
+        let mut index = self.index();
+        index.end(record.worker);
+        self.written.notify_all();
+        written?;
         if index.apply(seq, record) {
             self.retire(&mut index);
         }
@@ -229,6 +217,15 @@ impl Ledger {
         self.index().assigned_to(instance)
     }
 
+    /// Returns the entry of `worker` as its last record left it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LedgerError::Invariant`] once any record violated the state machine.
+    pub(crate) fn entry(&self, worker: WorkerId) -> Result<Option<WorkerLedgerEntry>, LedgerError> {
+        self.index().entry(worker)
+    }
+
     /// Returns whether any worker is still open.
     ///
     /// # Errors
@@ -247,9 +244,10 @@ impl Ledger {
         shapes::remember(&self.root, key, shape).map_err(|error| LedgerError::Open(error.kind()))
     }
 
-    /// The shape behind `key`, or none when the build that served it recorded no shapes.
-    pub(crate) fn shape_of(&self, key: PoolKeyDigest) -> Result<Option<ValidShape>, LedgerError> {
-        shapes::of(&self.root, key).map_err(|error| LedgerError::Read(error.kind()))
+    /// The shape behind `key`, or none when the build that served it recorded no shapes or the
+    /// file cannot be read: one lost size is no reason to serve neither Instances nor volumes.
+    pub(crate) fn shape_of(&self, key: PoolKeyDigest) -> Option<ValidShape> {
+        shapes::of(&self.root, key).ok().flatten()
     }
 
     /// Retires the workers that no longer answer anything, once enough have gathered.

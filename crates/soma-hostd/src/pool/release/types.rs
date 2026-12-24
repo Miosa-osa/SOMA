@@ -46,8 +46,19 @@ pub struct ReleaseEvidence {
     pub destroyed: DestroyOutcome,
     /// The resource release.
     pub released: ResourceRelease,
-    /// Whether every ledger record was written.
+    /// Whether the ledger recorded the end of the worker.
+    ///
+    /// When it did not, a later start may still find the worker open and take its Instance for a
+    /// running one.
     pub ledger: bool,
+}
+
+impl ReleaseEvidence {
+    /// Whether nothing of the worker is left, its open ledger entry included.
+    #[must_use]
+    pub const fn complete(&self) -> bool {
+        self.destroyed.complete && self.released.complete && self.ledger
+    }
 }
 
 /// Why a lifecycle call was refused.

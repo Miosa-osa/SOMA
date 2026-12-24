@@ -68,32 +68,39 @@ impl Traffic {
 /// Each teardown spawns privileged tools that wait on kernel locks, and a hundred spawned at
 /// once do not finish sooner than eight at a time; they miss the tool deadline instead, which
 /// turns a slow release into an incomplete one.
+/// One that finds no turn within the patience is told so, answers its peer while that still waits,
+/// and comes back for its turn.
 pub(super) struct Permits {
+    patience: Duration,
     free: Mutex<usize>,
     freed: Condvar,
 }
 
 impl Permits {
-    pub(super) const fn new(count: usize) -> Self {
+    pub(super) const fn new(count: usize, patience: Duration) -> Self {
         Self {
+            patience,
             free: Mutex::new(count),
             freed: Condvar::new(),
         }
     }
 
-    pub(super) fn acquire(&self) -> Permit<'_> {
-        let mut free = self
+    /// Takes one turn, or none when every one stayed taken for the whole patience.
+    pub(super) fn acquire(&self) -> Option<Permit<'_>> {
+        let free = self
             .free
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        while *free == 0 {
-            free = self
-                .freed
-                .wait(free)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut free = self
+            .freed
+            .wait_timeout_while(free, self.patience, |free| *free == 0)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0;
+        if *free == 0 {
+            return None;
         }
         *free -= 1;
-        Permit(self)
+        Some(Permit(self))
     }
 }
 

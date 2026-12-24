@@ -10,6 +10,8 @@
 //!
 //! Every lifecycle mutation commits, and its durable ledger record is written, before its reply
 //! is delivered, so an undelivered reply never means the mutation did not happen.
+//! The one reply sent earlier says so: a release that has to wait too long for its turn is
+//! answered as not complete, and is carried out after that.
 //! The peer recovers by operation identity: a lost `Claimed` reply is recovered by replaying
 //! the same Instance and Launch operation, which returns that same assignment; a lost
 //! `Activated` reply leaves a spent challenge that fails closed on replay; a lost `Released`

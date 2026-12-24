@@ -12,7 +12,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::VOLUME_FILE;
 #[cfg(target_os = "linux")]
-use super::{DirectoryVolumes, SIDECAR_FILE};
+use super::{DirectoryVolumes, SIDECAR_FILE, scan::ORIGIN};
 
 #[cfg(target_os = "linux")]
 mod import;
@@ -32,8 +32,6 @@ use stage::Staging;
 #[cfg(target_os = "linux")]
 pub(super) use stage::remove_interrupted_stage;
 
-#[cfg(target_os = "linux")]
-const ORIGIN: &str = "checkpoint-origin";
 const IO_FAILURE: VolumeError = VolumeError::Ledger("checkpoint volume storage");
 const BAD_SNAPSHOT: VolumeError =
     VolumeError::Geometry("the saved volume differs from its checkpoint");

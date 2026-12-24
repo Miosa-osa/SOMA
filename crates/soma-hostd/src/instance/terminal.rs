@@ -16,10 +16,12 @@ pub struct TerminalReceipt {
     pub instance: InstanceId,
     /// The worker that served it.
     pub worker: WorkerId,
-    /// Whether teardown and resource release both reported completion.
+    /// Whether teardown and resource release both reported completion and the ledger recorded the
+    /// end.
     ///
-    /// A receipt that is not complete is not a failure to destroy; it states that ownership
-    /// remains uncertain and is retained for reconciliation.
+    /// A receipt that is not complete is not a failure to destroy. Either something of the worker
+    /// may be left, and its capacity then stays counted for as long as this process runs, or the
+    /// ledger could not record the end, and a later start may then list the Instance again.
     pub complete: bool,
 }
 
@@ -48,7 +50,7 @@ impl<L: WorkerLauncher, R: ResourceBroker> Runtime<L, R> {
                 Ok(TerminalReceipt {
                     instance,
                     worker,
-                    complete: evidence.destroyed.complete && evidence.released.complete,
+                    complete: evidence.complete(),
                 })
             }
             // The pool no longer owns the worker, so the Instance is already terminal and the

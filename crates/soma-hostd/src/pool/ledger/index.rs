@@ -19,11 +19,36 @@ pub(super) struct Index {
     closed: VecDeque<WorkerId>,
     /// Closed workers no claim ever took; nothing can ask about them again.
     unclaimed: VecDeque<WorkerId>,
+    /// Workers with a record admitted and not yet written.
+    writing: BTreeSet<WorkerId>,
     /// The first violation; from then on the projection is not trusted and nothing is retired.
     fault: Option<LedgerError>,
 }
 
 impl Index {
+    /// Admits `record` as the next one of its worker, until [`Self::end`]; answers `false` while
+    /// an earlier record of that worker is still being written.
+    ///
+    /// The check is the fold itself, over a copy of the one entry the record touches.
+    pub(super) fn begin(&mut self, record: &Record) -> Result<bool, LedgerError> {
+        if self.writing.contains(&record.worker) {
+            return Ok(false);
+        }
+        let mut trial: BTreeMap<_, _> = self
+            .entries
+            .get(&record.worker)
+            .map(|entry| (record.worker, entry.clone()))
+            .into_iter()
+            .collect();
+        fold(&mut trial, 0, record)?;
+        Ok(self.writing.insert(record.worker))
+    }
+
+    /// Ends the write [`Self::begin`] admitted, whether or not it succeeded.
+    pub(super) fn end(&mut self, worker: WorkerId) {
+        self.writing.remove(&worker);
+    }
+
     /// Folds one durable record in and returns whether it closed its worker.
     pub(super) fn apply(&mut self, seq: u64, record: &Record) -> bool {
         self.sequences.entry(record.worker).or_default().push(seq);
@@ -67,6 +92,11 @@ impl Index {
             .get(&instance)
             .and_then(|worker| self.entries.get(worker))
             .cloned())
+    }
+
+    pub(super) fn entry(&self, worker: WorkerId) -> Result<Option<WorkerLedgerEntry>, LedgerError> {
+        self.trusted()?;
+        Ok(self.entries.get(&worker).cloned())
     }
 
     pub(super) fn has_nonterminal(&self) -> Result<bool, LedgerError> {

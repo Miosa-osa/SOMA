@@ -71,6 +71,7 @@ mod teardown;
 
 use claim::claim;
 use connect::connect;
+use custody::operation_of;
 use delivery::deliver;
 pub use egress::EGRESS_ANSWER_CEILING;
 use endpoints::Endpoints;
@@ -155,7 +156,7 @@ impl State {
             target,
             gate: RwLock::new(()),
             traffic: Traffic::new(),
-            teardowns: Permits::new(MAX_TEARDOWNS),
+            teardowns: Permits::new(MAX_TEARDOWNS, teardown::TURN_PATIENCE),
             recovered: Mutex::new(Endpoints::default()),
             reserve: crate::ingress::reserve_at,
             stopping: AtomicBool::new(false),
@@ -232,12 +233,6 @@ impl State {
         }
         false
     }
-}
-
-/// The Instance and Launch operation one assignment holds.
-fn operation_of(assigned: &Assigned) -> (InstanceId, OperationId) {
-    let record = assigned.record();
-    (record.instance, record.operation)
 }
 
 /// Prepares `prepared` bundles and serves requests until the listener fails.
@@ -336,10 +331,12 @@ fn serve_connection(
             Ok(request) if authority.permits(&peer, Capability::required_for(&request)) => {
                 handle(state, request, connection, peer)
             }
-            Ok(_) => Reply::Failed(error_code(&Error::Unauthorized("peer capability"))),
-            Err(error) => Reply::Failed(error_code(&error)),
+            Ok(_) => Some(Reply::Failed(error_code(&Error::Unauthorized(
+                "peer capability",
+            )))),
+            Err(error) => Some(Reply::Failed(error_code(&error))),
         };
-        if deliver(connection.as_fd(), &reply.encode()).is_err()
+        if reply.is_some_and(|reply| deliver(connection.as_fd(), &reply.encode()).is_err())
             || state.stopping.load(Ordering::Acquire)
         {
             return;
@@ -347,7 +344,13 @@ fn serve_connection(
     }
 }
 
-fn handle(state: &State, request: Request, connection: &OwnedFd, peer: PeerIdentity) -> Reply {
+/// Serves one request and returns the reply, or none when the peer was already answered.
+fn handle(
+    state: &State,
+    request: Request,
+    connection: &OwnedFd,
+    peer: PeerIdentity,
+) -> Option<Reply> {
     match request {
         Request::Reconcile => {
             let _exclusive = state
@@ -361,7 +364,8 @@ fn handle(state: &State, request: Request, connection: &OwnedFd, peer: PeerIdent
                     .get(&(bundle, generation))
                     .is_some_and(|owned| owned.assigned.current.egress().forwards())
             };
-            match crate::reconcile::reconcile_with(&state.broker, &window_open) {
+            let reconciled = crate::reconcile::reconcile_with(&state.broker, &window_open);
+            Some(match reconciled {
                 Ok(report) => {
                     let (consistent, drifted, orphaned) = report.counts();
                     Reply::Reconciled {
@@ -372,7 +376,7 @@ fn handle(state: &State, request: Request, connection: &OwnedFd, peer: PeerIdent
                     }
                 }
                 Err(error) => Reply::Failed(error_code(&error)),
-            }
+            })
         }
         lifecycle => {
             let _shared = state
@@ -389,8 +393,8 @@ fn handle_lifecycle(
     request: Request,
     connection: &OwnedFd,
     peer: PeerIdentity,
-) -> Reply {
-    match request {
+) -> Option<Reply> {
+    Some(match request {
         Request::Claim {
             instance,
             operation,
@@ -411,7 +415,7 @@ fn handle_lifecycle(
             receipt,
         } => activation::activate_request(state, peer, (bundle, generation), &receipt),
         Request::Release { bundle, generation } => {
-            release_request(state, peer, (bundle, generation))
+            return release_request(state, connection, peer, (bundle, generation));
         }
         Request::Connect {
             instance,
@@ -426,7 +430,7 @@ fn handle_lifecycle(
         ),
         change @ Request::SetEgress { .. } => egress::set_egress(state, connection, peer, &change),
         Request::Reconcile => Reply::Failed(error_code(&Error::InvalidState("reconcile"))),
-    }
+    })
 }
 
 /// The directory that holds this broker's ledger and namespace pins.

@@ -110,8 +110,27 @@ impl<L: WorkerLauncher, R: ResourceBroker> Pool<L, R> {
             }
             Err(_) => self.orphan(handle, resources),
         };
-        self.release_capacity(reservation);
+        self.settle_capacity(reservation, disposition.destroyed, disposition.released);
         disposition
+    }
+
+    /// Returns the capacity of a torn down worker, once its teardown proved that nothing of it is
+    /// left.
+    ///
+    /// One that proved less may still use what it was admitted for. Its capacity stays counted
+    /// for as long as this process runs, because nothing tears a closed worker down again. Its
+    /// Launch is over either way, so the concurrent-launch slot is always given back.
+    pub(crate) fn settle_capacity(
+        &self,
+        mut reservation: Option<Reservation>,
+        destroyed: DestroyOutcome,
+        released: ResourceRelease,
+    ) {
+        if destroyed.complete && released.complete {
+            self.release_capacity(reservation);
+        } else {
+            self.capacity_launched(&mut reservation);
+        }
     }
 
     pub(crate) fn destroy_owned(
@@ -119,7 +138,7 @@ impl<L: WorkerLauncher, R: ResourceBroker> Pool<L, R> {
         mut owned: Owned<L::Handle>,
         reason: DestroyReason,
     ) -> ReleaseEvidence {
-        self.release_capacity(owned.reservation.take());
+        let reservation = owned.reservation.take();
         let (id, generation, destroying) = match owned.worker {
             OwnedWorker::Assigned(worker) => (worker.id(), worker.generation(), worker.destroy()),
             OwnedWorker::Running(worker) => (worker.id(), worker.generation(), worker.destroy()),
@@ -127,6 +146,7 @@ impl<L: WorkerLauncher, R: ResourceBroker> Pool<L, R> {
         let Ok(destroying) = destroying else {
             let disposition =
                 self.orphan(owned.handle, Resources::<R::Sterile>::Assigned(owned.refs));
+            self.settle_capacity(reservation, disposition.destroyed, disposition.released);
             return ReleaseEvidence {
                 worker: id,
                 lease_generation: generation,
@@ -136,13 +156,15 @@ impl<L: WorkerLauncher, R: ResourceBroker> Pool<L, R> {
                 ledger: false,
             };
         };
-        self.teardown(
+        let evidence = self.teardown(
             destroying,
             owned.handle,
             owned.identity,
             Resources::Assigned(owned.refs),
             reason,
-        )
+        );
+        self.settle_capacity(reservation, evidence.destroyed, evidence.released);
+        evidence
     }
 
     fn teardown(
@@ -155,20 +177,22 @@ impl<L: WorkerLauncher, R: ResourceBroker> Pool<L, R> {
     ) -> ReleaseEvidence {
         let id = worker.id();
         let generation = worker.generation();
-        let mut ledger = self
-            .record(
-                &Record::new(RecordKind::Destroying, id, generation, self.digest())
-                    .detail(reason as u8)
-                    .identity(identity),
-            )
-            .is_ok();
+        let destroying = Record::new(RecordKind::Destroying, id, generation, self.digest())
+            .detail(reason as u8)
+            .identity(identity);
+        let begun = self.record(&destroying).is_ok();
         let destroyed = match handle {
             Some(handle) => handle.destroy(),
             None if identity.process != 0 => self.launcher().terminate(identity),
             None => no_process(),
         };
         let released = self.release_resources(resources);
-        ledger &= self
+        if !begun {
+            // The ledger takes no `Dead` without it, and a start would bring back an Instance whose
+            // last record says it runs. Whether this one worked shows in the next.
+            let _ = self.record(&destroying);
+        }
+        let ledger = self
             .record(
                 &Record::new(RecordKind::Dead, id, generation, self.digest()).detail(reason as u8),
             )

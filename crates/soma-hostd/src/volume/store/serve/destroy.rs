@@ -40,6 +40,11 @@ impl DirectoryVolumes {
                 }
                 true
             }
+            // Its data is there and its Instance is not known, so it can be neither erased for
+            // this caller nor called gone.
+            None if self.occupied(volume) => {
+                return Err(VolumeError::Ledger("the volume's sidecar cannot be read"));
+            }
             // Destroying a volume that is already gone reaches the same terminal state, so a
             // replay after a lost answer succeeds rather than reporting a volume nobody owns.
             None => return Ok(()),

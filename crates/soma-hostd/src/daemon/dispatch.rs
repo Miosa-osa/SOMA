@@ -35,7 +35,7 @@ pub fn handle<L: WorkerLauncher, R: ResourceBroker, V: VolumeStore>(
             Ok(evidence) => {
                 let _ = pool.replenish();
                 Reply::Released {
-                    complete: evidence.destroyed.complete && evidence.released.complete,
+                    complete: evidence.complete(),
                 }
             }
             Err(error) => Reply::Failed(failure_code(lifecycle_failure_code(&error))),

@@ -140,32 +140,45 @@ fn a_kept_instance_is_counted_at_the_shape_it_was_launched_with() {
     );
     let runtime = Runtime::new(Arc::clone(&second));
     runtime.destroy(instance(1)).expect("destroy");
-    assert!(second.claim(op(4), intent(4).fingerprint()).is_ok());
+    let claim = second
+        .claim(op(4), intent(4).fingerprint())
+        .expect("room beside one");
+    let small = MEMORY + overhead;
+    assert_eq!(counted.usage().guaranteed_bytes, LARGE + overhead + small);
     runtime.destroy(instance(2)).expect("destroy");
-    assert_eq!(counted.usage().guaranteed_bytes % (MEMORY + overhead), 0);
+    assert_eq!(counted.usage().guaranteed_bytes, small);
+    drop(claim);
+    assert_eq!(counted.usage().guaranteed_bytes, 0);
 }
 
-/// A ledger that holds no shape for a kept Instance says so instead of claiming to have sized it.
+/// A ledger with no shape for a kept Instance, or one that cannot be read, says so instead of
+/// claiming to have sized it, and stops nothing.
 #[test]
 fn a_kept_instance_of_unknown_size_is_reported_as_such() {
-    let first = harness(limits(1, 2));
-    first.pool.replenish_blocking().expect("replenish");
-    first.runtime.launch(&intent(1)).expect("launch");
-    let dir = first.dir;
-    drop((first.runtime, first.pool));
-    for entry in std::fs::read_dir(dir.path()).expect("ledger") {
-        let path = entry.expect("entry").path();
-        if path.extension().is_some_and(|kind| kind == "shape") {
-            std::fs::remove_file(path).expect("a ledger of a build that kept no shapes");
+    for damaged in [false, true] {
+        let first = harness(limits(1, 2));
+        first.pool.replenish_blocking().expect("replenish");
+        first.runtime.launch(&intent(1)).expect("launch");
+        let dir = first.dir;
+        drop((first.runtime, first.pool));
+        for entry in std::fs::read_dir(dir.path()).expect("ledger") {
+            let path = entry.expect("entry").path();
+            if path.extension().is_some_and(|kind| kind == "shape") {
+                if damaged {
+                    std::fs::write(path, b"cut").expect("a damaged shape");
+                } else {
+                    std::fs::remove_file(path).expect("a ledger of a build that kept no shapes");
+                }
+            }
         }
-    }
 
-    let counted = admission();
-    let second = restarted(dir.path(), BootMark::current(), 2 * MEMORY, &counted);
-    let report = second.reconcile().expect("reconcile");
-    assert!(report.findings.iter().any(|finding| {
-        finding.disposition == ReconcileDisposition::Retained && !finding.capacity_restored
-    }));
-    assert!(report.to_string().contains("unknown size"), "{report}");
-    assert_eq!(counted.usage().residents, 1);
+        let counted = admission();
+        let second = restarted(dir.path(), BootMark::current(), 2 * MEMORY, &counted);
+        let report = second.reconcile().expect("reconcile");
+        assert!(report.findings.iter().any(|finding| {
+            finding.disposition == ReconcileDisposition::Retained && !finding.capacity_restored
+        }));
+        assert!(report.to_string().contains("unknown size"), "{report}");
+        assert_eq!(counted.usage().residents, 1);
+    }
 }

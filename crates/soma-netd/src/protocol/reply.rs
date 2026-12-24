@@ -22,9 +22,12 @@ pub enum Reply {
     },
     /// Activation completed.
     Activated,
-    /// Release completed; `complete` reports the final verification.
+    /// The release was served; `complete` reports the final verification.
+    ///
+    /// An incomplete one may also be a release still waiting for its turn, which the broker goes
+    /// on to serve; asked again, it is answered with what came of it.
     Released {
-        /// Whether the final live inspection found nothing owned.
+        /// Whether a final live inspection ran and found nothing owned.
         complete: bool,
     },
     /// Reconciliation counts.

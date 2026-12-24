@@ -19,8 +19,12 @@ use crate::{Error, PeerIdentity, Reply, Request, error_code};
 
 use super::{State, connect::authorize, teardown::HOLD_PATIENCE};
 
-/// The longest the broker takes to answer one egress change it has read: the wait for another
-/// request working on the bundle, and then the change.
+/// The longest the broker takes to answer one egress change it has begun to serve: the wait for
+/// another request working on the bundle, and then the change.
+///
+/// It leaves out the wait for the lifecycle gate, which a `Reconcile` request holds alone for as
+/// long as it runs. Nothing in this repository but the broker's tests sends one, so a deployment
+/// whose operator does can see a change answered later than this.
 ///
 /// A client that waits less gives up on changes that were made.
 pub const EGRESS_ANSWER_CEILING: Duration =

@@ -26,7 +26,7 @@ pub enum Reply {
     },
     /// Release completed.
     Released {
-        /// Whether teardown and release both reported completion.
+        /// Whether teardown and release both reported completion and the ledger recorded the end.
         complete: bool,
     },
     /// One worker's phase and generation.
@@ -76,7 +76,7 @@ pub enum Reply {
     Destroyed {
         /// The worker that served it.
         worker: WorkerId,
-        /// Whether teardown and release both reported completion.
+        /// Whether teardown and release both reported completion and the ledger recorded the end.
         complete: bool,
     },
     /// A volume is bound to its Instance; `state` and `repair` are stable vocabulary codes.

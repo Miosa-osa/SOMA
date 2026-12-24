@@ -16,8 +16,12 @@ use super::ClientError;
 
 /// How long the broker is given for each step of an exchange when the caller names no limit.
 ///
-/// Longer than the broker's own deadlines on what one request does, so it ends an exchange with
-/// a broker that has stopped answering and not one with a broker that is busy.
+/// The broker's other requests delay its answer by at most half of this, so a broker that is busy
+/// still answers. It is no bound on the work itself: a teardown runs several
+/// tools one after the other, and a host on which each of them nears its own deadline can take
+/// longer than this. The broker finishes a release cut off that way, and allows it to be asked
+/// again.
+/// Reconciliation, during which the broker serves nothing else, is outside both.
 pub(super) const EXCHANGE: Duration = Duration::from_mins(1);
 
 /// Connects to the broker at `path`, waiting at most `patience` for that and for each later packet.

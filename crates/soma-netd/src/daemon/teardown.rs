@@ -4,6 +4,9 @@
 //! teardown permit, so a burst of releases neither stalls claims nor overruns the tool deadline.
 //! It also waits for any other request working on the same bundle, so it never tears down an
 //! assignment an activation or an egress change is holding.
+//! A peer waits only so long for its answer, and one whose Launch failed asks once and keeps no
+//! name to ask again with. So a release that outlasts the patience of one of those waits is
+//! answered incomplete there and then, and goes on to tear the bundle down with nobody waiting.
 //! A bundle only the ledger still names, as every live Machine is after a broker restart, is
 //! released from its durable record, and only to the peer that record names.
 //! A record that is already released is answered from the record alone: its kernel objects were
@@ -18,33 +21,92 @@
 //! is the condition pruning itself required, and is refused as not assigned otherwise.
 //! Answered complete, it gives up the bundle's recovered host endpoints like any other release.
 
-use std::time::Duration;
+use std::{
+    cell::Cell,
+    os::fd::{AsFd, OwnedFd},
+    time::Duration,
+};
 
 use crate::{
     BundleNames, Error, PeerIdentity, Reply, error_code, release, release::nothing_remains,
     release_record,
 };
 
-use super::{Owned, Slot, State, operation_of};
+use super::{Owned, Slot, State, custody::IN_FLIGHT, deliver, operation_of, pacing::Permit};
 
 /// The longest a release waits for the request path to go quiet before it runs anyway.
 const RELEASE_PATIENCE: Duration = Duration::from_millis(500);
-/// The longest a release or an egress change waits for another request that is working on the
-/// same bundle.
+/// The longest an egress change waits for another request that is working on the same bundle, and
+/// the longest a release does before it answers.
 pub(super) const HOLD_PATIENCE: Duration = Duration::from_secs(10);
+/// The longest a release waits for one of the teardown permits before it answers.
+///
+/// With the two waits above it leaves half of the minute a client gives an exchange for the
+/// teardown itself when the permit comes in time.
+pub(super) const TURN_PATIENCE: Duration = Duration::from_secs(19);
 
-pub(super) fn release_request(state: &State, peer: PeerIdentity, slot: Slot) -> Reply {
+/// The peer of one release, which is answered once: with the outcome, or before it.
+struct Asker<'a> {
+    connection: &'a OwnedFd,
+    answered: Cell<bool>,
+}
+
+impl Asker<'_> {
+    /// Repeats `attempt`, which waits a bounded time, until it yields; the first one that does not
+    /// answers the peer that its release is not complete.
+    fn outlast<T>(&self, mut attempt: impl FnMut() -> Option<T>) -> T {
+        loop {
+            if let Some(outcome) = attempt() {
+                return outcome;
+            }
+            if !self.answered.get() {
+                let unfinished = Reply::Released { complete: false };
+                // A peer that cannot be answered now is given the outcome, and disconnected if it
+                // cannot be given that either.
+                self.answered
+                    .set(deliver(self.connection.as_fd(), &unfinished.encode()).is_ok());
+            }
+        }
+    }
+
+    /// Waits for a teardown permit, for as long as it takes.
+    fn turn<'s>(&self, state: &'s State) -> Permit<'s> {
+        self.outlast(|| state.teardowns.acquire())
+    }
+}
+
+/// Serves one release to its end, and returns the reply unless the peer was answered before it.
+pub(super) fn release_request(
+    state: &State,
+    connection: &OwnedFd,
+    peer: PeerIdentity,
+    slot: Slot,
+) -> Option<Reply> {
+    release_within(state, connection, peer, slot, HOLD_PATIENCE)
+}
+
+/// The same, answering once another request has held the bundle for `patience`.
+pub(super) fn release_within(
+    state: &State,
+    connection: &OwnedFd,
+    peer: PeerIdentity,
+    slot: Slot,
+    patience: Duration,
+) -> Option<Reply> {
+    let asker = Asker {
+        connection,
+        answered: Cell::new(false),
+    };
     state.traffic.wait_quiet(RELEASE_PATIENCE);
     // A peer that does not own the live assignment is refused inside `hold` and holds nothing,
     // so the hold this ends is always this request's own.
-    let result = state
-        .hold(slot, peer.uid(), HOLD_PATIENCE)
-        .and_then(|held| {
-            let released = release_held(state, peer, slot, held);
-            state.settle(slot);
-            released
-        });
-    match result {
+    let result = asker
+        .outlast(|| match state.hold(slot, peer.uid(), patience) {
+            Err(error) if error == IN_FLIGHT => None,
+            held => Some(held),
+        })
+        .and_then(|held| release_held(state, &asker, peer, slot, held));
+    let reply = match result {
         Ok(complete) => Reply::Released { complete },
         Err(error) => {
             // A refused release leaves the machine's cleanup unproven, so its delete fails; the
@@ -55,20 +117,25 @@ pub(super) fn release_request(state: &State, peer: PeerIdentity, slot: Slot) -> 
             );
             Reply::Failed(error_code(&error))
         }
-    }
+    };
+    (!asker.answered.get()).then_some(reply)
 }
 
-/// Releases a slot this request holds, and answers whether the release is verified complete.
+/// Releases a slot this request holds, ends that hold, and answers whether the release is
+/// verified complete.
 fn release_held(
     state: &State,
+    asker: &Asker<'_>,
     peer: PeerIdentity,
     slot: Slot,
     held: Option<Owned>,
 ) -> Result<bool, Error> {
     let Some(owned) = held else {
-        return release_recorded(state, peer, slot);
+        let released = release_recorded(state, asker, peer, slot);
+        state.settle(slot);
+        return released;
     };
-    let _turn = state.teardowns.acquire();
+    let _turn = asker.turn(state);
     let operation = operation_of(&owned.assigned);
     let record = owned.assigned.record().clone();
     let evidence = release(&state.broker, owned.assigned);
@@ -79,11 +146,17 @@ fn release_held(
     if evidence.recyclable {
         state.recycle(&record);
     }
+    state.settle(slot);
     Ok(evidence.complete)
 }
 
 /// Releases a bundle only the ledger names.
-fn release_recorded(state: &State, peer: PeerIdentity, slot: Slot) -> Result<bool, Error> {
+fn release_recorded(
+    state: &State,
+    asker: &Asker<'_>,
+    peer: PeerIdentity,
+    slot: Slot,
+) -> Result<bool, Error> {
     let entry = match state.broker.ledger().lookup(slot.0, slot.1) {
         Ok(entry) => entry,
         Err(Error::NotAssigned) => return release_unrecorded(state, slot),
@@ -100,7 +173,7 @@ fn release_recorded(state: &State, peer: PeerIdentity, slot: Slot) -> Result<boo
         state.recovered().released(slot);
         return Ok(true);
     }
-    let _turn = state.teardowns.acquire();
+    let _turn = asker.turn(state);
     let evidence = release_record(&state.broker, &entry.record);
     log_release(&entry.record, &evidence);
     if evidence.complete {

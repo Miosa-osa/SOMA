@@ -1,7 +1,7 @@
 //! What a stopped process may leave behind, who may pick it up, and what is let go over time.
 
 use super::*;
-use crate::ReconcileDisposition;
+use crate::{LeaseGeneration, ReconcileDisposition};
 
 /// One worker's whole life under its own operation, from construction to teardown.
 fn close(ledger: &Ledger, worker: u8) {

@@ -255,7 +255,7 @@ impl<L: WorkerLauncher, R: ResourceBroker> Pool<L, R> {
                     destroyed: attempt.handle.destroy(),
                     released: self.broker().release(&attempt.refs),
                 };
-                self.release_capacity(reservation);
+                self.settle_capacity(reservation, disposition.destroyed, disposition.released);
                 let fault = TransferFault::State(race);
                 return Err(failure(id, Some(TransferStep::Commit), fault, disposition));
             }

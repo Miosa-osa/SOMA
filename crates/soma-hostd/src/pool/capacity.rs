@@ -5,7 +5,7 @@
 //! atomically before it wins a slot and answers a refusal with the typed
 //! [`CapacityRejection`] naming the gate.
 //! The reservation travels with the worker: the transfer marks the Launch finished and every
-//! teardown, including the one a restart performs, returns it.
+//! teardown that proves nothing is left returns it.
 
 use std::sync::Arc;
 
