@@ -43,6 +43,21 @@ fn parent_of(path: &[u8]) -> Option<&[u8]> {
     Some(&parent[..named])
 }
 
+/// `path` without the trailing `.` names, each of which is the directory before it.
+///
+/// Making the parents of `/x/.` makes `/x` itself, so the name whose mode counts is `x`.
+fn without_trailing_dots(mut path: &[u8]) -> &[u8] {
+    while let Some(directory) = without_trailing_slashes(path).strip_suffix(b"/.") {
+        path = directory;
+    }
+    if path.is_empty() { b"/" } else { path }
+}
+
+fn without_trailing_slashes(path: &[u8]) -> &[u8] {
+    let end = path.iter().rposition(|byte| *byte != b'/');
+    &path[..end.map_or(0, |last| last + 1)]
+}
+
 impl<I: HostControlIo> RepairedHostControl<I> {
     /// Replaces the file at `path` with exactly `bytes`, for at most `maximum` of them.
     ///
@@ -130,6 +145,9 @@ impl<I: HostControlIo> RepairedHostControl<I> {
     /// guest's default. A directory whose mode could not be set is removed again, so a repeat
     /// does not find it and report success.
     ///
+    /// With `parents` and a mode, `/x/.` is `/x`, and an absent path that ends in `..` is refused
+    /// as the wrong kind: its last name is a directory this call would make only on the way.
+    ///
     /// The caller must have learned that the guest speaks level 2 before it states a mode.
     ///
     /// # Errors
@@ -148,8 +166,18 @@ impl<I: HostControlIo> RepairedHostControl<I> {
         let Some(mode) = mode else {
             return self.file(plain);
         };
+        let path = if parents {
+            without_trailing_dots(path)
+        } else {
+            path
+        };
         let (session, present) = self.file(FileRequest::Exists { path: path.into() })?;
         match present {
+            FileOutcome::Status { kind: None }
+                if parents && without_trailing_slashes(path).ends_with(b"/..") =>
+            {
+                return Ok((session, FileOutcome::Failed(FileFailure::WrongKind)));
+            }
             FileOutcome::Status { kind: None } => {}
             FileOutcome::Status {
                 kind: Some(EntryKind::Directory),

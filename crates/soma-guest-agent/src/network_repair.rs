@@ -22,7 +22,6 @@ use crate::ioctl;
 use self::encoding::{
     IFF_RUNNING, IFF_UP, IFREQ_DATA, IfReq, RouteEntry, flags_data, hwaddr_data, ifreq, inet_data,
 };
-use self::names::{hosts_file, resolver_file};
 
 mod down;
 mod encoding;
@@ -71,11 +70,24 @@ pub enum NetworkStep {
 
 /// Installs the fresh network identity from the launch page, its two files in `names`.
 ///
+/// `previous` is the network and hostname a resumed machine was suspended with. A machine that has
+/// one keeps the lines its workload wrote in the hosts file; a first boot has none to keep.
+///
 /// # Errors
 ///
 /// Returns [`NetworkStep::UnsupportedTarget`] when the compiled ABI is not the one whose
 /// request layouts are verified, otherwise the first failed step with its errno.
-pub fn repair(names: &Path, network: &LaunchNetwork, hostname: &str) -> Result<(), NetworkError> {
+pub fn repair(
+    names: &Path,
+    previous: Option<(&LaunchNetwork, &str)>,
+    next: (&LaunchNetwork, &str),
+) -> Result<(), NetworkError> {
+    install(next.0)?;
+    names::write_identity(names, previous, next)
+}
+
+/// Installs the address, link and route of `network`, and no file.
+fn install(network: &LaunchNetwork) -> Result<(), NetworkError> {
     target::require(target::COMPILED)?;
     let socket = control_socket()?;
     let flags = get_flags(&socket, INTERFACE, NetworkStep::LinkDown)?;
@@ -102,23 +114,21 @@ pub fn repair(names: &Path, network: &LaunchNetwork, hostname: &str) -> Result<(
     let loopback = get_flags(&socket, LOOPBACK, NetworkStep::LinkUp)?;
     set_flags(&socket, LOOPBACK, loopback | up, NetworkStep::LinkUp)?;
     set_flags(&socket, INTERFACE, flags | up, NetworkStep::LinkUp)?;
-    change_default_route(&socket, network.gateway(), true)?;
-    let hosts = hosts_file(hostname, network.address());
-    names::write(names, &resolver_file(network.resolver()), &hosts)
+    change_default_route(&socket, network.gateway(), true)
 }
 
 /// Replaces the address, route, and resolver of one authenticated restored network.
 ///
 /// A machine that was `forked` has a new hostname, so the hosts file in `names` is written even when
-/// the link is the source's, as between two sandboxes that hold no lease.
+/// the link is the source's, as between two sandboxes that hold no lease. Only the line that names
+/// `previous_hostname` is replaced there: the other lines are the workload's.
 ///
 /// # Errors
 /// Returns the first failed interface, route or file change with its errno.
 pub fn reconnect(
     names: &Path,
-    previous: &LaunchNetwork,
-    network: &LaunchNetwork,
-    hostname: &str,
+    (previous, previous_hostname): (&LaunchNetwork, &str),
+    (network, hostname): (&LaunchNetwork, &str),
     forked: bool,
 ) -> Result<(), NetworkError> {
     let same_link = previous.mac() == network.mac()
@@ -126,16 +136,19 @@ pub fn reconnect(
         && previous.prefix_length() == network.prefix_length()
         && previous.gateway() == network.gateway()
         && previous.resolver() == network.resolver();
-    if same_link && forked {
-        return names::write_hosts(names, &hosts_file(hostname, network.address()));
-    }
-    if same_link {
+    if same_link && !forked {
         return Ok(());
+    }
+    let last = (previous, previous_hostname);
+    let next = (network, hostname);
+    if same_link {
+        return names::write_hosts(names, &names::renamed_hosts(names, last, next));
     }
     target::require(target::COMPILED)?;
     let socket = control_socket()?;
     change_default_route(&socket, previous.gateway(), false)?;
-    repair(names, network, hostname)
+    install(network)?;
+    names::write_identity(names, Some(last), next)
 }
 
 /// Raises loopback and installs nothing else, for a machine with no network device.

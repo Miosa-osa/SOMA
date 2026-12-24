@@ -32,7 +32,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use crate::descendants;
-use crate::processes;
+use crate::processes::{self, running_threads};
 
 /// Whether a reading's time is up.
 type Clock<'a> = &'a dyn Fn() -> bool;
@@ -263,35 +263,6 @@ impl Table for Reading<'_> {
 /// command's deadline bounds the wait, and stopping would drop output on a guess.
 fn denied(listing: &str) -> bool {
     fs::read_dir(listing).is_err_and(|error| error.kind() == ErrorKind::PermissionDenied)
-}
-
-/// The threads of `pid` that have not exited; empty when the process has gone or only waits to
-/// be collected, and `None` when the reading `expired` with threads still to look at.
-fn running_threads(pid: i32, expired: &dyn Fn() -> bool) -> Option<Vec<i32>> {
-    let Ok(entries) = fs::read_dir(format!("/proc/{pid}/task")) else {
-        return Some(Vec::new());
-    };
-    let mut running = Vec::new();
-    for entry in entries.filter_map(Result::ok) {
-        if expired() {
-            return None;
-        }
-        let Some(thread) = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.parse().ok())
-        else {
-            continue;
-        };
-        if processes::text(&format!("/proc/{pid}/task/{thread}/stat"))
-            .ok()
-            .and_then(|stat| processes::parse(thread, &stat))
-            .is_some_and(|row| !row.zombie)
-        {
-            running.push(thread);
-        }
-    }
-    Some(running)
 }
 
 #[cfg(test)]

@@ -32,6 +32,8 @@ The facade gains three operations, and the routes gain optional fields that sele
    For an absent path the host makes the parents and then the last name alone, without `parents`, so that success proves this call made the directory.
    A last name that another process took in between is likewise handed to the plain request.
    A directory whose mode could not be set is removed again, so a repeat does not find it and report success.
+   With `parents` and a mode, `/x/.` means `/x`, and an absent path whose last name is `..` is refused as `wrong_kind`.
+   As first built, making the parents of either made the directory itself at the default mode, and the call reported success without the mode.
 3. `FileOperation::Replace { path, bytes }` replaces a file in one step.
    `filesystem/write` accepts `atomic`, which defaults to false.
    The host reads the target's kind and mode, creates a hidden sibling named `.soma-write-<random>` exclusively at that mode, fills it, and renames it over the target.
@@ -78,6 +80,7 @@ That is recorded in `README-pending-decisions.md`.
 ## Evidence
 
 Unit tests drive the host side of the replacement and the directory sequence against a scripted guest: the target is only ever inspected, the sibling is created at the old mode, a failed write or a failed creation removes it, and a mode is not applied to a directory already there, to a link to one, or to one another process made first.
+Another drives a path that ends in `.` and one that ends in `..`.
 Integration tests of the loopback routes show the fields reaching the engine as the new operations and a listing followed to its end by `next_offset`.
 `a_worker_from_another_commit_release_or_protocol_is_refused` in `crates/soma-vmm/src/control/pairing.rs` asserts that a worker stating protocol 3 is refused.
 Nothing was run against a real guest agent or on KVM.

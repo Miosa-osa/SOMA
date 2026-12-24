@@ -175,6 +175,41 @@ fn a_stated_mode_is_set_on_a_new_directory_and_never_on_one_already_there() {
 }
 
 #[test]
+fn a_stated_mode_reaches_the_directory_a_trailing_dot_names_or_the_call_is_refused() {
+    let absent = |request: &FileRequest| match request {
+        FileRequest::Exists { .. } => FileOutcome::Status { kind: None },
+        _ => FileOutcome::Done,
+    };
+    for path in [&b"/srv/secrets/."[..], b"/srv/secrets//././"] {
+        let (seen, outcome) = serve(
+            move |host| {
+                host.make_directory(path, true, Some(0o700))
+                    .map(|(_, it)| it)
+            },
+            4,
+            absent,
+        );
+        assert_eq!(outcome.expect("a session"), FileOutcome::Done);
+        assert_eq!(seen[1], "mkdir /srv true");
+        assert!(seen[3].starts_with("chmod /srv/secrets"), "{seen:?}");
+    }
+
+    let (seen, outcome) = serve(
+        |host| {
+            host.make_directory(b"/srv/a/..", true, Some(0o700))
+                .map(|(_, outcome)| outcome)
+        },
+        1,
+        absent,
+    );
+    assert_eq!(
+        outcome.expect("a session"),
+        FileOutcome::Failed(FileFailure::WrongKind)
+    );
+    assert_eq!(seen, vec!["exists /srv/a/.."]);
+}
+
+#[test]
 fn a_stated_mode_never_reaches_through_a_link_or_a_directory_another_made() {
     let make = |host: Repaired| {
         host.make_directory(b"/var/run", true, Some(0o700))

@@ -148,16 +148,27 @@ impl Session {
     /// search ends before it starts, which is right, because the number may be a stranger's.
     pub(super) fn end(self) {
         let until = Instant::now() + TEARDOWN_BUDGET;
+        let expired = || Instant::now() >= until;
+        // A process whose first thread has exited reads as a zombie while its others run on, and
+        // the kill still reaches those. One whose threads the time ran out on is killed as well.
+        let row = |pid| {
+            let mut process = processes::row(pid)?;
+            process.zombie = process.zombie
+                && (process.session != self.sid
+                    || processes::running_threads(pid, &expired)
+                        .is_some_and(|running| running.is_empty()));
+            Some(process)
+        };
         let mut gone = BTreeSet::new();
         while pidfd::signal(&self.shell, libc::SIGKILL) {
             let listed = descendants::other_pids();
-            let Some(members) = members(self.sid, listed, &processes::row, &mut gone) else {
+            let Some(members) = members(self.sid, listed, &row, &mut gone) else {
                 break;
             };
             for pid in members {
                 kill(pid);
             }
-            if Instant::now() >= until {
+            if expired() {
                 break;
             }
             thread::sleep(TEARDOWN_POLL);
@@ -266,34 +277,4 @@ fn set_nonblocking(fd: RawFd) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_job_that_ended_under_a_reading_is_worth_one_more_and_its_child_is_then_found() {
-        let row = |pid| {
-            let (session, zombie) = match pid {
-                30 => (30, true),
-                41 => (30, false),
-                50 => (50, false),
-                _ => return None,
-            };
-            Some(Process {
-                pid,
-                parent: 1,
-                group: pid,
-                session,
-                started: 1,
-                zombie,
-            })
-        };
-        let mut gone = BTreeSet::new();
-        let mut read = |listed: &[i32]| members(30, listed.to_vec(), &row, &mut gone);
-
-        // 40 forked 41 and exited after it was listed; 30 is the exited shell.
-        assert_eq!(read(&[30, 40, 50]), Some(vec![]));
-        assert_eq!(read(&[30, 41, 50]), Some(vec![41]));
-        // What was counted once, and a stranger, ask for no further reading.
-        assert_eq!(read(&[30, 40, 50]), None);
-    }
-}
+mod tests;

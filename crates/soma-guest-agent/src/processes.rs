@@ -89,6 +89,36 @@ pub fn row(pid: i32) -> Option<Process> {
     parse(pid, &text(&format!("/proc/{pid}/stat")).ok()?)
 }
 
+/// The threads of `pid` that have not exited; empty when the process has gone or only waits to
+/// be collected, and `None` when the reading `expired` with threads still to look at.
+#[must_use]
+pub fn running_threads(pid: i32, expired: &dyn Fn() -> bool) -> Option<Vec<i32>> {
+    let Ok(entries) = fs::read_dir(format!("/proc/{pid}/task")) else {
+        return Some(Vec::new());
+    };
+    let mut running = Vec::new();
+    for entry in entries.filter_map(Result::ok) {
+        if expired() {
+            return None;
+        }
+        let Some(thread) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse().ok())
+        else {
+            continue;
+        };
+        if text(&format!("/proc/{pid}/task/{thread}/stat"))
+            .ok()
+            .and_then(|stat| parse(thread, &stat))
+            .is_some_and(|row| !row.zombie)
+        {
+            running.push(thread);
+        }
+    }
+    Some(running)
+}
+
 /// The current time on the clock and in the unit `/proc/<pid>/stat` states start times in.
 ///
 /// A process started after this call reports a start time at or above the value returned, and
@@ -111,6 +141,46 @@ pub fn ticks_since_boot() -> u64 {
     seconds
         .saturating_mul(per_second)
         .saturating_add(nanoseconds.saturating_mul(per_second) / 1_000_000_000)
+}
+
+#[cfg(test)]
+extern "C" fn idle(_: *mut libc::c_void) -> *mut libc::c_void {
+    loop {
+        // SAFETY: `pause` takes no arguments and only suspends the calling thread.
+        unsafe { libc::pause() };
+    }
+}
+
+/// Forks a process in its own group that starts a second thread and then ends only its first,
+/// so its row in the process table reads as a zombie while it runs on with its descriptors.
+#[cfg(test)]
+pub(crate) fn leaderless() -> i32 {
+    // SAFETY: the child branch below calls only `setpgid`, `pthread_create`, and the raw
+    // `exit` system call before it stops, and touches none of this process's locks or
+    // allocations of its own; `pthread_create` allocates through the C library, whose `fork`
+    // leaves its allocator usable in the child.
+    let pid = unsafe { libc::fork() };
+    assert!(pid >= 0, "fork");
+    if pid == 0 {
+        // SAFETY: as above. `thread` is a live local the call writes one handle through, the
+        // attributes are null, and `idle` matches the signature a thread start needs. The raw
+        // `exit` ends this one thread; `_exit` is the fallback and ends the process.
+        unsafe {
+            libc::setpgid(0, 0);
+            let mut thread: libc::pthread_t = std::mem::zeroed();
+            if libc::pthread_create(
+                &raw mut thread,
+                std::ptr::null(),
+                idle,
+                std::ptr::null_mut(),
+            ) == 0
+            {
+                libc::syscall(libc::SYS_exit, 0);
+            }
+            libc::_exit(1);
+        }
+    }
+    pid
 }
 
 /// Starts `sleep` in a process group of its own, under a name whose fifteenth byte is the first

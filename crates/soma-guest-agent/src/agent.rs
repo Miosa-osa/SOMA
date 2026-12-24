@@ -102,10 +102,16 @@ pub fn run() -> ! {
     // disconnected wait. A resume writes fresh launch material and gets new entropy,
     // transport, network and session as a launch does, but keeps its session state.
     let mut workspace = boot::Workspace::new(declared.volume);
-    let mut parked = instance(controller, declared, false, &mut workspace);
+    let (mut parked, mut last) = instance(controller, declared, None, &mut workspace);
     loop {
-        parked = instance(parked, declared, true, &mut workspace);
+        (parked, last) = instance(parked, declared, Some(&last), &mut workspace);
     }
+}
+
+/// The identity a suspended Instance had when it was parked, whose lines are in the hosts file.
+struct Suspended {
+    binding: soma_guest::SessionBinding,
+    network: Option<soma_guest::LaunchNetwork>,
 }
 
 /// One Instance's life on this machine, from the parked launch-page wait to its suspension.
@@ -113,14 +119,14 @@ pub fn run() -> ! {
 /// It returns only when the host suspended the Instance, parked at the suspension point; a
 /// fault destroys the guest and a Shutdown powers it off, so neither comes back here.
 ///
-/// `resumed` is whether this machine was suspended and is now resumed, which only this
-/// agent's own memory can say: a resume keeps the session state a fresh Instance is given.
+/// `resumed` is what this machine was when it was suspended, if it is now resumed, which only
+/// this agent's own memory can say: a resume keeps the session state a fresh Instance is given.
 fn instance(
     controller: Controller<Captured>,
     declared: boot::Declared,
-    resumed: bool,
+    resumed: Option<&Suspended>,
     workspace: &mut boot::Workspace,
-) -> Controller<Captured> {
+) -> (Controller<Captured>, Suspended) {
     let (controller, material) =
         advance(controller.accept_material(
             launch_page::await_and_consume(PAGE_POLL).map_err(|_| Fault::LaunchPage),
@@ -154,7 +160,7 @@ fn instance(
         ),
     );
     let repaired = timings::measure(Measured::Identity, || {
-        if resumed {
+        if resumed.is_some() {
             identity::repair_resumed(network.time_sample_nanos())
         } else {
             identity::repair(binding.instance(), network.time_sample_nanos(), declared)
@@ -168,10 +174,14 @@ fn instance(
     // break every workload that binds to its own address.
     let installed = timings::measure(Measured::Network, || {
         if declared.net {
+            let previous = resumed.and_then(|last| {
+                let network = last.network.as_ref()?;
+                Some((network, identity::hostname(last.binding.instance())))
+            });
             network_repair::repair(
                 Path::new(network_repair::NAMES_DIRECTORY),
-                &network,
-                &hostname,
+                previous.as_ref().map(|(net, name)| (*net, name.as_str())),
+                (&network, &hostname),
             )
         } else {
             network_repair::repair_loopback_only()
@@ -215,7 +225,8 @@ fn instance(
             // and the session went with it; what is left is to park and say so.
             let (captured, ()) = advance(suspending.park(Ok(())));
             console::report(SUSPENSION_POINT_LINE);
-            captured
+            let network = current_network;
+            (captured, Suspended { binding, network })
         }
     }
 }
@@ -253,9 +264,8 @@ fn reconnect(
     if let Some(previous) = current_network {
         network_repair::reconnect(
             Path::new(network_repair::NAMES_DIRECTORY),
-            previous,
-            &network,
-            &identity::hostname(next.instance()),
+            (previous, &identity::hostname(binding.instance())),
+            (&network, &identity::hostname(next.instance())),
             forking,
         )
         .map_err(|_| Fault::Network)?;

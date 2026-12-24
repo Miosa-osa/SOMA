@@ -87,6 +87,15 @@ A pass now visits the members in the order `/proc` lists them and not by ascendi
   A link or a FIFO at one of these paths is now replaced by the file.
   Every resume of a parked sandbox with a network writes the last two, whether or not its network changed.
   A fork whose network is that of its source, as when neither holds a lease, writes `/etc/hosts` too; before, that file still named the source.
+  A fork, every resume of a parked sandbox, and a resident reconnect whose network changed replace only the line that is exactly the previous address and the previous hostname, and keep every other line byte for byte.
+  The agent keeps the address and hostname a sandbox was parked with in its own memory, so a resume knows which line is its own; only a first boot writes the whole file.
+  That line names the hostname of the resumed Instance, as the file did before, while the kernel hostname stays the one the sandbox was parked with ([ADR 0034](0034-per-sandbox-state-and-suspension.md)).
+  The resume was tested on the files alone, and none of this was run on KVM.
+  A missing `localhost` line is added at the top, and a missing line of the previous identity means that the new one is added at the end.
+  Before, the whole file was replaced with those two lines, so lines the workload had written were lost.
+  A line to which the workload added a name is the workload's and stays, so it can still name the source.
+  A file that is a link, is no regular file or is over 4 MiB is not read, and becomes the two lines as before.
+  A fork of a guest whose file cannot be written, for example one made immutable, still fails.
   A first version renamed a new file over all four each time; a review found that this failed the resume of a sandbox whose disk was full or that had mounted a file of its own on one of the paths, and left a container that had mounted the old file with the old content.
   The file in place keeps its owner and mode, and the new bytes go over the old ones before the rest is cut off, so a file that fits the blocks it has needs no free one.
   The repair still fails when the disk is full and one of the files is missing, empty, a link or a FIFO, and when a mount on one of the paths is read-only or no regular file.
@@ -98,6 +107,9 @@ A pass now visits the members in the order `/proc` lists them and not by ascendi
 
 When the control session fails with an I/O error and a new one is established, the agent closes the terminal session as a close request would, jobs included.
 The caller that held it is gone and its successor cannot name it.
+
+A close also ends a job whose first thread has exited while its others run on.
+The kernel shows such a process as exited, and it was never signalled before.
 
 ### The persistence gate
 
@@ -166,6 +178,8 @@ They run the executor on the host, not in a guest.
 - `a_listed_process_that_went_before_it_was_read_costs_one_more_pass_which_finds_its_child` covers the further reading of the sweep, and `a_job_that_ended_under_a_reading_is_worth_one_more_and_its_child_is_then_found` that of a terminal close, over a scripted table.
 - `a_held_terminal_shell_and_its_job_are_spared_when_the_times_say_they_are_the_commands` covers a terminal opened in the tick of the command, with a real shell whose start time is not before the command's.
 - `a_fork_names_itself_in_the_hosts_file_when_nothing_of_its_link_changed` covers the hosts file of such a fork and that a plain reconnect leaves the file alone, in a directory of the test's own.
+- `a_fork_keeps_every_line_of_the_hosts_file_but_the_source_s_own` covers the lines that are kept, and the files that are not read.
+- `closing_ends_a_job_whose_first_thread_has_exited` covers that close, with a real process.
 - `a_deep_line_of_descent_is_walked_once_and_a_pass_stops_when_its_time_does` counts the reads of a pass over a scripted table; no test measures how long a sweep takes.
 - `scripts/tests/persistence-gate-contract.sh` covers the gate against a fake adapter, with cases for a read that cannot be made, a survivor check that fails, a write that is dropped, a reboot and a restart that did not happen, and a restart into another binary than the one the evidence names.
 - `scripts/tests/stepa-gate-contract.sh` drives every adapter call, write, read, exec, stop, start, reboot, api-restart, the two identities, the runtime digest and an unknown one, through the generated adapter and the real helper against a strict ssh stub and a fake API, and runs gates 2 and 3 through them; before, it exercised `start` alone.

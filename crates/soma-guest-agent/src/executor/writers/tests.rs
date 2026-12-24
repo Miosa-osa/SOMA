@@ -1,7 +1,6 @@
 #![allow(unsafe_code)]
 
 use std::cell::Cell;
-use std::ffi::c_void;
 use std::fs::File;
 use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt as _;
@@ -184,51 +183,13 @@ fn a_pipe_is_told_by_its_link_text_and_a_file_named_like_one_is_not_a_pipe() {
     assert_eq!(reading(&pipes).holding(holder_pid), Holding::Gone);
 }
 
-extern "C" fn idle(_: *mut c_void) -> *mut c_void {
-    loop {
-        // SAFETY: `pause` takes no arguments and only suspends the calling thread.
-        unsafe { libc::pause() };
-    }
-}
-
-/// Forks a process in its own group that starts a second thread and then ends only its first,
-/// so its row in the process table reads as a zombie while it runs on with its descriptors.
-fn leaderless() -> i32 {
-    // SAFETY: the child branch below calls only `setpgid`, `pthread_create`, and the raw
-    // `exit` system call before it stops, and touches none of this process's locks or
-    // allocations of its own; `pthread_create` allocates through the C library, whose `fork`
-    // leaves its allocator usable in the child.
-    let pid = unsafe { libc::fork() };
-    assert!(pid >= 0, "fork");
-    if pid == 0 {
-        // SAFETY: as above. `thread` is a live local the call writes one handle through, the
-        // attributes are null, and `idle` matches the signature a thread start needs. The raw
-        // `exit` ends this one thread; `_exit` is the fallback and ends the process.
-        unsafe {
-            libc::setpgid(0, 0);
-            let mut thread: libc::pthread_t = std::mem::zeroed();
-            if libc::pthread_create(
-                &raw mut thread,
-                std::ptr::null(),
-                idle,
-                std::ptr::null_mut(),
-            ) == 0
-            {
-                libc::syscall(libc::SYS_exit, 0);
-            }
-            libc::_exit(1);
-        }
-    }
-    pid
-}
-
 #[test]
 fn a_process_whose_first_thread_has_exited_still_holds_what_its_other_threads_do() {
     // The pipe is this test's own: the forked process inherits its writing end.
     let (reader, writer) = std::io::pipe().expect("pipe");
     let end = File::from(OwnedFd::from(reader));
     let pipes = Pipes::of([&end]);
-    let pid = leaderless();
+    let pid = crate::processes::leaderless();
     drop(writer);
     let state = || {
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();

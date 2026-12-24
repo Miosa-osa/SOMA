@@ -23,9 +23,13 @@ use std::path::Path;
 ///
 /// Returns the open failure, and [`ErrorKind::InvalidInput`] for anything else at the path.
 pub fn open(path: &Path) -> io::Result<File> {
+    open_with(path, 0)
+}
+
+fn open_with(path: &Path, flags: libc::c_int) -> io::Result<File> {
     let file = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY | flags)
         .open(path)?;
     // Asked of the descriptor, so what was checked is what is read.
     if file.metadata()?.is_file() {
@@ -42,10 +46,21 @@ pub fn open(path: &Path) -> io::Result<File> {
 /// Returns the failures of [`open`], the read failure, and [`ErrorKind::FileTooLarge`] for a
 /// longer file: one cut short could name an account or a process its author did not write.
 pub fn regular(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    whole(open(path)?, limit)
+}
+
+/// Reads what [`replace`] would write over: as [`regular`], but a link at `path` is refused.
+///
+/// # Errors
+///
+/// Returns the failures of [`regular`], and the open failure for a link.
+pub fn regular_unlinked(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    whole(open_with(path, libc::O_NOFOLLOW)?, limit)
+}
+
+fn whole(file: File, limit: u64) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    open(path)?
-        .take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)?;
+    file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > limit {
         return Err(ErrorKind::FileTooLarge.into());
     }
