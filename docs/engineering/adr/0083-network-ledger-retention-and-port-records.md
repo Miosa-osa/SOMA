@@ -216,6 +216,26 @@ A release of any other bundle is served as before, and the open window of any ot
 The host ports other sandboxes publish are still translated, but no process holds them until every record can be read.
 An egress window of the sandbox itself stays open, so an operator should not leave this for later.
 
+A record also counts as damaged when it names another bundle or generation than its file does, or two different lease indexes where a bundle has one.
+As first built the header of a record was believed whatever it said, and one that named conntrack zone 65535 kept the start from ever ending.
+The zone is now passed over like any other; it is never handed out.
+Only the intent in a record carries a digest.
+Its published ports are in that intent, and the host ports they resolved to are in a file of their own, so no port is in the header.
+Damage that leaves another possible value in one of the other header fields is still believed:
+
+| Header field | What a broker that starts over the damage does |
+| --- | --- |
+| Conntrack zone | It can give the zone the bundle really holds to another sandbox, and a release or a closed window forgets the tracked connections of the zone the record names. A release also frees that zone, which can then be given to a new sandbox while another still holds it. |
+| Lease index, when both copies are damaged alike | It keeps the wrong index out of use. The one the bundle really holds is still passed over while the host routes it. |
+| Owner | It refuses the real owner's release, dial, egress change and claim asked again, and would serve them to the user the record names. |
+| Instance | It refuses the dial and the egress change of the real Instance, and names the wrong one in the usage snapshot. A claim asked again is not recognised either, as with the operation. |
+| Operation | It does not recognise the claim asked again, so a second bundle is given while the first is still held. |
+| Guest MAC address | It renders the rules of a denied sandbox for the wrong address at the start, and those of any other at its next egress change, and the guest's own packets are then dropped. |
+| vsock CID | It refuses the claim asked again as another claim. |
+| Profile digest, time sample | Nothing: neither is read after the claim. |
+
+Closing that needs a digest over the whole record, which is a new record version that an earlier broker calls damaged, so it needs a rollback rule first; it is not built.
+
 The start writes one line for each such record.
 
 - A record it calls damaged does not mend itself, and only such a record may be removed.
@@ -346,6 +366,7 @@ The authors of the later changes reported these tests as passing without privile
 - `a_claim_a_previous_process_assigned_is_not_given_a_second_bundle_beside_the_first` covers the checks of a claim asked again after a restart.
 - `a_sandbox_served_before_the_profile_changed_is_not_refused_when_its_guest_restarts` covers the claim of a sandbox the ledger names, and the refusal of the same claim by another user, for another Instance and with another intent.
   The bundle it is given is a stand-in, so it shows that the profile check passes and not that a network works.
+- `a_record_that_names_another_bundle_than_its_file_is_damaged` and `a_record_that_names_the_last_zone_does_not_hold_up_the_start` cover the header checks and the zone.
 - `a_damaged_record_leaves_open_only_the_window_of_its_own_bundle` covers the start and the retry over a ledger with one damaged record, with a stand-in for the kernel.
 - `only_a_damaged_record_is_called_damaged` covers the lines a start writes.
 - `a_claim_under_another_profile_is_refused_and_an_older_record_of_one_stays_readable` covers the refusal, that it spends no bundle, and a restart over a record an earlier broker wrote for such a claim.

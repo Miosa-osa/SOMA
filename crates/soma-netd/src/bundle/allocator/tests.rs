@@ -74,6 +74,16 @@ fn addresses_a_previous_process_left_routed_are_given_out_only_once_they_are_fre
     assert!(pair.guest.index() < 3);
 }
 
+/// A damaged record can name the last zone, which is never handed out. The counter wrapped past it
+/// and the start never ended.
+#[test]
+fn a_record_that_names_the_last_zone_does_not_hold_up_the_start() {
+    let mut allocator = allocator();
+    allocator.reserve(&BTreeSet::new(), &BTreeSet::from([2, u16::MAX]));
+    let (_, zone) = allocator.take(&BTreeSet::new()).expect("a free zone");
+    assert!(![2, u16::MAX].contains(&zone.get()));
+}
+
 #[test]
 fn nothing_held_reserves_nothing() {
     let mut allocator = allocator();

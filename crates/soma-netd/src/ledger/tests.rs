@@ -66,6 +66,25 @@ fn corrupt_records_fail_closed() {
     );
 }
 
+/// Only the intent has a digest, so a record whose header was damaged was read as another bundle's.
+#[test]
+fn a_record_that_names_another_bundle_than_its_file_is_damaged() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ledger = Ledger::open(dir.path()).expect("ledger");
+    let first = record(4, 33);
+    let path = ledger.path(first.bundle, first.generation, "assigned");
+    let mut other_bundle = first.clone();
+    other_bundle.bundle = BundleId::new([9; 16]).expect("id");
+    let mut other_generation = first.clone();
+    other_generation.generation = CleanupGeneration::new(2).expect("generation");
+    let mut other_transit = first.clone();
+    other_transit.transit_index += 1;
+    for damaged in [other_bundle, other_generation, other_transit] {
+        fs::write(&path, damaged.encode()).expect("overwrite");
+        assert_eq!(ledger.unreleased(), Err(Error::LedgerCorrupt));
+    }
+}
+
 #[test]
 fn a_released_pair_is_pruned_after_its_retention_unless_the_kernel_still_names_it() {
     let dir = tempfile::tempdir().expect("tempdir");

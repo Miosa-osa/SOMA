@@ -216,15 +216,8 @@ impl Ledger {
     }
 
     fn path(&self, bundle: BundleId, generation: CleanupGeneration, kind: &str) -> PathBuf {
-        let hex = bundle
-            .as_bytes()
-            .iter()
-            .fold(String::new(), |mut hex, byte| {
-                let _ = write!(hex, "{byte:02x}");
-                hex
-            });
-        self.root
-            .join(format!("{hex}-{:08x}.{kind}", generation.get()))
+        let stem = stem(bundle, generation);
+        self.root.join(format!("{stem}.{kind}"))
     }
 
     fn publish(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -251,13 +244,26 @@ impl Ledger {
     }
 }
 
+/// The name every file of one assignment begins with.
+fn stem(bundle: BundleId, generation: CleanupGeneration) -> String {
+    let hex = bundle
+        .as_bytes()
+        .iter()
+        .fold(String::new(), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        });
+    format!("{hex}-{:08x}", generation.get())
+}
+
 fn write_temp(temp: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = OpenOptions::new().write(true).create_new(true).open(temp)?;
     file.write_all(bytes)?;
     file.sync_all()
 }
 
-/// Reads one assignment record; `None` when the file is not there.
+/// Reads one assignment record; `None` when the file is not there. One that names another bundle or
+/// generation than its file does is damaged.
 fn read_record(path: &Path) -> Result<Option<AssignmentRecord>, Error> {
     let mut file = match File::open(path) {
         Ok(file) => file,
@@ -269,7 +275,11 @@ fn read_record(path: &Path) -> Result<Option<AssignmentRecord>, Error> {
         .take(MAX_RECORD as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| Error::io(Step::LedgerRead, &error))?;
-    AssignmentRecord::decode(&bytes).map(Some)
+    let record = AssignmentRecord::decode(&bytes)?;
+    if path.file_stem() != Some(stem(record.bundle, record.generation).as_ref()) {
+        return Err(Error::LedgerCorrupt);
+    }
+    Ok(Some(record))
 }
 
 #[cfg(test)]

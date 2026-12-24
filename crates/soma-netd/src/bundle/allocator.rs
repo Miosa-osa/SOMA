@@ -108,12 +108,11 @@ impl Allocator {
             }
         }
         if let Some(&highest) = zones.last() {
-            while self.next_zone <= highest {
-                if !zones.contains(&self.next_zone) {
-                    self.free_zones.push(self.next_zone);
-                }
-                self.next_zone += 1;
-            }
+            let passed = self.next_zone..=highest;
+            self.free_zones
+                .extend(passed.filter(|zone| !zones.contains(zone)));
+            // The last zone is never handed out, so a counter that reached it is exhausted.
+            self.next_zone = self.next_zone.max(highest.saturating_add(1));
         }
     }
 }

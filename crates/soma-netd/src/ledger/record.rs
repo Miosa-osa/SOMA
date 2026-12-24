@@ -120,6 +120,10 @@ impl AssignmentRecord {
         let guest_mac = array(take(6));
         let lease_index = u32::from_be_bytes(array(take(4)));
         let transit_index = u32::from_be_bytes(array(take(4)));
+        // One index gives a bundle both of its leases.
+        if transit_index != lease_index {
+            return Err(Error::LedgerCorrupt);
+        }
         let zone = ConntrackZone::new(u16::from_be_bytes(array(take(2))))
             .map_err(|_| Error::LedgerCorrupt)?;
         let vsock_cid = u32::from_be_bytes(array(take(4)));
