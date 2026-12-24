@@ -153,7 +153,6 @@ soma_run_command() {
     shift 2
     SOMA_GENERATION_STORE="$STORE" \
     SOMA_HEAD_DIR="$HEAD_DIR" \
-    SOMA_ALLOW_UNCERTIFIED_GENERATION=1 \
         ./target/release/soma --format json --backend kvm --state-root "$STATE_ROOT" \
         run --memory-mib "$MEMORY_MIB" --storage-mib "$STORAGE_MIB" "$IMAGE" -- "$@" \
         >"$WORK/run-$tag.json" 2>"$WORK/run-$tag.err"
@@ -184,7 +183,6 @@ stage_runner_files() {
     mkdir -p "$RUNNER_STATE"
     if ! SOMA_GENERATION_STORE="$STORE" \
         SOMA_HEAD_DIR="$HEAD_DIR" \
-        SOMA_ALLOW_UNCERTIFIED_GENERATION=1 \
         ./target/release/examples/runner_files "$RUNNER_STATE" "$IMAGE" "$MEMORY_MIB" "$STORAGE_MIB" \
         >"$transcript" 2>"$WORK/runner-files.err"; then
         DETAIL="$(tail -1 "$WORK/runner-files.err")"

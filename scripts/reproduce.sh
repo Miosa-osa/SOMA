@@ -146,7 +146,6 @@ measure() {
     raw="$(mktemp -d "$ROOT_DIR/.measure.XXXXXXXX")"
     export SOMA_GENERATION_STORE="$STORE_DIR"
     export SOMA_HEAD_DIR="$ROOT_DIR/heads"
-    export SOMA_ALLOW_UNCERTIFIED_GENERATION=1
     mkdir -p "$SOMA_HEAD_DIR"
 
     launch() {

@@ -153,7 +153,7 @@ prepare() {
     rm -rf -- "$LAYOUT"
     LAYOUT=""
     log "done"
-    printf '  entry:  %s\n  launch: SOMA_GENERATION_STORE=%s SOMA_ALLOW_UNCERTIFIED_GENERATION=1 \\\n' \
+    printf '  entry:  %s\n  launch: SOMA_GENERATION_STORE=%s \\\n' \
         "$entry" "$STORE_DIR"
     printf '          soma --backend kvm run --memory-mib %s --storage-mib %s %s -- <command>\n' \
         "$MEM_MIB" "$DISK_MIB" "$IMAGE"

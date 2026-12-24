@@ -19,6 +19,12 @@ Do not put secrets in MCP arguments because tool inputs can be retained in an ag
 Start the server with `--backend kvm`, `--backend macos`, or `--backend docker` to fix the backend for every tool call.
 A call that names any other backend is then refused as `unsupported`.
 Without `--backend`, a call may name KVM or macOS but never Docker, because a container shares a kernel and only the operator may accept that.
+A call that leaves the backend as `auto` or `local` then gets KVM on Linux and the Apple virtual machine on macOS.
+This differs from `soma --backend auto`, which on Apple Silicon macOS picks Docker when its daemon answers, so a sandbox the command line launched that way is reached from this server only when it was started with `--backend docker`.
+The reverse holds too, because both share one state root and a sandbox is served only by the backend that launched it.
+A sandbox this server launched through an open call on macOS is an Apple virtual machine, and while Docker's daemon answers, `soma machine` with the default `--backend auto` resolves to Docker and refuses it.
+Reach it from the command line with `soma --backend macos`.
+An earlier `soma-mcp` handed an open call to the same automatic choice as the command line, so after an upgrade on such a host, sandboxes it launched on Docker need the server started with `--backend docker`.
 
 ## Client setup
 

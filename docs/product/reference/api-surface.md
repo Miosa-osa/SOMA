@@ -28,6 +28,9 @@ An unidentified request is refused as unidentified first, so a caller with no te
 
 `GET /v1/version` returns the API version, the build identity, and every protocol the service speaks, in the `soma.api.v1` envelope with the operation `service.version`.
 It needs a tenant identity like every route and no sandbox facade.
+From 1.16 the answer carries `executable_digest`, the text `sha256:` and the lowercase hexadecimal SHA-256 of the executable image the answering process runs.
+It is the running image and not the file now at the installed path, so a caller that installed a release can tell whether that release is what answers.
+It is `null` when the image cannot be read, and on a host that is not Linux ([ADR 0100](../../engineering/adr/0100-host-facts-are-read-from-the-running-service.md)).
 
 ```sh
 curl -s -H 'x-soma-tenant: operator' http://127.0.0.1:8787/v1/version
@@ -58,6 +61,28 @@ The runner names its own protocol to the control plane in the `soma-runner-proto
 Response fields and error codes are held to the rule above by each route's integration tests and by review, not by the generated surface.
 `VolumeBody` accepts unknown fields because the control plane sends it, so its fields are not part of the generated surface.
 
+## Runner keys, scopes and projects
+
+These rules belong to the public runner under `/api/v1` and to its feed and journal with the control plane, so they are versioned by the runner protocol and not by `soma-api-version`.
+A runner that enforces them names protocol 2 in the `soma-runner-protocol` header (ADRs 0088 and 0089).
+
+A `key_upsert` feed event may carry `scopes`, a list of scope strings.
+An absent or null `scopes` leaves the key unrestricted unless the runner's configuration sets `require_key_scopes` to `true`, in which case the key is refused on every route.
+A key whose scopes do not grant a route receives `403` with the platform error code `FORBIDDEN` and `details.required_scope`.
+Create requires `sandboxes:create`, and also `sandboxes:exec` when it carries a `run` block.
+Exec, exec stream, tunnel, every file call that is not a read, and the forwarded `filesystem` and `terminal` calls require `sandboxes:exec`.
+List, get, `network`, reading `resources`, and the file calls list, read, stat and download require `sandboxes:read`.
+Every other route requires `sandboxes:write`.
+
+A create's `project_id` must be a hyphenated UUID, and anything else receives `400 INVALID_PARAM`.
+A key scoped to one entry that names no project has its sandbox placed in that entry, which confines the sandbox to the keys whose scope holds it.
+The placed entry is not a project: the journal's `project_id` carries only a project the create named, and is null for a create that named none.
+A key scoped to several projects must name one or receives `400 INVALID_PARAM`.
+A key scoped to no project receives `403 {"error":"forbidden"}` on every create.
+A sandbox with no project and no placed entry answers to the unscoped keys of its tenant and to the key that created it, and to no other scoped key.
+
+The journal shipper treats a `200` acknowledgement below the first offset of the batch it answers as a failed delivery and backs off before it posts again.
+
 ## Versions
 
 | Version | Surface digest | What changed |
@@ -78,6 +103,7 @@ Response fields and error codes are held to the rule above by each route's integ
 | 1.13 | sha256:152096a5dce1bd47d28c28dd995f88270673d453d06c3d5ed15709baf1463987 | Adds optional `cpu_tier` (`shared` or `dedicated`) to `POST /v1/sandboxes` to disable opportunistic CPU bursting for dedicated-tier sandboxes. |
 | 1.14 | sha256:665e3e83dafd63456138e2fcad67389065e5a00ff682271859aec952eae876db | Adds platform-only `POST /v1/prepared/generations` to verify and atomically publish (or locally compile, certify, and publish) prepared Generations into `SOMA_GENERATION_STORE`. |
 | 1.15 | sha256:1605b0e90877038e0e9360b7deee47131ae58a2bd4365270c5eff567882a4442 | Makes `GET /v1/capacity`, `POST /v1/prepared/prune` and `PUT /v1/prewarm` platform-only, and adds the refusals `sandbox_busy`, `connection_limit` and `request_timeout`, a per-tenant `runtime_busy`, and `resize_unavailable` and `unsupported_backend` on autosize (ADR 0079). |
+| 1.16 | sha256:ea3dd253401cffdf564a0941e2ae548d21aab9c9e28a3c1bfc3b52614d849172 | Adds optional `keep_alive` and `require_prepared` to `POST /v1/sandboxes` with the refusal `409 prepared_pool_short`, and `revision` and `if_revision` on the prewarm routes with the refusal `409 revision_mismatch` (ADR 0090). It also carries the other additions of the same round, which their own sections and ADRs describe. Adds optional `rootfs_tar_sha256` and `reuse_existing` to `POST /v1/prepared/generations`, which a service before 1.16 refuses as unknown fields, and `oci_manifest_digest` to `PreparedSummary` on that route and on `GET /v1/prepared` (ADR 0094). Adds the retryable refusal `409 operation_in_progress` for a sandbox between two states (ADR 0091), and the `cpu_tier` value `eco` with `result.cpu_tier` in the create answer (ADR 0092). Adds `GET /v1/sandboxes/{instance}/checkpoints`, `discard_checkpoints` and `retained_checkpoints` on `DELETE /v1/sandboxes/{instance}`, optional `shape` and `name` on restore and fork with the refusal `409 shape_not_recorded`, and the capture refusals `sandbox_paused`, `memory_plugged` and `volume_not_attached` (ADR 0093). Adds optional `turn_wait_ms` on the terminal routes with the retryable refusal `429 turn_busy`, a `result` carrying the captured output on `413 output_limit` and `504 guest_timeout` of a command, and `terminal` limits in `GET /v1/version` (ADR 0095). Adds `executable_digest` to `GET /v1/version` and `volume_store` to `GET /v1/capacity` (ADR 0100). Adds optional `keep_alive` to restore, fork and the suspension resume, and the refusal `422 prepared_not_offered` for a `require_prepared` create that a host never serves from its pool (ADR 0102). |
 
 The upstream development branch numbered these additions 1.1 through 1.3 before integration.
 The integrated API continues the resident lifecycle sequence and serves both sets of routes starting at 1.8.
@@ -88,10 +114,11 @@ The surface of the current version, one fact per line: the API version, the enve
 The digest in the table above is the SHA-256 of this block's text.
 
 ```text
-api 1.15
+api 1.16
 envelope soma.api.v1 error operation receipt result schema status
 route DELETE /v1/checkpoints/imports/{import} checkpoint.import.abort
 route DELETE /v1/sandboxes/{instance} sandbox.destroy
+route DELETE /v1/sandboxes/{instance}/network/egress/{window} sandbox.network.egress.close
 route DELETE /v1/suspensions/{suspension} suspension.destroy
 route GET /v1/capacity host.capacity
 route GET /v1/prepared prepared.list
@@ -99,6 +126,8 @@ route GET /v1/prewarm prewarm.status
 route GET /v1/sandboxes sandbox.list
 route GET /v1/sandboxes/{instance} sandbox.get
 route GET /v1/sandboxes/{instance}/autosize sandbox.autosize
+route GET /v1/sandboxes/{instance}/checkpoints sandbox.checkpoint.list
+route GET /v1/sandboxes/{instance}/network sandbox.network
 route GET /v1/sandboxes/{instance}/resources sandbox.resources
 route GET /v1/sandboxes/{instance}/tunnel/{port} sandbox.tunnel
 route GET /v1/version service.version
@@ -124,6 +153,7 @@ route POST /v1/sandboxes/{instance}/filesystem/stat sandbox.filesystem
 route POST /v1/sandboxes/{instance}/filesystem/write sandbox.filesystem
 route POST /v1/sandboxes/{instance}/filesystem/write_range sandbox.filesystem
 route POST /v1/sandboxes/{instance}/fork sandbox.fork
+route POST /v1/sandboxes/{instance}/network/egress sandbox.network.egress.open
 route POST /v1/sandboxes/{instance}/pause sandbox.pause
 route POST /v1/sandboxes/{instance}/restore sandbox.restore
 route POST /v1/sandboxes/{instance}/resume sandbox.resume
@@ -149,20 +179,23 @@ body AutosizeBody enabled min_cpu max_cpu min_memory_mb max_memory_mb
 body CheckpointCommitBody owner receipt absent tenant
 body CheckpointExportBody owner receipt artifact
 body ControlBody operation_id
-body CreateSandboxBody image volume_id shape name instance_id operation_id ephemeral_writeback huge_pages cpu_tier
+body CreateSandboxBody image volume_id shape name instance_id operation_id ephemeral_writeback huge_pages keep_alive require_prepared cpu_tier network
+body DestroyBody operation_id discard_checkpoints
 body DiscardBody checkpoint_id(required) state_digest(required)
-body FilesystemBody path content recursive to offset length mode create shorten operation_id
-body ForkBody operation_id checkpoint_id instance_id image shape name
-body PrewarmSetBody targets
+body FilesystemBody path content recursive to offset length mode create shorten parents atomic operation_id
+body NetworkBody egress windowed
+body OpenEgressBody egress ttl_ms window_id dns
+body ForkBody operation_id checkpoint_id instance_id image shape name keep_alive
+body PrewarmSetBody targets if_revision
 body PrewarmTarget reference count memory_mib
 body PruneRequest keep apply keep_previous
-body PublishPreparedRequest reference generation_id bundle_path bundle_archive_path bundle_archive_base64 oci_layout_path rootfs_tar_path vcpus memory_mib ceiling_mib disk_mib compiler_policy ttl_seconds
+body PublishPreparedRequest reference generation_id bundle_path bundle_archive_path bundle_archive_base64 oci_layout_path rootfs_tar_path rootfs_tar_sha256 reuse_existing vcpus memory_mib ceiling_mib disk_mib compiler_policy ttl_seconds
 body ResourcesBody cpu_count memory_mb operation_id
-body RestoreBody operation_id checkpoint_id image shape name
-body ResumeBody operation_id instance_id image
+body RestoreBody operation_id checkpoint_id image shape name keep_alive
+body ResumeBody operation_id instance_id image keep_alive
 body RunCommandBody executable arguments limits stdin env operation_id
 body SuspendBody operation_id image retention_secs
-body TerminalBody columns rows input wait_ms operation_id
+body TerminalBody columns rows input wait_ms operation_id turn_wait_ms
 ```
 
 ## Pause
@@ -178,8 +211,10 @@ The runner applies its tenant ownership check before forwarding a resume request
 
 ## Restore a stopped sandbox
 
-`POST /v1/sandboxes/{instance}/restore` accepts `operation_id`, `checkpoint_id`, `image`, `shape`, and optional `name`.
+`POST /v1/sandboxes/{instance}/restore` accepts `operation_id`, `checkpoint_id`, `image`, and optional `shape` and `name`.
 The workload fields must identify the original admitted Generation, shape, and name.
+From 1.16 a request that leaves `shape` or `name` out restores with the one the sandbox's record holds, and a request that states either is still held to it exactly ([ADR 0093](../../engineering/adr/0093-recorded-launch-shape-and-honest-checkpoint-lifecycle.md)).
+A request that states no `shape` for a sandbox whose record holds none is answered `409 shape_not_recorded`.
 The sandbox must have completed a stop and the checkpoint must belong to that sandbox.
 A successful response reports `ready` for the same Instance after the worker has authenticated and proved command readiness.
 Retry a completed restore with the same operation ID and checkpoint to get its original receipt.
@@ -198,6 +233,31 @@ Retry with the same operation ID and request on the same source to address the s
 The source may be active or stopped.
 The request must use the source owner's bearer key and an isolated shape.
 
+
+## Capture refusals and the list of published checkpoints
+
+`POST /v1/sandboxes/{instance}/checkpoints` answers `409` for a capture the host refuses, and from 1.16 the code names the cause.
+`sandbox_paused` is a paused sandbox, `memory_plugged` is a guest that kept memory added after boot, and `volume_not_attached` is a declared durable volume that is not attached.
+`checkpoint_refused` remains for a cause the host does not name, and is the only one of the four that a later attempt may not meet.
+A machine whose holding process was built before 1.16 still answers `checkpoint_refused` for all four.
+
+`GET /v1/sandboxes/{instance}/checkpoints` answers `instance_id` and `checkpoints`, the receipt of every checkpoint the sandbox has published on this host, ordered by `checkpoint_id`.
+Each entry is the receipt its capture answered, so a caller whose capture request timed out can record or discard what was published.
+A sandbox with none, and a host with no checkpoint store, answer an empty list.
+
+## Destroy a sandbox that has checkpoints
+
+`DELETE /v1/sandboxes/{instance}` accepts an empty body, or `operation_id` and from 1.16 `discard_checkpoints`.
+A sandbox with a published checkpoint is stopped and its record and checkpoints are kept, so they stay restorable and forkable.
+From 1.16 the answer carries `retained_checkpoints`, a list of `checkpoint_id` and `state_digest`; any entry means the sandbox was stopped and kept.
+The `state` is `destroyed` in both cases.
+Such a destroy does not wait for a running command: it releases the machine under the command, the command fails, and the stop is still recorded with the checkpoints kept ([ADR 0105](../../engineering/adr/0105-bounded-termination-waits-and-launch-settlement.md)).
+On the KVM host it meets the limit described under [Limits a caller can meet](#limits-a-caller-can-meet).
+The member is absent when the host could not read its checkpoint store, or while files of a checkpoint whose discard began earlier are still on the host; an absent member never means nothing was kept.
+With `discard_checkpoints` true the host discards every published checkpoint of the sandbox, finishes any discard of its checkpoints that an earlier request left part way, and then destroys it.
+A discard that is not confirmed answers `503 checkpoint_discard_unconfirmed` and the sandbox is not destroyed; repeat the request.
+The discards and the destroy are not one transaction: a destroy refused after the discards leaves the sandbox as it was, without its checkpoints, and repeating the request finishes it.
+A destroy that kept checkpoints may be repeated with the same `operation_id` and `discard_checkpoints` true, and a new `operation_id` is accepted as well (ADR 0104).
 
 ## Discard a consumed checkpoint
 
@@ -220,10 +280,129 @@ DELETE /v1/checkpoints/imports/{import} removes the stage and what it received.
 ## Fork from a checkpoint
 
 The trusted host control plane sends POST /v1/sandboxes/{instance}/fork with the source checkpoint_id, the original image and shape, an operation_id, a distinct child instance_id, and the recorded source tenant name.
+From 1.16 `shape` and `name` may be left out, and the child then takes the shape and name the source's record holds.
 The source must have been created with a tenant name and the child must use the same isolated network shape.
 The source can remain running.
 A successful reply reports ready for the exact child instance.
 Retry with the same values to recover the original receipt.
+
+## A sandbox between two states
+
+A sandbox whose record is between two states answers `409 operation_in_progress`, which is retryable ([ADR 0091](../../engineering/adr/0091-unfinished-operations-answer-operation-in-progress.md)).
+The record is in that condition while a create is launching the machine, while a stop or a destroy is tearing it down, and, for filesystem and terminal calls only, while a command runs.
+`GET /v1/sandboxes/{instance}`, the command route, the filesystem and terminal routes and `POST /v1/sandboxes/{instance}/stop` can answer it, and so can a create whose earlier interrupted launch could not be cleaned up.
+Before this code existed the same condition answered `409 state_conflict` with `retryable` false.
+The code does not say that a process is still working: a record a dead process left behind answers the same way.
+Only `404 machine_not_found` means that the sandbox is absent.
+A caller that gives up on a launch sends `DELETE /v1/sandboxes/{instance}`, which rolls back a launch that never finished and answers `404 machine_not_found` when there is nothing to destroy.
+`409 state_conflict` keeps its meaning for a sandbox whose state is settled and forbids the operation.
+
+## CPU tier
+
+`cpu_tier` on `POST /v1/sandboxes` accepts `shared`, `dedicated` and `eco`, and an absent field launches as `shared`.
+`dedicated` caps the machine at its allocation with no bursting.
+`eco` keeps the burst ceiling of a shared machine and takes half the fair share, a cgroup `cpu.weight` of 50 for each allocated vCPU instead of 100, so it yields to its neighbours only while the host is contended ([ADR 0092](../../engineering/adr/0092-eco-cpu-tier.md)).
+A word outside the three is refused with `400 invalid_input`, as `eco` was before it was added.
+A create that names `cpu_tier` is answered with `result.cpu_tier`, the word it named, and a create that names none has no such member.
+The member shows that the service read the field and admitted the launch with that tier.
+It is not a reading of the machine's cgroup: a host with no cgroup leaf for the machine, or a kernel without `cpu.weight`, accepts the tier, writes nothing and still answers the word.
+A create repeated with the same `operation_id` and with `eco` added or removed is refused with `409 state_conflict`, so the answer never names an eco tier the running machine was not launched with ([ADR 0101](../../engineering/adr/0101-eco-tier-is-part-of-the-launch-request.md)).
+A repeat that changes between `shared` and `dedicated` is still answered as the first launch, with the word the repeat named.
+A sandbox with a volume that was created as `eco` starts again only when the start names `eco`.
+A restore, a fork and a resume from a suspension launch at the shared tier.
+
+## Keep a sandbox alive and require a prepared machine
+
+`POST /v1/sandboxes` accepts two optional booleans, both `false` when absent ([ADR 0090](../../engineering/adr/0090-keep-alive-required-preparation-and-prewarm-revision.md)).
+A caller that sends either names `1.16` in `soma-api-version`, so an older service answers `400 api_version_unsupported` instead of refusing an unknown field.
+
+`keep_alive` set to `true` asks the host not to end the machine for idleness.
+Without it a machine that receives no request for 30 minutes is ended by its host, and any request that names the sandbox, an inspection included, starts the 30 minutes again.
+With it the machine ends when it is stopped or destroyed, when its guest ends, or when its host process dies.
+The field is not stated back in the answer, and a service that accepts it honours it.
+No record holds the field, so it covers only the machine the request starts.
+`POST /v1/sandboxes/{instance}/restore`, `POST /v1/sandboxes/{instance}/fork` and `POST /v1/suspensions/{suspension}/resume` each start a new machine host and accept the same optional `keep_alive`, `false` when absent ([ADR 0102](../../engineering/adr/0102-required-preparation-refusals-and-keep-alive-on-relaunch.md)).
+A restore, a fork or a resume that leaves it out returns the machine to the 30 minute idle ceiling, whatever its create asked for, so a caller that keeps a sandbox alive states the field on each of them.
+A sandbox with a volume that is stopped and started again by a create is kept only when that create states the field, and it may state it whether or not the first create did.
+A guest that reboots is started again by the same machine host and stays kept.
+The public runner's restore route refuses the field with `400 invalid_input`, as its create does not accept it.
+A create repeated with the same `operation_id` and with `keep_alive` added or removed is refused with `409 state_conflict` while the first machine runs, so a `201` is never the answer for a machine that was not launched as the repeat asks.
+The guest agent has its own ceiling of 24 hours without a request from the host, which this field does not change, and an inspection is not such a request.
+
+`require_prepared` set to `true` refuses the create unless a prepared machine serves it.
+A host whose pool has no machine ready for the shape refuses with `409 prepared_pool_short` and `retryable` true: the pool refills on its own, so the same host may serve the request later and another host may serve it now.
+That refusal counts as `claimed_miss` for the shape in `GET /v1/prewarm`.
+A host that never serves the request from a pool refuses with `422 prepared_not_offered` and `retryable` false, and counts nothing, because no pool was asked ([ADR 0102](../../engineering/adr/0102-required-preparation-refusals-and-keep-alive-on-relaunch.md)).
+That is every create on the Docker and macOS backends, which keep no prepared machines, and on KVM a create that sets `huge_pages` or that names `volume_id` on a host with no jail.
+Repeating it on the same host is refused the same way; a host with a jail may serve the volume case, and dropping `require_prepared` serves it on demand.
+Either refusal built nothing and leaves no record, so there is no machine to destroy, and the create can be sent again with the same `instance_id` and the same `operation_id`, with `require_prepared` or without it.
+A `201` to a create that set the field always carries `receipt.preparation` equal to `prepared_worker`.
+That holds for a repeated `operation_id` too: a repeat that sets the field when the machine the first request launched was built on demand is refused with `409 state_conflict` and the machine is left running.
+A create without the field is served on demand when the pool has no machine for its shape, and answers `201` with `receipt.preparation` equal to `on_demand`.
+
+## Replace the prewarm set only if it has not changed
+
+`GET /v1/prewarm` and the answer to `PUT /v1/prewarm` carry `result.revision`, an opaque string that names the desired set (ADR 0090).
+It changes when a target, a count or the source of the set changes, and holds still while machines are built and claimed.
+`PUT /v1/prewarm` accepts an optional string `if_revision` beside `targets`.
+When it is present the set is replaced only while its revision is still that value.
+Otherwise the answer is `409 revision_mismatch` with `retryable` false and `result.revision` holding the current revision, and nothing changed.
+A writer reads the set, builds its replacement, sends it with the revision it read, and on `409 revision_mismatch` reads again.
+A `PUT` without `if_revision` replaces the set whatever it is.
+
+## Name a sandbox's network and open an egress window
+
+From 1.16 the loopback listener serves the `network` object and the egress window routes the public runner serves ([ADR 0096](../../engineering/adr/0096-egress-windows-on-the-loopback-listener.md)).
+The answers are in the loopback envelope: every member named below is under `result`, where the runner answers the same member at the top level of its body.
+
+`POST /v1/sandboxes` accepts an optional `network` object with a required `egress` of `denied`, `internet` or `unrestricted`, and an optional `windowed` that defaults to `false`.
+When the object is present it replaces the network of `shape.capabilities`, so a create that needs a policy these three words cannot state leaves the object out.
+`windowed` is accepted only with `denied`, and asks for a sandbox that starts denied and holds a broker bundle a window can later open.
+An unknown key, an unknown `egress` word, and `windowed` beside any other egress are refused with `400 invalid_input`.
+A create that named a network states it back in `result.network` as `egress`, and `windowed` set to `true` when it was asked for.
+A host that cannot serve the network refuses the launch, so the member is never present for a network that is not in force.
+
+`POST /v1/sandboxes/{instance}/network/egress` opens a window with `egress` set to `internet`, `ttl_ms` from 1 to 900000, a `window_id` of 1 to 64 letters, digits, `-`, `_` or `.`, and an optional `dns` that defaults to `true`.
+It answers `200` only after the host has put the rules in force, with `instance_id`, `window_id`, `egress`, `dns`, `changed` and `expires_at`.
+The same `window_id` asked again is the same window: it answers `200` with `changed` set to `false` and extends nothing.
+A failed open closes the sandbox again before it answers.
+
+`DELETE /v1/sandboxes/{instance}/network/egress/{window}` closes the window and answers `instance_id`, `window_id`, `egress` set to `denied`, `closed` set to `true`, and `changed`.
+It asks the host to deny every time it is called, so it is safe to repeat.
+A close that is not answered `200` leaves the egress possibly open, and the service keeps asking the host until it confirms.
+
+`GET /v1/sandboxes/{instance}/network` answers `instance_id`, `base`, `current`, `window_id` and `expires_at`.
+`base` is the `egress` and `windowed` the create named, and is null for a sandbox whose create named no network or that this process did not create and found holding no bundle after a restart.
+It is the service's record and not a reading of the kernel, so a null `base` proves nothing about the sandbox's egress.
+
+The service closes a window when its `ttl_ms` runs out, whether or not the caller returns.
+A restart of the service asks every sandbox on the host to deny before it closes anything else, because the timers ended with the previous process.
+Nothing closes a window between the end of one process and the start of the next.
+
+| Status and code | Meaning | Retryable |
+| --- | --- | --- |
+| `409 egress_not_windowed` | The sandbox holds no bundle whose rules can be changed. | No |
+| `409 egress_window_open` | Another window is open on the sandbox. | No |
+| `409 egress_window_opening` | The same window is still being opened by another request. | Yes |
+| `409 egress_window_mismatch` | The close names a window other than the one that is open. | No |
+| `409 egress_not_active` | The sandbox's network is not active yet. | Yes |
+| `502 egress_flip_failed` | The rules could not be put in force. | No |
+| `503 egress_unavailable` | The host that holds the sandbox could not be reached. | Yes |
+| `404 machine_not_found` | No machine is running for the sandbox on this host. | No |
+
+## Destroy a durable volume
+
+`POST /v1/volumes/destroy` erases the volume's data, so its `instance_id` must be the instance the volume is bound to.
+A request that names any other instance answers `409 VolumeInstanceMismatch`, is not retryable, and changes nothing.
+It is distinct from `409 VolumeBusy`, which is a volume a machine still holds.
+A volume that is already gone answers success for any instance, so a repeat after a lost answer succeeds.
+The check is made by `soma-hostd`; [ADR 0098](../../engineering/adr/0098-volume-destroy-names-its-instance-and-launch-ownership-switch.md) records it.
+Before that change the route deleted the volume whatever instance the request named.
+
+The volume routes need `SOMA_HOSTD_SOCKET`.
+A host that sets `SOMA_HOSTD_LAUNCH_OWNERSHIP=off` beside it serves them without registering its launches with the daemon.
+A host that sets the socket alone is unchanged: it still registers every launch with the daemon, so a daemon with an empty pool refuses every create there.
+A deployment that wants the volumes only must add the variable to the same unit or drop-in.
 
 ## Host-wide routes
 
@@ -231,6 +410,44 @@ Retry with the same values to recover the original receipt.
 Any other caller receives `403 platform_only`.
 Before 1.15 these three answered every identified caller; [ADR 0079](../../engineering/adr/0079-platform-only-host-routes-and-admission-refusals.md) records why that changed within the major and what to change first.
 `GET /v1/prewarm` stays open to every identified caller.
+Its answer is the same for every tenant and describes the whole host: the memory budget and what is committed of it, every target with its image reference, Generation and memory, the counts of machines prepared, claimed and missed for each, and under `uncovered_demand` the image reference and memory of launches that no target covered.
+A tenant can therefore read which images the host keeps warm and which images other tenants launch there, with how often.
+That is a known limit and waits for a decision, which ADR 0079 and the pending decisions list record.
+
+From 1.16 `GET /v1/capacity` carries `volume_store`, what `soma-hostd` says about taking a new durable volume ([ADR 0100](../../engineering/adr/0100-host-facts-are-read-from-the-running-service.md)).
+It is an object of `encrypted`, `available_mib`, `reserve_mib` and `accepts_new_volumes`.
+`accepts_new_volumes` is true when the volume root is on the host's encrypted data mount and is not below its reserve, which is what an attach that creates a volume checks.
+`available_mib` is `null` when the daemon could not measure the root, and the daemon does not refuse a create for that.
+`volume_store` is `null` when `SOMA_HOSTD_SOCKET` is not set, when the daemon cannot be reached, when it does not answer within one second, and when it was built before it could answer, so a caller reads `null` as not known.
+
+`GET /v1/prepared` and every launch read a prepared entry again when its `generation.id` on disk no longer states the Generation the service admitted.
+An entry replaced on disk is therefore listed and launched as the replacement, and an entry removed from disk answers `not_prepared`, without a restart.
+An entry whose `generation.id` is present and cannot be read is listed and refused as `damaged` for that request, and the service keeps the Generation it admitted.
+
+## Filesystem calls
+
+Every `filesystem` route takes a JSON body with an absolute `path` and answers `200` with one document.
+A cause the guest reported is in the document's `refusal`, one of `not_found`, `denied`, `wrong_kind`, `already_exists`, `not_empty`, `too_large`, `unsupported` and `failed`, and the operation did not happen.
+A refusal is final for the same request: the guest was reached and declined.
+`failed` is every cause the guest does not name, a full filesystem among them.
+
+Since 1.16 ([ADR 0087](../../engineering/adr/0087-paged-listings-directory-modes-and-atomic-replace.md)):
+
+- `filesystem/list` accepts `offset`, the number of entries to skip.
+  One listing carries at most 1024 entries, and fewer when names are long.
+  When `more_entries` is true the document carries `next_offset`, and the caller sends it as `offset` to continue, until `more_entries` is false.
+  The offset counts entries in the guest kernel's order, so a directory that changes between two listings can repeat an entry or miss one.
+- `filesystem/mkdir` accepts `parents`, which defaults to true, and `mode`, an integer within `0o777`.
+  With `parents` false a missing parent is refused `not_found` and an existing path `already_exists`.
+  The mode is set on a directory the call created; a directory already there keeps its mode, and parents made on the way get the guest's default.
+  A symbolic link to a directory counts as already there, so the directory it names keeps its mode and the link is never removed.
+- `filesystem/write` accepts `atomic`, which defaults to false.
+  With `atomic` true the bytes fill a hidden sibling named `.soma-write-<random>` that is renamed over the target, so a reader sees the old file or the new one and a transfer that stops leaves the target as it was.
+  The target must be a regular file or absent, and anything else is refused `wrong_kind`.
+  The new file keeps the old one's permission bits, or gets `0o644`, and belongs to the guest agent's user.
+- A `mode` on mkdir and an `atomic` write need a guest agent of API level 2, and an older one refuses them `unsupported`.
+
+A request that states none of these fields is served exactly as before 1.16.
 
 ## Limits a caller can meet
 
@@ -239,12 +456,47 @@ A restore and a resume from a suspension count toward the concurrent create limi
 Commands, filesystem calls and terminal calls wait for one turn at their sandbox.
 One sandbox may have an eighth of the service's workers in flight, or four when that is more, and never the whole pool unless it is one worker; beyond that it answers `429 sandbox_busy`.
 One tenant may hold three quarters of the workers across its sandboxes, beyond which it receives `503 runtime_busy`.
-A stop or a destroy is never counted, so it always reaches a busy sandbox.
+A stop, a suspension and a destroy are counted apart from those, so each reaches a sandbox that has its share of them waiting.
+Two stops or suspensions may wait at one sandbox, and two destroys beside them; one tenant may have a sixteenth of the workers, and at least one, waiting on stops and suspensions, and as much again on destroys.
+Beyond those they answer `429 sandbox_busy` and `503 runtime_busy` as the other routes do.
+A stop, a suspension or a destroy waits at most 30 seconds for another operation, most often a running command, to let go of its sandbox, and then receives `429 turn_busy`.
+A stop or a suspension so refused changed nothing; a destroy so refused has already closed the sandbox to new commands, and the same destroy sent again finishes it.
+A destroy does not wait for a running command to end by itself: it asks the backend to release the machine under it.
+The KVM host cannot do that while the command runs, because a machine there answers one caller at a time: such a destroy waits up to 120 seconds, fails with the sandbox as it was, and succeeds when sent again after the command has ended.
 A connection beyond the service's connection limit receives `503 connection_limit`.
 These refusals are all retryable.
 
-`GET` and `PUT /v1/sandboxes/{instance}/autosize` answer `503 resize_unavailable`, which is retryable, for a sandbox that runs but could not be reached, and `404 machine_not_found` only for one that does not run here.
+The public runner refuses an HTTP/3 request whose body is not the one it declared (ADR 0103).
+A body that ends inside a DATA frame, or whose length differs from the request's `Content-Length`, is not served: its stream is reset with `H3_REQUEST_INCOMPLETE` or `H3_MESSAGE_ERROR`, and a streamed upload is refused as interrupted.
+A DATA frame with no payload carries no meaning and does not end a body.
+HTTP/1.1 and HTTP/2 requests are held to their `Content-Length` by the HTTP library.
+
+## Terminal calls and stopped commands
+
+A sandbox has one terminal session, and `GET /v1/version` states that and the other terminal limits in `terminal`: `sessions_per_sandbox`, `max_input_bytes`, `max_wait_ms`, `max_columns` and `max_rows`.
+An open takes a size and nothing else, so a working directory, an environment and a program are typed, in writes of at most `max_input_bytes` each.
+
+A sandbox serves one operation at a time, so a terminal call made while a command runs waits for the command.
+Every terminal route accepts an optional `turn_wait_ms`, from 0 to 60000 ([ADR 0095](../../engineering/adr/0095-terminal-turn-wait-and-stopped-command-output.md)).
+A call that could not start within it receives `429 turn_busy`, which is retryable: nothing was typed, read, resized, opened or closed, and the same call may be sent again.
+A call without the field waits for as long as the operation ahead of it takes.
+
+Terminal reads that wait for output may hold half of the service's workers between them.
+A read beyond that is still answered as a read that waited, up to 100 milliseconds later than its output arrived.
+The bound is one count over both listeners, because the public runner forwards its `terminal/read` to the same workers: a read relayed by the runner takes a place in it, and one beyond it is answered the same way.
+
+`413 output_limit` and `504 guest_timeout` on `POST /v1/sandboxes/{instance}/commands` mean the command ran until the guest stopped it.
+The `result` of either refusal is the report a completed command returns, with `execution` reading `output_limit_exceeded` or `timed_out` and `stdout` and `stderr` holding what the command had written.
+Every other refusal of the route has a null `result`.
+
+`GET` and `PUT /v1/sandboxes/{instance}/autosize` answer `503 resize_unavailable`, which is retryable, for a sandbox that runs but could not be reached, and `404 machine_not_found` only for one this host does not hold.
+A stopped sandbox the host still holds keeps its range for its next start: `GET` answers `200` with the kept range, `PUT` with `{"enabled":false}` answers `200` and removes it, and `PUT` with a range answers `409 sandbox_not_running`, because a range is checked against the running machine.
+Before that change all three answered `404 machine_not_found` ([ADR 0111](../../engineering/adr/0111-loopback-suspension-tenancy-volume-release-and-resize-answers.md)).
 A range for a sandbox whose size can never change while it runs receives `501 unsupported_backend`.
+
+`PATCH /v1/sandboxes/{instance}/resources` answers `409 resize_not_applied`, which is not retryable, when the change applied nothing; its `result` is the report a success carries, and states the reason for each dimension.
+A change that states an `operation_id` is answered once: the same identity with the same request replays the first answer without touching the machine, and the same identity with another request receives `409 state_conflict`.
+Only the latest answered attempt of a sandbox is remembered, and only by the running service.
 
 ## Publish a prepared Generation
 
@@ -253,3 +505,30 @@ Any non-platform caller receives `403 platform_only`.
 Each request names a validated `reference` and exactly one source (`bundle_path`, `bundle_archive_path`, `bundle_archive_base64`, `oci_layout_path`, or `rootfs_tar_path`).
 Every staged entry is checked for symbolic links, independently re-verified through full `verify_generation` and `admit_installed_generation` checks, synchronized to disk, and atomically committed from `.incoming` under an exclusive lock.
 A newly installed entry answers `201` with its `PreparedSummary`, an identical repeat answers `200`, and a conflicting `generation_id` for an already-claimed reference fails closed with `409 reference_conflict`.
+
+A compile request (`oci_layout_path` or `rootfs_tar_path`) runs inside the request and can take minutes, so a caller needs a timeout longer than the compile or repeats the request (ADR 0094).
+`rootfs_tar_sha256` states the SHA-256 of the archive file's bytes as `sha256:` and 64 lowercase hexadecimal digits, and is accepted only with `rootfs_tar_path`.
+An archive with another digest is refused with `422 verification_failed` before anything is built.
+A digest pin in `reference` must equal the digest of the OCI manifest the Generation is certified from, which for a rootfs archive is a manifest SOMA generates and not the digest of the archive.
+A wrong pin is refused with `422 verification_failed`, and for a compile the `reason` names the digest that would be accepted.
+A caller that knows only the archive digest publishes under a tag and states the digest in `rootfs_tar_sha256`.
+`PreparedSummary` carries `oci_manifest_digest`, the digest a pinned reference to the entry would carry, on this route and on `GET /v1/prepared`.
+
+A compile request whose reference already resolves is answered `200` with the installed `PreparedSummary`, and nothing is compiled, when the caller asks for the installed entry, the entry has the requested shape, and the entry was certified from the source the request names.
+A caller asks for the installed entry by pinning the reference to a digest, by naming the `generation_id` the entry has, or by setting `reuse_existing` to `true`.
+`reuse_existing` defaults to `false` and is accepted only with a compile source.
+The shape is the vCPUs, boot memory, memory ceiling, disk, lifetime and compiler policy, with the default of each absent field.
+The source is read on every such repeat and nothing about it is taken on trust.
+The service derives the digest of the OCI manifest a compile of the source would be certified from, which for a rootfs archive costs one pass over the archive, and compares it with the `oci_manifest_digest` the entry records.
+An archive that is not the one `rootfs_tar_sha256` states is refused with `422 verification_failed` on a repeat as on a first compile.
+A source that is another one than the entry was compiled from, or that can no longer be read, is not answered from the entry: the request goes on to the compile and ends as a first compile of that source would.
+A tag reused for a rebuilt root filesystem therefore ends in `409 reference_conflict` with `existing_generation_id` in the result, and never in `200` with the older Generation.
+A compile that finds the reference claimed when it commits is answered under the same conditions.
+Every other repeat is compiled, and a different Generation for a claimed reference is `409 reference_conflict`.
+
+`rootfs_tar_sha256` and `reuse_existing` are read from 1.16.
+The request body refuses unknown fields, so a service before 1.16 answers a request that carries either with `400 invalid_input`, as it answers any body it cannot read, on every publish.
+A caller that sends either names `1.16` in `soma-api-version`, so an older service answers `400 api_version_unsupported` instead, or reads `GET /v1/version` first and leaves the fields out for a service below 1.16.
+`oci_manifest_digest` in `PreparedSummary` is absent before 1.16, and a caller that needs it treats an absent field as unknown.
+
+Every directory in `SOMA_GENERATION_STORE` whose name starts with `.incoming` is staging and is never read as an entry.

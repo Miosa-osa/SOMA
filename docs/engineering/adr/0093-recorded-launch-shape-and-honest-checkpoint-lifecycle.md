@@ -1,0 +1,90 @@
+# 0093 - Restore and fork read the recorded launch, and a destroy says what it kept
+
+Status: Proposed
+
+## Context
+
+A control plane drives a sandbox's checkpoint lifecycle through the host-local `soma-api` routes.
+Four defects were found where that contract made the caller guess or told it something untrue.
+
+A restore and a fork are admitted only when the request restates the exact shape and name the source was launched with.
+`POST /v1/sandboxes/{instance}/restore` and `POST /v1/sandboxes/{instance}/fork` required `shape`, and fork required `name`.
+A caller that rebuilt the shape from its present configuration was answered `409 state_conflict` for every sandbox launched before that configuration changed.
+
+`DELETE /v1/sandboxes/{instance}` stops a sandbox that has a published checkpoint and keeps its record and the checkpoint, and answered the state `destroyed` with nothing to say so.
+A caller that recorded the sandbox as gone left the overlay and memory image on the host with no later way to reach them.
+
+Every refused capture answered `409 checkpoint_refused`, whether the machine was paused, the guest kept memory plugged after boot, the declared volume was not attached, or a device was not quiescent.
+A caller could not tell a refusal worth repeating from one that needs another action first.
+
+A capture may take up to fifteen minutes, and a caller that stopped waiting had no way to learn what the host published without it.
+A discard needs the checkpoint's `state_digest`, which only the lost answer carried.
+
+## Decision
+
+All four changes are additions to API 1.x, and a request or response that was valid before is still valid.
+
+### Restore and fork take the shape and name from the record
+
+`shape` is optional on restore and on fork, and `name` is optional on fork as it already was on restore.
+A field left out is read from the source's durable record: `Engine::recorded_shape` returns the shape of the launch receipt, and `Engine::restore_owner` the name.
+A field that is stated is held to the record exactly as before, so no admission rule is weaker.
+A request that states no shape for a sandbox whose record holds none, which is the case for a checkpoint imported onto a replacement host, is answered `409 shape_not_recorded`.
+A fork that states no name from a source launched without one is answered `400 invalid_input`.
+
+`image` stays required.
+The record holds the resolved workload identity and not the reference that was resolved, so the engine cannot rebuild the request from the record alone.
+
+### A destroy reports the checkpoints it kept, and can be asked to discard them
+
+The answer of `DELETE /v1/sandboxes/{instance}` gains `retained_checkpoints`, a list of `checkpoint_id` and `state_digest`.
+A non-empty list means the host stopped the sandbox and kept its record and those checkpoints.
+The member is absent only when the host could not read its checkpoint store after the destroy.
+`state` is still `destroyed`, because callers require that word today and changing it is the decision this record does not make.
+
+The request gains `discard_checkpoints`, false when left out.
+When it is true the handler discards every published checkpoint of the sandbox and then destroys it.
+A discard that cannot be confirmed refuses the request before the destroy starts, so the answer `destroyed` with an empty list is only ever given for a sandbox that left nothing.
+The discards and the destroy are not one transaction: a request that fails between them has removed some checkpoints and left the sandbox running, and repeating it finishes the work.
+[ADR 0104](0104-a-kept-destroy-is-finished-by-its-repeat-and-by-its-retired-checkpoints.md) makes that true for a repeat that carries the `operation_id` of an earlier destroy that kept the checkpoints, and for a discard that was interrupted after it retired its publication.
+
+### A capture refusal names its cause
+
+`CheckpointFailure` gains `Paused`, `MemoryPlugged` and `VolumeNotAttached`, answered as `409 sandbox_paused`, `409 memory_plugged` and `409 volume_not_attached`.
+`409 checkpoint_refused` remains for a cause the host does not name.
+The status is the one all four had, so a caller that reads only the status sees no change.
+
+The enum is carried by name between the process that holds a machine and the process that asked.
+A holder built before this change still answers `capture_refused`.
+A client built before this change cannot read the new names and reports the capture as unconfirmed, which is retryable and therefore the safe misreading.
+
+### A sandbox's published checkpoints can be listed
+
+`GET /v1/sandboxes/{instance}/checkpoints` answers `instance_id` and `checkpoints`, each entry the receipt its capture answered.
+It is scoped to the sandbox's tenant like every route that names a sandbox.
+A receipt filed under a directory that names another sandbox or checkpoint fails the listing as `503 checkpoint_storage_unavailable` instead of being reported.
+
+### A reset route is not added
+
+A reset to a checkpoint is a stop followed by a restore, and a reset to the base Generation is a destroy with `discard_checkpoints` followed by a create that names the same `instance_id`.
+Both sequences use routes that exist.
+One route that does either atomically would need a new admission path in the engine and a proof on KVM that the overlay of the stopped machine is released, and it is left to its own decision.
+
+## Consequences
+
+- The API version is 1.16.
+- A control plane no longer needs its own copy of the rule that derives a sandbox's name or shape.
+- `ControlBody` no longer describes a destroy; `DestroyBody` does.
+- A caller that keeps a snapshot must leave `discard_checkpoints` out and discard by id later, which it can do only while it still addresses the stopped sandbox.
+- The destroy answer still says `destroyed` for a sandbox that was only stopped.
+  The entry in `README-pending-decisions.md` narrows to that word.
+- Nothing expires a kept checkpoint.
+  A host fills unless the control plane discards what the listing shows.
+
+## Evidence
+
+`a_stopped_instance_restores_with_the_shape_its_record_holds` drives the engine's public interface with an in-memory store and a test backend.
+`tests/checkpoints.rs` in `soma-api` drives the four routes through the HTTP parser and router against a route double.
+`a_listing_holds_each_published_receipt_and_refuses_one_filed_under_another_name` reads a temporary directory laid out as the checkpoint root.
+`a_capture_refusal_names_its_cause` pins the status and code of each refusal.
+Nothing was run on KVM: no capture was refused by a real paused machine, by plugged memory or by a detached volume, and no destroy discarded a real checkpoint.

@@ -34,6 +34,32 @@ The broker cannot tell a pruned bundle from one that never existed, and it check
 `crates/soma-netd/src/ledger/ports.rs` adds a third record kind, `<bundle>-<generation>.ports`.
 It holds the magic `SOMANETP` and the resolved host port of each publication, in order, as big-endian 16-bit values.
 A start binds the endpoints of every unreleased publication again before it serves a claim, and renders the same mappings into a restored ruleset.
+The broker raises its descriptor limit before that rebind; as first built it raised the limit afterwards, so the rebind ran under the default soft limit.
+
+### A publication whose endpoint has no owner
+
+`crates/soma-netd/src/daemon/endpoints.rs` holds the rule for an endpoint the start could not bind again.
+
+- An endpoint that could not be bound because the kernel gave no socket, for example `EMFILE` or `ENFILE`, is starved: its translation is live in the kernel and its port is free for anyone to take.
+- While any unreleased assignment is starved, or the start could not read the ledger at all, a claim that publishes a port is refused with `InvalidState("published endpoints unowned")`, protocol code 16, before it takes a bundle.
+  Each such claim first tries the starved binds again, so the refusal ends when sockets are available or those bundles are released.
+- A claim that publishes nothing, and the replay of a claim already assigned, are not refused.
+- An endpoint whose port another process holds is reported as a warning and left without an owner until its bundle is released, at the start and at a later retry alike.
+  It is not starved and refuses no claim, because no later claim can reserve that port either.
+- The broker gives up the endpoints it bound again on every release it answers complete: one that wrote the release record, the replay of one whose record was written but not made durable, and one for a bundle the ledger no longer names.
+  The prune pass, at start and every five minutes, also gives up the endpoints of a bundle whose record is released or pruned, so a release answered incomplete and never replayed does not keep its host port bound until the broker restarts.
+
+### The wildcard address
+
+`PublishedPort::new` treats a stated address of `0.0.0.0` as the wildcard, as it treats no address.
+Its rules match a destination the host owns, `fib daddr type local`.
+Before, a stated `0.0.0.0` rendered a rule on `ip daddr 0.0.0.0`, which matches nothing.
+
+### Short names
+
+The ledger answers whether a short name is known from an index in memory, read from the directory once in the life of the process.
+It relies on the lock that gives one state root one broker.
+A file that anything else places in the ledger directory after the first lookup is not seen until the broker restarts.
 
 ### Release evidence
 
@@ -54,11 +80,33 @@ A start binds the endpoints of every unreleased publication again before it serv
 - If a release record is linked but its directory sync fails, the replay finds it already present and recycles nothing.
   The lease index then stays reserved until the next broker restart.
 - Reconciliation still does not report a missing or extra publication table, because that needs a new drift code in the protocol.
+- A caller that publishes ports must treat protocol code 16 with the reason `published endpoints unowned` as a refusal to retry, and may still claim without publications.
+- A host that restarts its broker while it is short of descriptors serves no new publication until the shortage ends.
+
+## Upgrade and rollback
+
+- The ledger lock, one broker for one state root, is what the retention, the in-memory index of short names and the recovered endpoints all rest on.
+  The operating rule: stop the running broker before another build is started on the same state root, and never run two.
+- A broker built before this change reads no `.ports` file and prunes nothing.
+  After a rollback to one, an automatic host port is again without an owner after a restart, and released records accumulate until this build runs again.
+- A broker built before this change that is started over a ledger this build has pruned finds no record of a released bundle.
+  It was not checked how such a build answers a release for a bundle it has no record of, so a rollback should be made only when no release is outstanding.
 
 ## Evidence
 
 The author of the change reported that five ledger tests and one release test passed, including `a_released_pair_is_pruned_after_its_retention_unless_the_kernel_still_names_it` and `a_pair_caught_half_pruned_is_never_seen_as_unreleased`.
 
-The live suite, which needs network administration rights, was not run.
-The pruning thread, the restart rebind and the recycling rule in the daemon are compile-checked only.
+The authors of the later changes reported these tests as passing without privilege, over a real ledger and real loopback sockets.
+
+- `a_start_binds_published_ports_again_and_every_complete_release_gives_them_up` covers the rebind of a recorded automatic port and the release that gives it up.
+- `no_port_is_published_while_a_live_translation_has_no_owner` covers the refusal, with a stand-in for the kernel's refusal of a socket, the retry, and a starved endpoint that another holder took.
+- `a_release_never_replayed_does_not_keep_its_host_port_for_the_life_of_the_broker` covers the prune pass.
+- `one_request_at_a_time_holds_a_slot_and_a_refused_peer_holds_nothing` covers slot custody.
+- `a_wildcard_publication_translates_only_what_is_addressed_to_the_host` reads the generated rules; it does not show what the kernel does with them.
+- `a_short_name_is_answered_from_the_names_the_ledger_wrote_after_one_listing` and `a_released_record_is_kept_while_any_object_of_its_bundle_remains` cover the index and the prune decision.
+
+The order of the descriptor limit and the rebind inside `serve` is one line and was checked by reading, because `serve` needs privilege.
+The release of a bundle the ledger no longer names is not tested, because its path lists links and tables in the kernel.
+The live suite, which needs network administration rights, was not run, so the pruning thread's kernel listing and the recycling rule are still not exercised.
+The author of this record did not rerun the tests.
 Nothing was run on KVM.

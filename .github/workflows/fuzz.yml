@@ -1,18 +1,18 @@
 name: Fuzz
 
-# Builds every fuzz target and runs each one briefly when a parser it drives changes, and for
+# Builds every fuzz target and runs each one briefly when any crate, the workspace
+# manifest, the lock file or the toolchain file changes (a target reaches its parser through other
+# crates of the workspace, so the filter does not try to name them), and for
 # longer once a week. A run finds panics and failed assertions; it is not a coverage claim.
 
 on:
   pull_request:
     paths:
       - fuzz/**
-      - crates/*/Cargo.toml
-      - crates/soma-guest/src/**
-      - crates/soma-hostd/src/**
-      - crates/soma-kvm/src/**
-      - crates/soma-netd/src/**
-      - crates/soma-vmm/src/**
+      - crates/**
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
       - scripts/fuzz-smoke.sh
       - .github/workflows/fuzz.yml
   schedule:

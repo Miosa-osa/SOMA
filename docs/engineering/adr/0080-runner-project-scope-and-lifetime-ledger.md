@@ -41,13 +41,41 @@ The state store keeps no project, so there is nothing else to ask, and a restore
 - A sandbox recovered with no entry gets the runner's default idle timeout, no key and no project, and owes its tenant's lifetime cap from its first recovery.
   `cap_pending` keeps that debt across a second restart, until the tenant's policy has arrived.
 - An entry is removed when its sandbox ends, and a recovery removes the entries of sandboxes the registry does not hold.
+  A recovery keeps the entry of a sandbox the state store still lists but that it did not adopt, which is a record it could not read or a release still in flight.
+- An entry that would be longer than 4096 bytes is not written, and the refusal is reported on standard error.
+  Before, it was written and then read back as no entry.
+- When an entry cannot be written, because it is too long or the write failed, any earlier entry for that sandbox is removed.
+  After a restart the sandbox is then recovered as one with no entry, instead of from a key, project, scope and deadline that no longer hold.
+- No ledger file is read or written while the registry's lock is held.
+  A write takes the sandbox's state from the registry at the moment of the write, and one write runs at a time.
 
 A runner that cannot create the directory still serves, reports the failure on standard error, and keeps no lifetimes.
+
+A recovery that runs while the runner serves works from a listing that can be a moment old.
+The registry remembers for ten minutes the identities its own creates reserved, and a recovery never adopts one of them.
+A create that failed or was abandoned is therefore not brought back as a sandbox and counted against its tenant.
+The identities of a restore and of a fork are not remembered this way, because they can name durable sandboxes a recovery should adopt.
+
+A sandbox this runner holds no record of, restored through the tenant-label path above, gets the lifetime of a create that names no timeout: the tenant's default timeout, under the tenant's lifetime cap.
+
+A tenant lifetime cap, a request timeout or an idle timeout too large to add to the clock counts as no deadline of that kind.
+Before, the addition could panic the reaper.
 
 ### When a held sandbox ends
 
 A call that holds a sandbox delays only its idle timeout.
 A hard deadline or a suspended tenant ends the sandbox under the call.
+Such a call is an inspect, a file transfer, a terminal or a tunnel.
+
+A command is not such a call.
+It has the sandbox's one lifecycle slot, a destroy cannot run beside it, and the reaper does not claim a sandbox under a command.
+A command that started before the hard deadline therefore runs to its own end.
+No command and no held call starts on a sandbox whose hard deadline has passed, and such a call receives `404`.
+A timeout extension, a restore of such a sandbox and a fork onto it receive the same `404`, so a deadline that has passed is not moved and the sandbox does not come back.
+The restore and the fork are refused before the backend is asked and before a rate-limit token is spent.
+The first sweep after the command ends destroys the sandbox.
+The owner's destroy is still accepted after the deadline.
+Inside the runner the refusal is `Unavailable::Overdue`, kept apart from a sandbox that is not there so that a restore and a fork do not take the path for a lost record; every route answers the two alike.
 
 ## Consequences
 
@@ -57,7 +85,20 @@ A hard deadline or a suspended tenant ends the sandbox under the call.
 - On the first restart into this build no sandbox has an entry, so every running sandbox is recovered with no project and answers to every key of its tenant until it ends.
 - `cap_pending` defaults to false when an entry does not state it.
 - An operator who clears the journal directory also clears the lifetimes and projects.
-- A long command, download or terminal can now be cut off at the sandbox's hard deadline.
+- A long download or terminal can now be cut off at the sandbox's hard deadline.
+- A long command is not cut off at the hard deadline; the sandbox outlives its deadline by at most the rest of that one command and one sweep interval.
+- An owner who wants a sandbox to outlive a long command must extend its timeout before the deadline passes; afterwards the extension receives `404`.
+- A restore of a recorded sandbox past its hard deadline, and a fork whose destination is one, receive `404` where they received a retryable `409 SANDBOX_BUSY`.
+- Ledger writes are still synchronous file writes on the calling thread; they no longer hold the registry's lock.
+
+## Upgrade and rollback
+
+- The first start of this build finds no entries, as stated above.
+- A runner built before this change neither reads nor writes the ledger.
+  After a rollback every sandbox gets a fresh default lifetime at the next restart, the tenant cap is not applied to it, and project scope is not enforced after creation.
+- Entries written before a rollback stay in the journal directory.
+  A later start of this build reads them again: an entry of a sandbox that ended meanwhile is removed, and an entry of one that still runs is applied as it was written, without any timeout change the older build made.
+- The operating rule: clear `lifetimes/` in the journal directory before starting this build again after a rollback, and expect the sandboxes then running to be recovered with no project and with the tenant cap owed.
 
 ## Evidence
 
@@ -68,5 +109,14 @@ The author of the change reported these runs, on a Linux container with no `/dev
 - The registry tests for recovery, the pending cap, pruning and the hard deadline passed.
 - Seven integration tests of the runner passed, two of them over HTTP/3.
 
+The authors of the later changes reported these tests as passing against the same fake.
+
+- `nothing_starts_on_a_sandbox_past_its_hard_deadline_but_its_destroy` and `an_overdue_sandbox_is_not_found_to_extend_restore_and_fork` cover the passed deadline.
+- `a_recovery_keeps_the_ledger_entry_of_a_sandbox_it_could_not_adopt` and `a_prune_keeps_the_entries_a_recovery_says_are_still_owed` cover the kept entries, for a release in flight only; the fake cannot list an unreadable record.
+- `an_entry_too_long_to_read_back_is_not_written` covers the refused write and the removal of the earlier entry.
+- `a_recovery_does_not_adopt_a_sandbox_this_process_created_and_gave_up` and `a_lifetime_too_long_to_count_is_one_that_never_ends` cover the last two rules.
+
+No test covers the ledger being written outside the registry's lock, and the rollback rule above was read from the code and not exercised.
+The author of this record did not rerun them.
 Nothing was run on KVM, and no restart of a runner holding real machines was exercised.
 The full test suite was not run for this record.

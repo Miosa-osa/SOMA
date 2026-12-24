@@ -94,7 +94,7 @@ parse_args() {
 }
 
 soma() {
-    SOMA_GENERATION_STORE="$STORE" SOMA_HEAD_DIR="$HEAD_DIR" SOMA_ALLOW_UNCERTIFIED_GENERATION=1 \
+    SOMA_GENERATION_STORE="$STORE" SOMA_HEAD_DIR="$HEAD_DIR" \
         ./target/release/soma --format json --backend kvm --state-root "$STATE_ROOT" "$@"
 }
 

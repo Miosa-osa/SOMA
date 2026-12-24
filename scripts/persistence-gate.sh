@@ -101,8 +101,17 @@ digest_of() {
 gate_1() {
     printf '\n==> gate 1: write, stop, start, same host\n'
     step "$ADAPTER" write "$SANDBOX" "$MARKER" "$PAYLOAD" || { fail "gate 1 write"; return; }
-    step "$ADAPTER" exec "$SANDBOX" "sleep 600 & echo \$! > /workspace/persistence-gate-pid" \
+    # The sleeper leaves the command's process group and gives its output up. A process that
+    # stays in the group is killed when the command ends, and one that keeps the command's
+    # output open holds the command until its timeout, so neither would be running at the stop.
+    step "$ADAPTER" exec "$SANDBOX" \
+        "setsid sleep 600 >/dev/null 2>&1 & echo \$! > /workspace/persistence-gate-pid" \
         || fail "gate 1 background process"
+    local running
+    running="$("$ADAPTER" exec "$SANDBOX" "pgrep -f '[s]leep 600' || true" 2>/dev/null || true)"
+    if [[ -z "$running" ]]; then
+        fail "gate 1 the background process was not running before the stop"
+    fi
     step "$ADAPTER" stop "$SANDBOX" || { fail "gate 1 stop"; return; }
     step "$ADAPTER" start "$SANDBOX" || { fail "gate 1 start"; return; }
     local read_back
@@ -111,7 +120,7 @@ gate_1() {
         fail "gate 1 file content changed across stop and start"
     fi
     local survivors
-    survivors="$("$ADAPTER" exec "$SANDBOX" "pgrep -f 'sleep 600' || true" 2>/dev/null || true)"
+    survivors="$("$ADAPTER" exec "$SANDBOX" "pgrep -f '[s]leep 600' || true" 2>/dev/null || true)"
     if [[ -n "$survivors" ]]; then
         fail "gate 1 a process survived the stop"
     fi

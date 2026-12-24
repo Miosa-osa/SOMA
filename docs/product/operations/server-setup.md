@@ -206,6 +206,16 @@ A `--runner-config` gives its default shape the public internet unless `launch.p
 A host that cannot give one of those networks, such as a KVM host with no egress broker, refuses to start with exit status 78 and names the key, for example `soma-api: launch.public_egress gives the runner's machines a network this host cannot serve`.
 Set that key to `false` on an isolated host, or configure the broker.
 
+## Generations that must be rebuilt to take a volume
+
+A Generation takes a data volume only if it declared the volume device when it was built, and that declaration is part of its identity, so it cannot be added to an existing Generation.
+`scripts/prepare-generation.sh` now declares it for every shape unless `SOMA_PREPARE_PERSISTENCE=0` is set.
+A Generation built before that default without `SOMA_PREPARE_PERSISTENCE=1` has no volume device: these are the ones built under compiler policy 1, 2 or 3, and every large fixed-memory one built under policy 5 or later.
+A create that names a volume against one of them is refused.
+Rebuild each under a new reference with `scripts/prepare-generation.sh`, capture it again, and move callers to the new reference before releasing the old one.
+A Generation that declares the device and is launched without a volume gets an empty scratch disk for that launch, so one rebuilt Generation serves both kinds of create.
+The volume's size is the class the Generation declares, 10 GiB unless `SOMA_PREPARE_VOLUME_GIB` names 20 or 40, and a volume of another size is refused.
+
 ## Releasing Generations a host no longer needs
 
 Do not delete entries from the prepared store by hand: `soma-api` holds every entry open.

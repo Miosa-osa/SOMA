@@ -19,6 +19,11 @@ Autosize answered `404 machine_not_found` for a running sandbox it could not rea
 
 The three host-wide routes answer the `soma-platform` tenant only, and any other identified caller receives `403 platform_only`.
 `GET /v1/prewarm` stays open to every identified caller.
+Its answer is not scoped to the caller: every tenant reads the same host-wide document.
+It states the host's memory budget and what is committed of it, every target with its image reference, Generation and memory, how many machines are prepared for it, how many launches claimed one and how many found none, and under `uncovered_demand` the image reference and memory of launches that no target covered.
+Those counts come from the launches of every tenant.
+This is a known limit that waits for a decision: whether the read becomes platform-only as its write is, or answers a tenant with a reduced document.
+`README-pending-decisions.md` lists it.
 
 The service refuses work it cannot admit instead of letting it hold the pool:
 
@@ -26,7 +31,20 @@ The service refuses work it cannot admit instead of letting it hold the pool:
   The next request receives `429 sandbox_busy`.
 - One tenant may have three quarters of the workers in flight on those routes, beyond which it receives `503 runtime_busy`.
   The platform acts for every tenant, so only the per-sandbox bound applies to it.
-- A stop or a destroy is never counted, so it always reaches a busy sandbox.
+- A stop, a suspension and a destroy are not counted with the commands, files and terminals they end, so each reaches a sandbox that has its share of those waiting.
+  They are bounded on their own, because each waits for its sandbox on a worker.
+  Two stops or suspensions may wait at one sandbox, and two destroys beside them, so stops waiting behind a command never keep a destroy out.
+  One tenant may have a sixteenth of the workers, and at least one, waiting on stops and suspensions, and as much again on destroys.
+  The next request receives `429 sandbox_busy` or `503 runtime_busy`, as a command does.
+- A stop, a suspension or a destroy waits at most 30 seconds for another operation to let go of its sandbox, and then receives `429 turn_busy`.
+  A stop or a suspension that gave up changed nothing.
+  A destroy had already recorded that the sandbox is ending, so no new command starts, and the same destroy sent again finishes it.
+  As first written, this decision counted none of the three and bounded none of their waits, so a stop held a worker for as long as the command ahead of it ran, and enough stops at one busy sandbox held every worker.
+- The runner leases its facades from the same pool, so its destroy, and the destroy its reaper sends for an expired sandbox, wait at most the same 30 seconds.
+  A runner destroy that gave up is answered `409 SANDBOX_BUSY`, the retryable answer it already gives a destroy sent while a command runs, and is journaled with status 409.
+  The sandbox stays recorded and is still counted as live, because it still holds its machine.
+  The engine has recorded that it is ending, so a command sent to it is refused until a destroy sent again, or a later sweep of the reaper, ends it.
+  As first built, the runner answered `503 SANDBOX_DESTROY_OUTCOME_UNKNOWN` with the reason `state_store_failure`.
 - A restore and a resume from a suspension start a machine, so they count toward the concurrent create limit.
 - A connection beyond the connection limit receives `503 connection_limit`.
 - A request whose head or body takes longer than 60 seconds in all to arrive receives `408 request_timeout`.
@@ -41,6 +59,10 @@ The new error codes are additions, so the API minor becomes 1.15.
 The three `403` gates and the autosize status change from `404` to `503` are narrowing under the compatibility rule in `docs/product/reference/api-surface.md`, which asks for a new major.
 This decision makes a one-time exception and keeps major 1.
 Serving the old behavior beside the new one would keep the hole open, and the listener is reached only through a trusted caller that chooses the tenant it states.
+
+The bounds on stops, suspensions and destroys were added after 1.15, in the round that made the minor 1.16.
+They add no error code and do not change the surface digest: `429 sandbox_busy`, `503 runtime_busy` and `429 turn_busy` already existed, and are new answers on three existing routes.
+A `429 turn_busy` from a stop, a suspension or a destroy replaces `500 state_store_failure` for a turn that was not free in time or a record another request changed first; both are retryable.
 
 ## Deployment order
 
@@ -61,10 +83,29 @@ Rolling a host back to 1.14 needs no change in the caller.
 ## Consequences
 
 A tenant can no longer read the host's load, empty its warm pool, or release its prepared Generations.
+A tenant can still read what the host keeps warm and which images are launched on it without a warm machine, through `GET /v1/prewarm`.
 A client that sends more concurrent requests to one sandbox than its share must handle `429 sandbox_busy` by retrying; before, it waited for the turn or received `503` when the pool was full.
 A two-worker service lets one sandbox have one such request in flight, so a service meant for concurrent use of one sandbox needs at least five workers to reach the floor of four.
+A stop of a sandbox whose command runs longer than 30 seconds is answered `429 turn_busy` and must be sent again, or replaced by a destroy; before, it waited for the command.
+A stop that waits does not queue ahead of commands already waiting for the same sandbox, so a caller that keeps sending commands can keep a stop waiting, and a destroy is what ends such a sandbox.
+A runner destroy of a sandbox that something else holds for longer than 30 seconds, such as a long file transfer or another process on the same state root, is answered `409 SANDBOX_BUSY` and must be sent again; before, it waited.
+Between that answer and the destroy that finishes it, the runner lists the sandbox as live while its commands are refused.
+An expired sandbox whose reaper destroy gave up is tried again by each later sweep and writes no `expire` line until one succeeds.
+[ADR 0105](0105-bounded-termination-waits-and-launch-settlement.md) records the engine and host interfaces these bounds are built on, and their limits.
+In a pool of fewer than sixteen workers the shares of stops and destroys round up to one worker each, so one tenant can hold more than seven eighths of it.
 
 ## Evidence
 
-The author of the change reported that `crates/soma-api/tests/admission.rs` and the version tests of `soma-api` passed, and that its other integration tests passed when run one by one.
+The author of the first change reported that `crates/soma-api/tests/admission.rs` and the version tests of `soma-api` passed, and that its other integration tests passed when run one by one.
+
+The authors of the later bounds reported these tests as passing, against a route double and an in-memory store.
+
+- `a_sandbox_with_stops_waiting_refuses_the_next_stop_and_can_still_be_destroyed` and `a_sandbox_with_its_share_of_requests_waiting_refuses_the_next_but_can_still_be_ended` cover the bounds for one sandbox.
+- `a_tenant_with_its_share_of_requests_waiting_is_refused_and_another_tenant_is_served` covers the bound for one tenant on commands, through the real accept loop with eight workers.
+- `an_ending_the_facade_gave_up_waiting_for_is_answered_turn_busy` covers the stop, suspension and destroy routes.
+- `a_bounded_stop_gives_up_while_a_command_runs_and_succeeds_once_it_has_ended` covers the engine's bounded wait.
+- `a_destroy_that_gave_up_waiting_is_answered_busy_and_finished_by_its_repeat` and `an_expired_sandbox_whose_destroy_gave_up_is_ended_by_a_later_sweep` cover the runner.
+
+No test covers the bound for one tenant on stops or on destroys, and none shows a stop being starved by commands.
+The author of this record did not rerun them.
 The full suite was not run, no control plane was tested against this build, and nothing was run on KVM.

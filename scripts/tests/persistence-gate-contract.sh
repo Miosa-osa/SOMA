@@ -26,13 +26,18 @@ case "$action" in
     write) printf '%s' "$4" >"$state/file" ;;
     read) cat "$state/file" 2>/dev/null || true ;;
     exec)
+        # The background process runs from the command that starts it until the stop, unless
+        # the fake is told that it never started or that the stop left it running.
         if [[ "$3" == *pgrep* ]]; then
-            [[ "${FAKE_SURVIVOR:-0}" == 1 ]] && printf '4242\n'
+            [[ -e "$state/running" ]] && printf '4242\n'
+        elif [[ "$3" == *"sleep 600"* ]]; then
+            [[ "${FAKE_STILLBORN:-0}" == 1 ]] || : >"$state/running"
         else
             printf 'alive\n'
         fi
         ;;
-    stop|start|reboot|api-restart) : ;;
+    stop) [[ "${FAKE_SURVIVOR:-0}" == 1 ]] || rm -f -- "$state/running" ;;
+    start|reboot|api-restart) : ;;
     *) exit 2 ;;
 esac
 ADAPTER
@@ -54,7 +59,7 @@ run_gate() {
     fi
 }
 
-mkdir -p "$WORK/good" "$WORK/survivor" "$WORK/lost"
+mkdir -p "$WORK/good" "$WORK/survivor" "$WORK/stillborn" "$WORK/lost"
 
 # A green gate 1: the file comes back and no process survived.
 run_gate pass 1 "$WORK/good" 0 --adapter "$WORK/adapter" --sandbox sb-1 \
@@ -70,6 +75,11 @@ grep -q '^result=pass$' "$WORK/good/persistence-gate-1.txt" || {
 
 # A surviving process turns gate 1 red.
 run_gate fail 1 "$WORK/survivor" 1 --adapter "$WORK/adapter" --sandbox sb-1 \
+    --runtime-digest deadbeef --host host-11 --gate 1
+
+# A background process that was already gone before the stop turns gate 1 red: its absence
+# afterwards would say nothing about the stop.
+FAKE_STILLBORN=1 run_gate fail 1 "$WORK/stillborn" 0 --adapter "$WORK/adapter" --sandbox sb-1 \
     --runtime-digest deadbeef --host host-11 --gate 1
 
 # A lost file turns gate 1 red even when every call succeeded: the adapter accepts every call

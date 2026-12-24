@@ -526,7 +526,10 @@ codex mcp add soma -- /absolute/path/to/soma-mcp
 hermes mcp add soma --command /absolute/path/to/soma-mcp
 ```
 
-The `backend` tool input accepts `auto`, `local`, `kvm`, `macos`, and `docker` and follows the same fail-closed selection as the CLI, so a KVM selection can only answer `soma_doctor` today.
+The `backend` tool input accepts `auto`, `local`, `kvm`, `macos`, and `docker` and fails closed as the CLI does, so a KVM selection can only answer `soma_doctor` today.
+Its `auto` is not the CLI's on Apple Silicon macOS: `soma --backend auto` picks Docker when its daemon answers and the Apple virtual machine otherwise, while an open choice in `soma-mcp` is always the Apple virtual machine.
+A sandbox the CLI launched on Docker through `auto` is therefore refused by an open MCP call, and is reached by starting the server with `--backend docker`.
+In the other direction, a sandbox an open MCP call launched there is an Apple virtual machine, which `soma --backend auto` refuses while Docker's daemon answers, and is reached with `soma --backend macos`.
 A call cannot choose Docker by itself: the server refuses it unless its operator started it with `--backend docker`, and `--backend` fixes one backend for every call.
 
 ### 6.3 The KVM path, test-only

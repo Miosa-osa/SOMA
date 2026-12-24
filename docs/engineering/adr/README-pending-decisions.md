@@ -4,9 +4,18 @@ This list holds decisions that a round of defect fixes raised and deliberately d
 Each needs an owner to choose, and then an ADR before the code changes.
 Remove an entry when its ADR is written.
 
-The ADRs from the same round, 0079 to 0086, and the amendment to ADR 0031 are proposed and also wait for approval.
+The ADRs from the same rounds, 0079 to 0114, and the amendment to ADR 0031 are proposed and also wait for approval.
+None of them was run on KVM.
 
 ## Defects left open because the fix needs a decision
+
+### Scope what a tenant reads of the host's prewarm set
+
+`GET /v1/prewarm` answers every identified caller with the same host-wide document.
+It names every image the host keeps warm, with its Generation, memory and claim counts, and under `uncovered_demand` the images launched on the host that no target covered.
+Those counts come from every tenant's launches, so one tenant reads what others run and how often.
+[ADR 0079](0079-platform-only-host-routes-and-admission-refusals.md) made the write platform-only and left the read open.
+Decide whether the read becomes platform-only, which narrows the route for callers that read it today, or answers a tenant with a document reduced to what that tenant may know.
 
 ### Tell a running command from an abandoned one
 
@@ -14,12 +23,22 @@ An inspection answers Ready for a record left executing by a process that died, 
 The next command, stop or destroy recovers the record.
 Telling the two apart needs `StateStore` to offer a turn that can be tried without waiting, which is a public interface change.
 The limitation is stated in `crates/soma/src/engine/managed_inspection/executing.rs`.
+[ADR 0095](0095-terminal-turn-wait-and-stopped-command-output.md) proposes `StateStore::turn_within`, which is that turn, and uses it for terminal calls only.
+Using it in an inspection is still undecided.
 
 ### Narrow the system call filter before the guest runs
 
 A jailed worker narrows its filter only when the broker sends `Seal`, which is after the machine has reported Ready, so the guest first runs under the wide startup filter.
 Decide whether the worker should seal itself before the first `KVM_RUN` and keep `Seal` as an acknowledgement.
 It was not attempted because only a KVM host can show that the narrow filter admits every call from restore to Ready, and a missed call would end every jailed launch.
+
+### Name a full filesystem to the caller
+
+The guest agent reports `ENOSPC`, `EDQUOT` and `EIO` as `failed`, the cause it uses for everything it does not name, so a caller cannot tell a full disk from any other failure.
+A new failure code is a word an older host does not know, and a host that meets one ends the session, so the guest may send it only to a host that has said it reads it.
+That needs a new guest API level and a request that carries the host's side of it, both in the authenticated guest protocol and in the agent built into every Generation.
+Decide the code, how a host asks for it, and whether the runner's file routes then answer `507`.
+Until then `failed` is final and not retryable for the same request, and [ADR 0087](0087-paged-listings-directory-modes-and-atomic-replace.md) says so.
 
 ### Compile Generations with a network, a volume or a warm plan over HTTP
 
@@ -28,14 +47,35 @@ Decide the new request and summary fields, their defaults, how they select a com
 
 ### Say what a destroy did when a checkpoint is kept
 
-Destroying a sandbox that has a published checkpoint stops it and keeps the checkpoint, but answers the state `destroyed`.
-Decide between a distinct state and discarding the checkpoint on destroy.
-Callers require `destroyed` today, so either choice is a wire change.
+Destroying a sandbox that has a published checkpoint stops it and keeps the checkpoint, and still answers the state `destroyed`.
+[ADR 0093](0093-recorded-launch-shape-and-honest-checkpoint-lifecycle.md) proposes the compatible half: the answer lists `retained_checkpoints`, and a request may set `discard_checkpoints`.
+Decide whether the state word itself should change when something is kept, which callers that require `destroyed` would have to follow.
+Decide also whether a kept checkpoint should expire, because nothing removes one that no caller discards.
+
+### Reset a sandbox in one request
+
+A reset is two requests today: stop then restore for a checkpoint, and destroy then create for the base Generation.
+Decide whether a single reset route is wanted.
+It needs an admission path that relaunches over a stopped record without a checkpoint, and a KVM run that shows the stopped machine's overlay is released.
 
 ### Upload a prepared Generation from another machine
 
 An inline bundle archive is limited by the general request body limit, which is sized for a 4 MiB file, so a bundle with a root filesystem and a memory snapshot does not fit.
 Decide whether to add a platform-only streamed upload followed by a commit, as checkpoint import has, and document the limit of the inline field.
+
+### Fetch a prepared Generation's source from a URL
+
+`POST /v1/prepared/generations` reads its source from a path on the host or from an inline archive, so a control plane must first place the artifact on every host.
+A source named by URL and pinned to a digest would remove that step.
+It would also make the host fetch from an address a request names, which is a new trust assumption: which hosts and schemes are allowed, what the fetch may reach on the host's own network, and what bounds its size and time.
+Decide this together with the streamed upload above, because either one answers the same need.
+
+### Let a kept machine outlive the guest's idle ceiling
+
+`keep_alive` in [ADR 0090](0090-keep-alive-required-preparation-and-prewarm-revision.md) stops the machine host from ending an idle machine.
+The guest agent still ends a session that receives no request for 24 hours, and an inspection does not reach the guest.
+Decide whether the host should send a kept machine a request of its own, or whether the ceiling should be part of what a launch states.
+Either needs a KVM run, and the second changes the guest protocol.
 
 ### Apply the path policy to forwarded filesystem routes
 
@@ -55,17 +95,163 @@ CPUID leaves `0xB` and `0x1F` keep the host's thread and core shifts on a machin
 Correcting them changes the CPU template digest and would refuse every snapshot already captured.
 Decide between a new contract version and accepting the older digest, as the bridge in ADR 0082 does.
 
+### Enforce sandbox visibility on the runner
+
+The platform lets a sandbox be private to its creator and the organization's administrators.
+The runner does not know a sandbox's visibility or a user's organization role, and the feed's `user_id` is not read, so any key of the tenant that reaches a sandbox's project can use a private sandbox through a runner.
+Decide between feeding visibility and roles to the runner, and keeping keys or sandboxes that depend on visibility away from it.
+
+### Require stated scopes by default
+
+[ADR 0089](0089-runner-key-scopes.md) leaves `require_key_scopes` off, so a key whose feed record states no scopes may use every route.
+Decide when the default becomes on, which needs every control plane in service to send `scopes`.
+
+### Keep the CPU tier across a restore, a fork and a resume
+
+A sandbox created with `cpu_tier` `dedicated` or `eco` is launched at the shared tier when it is restored from a checkpoint, forked, or resumed from a suspension, because those request bodies carry no tier and the durable record does not hold one.
+Decide whether the tier belongs in the durable record, which changes its encoding, or in those request bodies, which leaves it to the caller to repeat.
+[ADR 0092](0092-eco-cpu-tier.md) adds `eco` and leaves this as it was for `dedicated`.
+`keep_alive` has the same gap, and [ADR 0102](0102-required-preparation-refusals-and-keep-alive-on-relaunch.md) closes it in the request bodies only: a restore, a fork and a resume accept the field and a caller must repeat it.
+Decide the two together, because a record that holds one launch option can hold the other.
+
+### Accept the eco CPU tier on the public runner
+
+The loopback create accepts `cpu_tier` `eco` and the public runner's create does not.
+Decide whether a runner key may ask for it, and whether the runner's configuration can force a tier as it does for `dedicated`.
+
+### Enforce a destination allowlist on the host
+
+The broker admits three egress classes: denied, public internet and unrestricted.
+A control plane that wants a sandbox to reach only named destinations has nothing on the host to ask for, so it writes the rules inside the guest, where a root process in the guest can remove them.
+Decide whether `NetworkIntent` and the create request gain a bounded list of destination, protocol and port rules, rendered in the bundle's forward chain.
+That changes the intent encoding and its digest, the broker protocol and the ruleset, and whether a sandbox keeps a rule set across a checkpoint.
+It was not attempted because only a host with nftables and a broker can show that the rendered chain admits what it lists and drops the rest.
+Until then a caller can state on the host only the three classes, and the egress window of [ADR 0096](0096-egress-windows-on-the-loopback-listener.md).
+
+### Close an egress window when the service that opened it is gone
+
+`soma-api` closes a window when it runs out, and closes every window when it starts, before it serves a request.
+Nothing closes one while the service is down, because the broker holds no timer.
+Decide whether a window's deadline belongs in the broker, which would add a field to its `SetEgress` request and a timer to the daemon.
+
+### End a running command on a hosted machine
+
+A machine host answers one caller at a time, and a running command is one caller for as long as it runs.
+A destroy asks the host to release the machine under the command, and that request waits behind the command.
+The caller gives up after 120 seconds, the destroy is answered as a failure with the sandbox as it was, and the same destroy succeeds once the command has ended.
+So on the KVM host a destroy does not end a command that is running.
+The limitation is stated in `crates/soma/src/engine/managed_termination/claim.rs` and at `cleanup` in `crates/soma-local/src/backend/kvm/host/mod.rs`.
+Ending the command needs a second way into the host, such as a release it accepts beside the request it is serving, or a kill of the host from outside followed by the release an absent host already gets.
+Either changes the machine host protocol and what a cleanup may claim as evidence, and only a KVM host can show that the machine, its head and its network are released by it.
+It was read from the code and not observed on a host: whether the release left waiting is served when the command ends, after its caller has gone, is not known and needs checking there.
+
+### Serve a terminal while a command runs
+
+A terminal call made while a command runs waits for the command, or with `turn_wait_ms` is answered `429 turn_busy`, because the guest agent serves one operation at a time.
+A user therefore sees a terminal that does not echo for as long as a command runs on the same sandbox.
+Decide whether the guest agent should answer terminal operations while it runs a command.
+It changes the guest protocol and the engine's one turn for each Instance, and only a KVM host can show it is safe.
+
+### Give a sandbox more than one terminal, and an open that starts a program
+
+A sandbox has one terminal session, and an open takes only a size.
+The MIOSA control plane wants one session for each browser tab, and wants to state a program, a working directory and an environment instead of typing them into a shell, where they are echoed and limited to 4096 bytes a write.
+Both are new guest protocol, and neither was built in the round that proposed [ADR 0095](0095-terminal-turn-wait-and-stopped-command-output.md).
+Decide whether to build them, and how a session is named on the wire.
+
+### Add a resizable machine contract above 16 GiB
+
+A Generation with the memory device is machine contract version 3, whose ceiling of boot memory plus the hotplug region is 16 GiB, and whose vCPU limit is 8.
+The fixed-memory contracts 5 to 7 reach 32 GiB and 16 vCPUs and have no memory device, so no instance can start small and grow to the largest size (SOMA issue 270).
+This needs a new machine contract with the memory device and a 32 GiB ceiling, and the compiler profiles that select it, with and without the durable volume.
+The placement code already admits it: `memory_layout::HotplugRegion` places a region of up to 64 GiB above the RAM.
+What only a KVM host can show is that the guest kernel of that contract onlines blocks in a region that starts above 4 GiB and spans up to 28 GiB, that an unplugged region costs nothing in dirty tracking and in a snapshot, and that a grow to the ceiling, a checkpoint and a resume all hold.
+Decide the contract's vCPU limit, whether it also carries the cache geometry and network offloads of contracts 6 and 7, and whether a grow is admitted against host memory, which nothing does for a start today.
+
+### Take a volume's size from the instance
+
+A volume's class of 10, 20 or 40 GiB is written into the Generation's manifest and into the block device state its snapshot captured, and a launch whose volume is another size is refused (SOMA issue 263).
+An instance that picks its own size needs the restore to set the device's capacity from the attached file instead of from the captured state, the guest to be told of the change and to grow its filesystem before it is ready, and the pool, the jail file size limit and the volume receipts to stop keying on the Generation's class.
+That changes what a snapshot binds, so it is a snapshot compatibility rule, and only a KVM host can show that a restored guest sees the new capacity and grows into it.
+Decide whether the class leaves the Generation identity, and whether a volume may also shrink.
+
+### Give an instance room to grow that its Generation did not capture
+
+A live resize is bounded by the vCPUs the Generation booted and by its boot memory plus the region its memory device declared, both fixed in the snapshot (SOMA issue 264).
+A Generation built with more vCPUs and a memory ceiling gives every instance that room, and a launch that asks for fewer vCPUs is held to them by its CPU quota, so the platform's sizes can share one Generation up to 8 vCPUs and 16 GiB.
+Room chosen per instance, rather than per Generation, would need vCPU hotplug or a restore that changes the region the guest was captured with.
+Decide whether that is wanted once the contract above exists, or whether one Generation built at the plan's cap is the answer.
+
+### Reclaim a pool worker whose machine is gone
+
+A launch registered with `soma-hostd` holds a pool worker until something destroys the Instance.
+A machine process that dies without doing so, or a failed launch whose withdrawal is refused, leaves the worker held until the daemon restarts, and the in-process launcher always reports a worker alive.
+Decide what evidence the daemon may act on.
+[ADR 0098](0098-volume-destroy-names-its-instance-and-launch-ownership-switch.md) sketches the peer process of the launching connection, held as a pidfd and recorded in the ledger, which changes the record and the Host's trust and needs a KVM host to show.
+
+### Make a configured socket mean volumes only
+
+`SOMA_HOSTD_LAUNCH_OWNERSHIP=off` in ADR 0098 lets a host take the daemon's volumes without registering its launches.
+Decide whether that should be the default, which changes what a host that registers today does on upgrade.
+SOMA#216 stays open until then: a host with the socket alone behaves as before, and its deployment drop-in must add the variable.
+The KVM-gated create with the socket set and the switch off, which SOMA#217 names as missing, is not written.
+
+### State the CPU weight a machine was given
+
+`result.cpu_tier` on a create states the tier the launch was admitted with.
+The weight is not written where a machine has no cgroup leaf, where a cgroup root is not configured for a machine that is not jailed, or where the kernel has no `cpu.weight`, and the answer still names the tier.
+Stating what was applied needs a fact carried from the machine host back through the launch outcome, which changes the launch message and the backend interface and needs a KVM host to show.
+Decide that, and whether a launch that names `eco` or `dedicated` should fail when the weight cannot be written.
+Decide also whether `dedicated` should join the launch fingerprint as `eco` does in [ADR 0101](0101-eco-tier-is-part-of-the-launch-request.md), which needs a rule for dedicated workspaces recorded before it, and whether a workspace may change tier when it starts again.
+
 ## Follow-ups to decisions already proposed
 
 - Whether to retire the legacy CPU template digest that [ADR 0082](0082-restore-installs-the-host-cpu-template.md) still admits.
 - Whether to add an out-of-band count of dropped console bytes to `SerialCounters`, so a reader of the console in [ADR 0081](0081-bounded-serving-console.md) does not depend on a marker a guest can print.
+- Whether the CLI and the MCP server should also tell an unfinished operation from a settled conflict, as `soma-api` does in [ADR 0091](0091-unfinished-operations-answer-operation-in-progress.md), which needs a way to tell an abandoned record from a live one first.
 - Whether reconciliation should report a missing publication table, which needs a new drift code in the protocol of [ADR 0083](0083-network-ledger-retention-and-port-records.md).
 
-## Changed in the same round with no record yet
+## Upgrade and rollback
 
-These are in the code, and an owner should decide whether each needs an ADR of its own.
+Several fixes of these rounds made a lock, a mark or a durable record the evidence that an earlier process is gone.
+A build from before them takes none of these, so a process of one build can misread what a process of the other is doing.
+Each hazard is recorded in the ADR that owns the rule; this section collects them.
+None was exercised with two builds, and nothing here was run on KVM.
 
-- The runner charges request bodies it reads whole to a 256 MiB budget, at most 64 MiB for one tenant, and answers `429 runtime_busy` when either is full.
-- The runner's QUIC listener makes a client prove its address with a retry before its connection counts against the connection limits.
-- The `soma-vmm` worker no longer ends after a fixed number of requests, and exit status 5 is no longer produced.
-- The jail empties the supplementary groups of its child when the launcher may set groups, which leaves `setgroups` allowed in that child's user namespace; the startup filter denies the call.
+The one rule that covers all of them: before a process of a new build is started on a state root, a store, a cgroup root or a socket path, stop every process of the older build that uses it and wait for its requests to end, and do the same in the other direction for a rollback.
+
+| Shared state | What goes wrong with both builds running | Recorded in |
+| --- | --- | --- |
+| Instance records under a state root | A build from before terminations took the Instance turn ends an Instance without holding it, and a new process that wins the turn concludes the other died and runs the same cleanup beside it. | [ADR 0105](0105-bounded-termination-waits-and-launch-settlement.md) |
+| Suspensions under a state root | An older process takes no claim, writes no mark and holds no lock on its plaintext, so a new process can resume the same Suspension, and its sweep removes plaintext the older process is using. | [ADR 0108](0108-local-suspension-custody-sealed-checkpoints-and-the-docker-contract.md) |
+| Jail leaves under a cgroup root | An older launcher holds no lock on its leaves, so they look unowned, and `JailLedger::recover` would kill what is in them. | [ADR 0085](0085-jail-leaf-ownership-lock.md) |
+| Staging under `.incoming` of a prepared store | An older publisher holds no lock on its staging directory, so the next publish of a new build removes it while it is being filled. | [ADR 0113](0113-prepared-publish-bounds-sparse-holes-and-locks-its-staging.md) |
+| The `soma-hostd` socket path | An older daemon takes no lock beside its socket, so a new daemon can replace the socket of one that is between its bind and its listen. | [ADR 0109](0109-hostd-launch-starts-its-worker-and-one-daemon-serves-a-socket-path.md) |
+| The `soma-hostd` pool ledger | An older daemon ignores `owner.lock` and `operations.retired`, so two builds on one ledger reconcile each other's workers, and after a rollback a late replay of a retired operation can be granted a second worker. | [ADR 0031](0031-persistent-host-runtime-ownership.md), amendment |
+| The `soma-netd` state root | The ledger's retention and the recovered endpoints rest on one broker for one state root; an older broker reads no `.ports` file and prunes nothing. | [ADR 0083](0083-network-ledger-retention-and-port-records.md) |
+
+Three further effects of an upgrade or a rollback need no second process to go wrong.
+
+- `soma-hostd`: an Instance an older daemon launched has no Running record, and the first start of the new build tears its worker down as an interrupted Launch (ADR 0109, read from the code).
+  Upgrade the daemon when it owns no Instance.
+- Runner lifetimes: an older runner neither reads nor writes the lifetime ledger, so after a rollback and a second upgrade the entries on disk are stale.
+  Clear `lifetimes/` in the journal directory before starting the new build again ([ADR 0080](0080-runner-project-scope-and-lifetime-ledger.md)).
+- Guest agent and `soma-vmm` worker: a Generation keeps the agent it was built with and a running worker keeps its binary, so the rules of [ADR 0084](0084-guest-operation-replay-window.md), [ADR 0106](0106-a-command-ends-when-its-group-lets-go-of-its-output.md) and [ADR 0107](0107-jail-drops-supplementary-groups-and-worker-has-no-request-bound.md) reach a sandbox only when its Generation is rebuilt or its worker replaced.
+
+The control plane order for the platform-only routes is a separate matter and is in ADR 0079 under "Deployment order".
+[ADR 0114](0114-mcp-backend-choice-and-a-stop-that-may-be-sent-again.md) records which sandboxes `soma` and `soma-mcp` no longer reach by default after an upgrade.
+
+Decide whether the rule above is enough, or whether a new build should refuse to start beside an older one, which needs a marker the older build already writes or a new prefix for the shared names.
+
+## Remaining items with no decision needed
+
+These were found while the records above were written and are not yet fixed.
+
+- The comment on `activation` in `crates/soma-local/src/backend/kvm/network.rs` still describes a launch that returns before its network is proven; [ADR 0086](0086-launch-reports-only-a-proven-network.md) names it.
+- The module comment of `crates/soma-api/examples/runner_files/main.rs` still tells its reader to export `SOMA_ALLOW_UNCERTIFIED_GENERATION`, which no code reads.
+  The scripts no longer export it; retained evidence logs and the benchmark provenance list still name it, as a record of what was set at the time.
+- A sandbox reached through the wrong backend is refused as a state-store failure of kind `Corrupt`, which reads as a damaged store (ADR 0114).
+- The verification gate of [ADR 0034](0034-per-sandbox-state-and-suspension.md) that asks for two concurrent resumes of one Suspension contradicts the code, which resumes a Suspension once (ADR 0108).
+- No test was found for the two `409` answers of a resize (ADR 0111).
+- The directory trees in `docs/engineering/architecture/module-map.md` still list seven files that no longer exist under those names: `request.rs` and `platform.rs` of `soma-vmm`, `x86_64/cmdline.rs`, `x86_64/cpuid.rs` and `virtio/devices/block/backend.rs` of `soma-kvm`, and `generation/process/capture.rs` and `generation/process/supervise.rs` of `soma-generation`.
+- The seven Docker lifecycle tests in `crates/soma-local/tests/docker_lifecycle.rs` are ignored without a Docker daemon and no gate runs them.

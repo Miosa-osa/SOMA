@@ -1,0 +1,68 @@
+# 0104 - A kept destroy is finished by its own repeat, and a destroy finishes retired checkpoints
+
+Status: Proposed
+
+## Context
+
+[ADR 0093](0093-recorded-launch-shape-and-honest-checkpoint-lifecycle.md) lets `DELETE /v1/sandboxes/{instance}` discard a sandbox's checkpoints before destroying it, and promises that `destroyed` with an empty `retained_checkpoints` is only said of a sandbox that left nothing.
+A review found two cases where that did not hold.
+
+The first is the flow ADR 0093 itself invites.
+A destroy without `discard_checkpoints` of a sandbox that has a checkpoint is carried out as a stop, and the stop is recorded under the destroy's own `operation_id`.
+The caller reads `retained_checkpoints` and repeats the request with the same `operation_id` and `discard_checkpoints` true.
+The checkpoints were discarded, and the engine then refused the destroy as `409 operation_conflict`, because that identity already named a stop.
+Every repeat was refused the same way, and the checkpoints were already gone.
+
+The second is an interrupted discard.
+A discard renames the publication to `.discarded-<instance>.<checkpoint>` and then removes its files.
+A removal that failed, or a process that died between the two, left the memory image and overlay in a directory that no listing reads.
+The next destroy listed nothing, destroyed the sandbox, and answered an empty `retained_checkpoints` while the files were still on the host, with no identity left to discard them by.
+
+## Decision
+
+Both changes keep every request and response that was valid before.
+
+### A destroy may finish the stop recorded under its own identity
+
+`Engine::destroy_machine` admits a destroy whose `operation_id` is the one a completed stop of the same Instance was recorded under.
+It is recorded as the destroy of an Instance that had already ended: the backend is asked for nothing, and the record becomes a destroy that the same request replays.
+Before this change the engine answered `OperationConflict`.
+The admission is narrow: the recorded operation is a stop, its status is stopped, and its cleanup is complete.
+A stop that repeats the identity of a destroy still conflicts, and so does a destroy that repeats the identity of a suspension or of a command.
+
+The alternative was to make the host stop the sandbox under an identity derived from the destroy's.
+It was not chosen because the receipt answered to the caller would then carry an identity the caller never sent, and records written before the change would still conflict.
+
+The discards and the destroy are still not one transaction.
+A destroy that is refused after the discards, for example by a store conflict or an incomplete cleanup, leaves the sandbox as it was and without its checkpoints.
+The same request, with the same or a new `operation_id`, finishes it.
+
+### A destroy finishes the retired checkpoints of its sandbox
+
+`LocalRuntime::finish_checkpoint_discards` removes every `.discarded-<instance>.*` directory of one Instance.
+The receipt inside each must still name that Instance and that checkpoint, and a directory with files and no receipt is a storage failure, as it is for a discard addressed by identity.
+It holds the Instance's restore lease, like a discard.
+
+The route uses it in two places.
+With `discard_checkpoints` true it runs after the discards and before the destroy, and a failure refuses the request as `503 checkpoint_discard_unconfirmed`, which a caller already repeats.
+After any destroy it runs before the checkpoints are listed for the answer, and `retained_checkpoints` is absent when it fails.
+The member was already absent when the store could not be read, so a caller that treats an absent member as "not confirmed" needs no change.
+The host also runs it, without failing the destroy, when it discards the checkpoints of an Instance the engine destroyed.
+
+`GET /v1/sandboxes/{instance}/checkpoints` is unchanged and does not show a retired checkpoint.
+A retired checkpoint can no longer be restored or forked, so listing it as published would be untrue, and a read route that removes files was not wanted.
+
+## Consequences
+
+- The API version does not change: no field, status or code is added.
+- An engine caller that sends a stop and then a destroy with one `operation_id` is no longer told about the reuse; the Instance is destroyed, which is what the second request asked for.
+- A caller of the route may repeat a destroy with the same `operation_id` after adding `discard_checkpoints`.
+- A destroy can now answer `503 checkpoint_discard_unconfirmed` for a checkpoint whose discard began in an earlier request.
+- A retired checkpoint whose removal keeps failing is reported on every destroy by an absent `retained_checkpoints`, and stays on the host until the storage fault is repaired.
+
+## Evidence
+
+`a_destroy_recorded_as_a_stop_is_finished_by_its_own_repeat` drives the engine's public interface with an in-memory store and a test backend, and failed with `OperationConflict` before the change.
+`a_destroy_finishes_the_discards_of_its_instance_that_stopped_part_way` reads a temporary directory laid out as the checkpoint root.
+`a_destroy_never_says_nothing_was_kept_while_a_discarded_checkpoint_is_still_on_the_host` drives the route through the HTTP parser and router against a route double.
+Nothing was run on KVM: no real checkpoint was retired, and no destroy followed a real kept destroy.

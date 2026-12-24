@@ -25,6 +25,15 @@
 #   small   2 vCPUs, 4096 MiB, 20480 MiB writable (default)
 #   medium  4 vCPUs, 8192 MiB, 20480 MiB writable
 #
+# A machine can only be resized live inside what its Generation booted with: its vCPUs, and its
+# boot memory plus the memory device's region (1024 MiB unless a ceiling is declared).
+# Two settings give a desktop room to grow, and both are fixed at capture, not per instance:
+#   SOMA_PREPARE_VCPUS        the vCPUs the Generation boots, from the shape's own up to 8; a
+#                             launch that asks for fewer is held to them by its CPU quota
+#   SOMA_PREPARE_CEILING_MIB  the most memory an instance can be grown to, above the shape's
+#                             memory and at most 16384 (the resizable machine contract's limit)
+# Unset, the Generation boots exactly the shape, as before.
+#
 # Example:
 #   scripts/desktop-generation.sh soma-desktop:2 soma-desktop:small-2 /srv/soma/prepared /srv/soma/fs-tools
 
@@ -57,6 +66,17 @@ case "$SHAPE" in
     *) die "unknown shape $SHAPE (small or medium)" ;;
 esac
 
+# Room to grow is checked here, before the image is saved, with the limits of the machine
+# contract a desktop is built under (8 vCPUs and 16384 MiB with the memory device).
+BOOT_VCPUS="${SOMA_PREPARE_VCPUS:-$VCPUS}"
+CEILING_MIB="${SOMA_PREPARE_CEILING_MIB:-}"
+[[ "$BOOT_VCPUS" =~ ^[0-9]+$ ]] && (( BOOT_VCPUS >= VCPUS && BOOT_VCPUS <= 8 )) ||
+    die "SOMA_PREPARE_VCPUS must be between $VCPUS (the $SHAPE shape) and 8, got '$BOOT_VCPUS'"
+if [[ -n "$CEILING_MIB" ]]; then
+    [[ "$CEILING_MIB" =~ ^[0-9]+$ ]] && (( CEILING_MIB > MEMORY_MIB && CEILING_MIB <= 16384 )) ||
+        die "SOMA_PREPARE_CEILING_MIB must be above $MEMORY_MIB and at most 16384, got '$CEILING_MIB'"
+fi
+
 readonly CAPTURE_BIN="$REPO_ROOT/target/release/examples/capture_snapshot"
 [[ -x "$CAPTURE_BIN" ]] || die "no capture tool; build it: cargo build --release -p soma-local --example capture_snapshot"
 command -v docker >/dev/null || die "docker is required to read the local image"
@@ -77,6 +97,7 @@ ARCHIVE="$(mktemp "$STORE/.desktop-image.XXXXXXXX.tar")"
 docker save -o "$ARCHIVE" "$IMAGE"
 
 log "compiling $REFERENCE at $SHAPE ($VCPUS vCPUs, $MEMORY_MIB MiB, $STORAGE_MIB MiB writable)"
+log "room to grow: boots $BOOT_VCPUS vCPUs, memory ceiling ${CEILING_MIB:-$((MEMORY_MIB + 1024))} MiB"
 # The warm plan reads the session's programs and libraries once at the capture point, so every
 # restored desktop finds them in memory (workloads/desktop/session/warm-pages.sh). The capture
 # below is what makes this entry restore rather than cold boot, so the prepare step is
@@ -85,7 +106,8 @@ log "compiling $REFERENCE at $SHAPE ($VCPUS vCPUs, $MEMORY_MIB MiB, $STORAGE_MIB
 # durable data volume (compiler profile 4) and every launch binds the customer's volume.
 SOMA_KERNEL="$KERNEL" \
 SOMA_IMAGE_SOURCE="docker-archive:$ARCHIVE" \
-SOMA_PREPARE_VCPUS="$VCPUS" \
+SOMA_PREPARE_VCPUS="$BOOT_VCPUS" \
+SOMA_PREPARE_CEILING_MIB="$CEILING_MIB" \
 SOMA_PREPARE_NETWORK=public_internet \
 SOMA_PREPARE_PERSISTENCE=1 \
 SOMA_ALLOW_COLD_BOOT_ENTRY=1 \
@@ -104,4 +126,5 @@ grep -q 'soma.net=eth0' <(tr -c '[:print:]' '\n' <"$ENTRY/candidate.somacan") ||
 log "done"
 printf '  reference:  %s\n  entry:      %s\n  generation: %s\n  shape:      %s vCPUs, %s MiB, %s MiB writable\n' \
     "$REFERENCE" "$ENTRY" "$(cat "$ENTRY/generation.id")" "$VCPUS" "$MEMORY_MIB" "$STORAGE_MIB"
+printf '  grows to:   %s vCPUs, %s MiB\n' "$BOOT_VCPUS" "${CEILING_MIB:-$((MEMORY_MIB + 1024))}"
 printf '  lower:      %s\n' "$(du -sh "$ENTRY/store" | cut -f1)"

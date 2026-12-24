@@ -54,7 +54,7 @@ A frame or message a build does not understand is refused, never guessed at.
 | `launch-page` | the host runtime and the guest agent | `soma_guest::LAUNCH_PAGE_SCHEMA_VERSION` | the launch page itself | Exact: the page layout is part of what a Generation is certified with. |
 | `hostd` | the local runtime and `soma-hostd` | `soma_hostd::protocol::PROTOCOL_VERSION` | not carried | Lockstep: a host runs the daemon and its clients from one release, and an unknown frame is answered with the `Protocol` failure code. |
 | `netd` | the local runtime or `soma-hostd`, and `soma-netd` | `soma_netd::PROTOCOL_VERSION` | not carried | Lockstep, as for `hostd`. |
-| `vmm-control` | the jail supervisor and the `soma-vmm` worker | `soma_vmm::control::CONTROL_PROTOCOL_VERSION` | not carried | Lockstep: the worker is executed from the installed release for each launch. |
+| `vmm-control` | the jail supervisor and the `soma-vmm` worker | `soma_vmm::control::CONTROL_PROTOCOL_VERSION` | stated once by the worker, after its attestation, with its release and commit | Lockstep, and enforced: the supervisor asks nothing of a worker that states another protocol version, release or commit ([ADR 0099](../../engineering/adr/0099-worker-states-its-release-before-it-is-asked-anything.md)). |
 | `runner` | the public runner in `soma-api` and the control plane | `soma_api::runner::control_plane::RUNNER_PROTOCOL_VERSION` | the `soma-runner-protocol` header of every feed and journal request | The control plane may be newer and must keep serving every version still installed on a host; a runner skips and logs a feed event it does not know, so new event kinds are additive. |
 
 ### Guest API levels
@@ -64,6 +64,8 @@ Hostd protocol 5 adds verified import into a detached workspace for a cold recov
 Hostd protocol 4 adds reconciliation of an exact unfinished workspace restore after worker teardown.
 The broker and host daemon must both support those requests for same-instance recovery of a mounted workspace.
 Worker control protocol 3 carries the certified volume capacity on the same-instance recovery request.
+Runner protocol 2 reads the optional `scopes` of a `key_upsert` feed event and enforces them on every runner route, and confines a project-scoped key to its projects.
+A control plane that reads runner protocol 1 is serving a runner on which every key it feeds can use every route.
 
 The guest API level is the one protocol number a host learns at run time, from the agent's answer to the probe of ADR 0051, because a guest agent is built into each Generation and can be older or newer than its host.
 Each level is defined once, here, and `soma_guest::GUEST_API_LEVEL` is the highest level this release speaks.
@@ -210,6 +212,10 @@ curl -s -H 'x-soma-tenant: operator' http://127.0.0.1:8787/v1/version
 ```
 
 Every response of the service also names its API version in `soma-api-version`, so a client learns it from any call.
+
+`GET /v1/version` also carries `executable_digest`, the SHA-256 of the executable image the answering process runs.
+The file at the installed path can be replaced while an older process keeps serving, so compare this field, and not a digest of the file, with the `sha256` of the pinned binary.
+`soma-api` and `soma-vmm` are installed as a pair from one build: a `soma-api` refuses every jailed launch whose worker states another release or commit, so stop the service before replacing either file.
 
 ## Build identity
 
