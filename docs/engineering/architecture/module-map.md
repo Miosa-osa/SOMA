@@ -98,6 +98,7 @@ The portable `soma` facade owns use-case orchestration and execution-receipt con
 `soma-kvm` is a public package while `soma-guest` is private, so the sandbox machine exposes a byte-level control channel and launch-page slot, and the `soma-guest` protocol glue that turns them into an authenticated session lives in the crate's live test as a dev-dependency until `soma-vmm` owns it.
 No provider adapter belongs below the public Machine seam.
 `soma-vmm` runs a machine on the KVM platform when its descriptor table names one, exits when that table is incomplete, and answers with an unavailable platform when it names none.
+The source maps below name the files that carry a crate's design; they are not complete listings, and the tree under `crates/` is.
 The conceptual arrows become Rust dependencies only when a deep implementation requires them.
 
 ## External seam
@@ -873,6 +874,7 @@ crates/soma-guest-agent/src/
   boot.rs
   boot/superblock.rs
   console.rs
+  contained_read.rs
   control.rs
   descendants.rs
   entropy.rs
@@ -889,8 +891,11 @@ crates/soma-guest-agent/src/
   network_repair/target.rs
   output.rs
   pid1.rs
+  processes.rs
   repair.rs
   shutdown.rs
+  survivors.rs
+  survivors/strays.rs
 crates/soma-guest-agent/tests/fixtures/README.md
 ```
 
@@ -900,6 +905,7 @@ crates/soma-guest-agent/tests/fixtures/README.md
 `entropy.rs`, `identity.rs`, and `network_repair.rs` own one repair effect each over narrow `libc` calls with `SAFETY` comments.
 `entropy.rs` holds only the crediting policy and its tests, and `entropy/kernel.rs` holds the `/dev/hwrng`, `RNDADDENTROPY`, `RNDRESEEDCRNG`, and `getrandom` calls: the fresh hardware read is the only credited contribution, and the launch seed is mixed with a credit of zero because its source and delivery are Host obligations the guest cannot verify.
 `control.rs` adapts a vsock stream to the protocol crate's `ControlIo` with absolute deadlines; `lifecycle.rs` sequences the probe, Execute, and Shutdown exchanges; `executor.rs`, `output.rs`, `environment.rs`, and `descendants.rs` own direct `execve`, exact output accounting, the fixed environment policy, and complete descendant reaping.
+`survivors.rs` and `survivors/strays.rs` decide what the end of a command that ran over may kill, over the process table `processes.rs` reads, and `contained_read.rs` reads files at paths the workload controls.
 `pid1.rs` and `console.rs` own the never-exit, orphan-reaping, panic-to-poweroff, and bounded-diagnostic duties of init.
 
 The crate compiles on every workspace target but only the Linux `x86_64` modules do work; every other target exits with an unsupported result.
@@ -978,7 +984,23 @@ crates/soma-netd/src/
   bundle/prepare.rs
   bundle/types.rs
   cidr.rs
+  client.rs
+  client/dial.rs
+  client/egress.rs
+  connect.rs
   daemon.rs
+  daemon/activation.rs
+  daemon/claim.rs
+  daemon/connect.rs
+  daemon/custody.rs
+  daemon/delivery.rs
+  daemon/egress.rs
+  daemon/endpoints.rs
+  daemon/instance_lock.rs
+  daemon/pacing.rs
+  daemon/pool.rs
+  daemon/startup.rs
+  daemon/teardown.rs
   dns.rs
   error.rs
   firewall.rs
@@ -1035,7 +1057,9 @@ crates/soma-netd/tests/
 `activate.rs` consumes the assignment's single-use activation challenge, requires the `soma-guest` receipt that only a repaired authenticated session mints for this exact Instance, generation, operation, and intent digest, verifies namespace, links, rulesets, and forwarding against the ledger, and only then raises links, installs routes, and enables forwarding; a rejected, replayed, or failed attempt leaves forwarding disabled and the daemon releases the assignment.
 `release.rs` and `reconcile.rs` tear down in the specification order with per-step dispositions and compare ledger intent with kernel reality without removing unowned objects.
 `authority.rs` and `listener.rs` own the control socket's authority: an explicitly owned directory and socket node whose owner, group, and mode are set, read back, and reverified before every accept, one kernel-derived peer identity per connection, and the lifecycle and reconcile capabilities described in [the Linux network profile](../research/linux-network-profile-v1.md).
-`transfer.rs` and `daemon.rs` own the bounded typed descriptor handoff and the smallest honest single-threaded daemon over one Unix `SOCK_SEQPACKET` socket; the daemon records the claiming peer identity so only that identity can later activate or release the same assignment.
+`transfer.rs` and `daemon.rs` own the bounded typed descriptor handoff and the daemon over one Unix `SOCK_SEQPACKET` socket, which serves each admitted connection on its own thread; the daemon records the claiming peer identity so only that identity can later activate or release the same assignment.
+`daemon/custody.rs` gives one request at a time a bundle, `daemon/pacing.rs` bounds the teardowns that run at once, and `daemon/teardown.rs` carries out a release that was answered before its turn came.
+`client.rs` is the broker's client, `client/dial.rs` connects it with a limit on every step of an exchange, and `client/egress.rs` sends an egress change.
 
 Portable modules compile and test on every workspace target; every kernel mechanism is Linux-only and the daemon exits with a typed message elsewhere.
 Live proofs run only inside the pinned privileged Ubuntu 24.04 container through `scripts/netd-live-tests.sh` and are retained in [the network profile evidence](../evidence/2026-08-29-linux-network-profile-live.md).
@@ -1144,6 +1168,7 @@ crates/soma-hostd/src/
   pool/key.rs
   pool/launcher.rs
   pool/ledger.rs
+  pool/ledger/claim.rs
   pool/ledger/error.rs
   pool/ledger/files.rs
   pool/ledger/fold.rs
@@ -1171,6 +1196,18 @@ crates/soma-hostd/src/
   protocol/reply.rs
   protocol/tests.rs
   daemon.rs
+  daemon/dispatch.rs
+  daemon/lifecycle.rs
+  volume/mod.rs
+  volume/keyring.rs
+  volume/record.rs
+  volume/repair.rs
+  volume/sidecar.rs
+  volume/store.rs
+  volume/store/checkpoint.rs
+  volume/store/reclaim.rs
+  volume/store/scan.rs
+  volume/store/serve.rs
   testing.rs
   testing/broker.rs
   testing/broker/launch.rs
@@ -1211,9 +1248,10 @@ crates/soma-hostd/tests/
 `pool/reconcile.rs` treats every nonterminal entry without a live slot as suspect after a restart, probes the launcher and the brokers, terminates or releases, retains a running Instance unless the launcher or a reboot proves it gone, counts it at the shape it was launched with, and gates replenishment until it has run; passes are serialized and the slot table refuses a worker it already holds, so no Instance is adopted twice.
 `pool/release.rs` tears down assigned, running, claimed, and sterile workers by reason and never returns one to the pool; a start keeps its worker in the owned table and runs the blocking launcher round trip outside the pool-wide lock, so a concurrent release is refused by phase rather than told the pool owns nothing.
 `pool/launcher.rs` and `pool/resources.rs` are the seams the jail adapter from decision-map ticket #9 and the live `soma-storage` and `soma-netd` brokers will implement; `testing/` is the in-process launcher with per-step fault injection over a shared process table and the in-process broker that leases heads through the real `soma-storage` ledger over socket pairs.
-`pool/capacity.rs` binds one pool to the host [`Admission`] and the exact Machine shape its workers are prepared for, so every claim reserves each visual-atlas dimension atomically before it wins a slot, a refusal is the typed `CapacityRejection` naming the gate, the transfer frees the Launch slot at commit, every teardown returns the reservation, and reconciliation rebuilds the committed usage of each retained Instance.
+`pool/capacity.rs` binds one pool to the host [`Admission`] and the exact Machine shape its workers are prepared for, so every claim reserves each visual-atlas dimension atomically before it wins a slot, a refusal is the typed `CapacityRejection` naming the gate, the transfer frees the Launch slot at commit, a teardown that left nothing returns the reservation while an incomplete one returns only the Launch slot, and reconciliation rebuilds the committed usage of each retained Instance.
 `admission/` is the visual atlas capacity model: a certified host profile with host reserve, labelled measured per-VM overhead, per-dimension limits, and per-class overcommit ratios, which only [`HostProfile::validate`] and [`MachineShape::validate`] can produce so no unvalidated profile or shape reaches the arithmetic; checked demand and division arithmetic that answers an overflow with `Gate::Arithmetic` instead of aborting; an atomic multi-dimension reservation that rolls back on the first refusing gate; a typed rejection naming the gate and its numbers; explicit guaranteed and elastic memory classes; a single-node NUMA placement hook; and the capacity ladder estimate.
-`protocol.rs` and `daemon.rs` are the bounded typed claim, release, inspect, and reconcile protocol and the single-threaded `SOCK_SEQPACKET` skeleton over one pool; the daemon does not authenticate its peer, answers a replayed claim with the launch page it delivered or a typed terminal failure when the worker is gone, and starts only with the explicitly requested in-process development launcher, and `bin/linux/host.rs` builds the certified host profile and Machine shape it admits against from explicit operator inventory arguments.
+`protocol.rs` and `daemon.rs` are the bounded typed claim, release, inspect, and reconcile protocol and the `SOCK_SEQPACKET` skeleton over one pool, which serves each connection on its own thread; the daemon does not authenticate its peer, answers a replayed claim with the launch page it delivered or a typed terminal failure when the worker is gone, and starts only with the explicitly requested in-process development launcher, and `bin/linux/host.rs` builds the certified host profile and Machine shape it admits against from explicit operator inventory arguments.
+`volume/` is the durable volume store of [ADR 0053](../adr/0053-durable-data-volume.md); `volume/store/scan.rs` reads the volume root when the daemon opens it and names what it cannot read, and `volume/store/reclaim.rs` settles what a crash interrupted.
 
 Every module compiles on every workspace target except the Unix descriptor-carrying transfer payload, the Unix in-process testing implementations, and the Linux daemon; a non-Unix host cannot construct a transferable authority bundle at all.
 The integration tests prove one winner among 100 concurrent claimers fifty times, identical replay across an eviction and a restart, changed-intent conflict, no reuse of an assigned worker, a fault at every transfer step, a crash between the resource assignment and the commit, a grant presented to another pool, start against release, immediate exhaustion, bounded replenishment storms that retain no finished thread, Generation eviction, 100-way fairness over ten workers, restart reconciliation including concurrent passes, the daemon replay dispositions, every admission gate, rollback, the atlas capacity ladder, and record claim latency over 1,000 claims without asserting it.

@@ -73,7 +73,7 @@ Two of those failures used to leave the broker serving in a state it took for se
   The start's restore ran before the control socket was bound; the retry runs beside requests.
   It therefore takes the bundle's slot before it touches the bundle, as a release does, and never waits for one: a bundle a request is working on is left for the next pass.
   Once it holds the slot it asks the ledger again, and does not touch a bundle released since it listed it, whose conntrack zone may be another bundle's by then.
-  A release that arrives while the retry holds the slot waits for it, up to its ten seconds, and is refused as in flight after that.
+  A release that arrives while the retry holds the slot waits for it, and is answered incomplete after ten seconds and then carried out, as described below.
   As first built the retry took no slot, and could flush a zone a completed release had already given to a new bundle.
 - The broker's log says each of these: a `WARN` line names the bundles that keep a window and are tried again, a `retry restored` line names those a later pass closed, and the `WARN` lines for bundles that could not be reserved and for published ports that could not be bound at the start now say what the broker does about them.
   A reader that matched the earlier wording of those two lines no longer matches.
@@ -103,7 +103,20 @@ A file that anything else places in the ledger directory after the first lookup 
   Only such a release returns the lease index and the zone.
 - `ReleaseEvidence::complete` is false when the release record cannot be written, so the caller replays and the replay writes it.
 
+### A release is carried out once it was asked
+
+- A peer whose Launch failed after its claim asks for the release once and keeps no name to ask again with, so the broker does not depend on a second request.
+- A release waits up to ten seconds for another request on the same bundle and up to nineteen for one of the eight teardown permits.
+  When either wait ends without its turn, the broker answers `Released { complete: false }` and goes on waiting, on the same thread, until the teardown has run.
+  The peer gets that one answer and no second one.
+- A release asked again is answered with what came of the first one.
+
 ## Consequences
+
+- A release that waits is not durable: a broker that stops before its turn leaves the bundle assigned in the ledger, and so does a teardown that ran and was not complete.
+  A peer that still holds the bundle asks again; for a failed Launch nobody does, and the bundle stays until something names it.
+- The permits are not given in order of arrival, so under a steady stream of releases one of them can wait long after it was answered.
+  It holds its connection's thread and the shared side of the lifecycle gate for that time, so a `Reconcile` request waits for it.
 
 - The ledger's size follows what is live and what was released recently.
 - The ledger no longer proves a release older than the retention, and a short name can be used again after its record is pruned.
@@ -145,6 +158,8 @@ The authors of the later changes reported these tests as passing without privile
 - `an_assignment_with_no_port_record_is_answered_from_the_ports_it_named` covers the ledger's answer by address, protocol and port, an assignment that named one port and left another to the kernel, and an assignment of this process that has not reserved.
 - `a_release_never_replayed_does_not_keep_its_host_port_for_the_life_of_the_broker` covers the prune pass.
 - `one_request_at_a_time_holds_a_slot_and_a_refused_peer_holds_nothing` covers slot custody.
+- `a_release_that_outlasts_its_patience_is_still_carried_out_with_nobody_asking_again` covers the early answer, for a taken permit and for a held bundle, over a real socket pair.
+  Without privilege its teardown fails step by step, so it shows that the teardown gets its turn and not that it removes anything.
 - `a_wildcard_publication_translates_only_what_is_addressed_to_the_host` reads the generated rules; it does not show what the kernel does with them.
 - `a_short_name_is_answered_from_the_names_the_ledger_wrote_after_one_listing` and `a_released_record_is_kept_while_any_object_of_its_bundle_remains` cover the index and the prune decision.
 

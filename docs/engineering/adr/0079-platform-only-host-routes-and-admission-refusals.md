@@ -49,6 +49,7 @@ The service refuses work it cannot admit instead of letting it hold the pool:
   A stop or a suspension that gave up changed nothing.
   A suspension first asks the machine host for the sandbox's size, which behind a running command waits up to two minutes more than that, on the place it holds as a stop.
   A destroy is answered this way only once the record says the sandbox is ending: a running machine is recorded as being destroyed, so no new command starts, and a launch still in flight is marked, so it rolls back instead of publishing (ADR 0105).
+  A suspended sandbox whose release is still owed has ended already, and its record is left as it is.
   The same destroy sent again finishes it.
   A destroy that gave up over a sandbox with no record is answered `404 machine_not_found`, and over one that had already ended as it would have been without the wait.
   As first written, this decision counted none of the three and bounded none of their waits, so a stop held a worker for as long as the command ahead of it ran, and enough stops at one busy sandbox held every worker.

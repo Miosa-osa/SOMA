@@ -37,8 +37,8 @@ These changes are in the code, they change what a client of the daemon reads and
   A Running record carries a digest of the kernel's boot id, in the fingerprint field that such a record left empty before.
   A record without one, or a boot that cannot be read now, proves nothing and keeps the Instance.
 - A kept Instance is counted at the shape it was launched with, which can differ from the shape the restarted daemon is configured with.
-  The ledger directory holds the shape behind each pool key in one checksummed file, `<key digest>.shape`, written before the first worker of that key; a damaged one fails the reconciliation.
-  An Instance whose key has no such file is counted at the configured shape, and the reconciliation reports it with `capacity_restored` false and says so in the daemon's log line.
+  The ledger directory holds the shape behind each pool key in one checksummed file, `<key digest>.shape`, written before the first worker of that key.
+  An Instance whose key has no such file, or one that cannot be read, is counted at the configured shape, and the reconciliation reports it with `capacity_restored` false and says so in the daemon's log line.
 - A kept Instance is counted also when the capacity profile has no room for it, because it runs either way.
 - Every running Instance is adopted, also when the pool is configured smaller than what it already owns; such a pool prepares no worker until it is below its maximum again.
 - A kept Instance stays owned and addressable: a lookup by its identity is answered `Live`, and a listing includes it.
@@ -77,6 +77,13 @@ The same records are retired.
   It stays held, and counts toward the pool's maximum, until something destroys the Instance.
   An operator who has made sure that no machine of the host runs can instead stop the daemon and start it on an empty ledger directory, which also forgets every operation it could have answered as a replay.
 - A capacity profile that is made smaller than what the kept Instances hold is exceeded by them, and the host admits nothing new until enough of them have ended.
+- Capacity returns after the teardown that proves nothing of a worker is left, and not before it.
+  One that proves less keeps its capacity counted, all but its concurrent-launch slot, until the daemon restarts: the ledger holds the worker as closed, so nothing tears it down again, and a restart counts only what is still open.
+- A teardown whose first record could not be written tries it once more before the last one, because the ledger refuses the end of a worker it holds as running.
+  When the end is still not on record, Destroy and the pool's release answer incomplete although nothing of the worker may be left.
+  A repeated Destroy answers the same, and a restart in the same boot lists the Instance as running until it is destroyed again.
+- In the library, `ReleaseEvidence::ledger` now says that the end of the worker is on record and not that every record was written, and the new `ReleaseEvidence::complete` includes it.
+- The ledger refuses a record that may not follow the last one of its worker, before it writes it, so a reconciliation beside a Destroy cannot leave a ledger that no start reads.
 - A Destroy of a kept Instance answers complete, because the in-process launcher has no process left to end.
   It says nothing about the machine, which its own host ends.
 - The library surface of `soma-hostd` grows by `BootMark`, `WorkerLauncher::boot` with a default that reads the kernel's boot id, `Record::boot`, `WorkerLedgerEntry::boot` and `InProcessLauncher::booted`.
@@ -107,7 +114,9 @@ The authors of the changes reported these tests as passing, with in-process test
 - `an_instance_a_fresh_launcher_cannot_probe_is_kept_and_never_given_a_second_worker` covers them over the empty table a restarted daemon has, with more Instances than the pool's new maximum.
   It fails without the rule above.
 - `a_reboot_ends_every_running_instance_and_a_restart_within_the_boot_ends_none` covers the same boot, another boot, and a boot that either side cannot name, with the relaunch after each.
-- `a_kept_instance_is_counted_at_the_shape_it_was_launched_with` restarts with a smaller memory shape over a profile too small for what is kept, and `a_kept_instance_of_unknown_size_is_reported_as_such` covers a ledger with no shape file.
+- `a_kept_instance_is_counted_at_the_shape_it_was_launched_with` restarts with a smaller memory shape over a profile too small for what is kept, and `a_kept_instance_of_unknown_size_is_reported_as_such` covers a ledger with no shape file and one with a damaged shape file.
+- `a_destroy_during_a_reconciliation_leaves_a_ledger_every_later_start_reads` and `capacity_returns_only_after_a_teardown_that_left_nothing` cover the ledger and the capacity of a teardown.
+- `a_claim_whose_teardown_left_something_gives_its_launch_slot_back` and `a_destroyed_instance_stays_destroyed_across_a_restart_or_is_not_reported_complete` cover the launch slot and a ledger that refuses one append or all of them.
 - `a_second_daemon_never_takes_the_socket_of_one_that_still_answers` and `a_daemon_still_starting_on_a_path_keeps_it` cover the socket path.
 - `old_closed_workers_are_retired_and_open_ones_never_are` covers what a retirement removes; nothing measures its cost.
 

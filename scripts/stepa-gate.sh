@@ -277,7 +277,9 @@ ssh "${JUMP}" "sudo -n ssh -o BatchMode=yes root@${HOST} 'mkdir -p ${TOOLS} && c
     || die "could not place the API helper on ${HOST}"
 
 say "running the gate harness"
-RUNTIME_DIGEST="$(on_host "sha256sum ${INPUT}/bin/soma-api | cut -d' ' -f1" | tr -d '\r')"
+# Of the process that serves, not of the bundle: the bundle on disk may not be what was started.
+RUNTIME_DIGEST="$(on_host "p=\$(systemctl show soma-api -p MainPID --value); sha256sum /proc/\${p}/exe | cut -d' ' -f1" | tr -d '\r')"
+[[ "${RUNTIME_DIGEST}" =~ ^[0-9a-f]{64}$ ]] || die "could not hash the running soma-api on ${HOST}"
 status=0
 gate_and_report "${SCRIPT_DIR}/persistence-gate.sh" --adapter "${HELPER}" --sandbox "${INSTANCE}" \
     --runtime-digest "${RUNTIME_DIGEST}" \

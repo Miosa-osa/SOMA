@@ -64,6 +64,26 @@ It also asks, in its verification gates, that two concurrent resumes of one Susp
 The code decides the other way: one Suspension resumes once, and a second resume is refused while the first holds it.
 This record states the code, and the gate in ADR 0034 waits for the same decision.
 
+### A machine that cannot be suspended runs on
+
+A guest that has acknowledged a suspension has retired its session, so a capture that refuses after that ends the machine with nothing saved.
+What a capture would refuse for how the machine is built or sized is therefore refused before the guest is told (`crates/soma-kvm/src/x86_64/snapshot/capture/admission.rs`).
+
+- A machine that serves a volume, a scratch disk included, is refused and runs on.
+  Before, the guest was told first and the machine was lost, which by reading the code was every suspension of a sandbox whose Generation declares a volume.
+- A machine that holds plugged memory, or was offered memory its guest has not plugged yet, is refused and runs on.
+  The loopback API asks for the boot size first, also when nothing is plugged, so an offer the guest never took is withdrawn and does not refuse every suspension.
+  When the sandbox was not suspended after all, it asks for the earlier size, which can take as long as a live grow, and gives the automatic sizing back.
+  The guest may take less than it had, which goes to the service log only, and an offer the guest had not finished taking is not made again.
+- A paused machine is refused and stays paused, because its guest cannot retire its session.
+  Before, the refusal was read as a failed suspension, and the machine was released with nothing saved.
+- The host lowers its own link gate once the guest has acknowledged.
+  Before, nothing lowered it and the capture refuses a raised one, so by reading the code the suspension of an unjailed sandbox whose network had been activated ended it too.
+
+The loopback API answers each refusal with the existing `501 unsupported_backend`, whatever version the request states, because the old answer reported a sandbox that had ended.
+In `soma-kvm`, `CapturePoint::Acknowledged` carries a `SuspendAdmission`, which only the new `SandboxMachine::admit_suspension` gives, so a suspension that was not admitted does not compile.
+None of this has run on a KVM host.
+
 ### A checkpoint is synced before its receipt
 
 `crates/soma-local/src/backend/kvm/checkpoint/seal.rs` syncs every artifact of a checkpoint before the rename that publishes it, and syncs the rename before the receipt is answered.
@@ -95,6 +115,16 @@ The rules are in `crates/soma-local/src/backend/docker`.
 - A resize reports the limits the container was created with and refuses to change them.
 - A command that carries an environment, a working directory, a user or standard input is refused as unsupported and the sandbox is kept, which ADR 0105 records for every backend that does not deliver a context.
 
+### What the macOS development backend answers
+
+The rules are in `crates/soma-local/src/backend/macos`.
+
+- A command that times out or exceeds its output limit, and could be stopped only by deleting its machine, fails as a backend failure without the output it had written, in a one-shot run too.
+  Before, it was answered with a status, and its record stayed active over a machine that was gone.
+- A release of a container the runtime does not hold answers that nothing was owned, where it failed.
+
+These changes were type-checked and their status mapping was tested on Linux; nothing was run on macOS, and the release of an absent container has no test.
+
 ## Consequences
 
 - A caller that resumes, discards or lets expire a Suspension another caller is working on must treat `Backend(ResourceConflict)` as "in use, send again".
@@ -121,7 +151,8 @@ The rules are in `crates/soma-local/src/backend/docker`.
   A host of this build looks at its own name every fifteen seconds; one whose name is gone or names another socket shuts its listener and releases its machine, and removes neither the name nor the jail record unless they are still its own (`crates/soma-local/src/backend/kvm/host/serve/named.rs`).
   It kills the machine's jailed worker in the same step, so a command that is running does not keep the machine alive: the command is lost and its caller is told the machine is unavailable.
   A machine that is not in a jail has no worker to kill, so its host leaves when the request it is serving ends, which for a command is at most five minutes.
-  A caller that stays connected and stops reading its answer adds to both: the host gives such a caller up after two and a half minutes in which it takes nothing, and after at most five for a line it took part of, and releases the machine only then (`crates/soma-local/src/backend/kvm/host/serve/requests.rs`).
+  A caller that stays connected and stops reading its answer adds to both: the host gives such a caller up when it has not taken a whole line two and a half minutes after the line was begun, and releases the machine only then (`answer_within` in `crates/soma-local/src/backend/kvm/host/channel.rs`).
+  A caller that takes each line of a streamed command just in time is waited for that long again for every line already on its way.
   As first written, this record did not name that case, and the host waited for such a caller without a limit.
   Until it has looked, two hosts can hold a machine for one Instance, and the machine of the displaced one is ended, not kept.
   That holds for a machine launched with `keep_alive` as well: before, a host that had lost its name kept such a machine running where nothing could reach it.
@@ -148,6 +179,10 @@ The authors of the changes reported these tests as passing.
 - `a_host_whose_name_was_taken_stops_serving_and_leaves_the_name_alone` in `crates/soma-local/src/backend/kvm/host/serve/named.rs` covers the host that looks at its own name, with a short interval and no machine.
 - `a_displaced_host_ends_a_machine_that_is_running_a_command` in the same file covers the worker that is killed, with an ordinary child process in its place.
 - `a_streaming_caller_that_never_reads_does_not_hold_the_loop` in `crates/soma-local/src/backend/kvm/host/serve/requests/unread_tests.rs` covers the caller that stops reading, with a socket in the place of the worker and a limit of 200 milliseconds.
+- `a_caller_that_takes_a_line_too_slowly_is_given_up` in the same file covers one that takes a line in pieces.
+- `a_suspension_is_refused_beforehand_for_what_its_capture_would_refuse`, `a_networked_machine_whose_guest_acknowledged_a_suspend_can_be_read` and `a_suspend_never_reaches_a_paused_guest` cover what is refused before the guest is told and the link gate, on the device bus and the session and not on a machine.
+- `a_grown_sandbox_that_was_not_suspended_is_given_its_memory_back` and `a_suspension_withdraws_memory_that_was_offered_and_never_plugged` cover the sizing of the loopback API against a route double.
+- `a_command_stopped_with_its_machine_is_a_failure_that_names_why` covers the macOS status mapping.
 
 The tests in `crates/soma-local/tests/docker_lifecycle.rs` need a Docker daemon and are ignored without one; no gate runs them and no run of them is retained.
 No test covers two processes of different builds on one state root, and no test shows that a checkpoint survives a loss of power.

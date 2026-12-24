@@ -29,6 +29,18 @@ At most 262,144 entries wait for the journal's writer.
 An entry beyond that is dropped and counted, and the writer reports the count.
 The queue grows only while the disk refuses writes, so this bounds what a full disk costs the runner in memory, and it loses lines of usage for as long as the disk stays full.
 
+### What the journal says of a create nobody waited for
+
+A create whose client goes away before the answer writes its `create` line all the same, when the work it was waiting for ends.
+The code is in `crates/soma-api/src/runner/service/create/`, and the line has the status the answer would have had.
+
+- A client that goes away once the machine is up, for example while the command of a create with `run` is running, leaves a sandbox that lives its normal lifetime, and the line has status 201 with the sandbox's id.
+- A client that goes away while the launch of such a create is under way leaves no sandbox: its place is given back at once, the machine is taken down when it comes up, and the line has status 503.
+- A create sent with `wait_ready` false waits only for its launch to begin, and a client that goes away in that wait leaves a sandbox, so the line has status 201 unless the launch could not begin.
+
+Before, none of these wrote a line, so a sandbox could be used and ended with no `create` in the journal.
+A fork and a restore write no line, whether or not they are answered.
+
 ### What the shipper does past a gap
 
 A journal line that carried an offset and was skipped as unreadable leaves a gap the ingest protocol cannot declare.
@@ -81,6 +93,8 @@ A restart emptied it, so a delete by id alone answered `404` for a checkpoint th
 
 - A recovery reads back what each sandbox it adopts has published, through `SandboxFacade::checkpoints`, and records each under the tenant label and the ledger's project of that sandbox.
   An entry a capture recorded is never replaced by one read back.
+- A capture and a discard change the index when the host has answered them, also when the client went away first.
+  Before, a checkpoint whose client had gone was published and could not be deleted by its id alone.
 - Every five minutes the runner lists what the host holds for each sandbox in the index and drops the entries whose checkpoint is not there.
   The entries are read before the host is, an entry is dropped only if it is still the one that was read, and a sandbox whose list could not be read keeps its entries.
 - An empty list from `SandboxFacade::checkpoints` is therefore a statement that the host holds none of that sandbox's checkpoints, and a facade that captures checkpoints must list them.
@@ -102,6 +116,7 @@ A sandbox the ledger does not know is recovered with no project, so its checkpoi
   A client that waited only for `exit` must also end on `error`.
 - A caller that receives `502 FORWARD_OUTCOME_UNKNOWN` reads the sandbox's state at the owner before it sends the request again; a caller that treated every forward failure as `421` must add that case.
 - Usage read from the journal is short by the dropped entries after a full disk, and the only trace is the writer's count on standard error.
+- A reader of the journal sees `create` lines with status 503 for creates whose client went away during the launch, where it saw none.
 - A control plane that sends a revoke the runner cannot read stops creates on that runner until its next snapshot; it does not stop commands on sandboxes that already run.
 - A tenant that sends many large bodies at once receives `429 runtime_busy` while other tenants are served.
 - A QUIC client pays one more round trip on its first connection.
@@ -120,6 +135,7 @@ The authors of the changes reported these tests as passing against a fake facade
 
 - `a_stream_that_dropped_output_for_a_stalled_reader_does_not_end_as_a_whole_one` and `a_reader_that_leaves_does_not_stop_the_command_or_its_paperwork` cover the stream; the stall limit is 200 milliseconds in tests only.
 - `an_entry_past_the_queue_bound_is_dropped_and_the_queue_recovers` covers the journal.
+- `a_create_dropped_while_its_command_runs_keeps_the_sandbox_on_record`, `an_abandoned_create_takes_down_the_machine_it_was_building` and `an_early_create_dropped_before_its_answer_is_journaled` cover the line of a create nobody waited for.
 - `batches_past_a_gap_in_the_offsets_are_stalled_ones` covers the shipper.
 - `an_unappliable_revoke_forces_a_full_resync` covers the feed.
 - `one_tenant_cannot_take_the_budget_from_the_others` and `the_whole_budget_binds_whatever_the_shares_say` cover the body budget.
@@ -131,6 +147,6 @@ The authors of the changes reported these tests as passing against a fake facade
 - `a_facade_that_cannot_list_checkpoints_keeps_the_ones_indexed_through_it` covers a facade that captures and inherits the trait's listing: it failed while the default answered an empty list.
 
 The `error` event reaching a reader that starts reading again within the stall limit is not covered, and no test was found for the QUIC retry.
-The author of this record did not rerun the tests above the two checkpoint entries.
-The checkpoint tests were run when they were written, on a host without `/dev/kvm`.
+The author of this record did not rerun the tests above the two checkpoint entries, except the three on creates nobody waited for.
+Those and the checkpoint tests were run when they were written, on a host without `/dev/kvm`.
 Nothing was run on KVM, and no control plane was run against this build.

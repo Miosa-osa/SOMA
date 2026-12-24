@@ -69,7 +69,9 @@ The 64 GiB figure was chosen and not measured against real bundles.
 
 - A bundle whose ingested files hold more than 64 GiB of holes is refused, as an archive and as a directory; a directory source used to publish up to the 256 GiB total.
 - A bundle staged on a compressing file system can be refused for holes it does not have.
-- The most a hostile archive can make the host hash without storing it is 64 GiB of zeros.
+- The holes an archive's sparse headers declare can make the host hash at most 64 GiB of zeros that the archive does not carry.
+  A compressed archive can make it hash more: zeros it carries as data compress to almost nothing and count as bytes and not as holes, so only the 256 GiB total of a bundle bounds them.
+  A review had a 2 MB `.tgz` hash 2 GiB that way, and as first written this record gave 64 GiB as the bound for every archive.
   Beside that hashing, reading an entry back costs time linear in the bytes and the map the archive holds for it.
 - An archive whose sparse entry follows a PAX extended header is refused.
   The sparse entries this code reads are those of GNU tar's `gnu` and `oldgnu` formats, which carry no extended headers; that was read from the format's documentation, and no archive written by GNU tar was run through the refusal.

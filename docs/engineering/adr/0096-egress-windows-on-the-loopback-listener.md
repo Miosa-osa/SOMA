@@ -105,7 +105,8 @@ That closes whatever a previous process left open, and a sandbox that confirms i
 A host that answers the deny and reports its egress still open has not confirmed it: the answer is treated as a failed change, here and on a close.
 Doing it before a request is served means no window this process opens, on either surface, is taken for one a previous process left.
 A sandbox that does not confirm stays owed and due, and the sweep keeps asking and reports it once.
-The start waits at most 30 seconds for the answers, then warns and serves.
+The loopback listener's start waits at most 30 seconds for the answers, then warns and serves.
+A service that also runs the public runner waits a second time, at most 30 seconds more, for the sandboxes the runner adopts, as the Consequences describe.
 As first built, the start compared the denies it owed with a clock read before it listed them, found none due, and reported every sandbox denied before one was asked; the listeners then served, and the sweep sent the denies about a second later.
 The start now reads the clock after the listing and returns only when no close is in flight and nothing is due at a clock read after that.
 One sandbox that never confirms costs the whole 30 seconds at every start: a host that answers `egress_unavailable` or `egress_not_active` for it is not a host that denied it.
@@ -151,13 +152,19 @@ A sandbox with no running machine answers `404 machine_not_found`, the code the 
   It misleads nobody: the older build does not look for it, and a connect to it is refused, which this build reads as no second socket.
 - A broker that does not answer does not hold a machine host.
   Each step of an egress change, the connect, the request and the answer, is given fifty seconds; after that the change is unconfirmed, and the host goes on asking for a deny.
-  That is longer than the longest the broker allows itself for one change, forty-eight seconds: ten for another request on the same bundle, ten for each of the three tools a close runs, and eight to end a tool that is stuck.
+  That is longer than the longest the broker allows itself for one change it has begun to serve, forty-eight seconds: ten for another request on the same bundle, ten for each of the three tools a close runs, and eight to end a tool that is stuck.
+  It leaves out a `Reconcile` request, which the broker serves alone for as long as it runs; nothing in this repository but the broker's tests sends one.
   It was twenty seconds before, so on a loaded host a close the broker had made could be reported as unconfirmed, and asked for again, every time.
   A deny asked for that way has the last word over the open before it, whichever of the two the broker reaches first: an egress change waits for another one on the same bundle instead of being told the bundle is not assigned, and the broker does not apply an open whose client has gone.
   A broker built before this does neither, so an open it is slow to apply can still land after the deny.
   A change that finds the bundle still worked on after ten seconds is refused with the broker's code 17, which the host reports as `EgressSetFailure::FlipFailed`, and not with code 11, which it reads as a network that is not active.
 - Every other exchange with the broker is bounded too, by sixty seconds a step: a claim, an activation, a release and a dial used to wait without a limit.
   One that runs out fails as the existing `Unavailable`, or as an incomplete release that can be asked for again.
+  The process that claimed a bundle is the only one that can name it, so a machine host whose release was not confirmed stays without its machine: it asks the broker again every thirty seconds and whenever a cleanup is asked of it, and leaves once the broker confirms or after ten minutes (`crates/soma-local/src/backend/kvm/host/serve/owed.rs`).
+  A cleanup sent again in that time reports the network as complete or still incomplete, and nothing else as owned.
+  While such a host stays, it answers for no machine and holds the Instance's name: an inspect of a sandbox whose guest had ended is unavailable instead of stopped, and the Instance cannot be launched again.
+  As first written, the host left after the first answer, so the next destroy found no host and was recorded as complete while the broker still held the bundle.
+  That still happens after the ten minutes, for a host that was killed, for a launch that was refused, and for a machine that a one-shot run held in its own process: such a bundle is left to the broker, because nothing durable on the host names it.
   An exchange that did not complete ends its connection, so a late answer is never read as the answer to the next request.
   The broker may still perform a request it did not answer in time.
   In `soma-netd`, `BrokerClient::connect_within` and `EGRESS_ANSWER_CEILING` are new and public, and `BrokerClient::connect` answers `Protocol` instead of `Unreachable` for a broker whose backlog stays full.
@@ -204,13 +211,20 @@ A sandbox with no running machine answers `404 machine_not_found`, the code the 
   In a pool of one worker the one close is the whole pool while its host is silent, as any single request is.
   The loopback listener's sweep is bounded apart from this, by the four workers described under Consequences, whatever the pool's size.
   As first built, the sweep ran inside the reaper and asked one sandbox at a time, so one machine host that did not answer delayed every window listed after it, and every expiry and suspension, by as long as its control call waited.
-  The recovery after a restart still asks one sandbox at a time and waits for each answer.
+  As first built, the recovery after a restart asked one sandbox at a time as well, and the public listener opened only when every host had answered or its control call had given up.
+  Its asks now take the places the sweep's closes take, and the start waits at most 30 seconds for all of them together; the rest are asked while the runner serves, each once.
+  In a pool of fewer than thirty-two facades one recovered host that does not answer therefore holds back every other window's close, as one silent close does.
+  Several of them do not hold it back one after the other: the place a recovered host gives back goes to the windows that have run out by then, and only what they leave goes to the next recovered host.
+  A close that failed hands its place first to a window no close has failed for yet and then to the next recovered host, so a window that will not close does not keep the recovery from the rest.
+  As first built with those places, a recovered host and a failed close handed theirs to the next recovered host, so a window could stay open past its time until every silent host of the recovery had been asked.
+  A service that also serves the public runner makes the loopback listener's denies first, so its start may take 30 seconds for each.
 - The library surface of `soma_api::egress` changed with the restart fix: the free functions `recover` and `close_expired`, which only tests called, are removed, `Sweep::pass` is public, and `failure::Answering` and `failure::IN_PROGRESS_SINCE` are new (ADR 0091).
   `SandboxFacade::holds_egress_windows` is a new trait method whose default answers `true`, and `LocalRuntime::holds_egress_windows` is new in `soma-local`; existing implementors compile unchanged.
   `failure::named_codes_known` is new and public: it says whether the request being answered states 1.16 or later, and `failure::IN_PROGRESS_SINCE` now stands for the capture codes of ADR 0093 and `turn_busy` on the ending routes of ADR 0079 as well as for `operation_in_progress`.
   On the runner, `Runner::reap` no longer closes windows, `Runner::sweep_windows` does, and an embedder that drove `reap` alone to close windows must call both.
   The runner's `Sandboxes::recover` takes a fourth argument, a closure run under the table's lock as the sandbox is adopted, and returns whether it was adopted.
-- Against `main`, the start of the service on a hosted KVM runtime is new work: `main` started at once, and this build waits for the denies as the Restart section describes.
+- Against `main`, the loopback listener's wait at the start of a hosted KVM runtime is new: `main` asked for no deny on that listener's behalf.
+  With a runner configured, `main` did not start at once either: it asked its recovered sandboxes one after the other before it opened the public listener, without a limit on the whole.
 - A stuck close holds a facade from the request pool for as long as the control call waits.
   At most four closes hold one at a time: at most two of sandboxes known to be slow, and at most three of the others.
 - The sweep cannot tell a host that will not answer from one that will until it has asked.
@@ -251,6 +265,7 @@ The runner's sweep is driven against a fake host whose answer to one sandbox can
 Those prove the order and the bounds of the runner's asking, and nothing about when a real machine host answers.
 The runner's flow is driven through `Runner::handle` against a fake host in `crates/soma-api/src/runner/service/egress_flow_tests`: `an_open_repeated_after_the_window_ran_out_denies_then_opens_anew`, `a_lapsed_window_the_host_does_not_shut_is_not_reopened`, `a_sweep_beside_an_open_of_a_lapsed_window_does_not_wipe_the_new_one` and `an_open_whose_record_went_meanwhile_is_denied_again_and_owed_to_the_sweep`.
 What a recovery records is covered in `recovered.rs` beside them: `a_sandbox_whose_host_could_not_be_asked_can_still_be_opened`, `a_sandbox_whose_host_says_it_is_not_windowed_is_refused_and_owed_nothing` and `an_open_behind_a_silent_host_is_answered_and_not_shut_by_the_recovery`.
+`a_window_that_ran_out_is_closed_before_the_next_recovered_host_is_asked` covers the order of the closes and the recovery's asks on a pool with one close at a time.
 On the loopback listener `an_open_sent_while_the_host_is_asked_for_another_is_told_to_ask_again` covers an open that finds the sandbox's turn taken; no test covers a close that waits for it.
 More than one sandbox closing at once is covered by `egress_unanswering_host.rs` and `egress_slow_lane.rs` only, against the stand-in host.
 The machine host's side is covered in `crates/soma-local/src/backend/kvm/host/tests/window.rs`, through the client call `host::set_egress` and the real threads of the second socket and the deadline, against a closure that stands in for the broker and a host socket that is bound and never accepted from: `a_close_is_answered_while_the_host_serves_a_command`, `a_window_nobody_closes_is_shut_at_the_hosts_deadline`, `a_change_the_broker_did_not_confirm_is_denied_by_the_host`, `an_open_whose_caller_stopped_waiting_leaves_the_egress_denied` and `a_host_with_no_door_opens_nothing`.

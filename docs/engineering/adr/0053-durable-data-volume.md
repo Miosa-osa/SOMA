@@ -27,7 +27,15 @@ A block device that exists in the Generation but was never mounted when the snap
    Nothing else is persistent in step A; the root file system stays ephemeral and keeps the ADR 0002 guarantee.
 3. A volume is a named sparse ext4 file under a durable directory on the host (`SOMA_VOLUME_DIR`, default `/srv/soma/volumes/<volume-id>`), created by reflink from the Generation's existing overlay template of the same size class, so creating one costs the same as a head today.
    A sidecar `volume.json` next to it records volume id, owner Instance id, tenant, size class, Generation id and the state `attached | detached | deleting`.
-4. Lifecycle, all hostd transactions with write-ahead records so a crash at any point recovers on start:
+4. Lifecycle, all hostd transactions with write-ahead records, from which a start of the daemon settles what a crash interrupted:
+   - A create that did not end is taken back whole when the daemon opens the volume root, before any request is served: the directory first, then the key, then the records it was known by.
+     Nothing was given to a machine, so it holds nothing of a tenant, and the next attach creates the volume.
+     A volume copied from a checkpoint is published whole and is finished by the repeat of its request instead.
+   - A destroy that did not end is finished at the same time.
+   - A volume whose create ended and whose first repair failed is known to the daemon from then on, so it can be attached again or destroyed without a restart.
+   - A volume whose `volume.json` cannot be read, or names another volume, is kept and served to nobody, because nothing else on the host says whose it is.
+     The daemon names it on its log when it opens the root, answers `VolumeBusy` to every attach of it, its own tenant's included, before it writes a record, a sidecar or a key, and answers a destroy with `Ledger` and not with success.
+     It is served again after an operator restores the sidecar and restarts the daemon.
    - `create` (on persistent Launch), `attach` (Launch or Start), `detach` (guest `sync` and unmount, then the VM is destroyed, then the file is closed), `delete` (explicit, with the sandbox).
    - Stop = clean detach and destroy the VM; Start = restore the sterile snapshot (fast, no cold boot) and attach the same volume.
    - `soma-api` restart: volume files are untouched; running Instances are re-adopted exactly as today.
@@ -40,7 +48,9 @@ A block device that exists in the Generation but was never mounted when the snap
      A stop or a destroy of a sandbox leaves a volume alone, and does not name it, when that record is not the caller's.
      An attach that the daemon accepted and whose record could not be written, because the service died or the write failed, is repeated by the tenant.
      Earlier builds wrote the record first, so one killed during an attach could leave a record for a refused tenant; it lasts until the state directory is cleared or the platform acts on the volume.
-     The volume's own tenant takes ownership again with its next attach; the service does not rebuild the records from the sidecars, which would need a request the daemon does not have.
+     The volume's own tenant takes ownership again with its next attach that the daemon does not refuse.
+     It takes it as well with one refused as `VolumeFsckFailed` or `VolumeRepairRefused` when the volume then still exists: the daemon looks at the filesystem only after the tenant matched, and a tenant that owned nothing could not destroy a volume too damaged to attach.
+     The service does not rebuild the records from the sidecars, which would need a request the daemon does not have.
 5. The state directory stays on tmpfs in step A. It holds only running-VM records, and a running VM cannot survive a reboot, so persisting it adds cost without adding durability. Stopped Instances are described by their sidecar, not by the tmpfs.
 6. A persistent Instance is pinned to its host: the volume is local. Loss of the host is loss of the data until the replication or backup work (not in this ADR). The control plane must show this in the capability text.
 7. Encryption at rest: the volume directory is on the host's existing encrypted data volume where one exists (the `miosa-enc` LUKS mount on the Ryzen hosts); host-11 needs the same mount before it hosts persistent sandboxes.

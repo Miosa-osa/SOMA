@@ -47,6 +47,11 @@ cat >"$WORK/bin/ssh" <<'STUB'
 said="${*//\\/}"
 printf '%s\n' "$said" >>"$STUB_LOG"
 case "$said" in
+    # The host's own shell runs this one, against a service that is a process of this test.
+    *MainPID*sha256sum*)
+        eval "words=(${2#sudo -n })"
+        exec bash -c "${words[-1]}"
+        ;;
     *'-X POST'*/v1/sandboxes*) cat >"$STUB_LOG.create"; printf '{}\n201\n' ;;
     *'-X POST'*) cat >/dev/null; printf '{}\n200\n' ;;
     *SOMA_GENERATION_STORE*) echo /store ;;
@@ -55,7 +60,7 @@ case "$said" in
     *'cat /store/'*/reference*) echo stub:1 ;;
     *'rand -hex 32'*) printf '%064d\n' 0 ;;
     *'rand -hex 16'* | *uuidgen*) printf '%032d\n' 0 ;;
-    *'cat >'*stepa-api.sh*) exit 1 ;;
+    *'cat >'*stepa-api.sh*) cat >/dev/null; exit "${STUB_PLACED:-1}" ;;
 esac
 STUB
 export STUB_LOG="$WORK/sequence"
@@ -66,6 +71,27 @@ said="$(PATH="$WORK/bin:$PATH" SOMA_JUMP=jump SOMA_GATE_HOST=gate SOMA_BUILD_HOS
 [[ "$said" == *'could not place the API helper'* ]] || fail "the sequence stopped early: $said"
 vcpus="$(sed -n 's/.*SOMA_PREPARE_VCPUS=\([0-9]*\) .*prepare-generation.sh.*/\1/p' "$STUB_LOG")"
 [[ -n "$vcpus" ]] || fail 'the recapture does not say how many vCPUs to boot'
+
+# The report names the binary of the running service, and a service that is not running ends the
+# sequence. Gate 1 is red against this stub, which does not matter here.
+# shellcheck disable=SC2016 # the stub expands it
+printf '#!/bin/sh\necho "$STUB_PID"\n' >"$WORK/bin/systemctl"
+chmod +x "$WORK/bin/systemctl"
+sleep 60 >/dev/null 2>&1 &
+STUB_PID=$!
+sequence_against() {
+    mkdir "$WORK/$1"
+    STUB_PID="$2" STUB_PLACED=0 PATH="$WORK/bin:$PATH" SOMA_JUMP=jump SOMA_GATE_HOST=gate \
+        SOMA_BUILD_HOST=build SOMA_PROTECTED_HOSTS=other "$TEST_REPO_ROOT/scripts/stepa-gate.sh" \
+        --reference stub:1 --gate 1 --report-dir "$WORK/$1" 2>&1
+}
+digest="$(sha256sum "/proc/$STUB_PID/exe" | cut -d' ' -f1)"
+said="$(sequence_against running "$STUB_PID")" && fail 'gate 1 passed against a stub that keeps no file'
+grep -qx -- "- runtime digest: $digest" "$WORK"/running/*.md ||
+    fail "the report does not name the binary of the running service: $said"
+kill "$STUB_PID"
+said="$(sequence_against stopped 0)" && fail 'the sequence went on with no service running'
+[[ "$said" == *'could not hash the running soma-api'* ]] || fail "no refusal of a stopped service: $said"
 
 # From here the gate host is real enough to answer: ssh runs the API helper the sequence would
 # have placed there, and curl is a sandbox whose /workspace is a directory of this test. Every

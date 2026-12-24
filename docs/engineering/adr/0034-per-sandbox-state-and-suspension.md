@@ -236,8 +236,13 @@ Where this cut differs from the decision and the gates below, stated so nobody r
 
 - A Suspension resumes once and is destroyed when its resume is Ready. The two-concurrent-resumes gate does not apply to it yet; a second resume is refused as unknown.
 - A resumed machine keeps its hostname, machine id, `/run`, `/tmp` and shared memory, because those hold the state the suspension exists to keep; it gets a fresh Instance identity, CID, launch material, session and network.
-- A machine whose memory has been grown is refused before the guest is told anything, because plugged memory is not part of a capture.
-- A jailed machine refuses, and a sandbox with an attached durable volume does not get it back on resume.
+- A machine whose memory has been grown, or has been offered memory its guest has not plugged yet, is refused before the guest is told anything, because plugged memory is not part of a capture.
+- A machine that serves a volume is refused the same way and runs on, because a capture carries no volume data.
+  Every launch of a Generation that declares a volume serves one: a launch that names none gets a scratch disk.
+  So no sandbox of such a Generation can be suspended until a Suspension carries its volume or resumes over it, which is not designed.
+- A paused machine is refused and stays paused.
+  [ADR 0108](0108-local-suspension-custody-sealed-checkpoints-and-the-docker-contract.md) records how these refusals are made and what happened before.
+- A jailed machine refuses.
 - Expiry is checked when a Suspension is opened, not swept by a durable operation; there is no store ceiling at admission; the one-hour gap run and the secret-redelivery gate have not been run.
 
 ## Open, with the measurement that would settle each

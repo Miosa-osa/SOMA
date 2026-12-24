@@ -11,7 +11,7 @@ Every destroyed sandbox, and every launch that failed after it was admitted, lef
 On host-04 the state root is a 2G tmpfs, and on 2026-10-23 it held 263,782 records, a terminal one about 5.4 KB, and was full ([SOMA#127](https://github.com/Miosa-osa/SOMA/issues/127)).
 From then on every create failed its first write with `state_store_failure` (503), and each failure also left an empty Instance directory holding a zero-byte temporary file.
 
-A terminal record is written only after the machine's cleanup completed, so it owes the host nothing.
+A terminal record was written only after the machine's cleanup completed, so it owed the host nothing.
 What it still holds is replay evidence: an exact repeated stop, destroy, or failed launch answers from it, and an inspect answers `MachineStopped` from it.
 The public runner never reads it: it mints a fresh operation for every call and answers a repeated destroy from its own memory for ten minutes (`TOMBSTONE_RETENTION`).
 The loopback service accepts a caller's operation and Instance identities, so a loopback caller can replay from the record.
@@ -26,6 +26,9 @@ The loopback service accepts a caller's operation and Instance identities, so a 
 2. The engine owns which records may go.
    `Engine::terminal_census` counts the records and names the terminal ones; `Engine::release_machine` removes a record only when it is terminal at the revision it read, and keeps a record in any other phase.
    A record that cannot be decoded is counted and never released.
+   The record of a suspension whose release did not complete still owes the host that release ([ADR 0105](0105-bounded-termination-waits-and-launch-settlement.md)), so `Engine::release_machine` asks the backend for it again and keeps the record until the backend confirms.
+   It does not wait for the Instance turn, and keeps a record another operation holds.
+   The sweep holds its leased facade for as long as the backend takes to answer.
 3. The retention rule: a terminal record is released once it has been terminal for ten minutes, counted from the first sweep that saw it terminal.
    `soma-api` sweeps every minute on its own thread, whether or not the runner is configured, with facades leased from the request pool: one lease for the census and one per 256 releases, and a pool with nothing to lend skips the sweep.
    A record left by an earlier process is first seen by the new process's first sweep, so after a restart it is released ten minutes later rather than at once.

@@ -456,7 +456,11 @@ None of this was observed on a KVM host.
 `POST /v1/volumes/destroy` erases the volume's data, so its `instance_id` must be the instance the volume is bound to.
 A request that names any other instance answers `409 VolumeInstanceMismatch`, is not retryable, and changes nothing.
 It is distinct from `409 VolumeBusy`, which is a volume a machine still holds.
-A volume that is already gone answers success for any instance, so a repeat after a lost answer succeeds.
+The daemon answers success for a volume that is already gone, whatever instance the request names, and the platform is told so.
+A tenant is not: its first accepted destroy ends its ownership of the volume, so a repeat after a lost answer answers `404 VolumeMissing`.
+A tenant can read that answer as the destroy having happened only while the host has not rebooted, because a reboot can lose the record of the owner of a volume that still exists.
+After a reboot, attach the volume again before destroying it.
+A destroy and an attach of one volume that arrive at one service together are served one after the other.
 The check is made by `soma-hostd`; [ADR 0098](../../engineering/adr/0098-volume-destroy-names-its-instance-and-launch-ownership-switch.md) records it.
 Before that change the route deleted the volume whatever instance the request named.
 
@@ -468,18 +472,30 @@ A deployment that wants the volumes only must add the variable to the same unit 
 ## Who may use a durable volume
 
 A volume belongs to the tenant whose attach the host accepted, and that tenant alone may detach, destroy or read it or create a sandbox with it ([ADR 0053](../../engineering/adr/0053-durable-data-volume.md)).
-An attach by another tenant answers `409 VolumeBusy`, also when it names the instance the volume is bound to.
+An attach by another tenant answers `409 VolumeBusy`.
+One that names a sandbox of another tenant is answered `404 machine_not_found` before the volume is looked at.
 Until an attach has been accepted, its tenant is answered `404 VolumeMissing` on the other volume routes and on a create that names the volume.
 An attach that answers `503 ownership_unavailable` may have attached the volume; repeating it records the owner.
 The service's record of the owner does not survive a reboot of a host that keeps its state directory in memory, and the tenant's next attach writes it again.
+An attach refused with `VolumeFsckFailed` or `VolumeRepairRefused` writes it too when the volume exists, because the daemon answers those only to the volume's own tenant, so a volume too damaged to attach can still be destroyed.
+A volume whose own record on the host cannot be read answers `409 VolumeBusy` to every attach, its own tenant's included, until an operator has restored the record.
 A stop or a `DELETE` of a sandbox detaches the volume it ran with only when the caller owns the volume or is the platform, and a stop names no other volume in its answer.
 
 ## Suspend a sandbox and resume it
 
 `POST /v1/sandboxes/{instance}/suspend` answers `suspension_id`, `expires_unix` and `sealed_bytes`, and the sandbox has ended.
-The same request sent again with the same `operation_id` is answered with the same three values while the Suspension is held ([ADR 0108](../../engineering/adr/0108-local-suspension-custody-sealed-checkpoints-and-the-docker-contract.md)).
+The host may not have confirmed the release of everything the sandbox held, which the answer does not say.
+The caller has nothing to do for it: the service asks the host again when it retires the sandbox's record, first about ten minutes after the sandbox ended and then every minute, and keeps the record until the host confirms.
+A stop or a `DELETE` of the sandbox asks at once, and fails while the host does not confirm.
+A sandbox that cannot be suspended is answered `501 unsupported_backend` and runs on: one in a jail, one that was cold booted or launched from a checkpoint, one that is paused, one whose guest does not give back the memory it was resized to above what it started with, and one whose Generation declares a volume, whether or not its launch named one ([ADR 0034](../../engineering/adr/0034-per-sandbox-state-and-suspension.md)).
+A paused sandbox stays paused.
+The service takes a resized sandbox back to its starting memory before it suspends it, and asks for the earlier size again when the sandbox was not suspended.
+A guest that does not take that memory again is left with less, which `GET /v1/sandboxes/{instance}/resources` shows, and an earlier resize it had not finished is not taken up again.
+The same request sent again with the same `operation_id` is answered with the same three values while the Suspension is held and the service keeps the record of the ended sandbox, which it does for about ten minutes ([ADR 0108](../../engineering/adr/0108-local-suspension-custody-sealed-checkpoints-and-the-docker-contract.md)).
+After that a tenant's repeat answers `404 machine_not_found`, although the Suspension may still be held, and the platform's answers `409 state_conflict` while it is.
 A caller that left `operation_id` out cannot repeat it, because the service draws one for each request.
-A repeat sent while the first request is still at work is refused at once, as a suspension that could not get the sandbox is under [Limits a caller can meet](#limits-a-caller-can-meet).
+A repeat sent to the same service while the first request is still at work is refused at once, as a suspension that could not get the sandbox is under [Limits a caller can meet](#limits-a-caller-can-meet).
+When the first request went to another service on the same host, the repeat may wait for the sandbox's machine host before it is refused.
 A repeat of a Suspension that expired answers `410 suspension_expired`, and one of a Suspension that is no longer held answers `500 suspension_store_failed`, which says `retryable` true although no repeat changes it.
 
 `POST /v1/suspensions/{suspension}/resume` starts one sandbox from a Suspension, once ([ADR 0105](../../engineering/adr/0105-bounded-termination-waits-and-launch-settlement.md)).

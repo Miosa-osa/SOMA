@@ -68,6 +68,7 @@ Before, the addition could panic the reaper.
 A call that holds a sandbox delays only its idle timeout.
 A hard deadline or a suspended tenant ends the sandbox under the call.
 Such a call is an inspect, a file transfer, a terminal or a tunnel.
+It holds the sandbox until the call itself has ended, also when its client went away first; before, the hold ended with the request, and a sandbox could be ended as idle under a write still running in it.
 
 A command is not such a call.
 It has the sandbox's one lifecycle slot, a destroy cannot run beside it, and the reaper does not claim a sandbox under a command.

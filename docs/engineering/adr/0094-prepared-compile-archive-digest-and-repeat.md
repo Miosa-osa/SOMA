@@ -68,6 +68,11 @@ A source that differs from the entry's, or that cannot be read, is not answered 
 A compile that ends in a conflict is answered under the same conditions, which covers a repeat that arrived while the first compile was still running.
 Any other request is compiled as before, and a different Generation for a claimed reference is still `409 reference_conflict`.
 
+The guest kernel and the guest agent the entry was built with are not compared.
+A host whose kernel or agent has changed since answers a repeat with the installed entry, which still carries the older ones, and `created` is `false`.
+Comparing them would turn that answer into a second compile and a `409`, because the reference stays claimed by the installed entry.
+A caller that wants a Generation with the current kernel and agent publishes it under a new reference.
+
 `reuse_existing` is therefore a request for `200` in place of `409` when the content is the same, and not a statement the service relies on.
 An earlier draft of this record took it as the caller vouching for the content, on the ground that the store could not compare.
 That was wrong: the entry does record its source manifest, and a control plane that rebuilt a template under an unchanged tag would have been answered with the older Generation as if it were the new build.

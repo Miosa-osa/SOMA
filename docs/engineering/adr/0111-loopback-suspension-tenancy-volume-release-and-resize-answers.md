@@ -45,6 +45,11 @@ While a change that states an `operation_id` is being applied to a sandbox, anot
 It is not made to wait, because it would hold a worker for as long as the machine's host takes to answer and, when that attempt fails, ask the host itself.
 An earlier revision of this decision made it wait.
 
+A resize to the total a machine holds is `unchanged` only when that is also what its guest was last asked for.
+A machine that is still moving towards another total, such as one whose grow ended partial, is asked for the new one and answers `applied` or `partial`.
+Before, it answered `unchanged` while the guest went on towards the earlier total.
+What a guest driver does after a partial change was not observed on KVM.
+
 ### Autosize on a stopped sandbox
 
 For a stopped sandbox the host still holds, `GET /v1/sandboxes/{instance}/autosize` answers `200` with the kept range, and `PUT` with `{"enabled":false}` answers `200` and removes it.
@@ -66,7 +71,7 @@ The refusals of a volume attach and of the other volume routes that ADR 0053 rec
 - A Suspension the platform took before this change was sealed for the platform tenant and answers to the platform only.
 - A caller that detached a volume after destroying its sandbox finds it already detached.
 - A caller that treated every `2xx` from a resize as applied was already wrong for a refused change, and now receives `409`.
-- A replay of a resize after the service restarted is applied again, and an apply to the same target reports `unchanged`.
+- A replay of a resize after the service restarted is applied again, and an apply to the same target reports `unchanged` once the guest has reached it.
 
 ## Evidence
 
@@ -74,6 +79,7 @@ The authors of the changes reported these tests as passing against a route doubl
 
 - `a_suspension_is_absent_to_another_tenant_and_its_resume_belongs_to_its_own` covers the tenancy.
 - `destroying_a_sandbox_with_a_volume_releases_the_volume` covers the detach.
+- `the_total_a_machine_passes_through_is_asked_for_and_not_reported_as_unchanged` covers a resize sent while the machine moves towards another total.
 - `a_stopped_sandboxs_range_can_be_read_and_turned_off_but_not_set` and `a_suspension_that_gave_up_waiting_gives_the_range_back` cover autosize.
 
 `a_repeat_of_an_attempt_in_flight_is_refused_at_once_and_applied_once_that_has_ended` in `crates/soma-api/tests/resources_in_flight.rs` covers a keyed change sent beside another.

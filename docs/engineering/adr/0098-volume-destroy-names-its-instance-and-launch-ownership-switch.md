@@ -28,7 +28,11 @@ The refusal comes before the `DestroyBegin` record, so the file, the data key, t
 The check applies to an attached, a detached and a deleting volume alike.
 
 A volume with no record is destroyed for any Instance, as before.
-Nothing is left to protect, and a replay after a lost answer must still succeed.
+Nothing is left to protect, and a replay after a lost answer must still succeed at the daemon.
+Through `soma-api` that holds for the platform only.
+The first accepted destroy ends the tenant's ownership of the volume in the service's records, so the tenant's own replay is answered `404 VolumeMissing` before the daemon is asked.
+Answering it as a success would need a record of what the tenant destroyed that outlives a reboot, and answering every unknown volume so would tell a tenant whose attach is still in flight that it destroyed something.
+After a reboot that lost the records the same `404` may name a volume that still exists, which an attach makes the tenant's again.
 A destroy the store finishes on its own at open names no Instance and is not checked.
 
 The daemon answers the new failure code `VolumeInstanceMismatch`, wire value 20.

@@ -57,8 +57,21 @@ A pass now visits the members in the order `/proc` lists them and not by ascendi
 - The end of a command that hit its deadline, overflowed its output or lost its sink no longer kills every process in the guest.
   It kills what the command itself started: processes born at or after the command began that no older parent, process group or session ties to earlier work.
 - A process named in `/run/soma/survivors`, by its id, its group or its session, or living in a cgroup named there, is spared.
+  The list is believed only as a regular file of at most 1 MiB; anything else at that path spares nothing.
+- The sweep has 150 ms, and it asks the clock before each process it reads and reads each once a pass.
+  A guest with more processes than that time reads keeps the strays the sweep did not reach.
+  Before, one pass always ran to its end, however long the guest had made it, and the report of the command came too late for its session.
+  One reading of the process table is still outside that time: when the shell of an exited terminal is kept unreaped, collecting the other children reads the whole table once.
 - A timeout caused by a group member that held a pipe is a timeout like any other, so it also ends what the command moved out of its group.
   `sh -c 'setsid server >/dev/null 2>&1 & tail -f log & echo up'` used to return zero with `server` alive, and now times out and loses `server`.
+
+### What the agent reads from paths the workload controls
+
+- The agent opens the survivor list, `/etc/passwd`, `/etc/hosts`, the warm list and each file it warms without waiting, and takes only a regular file (`crates/soma-guest-agent/src/contained_read.rs`).
+  Before, a FIFO at one of those paths held the agent, which serves every request on one thread.
+- A command that names a user is refused when `/etc/passwd` is not a regular file or is over 4 MiB.
+- An `/etc/hosts` that is not a regular file or is over 4 MiB is left as it is, and the boot tuning line reports it.
+- A warm list that is not a regular file or is over 1 MiB is ignored, and the conventional paths are warmed.
 
 ### A reconnected session closes the terminal
 
@@ -78,6 +91,7 @@ Both reported green for things that did not happen, and a later round closed tha
 Gate 2 passed on a host that never rebooted, because the adapter discarded the reboot's status and nothing looked at the boot; the gate now compares the host's boot identity around the reboot, and the soma-api invocation around the gate 3 restart, and fails when it did not change.
 The helper checked only the HTTP status of a command, so a command that failed in the guest read as done; it now fails unless the guest command exited zero, and each gate writes a payload of its own so that an earlier gate's file cannot stand in for a lost write.
 An adapter must therefore answer two more calls, `boot-id` and `api-id`.
+The runtime digest in a Step A report is that of the binary the running `soma-api` was started from, and the sequence ends when it cannot be read; before, it was that of the bundle on disk, which may not be what runs.
 Gate 2 is expected to fail on a host whose state directory does not outlive a reboot.
 The service's record of who owns the volume is gone then, the gate runs as a tenant that is not the platform and creates without attaching again, and such a create is answered `VolumeMissing` until the tenant attaches the volume again ([ADR 0053](0053-durable-data-volume.md)).
 That was read from the scripts and the code, and it fails closed.
@@ -122,6 +136,8 @@ They run the executor on the host, not in a guest.
 - `a_pipe_is_told_by_its_link_text_and_a_file_named_like_one_is_not_a_pipe`, `a_process_whose_first_thread_has_exited_still_holds_what_its_other_threads_do` and `a_pass_in_which_a_member_went_is_not_believed_and_the_next_one_finds_its_child` cover the holder check.
 - `terminal_precedence_is_limit_then_deadline_then_ending` covers the status.
 - `a_command_that_ran_over_takes_only_what_it_started_and_nothing_listed` and `the_command_sweep_keeps_the_listed_survivor_and_kills_and_collects_the_stray` cover the sweep, the second over a process table limited to the test's own children.
+- `a_fifo_is_refused_without_waiting_and_a_file_is_read_whole_or_not_at_all` covers the reads of paths the workload controls.
+- `a_deep_line_of_descent_is_walked_once_and_a_pass_stops_when_its_time_does` counts the reads of a pass over a scripted table; no test measures how long a sweep takes.
 - `scripts/tests/persistence-gate-contract.sh` covers the gate against a fake adapter, with cases for a read that cannot be made, a survivor check that fails, a write that is dropped, and a reboot and a restart that did not happen.
 - `scripts/tests/stepa-gate-contract.sh` drives every adapter call, write, read, exec, stop, start, reboot, api-restart, the two identities and an unknown one, through the generated adapter and the real helper against a strict ssh stub and a fake API, and runs gates 2 and 3 through them; before, it exercised `start` alone.
   Its first-phase ssh stub still answers unknown preflight probes with success, by design.

@@ -164,6 +164,8 @@ As built in the two rounds before, `NoRecord` left the Suspension whole, and the
 `settled` in `crates/soma-local/src/runtime/suspension/here.rs` is where this is decided.
 
 The same resume sent again over a mark that does not settle is taken up, as before, and over a record left launching, a failed one or no record it may launch again from the same members under the same Instance identity.
+A failed record is launched over only when nothing of that attempt is still owed to the backend, and its failure is not replayed to a resume, unlike to a create.
+As first built it was replayed, so a resume whose repeat had failed could never settle its own mark, and the Suspension stayed busy until something released the record.
 Before it launches, the mark is noted as `unsure`, durably.
 A repeat that is admitted over no record and then fails leaves a record that answers `NeverRan` of the repeat, and the note is what keeps that from being read as an answer about the attempt before it.
 An `unsure` mark is settled only by `Ran`.
@@ -172,6 +174,9 @@ A failure after the backend answered with a machine, and one whose own record co
 The failure of a repeat no longer clears the mark either, unless the record already said `NeverRan` of the earlier attempt before the repeat began.
 
 A Suspension kept this way ends in one of three ways: the same resume is sent again and produces a machine, the Suspension is destroyed by its owner, or it expires and the sweep removes it.
+
+A resumed Suspension is destroyed also when the note that its launch ran cannot be written.
+Both failures go to the log, and a Suspension that could be neither noted nor destroyed stays, with its mark, until another resume or a new runtime settles it or it expires.
 
 As first built in this round, the method took the Instance alone and answered `Ran` for every record whose machine had run under any launch.
 It was changed before any release carried it.
@@ -270,6 +275,15 @@ Two builds on one state root at the same time were not tested.
   A caller that matches the enum exhaustively must add the variant.
   The loopback API answers it `409 state_conflict` and the command line `state_conflict`, both not retryable, and the MCP server as a conflict.
 - A stop or a suspension that was still releasing a machine when a destroy gave up behind it fails with a store conflict although its cleanup may have finished, and the destroy sent again records the end.
+- A suspension whose machine was read answers with its Suspension whatever the release then says.
+  Its receipt is `Suspended` and may carry an incomplete cleanup, the record stays until the release is confirmed.
+  A stop, a destroy, and the release of the record by the retention sweep each ask the backend again under the Instance turn (`crates/soma/src/engine/managed_termination/owed.rs`).
+  The record says `Suspended` while they ask, and once the backend confirms it is the same suspension with a complete cleanup, which a stop then answers with and a destroy replaces.
+  A stop or a destroy the backend does not confirm fails, and leaves the suspension on record.
+  One that gives up waiting for the turn over such a record answers the store's `Conflict` and records nothing, because the Instance has already ended.
+  A repeat of the suspension itself is answered from the record and asks for nothing.
+  As first built, a stop, which is also what a destroy that keeps checkpoints sends, answered from the receipt as success with the release still owed, and a destroy that died while it asked left a record that a second unconfirmed release turned back to active.
+  Before, an unconfirmed network release failed the suspension after the machine was gone, and the capture was thrown away.
 - The loopback API answers a termination's `StateStore(Conflict)` as `429 turn_busy` to a request that states API 1.16 or later and as the retryable `500 state_store_failure` to any other, and the runner answers its destroy as `409 SANDBOX_BUSY`, as ADR 0079 records.
 - A destroy that keeps checkpoints interrupts a running command.
 - A backend outside this repository that refuses command contexts must override `delivers_command_context`.
