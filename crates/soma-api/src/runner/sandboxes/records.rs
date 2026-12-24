@@ -88,6 +88,9 @@ pub(super) struct Record {
     pub(super) paused: bool,
     /// Recovered with no ledger entry, so its tenant's lifetime cap is still to be applied.
     pub(super) uncapped: bool,
+    /// Reserved by a restore of a sandbox this runner had no record of and the ledger had an entry
+    /// for, which is not touched before the restore has succeeded.
+    pub(super) readmitted: bool,
     /// The image its machine was launched from; `None` for one recovered after a restart,
     /// whose durable record holds what the image resolved to and not the image.
     pub(super) image: Option<OciImage>,
@@ -102,6 +105,7 @@ impl Record {
             in_flight: 0,
             paused: false,
             uncapped: false,
+            readmitted: false,
             image: None,
         }
     }

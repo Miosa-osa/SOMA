@@ -69,6 +69,8 @@ mod transfer_tests;
 mod tunnel;
 mod turn;
 mod upload;
+#[cfg(test)]
+mod upload_dropped_tests;
 mod waiting_read;
 
 use std::{sync::Arc, time::Instant};

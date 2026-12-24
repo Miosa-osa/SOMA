@@ -6,6 +6,7 @@
 use bytes::{Bytes, BytesMut};
 
 use crate::runner::{
+    body::sent_whole,
     public_wire,
     service::{BodyRoom, RunnerResponse, Unkept},
 };
@@ -14,6 +15,7 @@ use crate::runner::{
 /// body that is too long, or that there is no room for, is answered instead of read to its end.
 pub(super) async fn read_whole<B>(
     mut body: B,
+    version: http::Version,
     limit: usize,
     room: &mut BodyRoom,
 ) -> Result<Bytes, Box<RunnerResponse>>
@@ -29,6 +31,9 @@ where
             room.keep(&mut whole, piece, limit)
                 .map_err(|why| Box::new(unkept(why)))?;
         }
+    }
+    if !sent_whole(&body, version) {
+        return Err(Box::new(payload_too_large()));
     }
     Ok(whole.freeze())
 }

@@ -14,9 +14,10 @@ use crate::runner::{
     },
 };
 
-use super::super::files::{Hold, refused, stopped};
+use super::super::files::{Hold, refused};
 use super::{
-    Failed, Runner, RunnerRequest, RunnerResponse, TRANSFER, Timing, fault_error, writing::Writing,
+    Failed, Runner, RunnerRequest, RunnerResponse, TRANSFER, Timing, fault_error, to_its_end,
+    writing::Writing,
 };
 
 impl Runner {
@@ -24,7 +25,7 @@ impl Runner {
     /// flushing in 4 MiB chunks and publishing atomically on EOF.
     pub(in crate::runner::service) async fn raw_upload(
         &self,
-        held: Hold<'_>,
+        held: Hold,
         request: &RunnerRequest,
         _timing: &mut Timing,
     ) -> RunnerResponse {
@@ -46,40 +47,32 @@ impl Runner {
             echo,
             filename,
         };
-        let staged = match self
-            .on_guest(&held, move |guest| Staged::begin(guest, target))
-            .await
-        {
-            Ok(staged) => staged,
-            Err(Failed::Refused(error)) => return refused(&error),
-            Err(Failed::Stopped(stop)) => return stopped(FileCall::RawUpload, stop),
-            Err(Failed::Busy) => return RunnerResponse::runtime_busy(),
-        };
-        let mut writing = Writing::new(destination, staged);
-        let outcome = if let Some(chunks) = request.streamed.as_ref().and_then(StreamedBody::take) {
-            self.receive_raw_stream(&held, chunks, &mut writing).await
-        } else {
-            self.receive_raw_slice(&held, &request.body, &mut writing)
-                .await
-        };
-        let published = match outcome {
-            Ok(()) => self.publish(&held, writing).await,
-            Err(failed) => {
-                self.abort(&held, writing).await;
-                Err(failed)
+        let (streamed, whole) = (request.streamed.clone(), request.body.clone());
+        to_its_end(FileCall::RawUpload, async move {
+            let staged = held
+                .on_guest(move |guest| Staged::begin(guest, target))
+                .await?;
+            let mut writing = Writing::new(destination, staged);
+            let chunks = streamed.as_ref().and_then(StreamedBody::take);
+            let outcome = match chunks {
+                Some(chunks) => held.receive_raw_stream(chunks, &mut writing).await,
+                None => held.receive_raw_slice(&whole, &mut writing).await,
+            };
+            match outcome {
+                Ok(()) => held.publish(writing).await,
+                Err(failed) => {
+                    held.abort(writing).await;
+                    Err(failed)
+                }
             }
-        };
-        match published {
-            Ok(body) => RunnerResponse::new(201, body),
-            Err(Failed::Refused(error)) => refused(&error),
-            Err(Failed::Stopped(stop)) => stopped(FileCall::RawUpload, stop),
-            Err(Failed::Busy) => RunnerResponse::runtime_busy(),
-        }
+        })
+        .await
     }
+}
 
+impl Hold {
     async fn receive_raw_stream(
         &self,
-        held: &Hold<'_>,
         mut chunks: Receiver<BodyChunk>,
         writing: &mut Writing,
     ) -> Result<(), Failed> {
@@ -93,19 +86,14 @@ impl Runner {
             writing.pending.extend_from_slice(&chunk);
             while writing.pending.len() >= TRANSFER {
                 writing
-                    .start_flush(&held.backend, &held.instance_id)
+                    .start_flush(&self.backend, &self.instance_id)
                     .await?;
             }
         }
         Ok(())
     }
 
-    async fn receive_raw_slice(
-        &self,
-        held: &Hold<'_>,
-        bytes: &[u8],
-        writing: &mut Writing,
-    ) -> Result<(), Failed> {
+    async fn receive_raw_slice(&self, bytes: &[u8], writing: &mut Writing) -> Result<(), Failed> {
         if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_UPLOAD_FILE_BYTES {
             return Err(Failed::Refused(too_large()));
         }
@@ -113,7 +101,7 @@ impl Runner {
             writing.pending.extend_from_slice(slice);
             while writing.pending.len() >= TRANSFER {
                 writing
-                    .start_flush(&held.backend, &held.instance_id)
+                    .start_flush(&self.backend, &self.instance_id)
                     .await?;
             }
         }

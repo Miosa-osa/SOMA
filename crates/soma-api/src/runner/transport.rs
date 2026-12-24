@@ -160,7 +160,7 @@ async fn respond(
     let mut room = None;
     let (body, streamed) = if let Some(limit) = runner.streamed_limit(&parts.method, path, key) {
         let (sender, streamed) = StreamedBody::channel();
-        tokio::spawn(body::pump_hyper(body, sender, limit));
+        tokio::spawn(body::pump_hyper(body, parts.version, sender, limit));
         (Bytes::new(), Some(streamed))
     } else {
         let limit = runner.body_limit(&parts.method, path, key);
@@ -174,7 +174,7 @@ async fn respond(
         } else {
             // Room is taken as the body arrives, not for what the headers declare.
             let mut held = runner.body_room(key);
-            let read = early::read_whole(body, limit, &mut held);
+            let read = early::read_whole(body, parts.version, limit, &mut held);
             match tokio::time::timeout(BODY_READ_TIMEOUT, read).await {
                 Ok(Ok(collected)) => {
                     room = Some(held);

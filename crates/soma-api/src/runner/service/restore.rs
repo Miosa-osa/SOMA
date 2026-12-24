@@ -34,14 +34,11 @@ impl Runner {
         let Some(instance) = id.instance_id() else {
             return not_found();
         };
-        let tenant = &principal.key.tenant_id;
-        let Ok(label) = MachineName::parse(format!("{TENANT_LABEL_PREFIX}{tenant}")) else {
+        let label = format!("{TENANT_LABEL_PREFIX}{}", principal.key.tenant_id);
+        let Ok(label) = MachineName::parse(label) else {
             return not_found();
         };
-        if !self.keys.has_received()
-            || self.keys.resync_required()
-            || self.keys.feed_age(Instant::now()) > self.config.feed_stale_after()
-        {
+        if self.feed_is_stale() {
             return RunnerResponse::feed_stale();
         }
         let Some(backend) = self.starting() else {
@@ -56,6 +53,9 @@ impl Runner {
         // may be dropped while the restore runs.
         let backend = match self.sandboxes.hold(&id, principal) {
             Ok(held) => backend.holding(held),
+            Err(Unavailable::NotFound) if self.sandboxes.awaits_recovery(&id) => {
+                return RunnerResponse::runtime_busy();
+            }
             Err(Unavailable::NotFound) => {
                 // Not held is two things: a sandbox this runner lost its record of, which the
                 // tenant label below may still vouch for, and one it records outside this key's

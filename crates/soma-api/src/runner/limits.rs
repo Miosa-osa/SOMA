@@ -28,6 +28,8 @@ pub const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(30);
 pub const BODY_READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a streamed answer waits for its reader to take the next piece.
 ///
+/// The output of one command's stream has this once, over all of its events together.
+///
 /// The producer of a download or a command's events holds its sandbox, and a command's also a
 /// facade lease and a blocking thread, for as long as it waits. A reader that takes nothing for
 /// this long is treated as gone. One piece is at most a 4 MiB transfer, so this is a floor of

@@ -44,7 +44,7 @@ const READ_AHEAD: usize = 4;
 impl Runner {
     pub(super) async fn download(
         &self,
-        held: Hold<'_>,
+        held: Hold,
         request: &RunnerRequest,
         timing: &mut Timing,
     ) -> RunnerResponse {
@@ -84,8 +84,8 @@ impl Runner {
         let reader = Reader {
             backend: held.backend,
             sandboxes: Arc::clone(&self.sandboxes),
-            id: held.id.clone(),
-            tenant_id: held.tenant_id.to_owned(),
+            id: held.id,
+            tenant_id: held.tenant_id,
             instance_id: held.instance_id,
             path: path.clone(),
             size,

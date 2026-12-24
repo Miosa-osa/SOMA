@@ -152,15 +152,15 @@ fn expired_or_suspended_ready_sandboxes_are_claimed_once() {
     assert_eq!(reaped.len(), 1);
     assert_eq!(reaped[0].0, suspended);
     assert_eq!(reaped[0].2, ExpireReason::Suspended);
-    let expired = sandboxes.claim_expired(now + Duration::from_secs(60), |_| None);
+    // Idle for the whole minute since the launch confirmed them, which was a moment after `now`.
+    let idle = Instant::now() + Duration::from_secs(60);
+    let expired = sandboxes.claim_expired(idle, |_| None);
     assert_eq!(expired.len(), 1);
     assert_eq!(expired[0].0, id);
     assert_eq!(expired[0].2, ExpireReason::Timeout);
     assert!(
         sandboxes
-            .claim_expired(now + Duration::from_secs(61), |_| {
-                Some(ExpireReason::SomaDisabled)
-            })
+            .claim_expired(idle, |_| { Some(ExpireReason::SomaDisabled) })
             .is_empty()
     );
 }

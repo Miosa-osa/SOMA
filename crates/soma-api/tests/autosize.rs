@@ -8,7 +8,7 @@
 mod support;
 
 use soma::{BackendKind, InstanceId, SandboxEntry, SandboxLiveness, SandboxPhase};
-use soma_api::autosize::{Policy, set, tick, view};
+use soma_api::autosize::{Policy, remember_in, set, tick, view};
 use soma_local::{CpuResize, DimensionState, MemoryResize, ResizeOutcome, ResizeRequest};
 use support::{Call, FIXTURE_INSTANCE_ID, FakeFacade, Mode, call, identified, stating};
 
@@ -141,8 +141,18 @@ fn holding(plugged_mb: u64) -> ResizeOutcome {
 
 /// What a refused suspension asks of the memory of a sandbox that holds `plugged_mb`, in order.
 fn asked_around_a_refusal(plugged_mb: u64) -> Vec<Option<u64>> {
+    asked_while(&format!("e{plugged_mb:031x}"), plugged_mb, || {})
+}
+
+/// The same for the sandbox `instance`, when `meanwhile` happens after the suspension began.
+fn asked_while(
+    instance: &str,
+    plugged_mb: u64,
+    meanwhile: impl FnOnce() + Send + 'static,
+) -> Vec<Option<u64>> {
     let mut facade = FakeFacade::new(Mode::Succeed).resizing(holding(plugged_mb));
-    let path = format!("/v1/sandboxes/{FIXTURE_INSTANCE_ID}/suspend");
+    facade.resize_meanwhile = Some(Box::new(meanwhile));
+    let path = format!("/v1/sandboxes/{instance}/suspend");
     let (status, body) = call(&mut facade, &identified("POST", &path, ""));
     assert_eq!(status, 501, "{body}");
     facade
@@ -167,4 +177,80 @@ fn a_grown_sandbox_that_was_not_suspended_is_given_its_memory_back() {
 #[test]
 fn a_suspension_withdraws_memory_that_was_offered_and_never_plugged() {
     assert_eq!(asked_around_a_refusal(0), [None, Some(1_024)]);
+}
+
+/// What the owner sets while a suspension is at work stands when the suspension is refused, and
+/// the range is on disk throughout, for a service that is restarted in between.
+#[test]
+fn what_the_owner_sets_while_a_suspension_waits_is_not_undone_by_its_refusal() {
+    let root = std::env::temp_dir().join(format!("soma-autosize-owner-{}", std::process::id()));
+    let _absent = std::fs::remove_dir_all(&root);
+    let saved = root.join("autosize.json");
+    remember_in(saved.clone());
+    let policy = Policy {
+        min_cpu: 1,
+        max_cpu: 1,
+        min_memory_mb: 1_024,
+        max_memory_mb: 8_192,
+    };
+    // What the owner sends meanwhile, what the host makes of a memory size, what the refused
+    // suspension then asks for, and whether the sandbox still has its range.
+    let given_back = vec![None, Some(1_024), Some(4_096)];
+    let left_alone = vec![None, Some(1_024)];
+    let owners = vec![None, Some(1_024), Some(8_192)];
+    for (digit, sent, state, asked, sized) in [
+        ("a", None, None, &given_back, true),
+        (
+            "b",
+            Some(("PUT", "autosize", r#"{"enabled":false}"#)),
+            None,
+            &given_back,
+            false,
+        ),
+        (
+            "c",
+            Some(("PATCH", "resources", r#"{"memory_mb":1024}"#)),
+            Some(DimensionState::Unchanged),
+            &left_alone,
+            true,
+        ),
+        (
+            "d",
+            Some(("PATCH", "resources", r#"{"memory_mb":9999999}"#)),
+            Some(DimensionState::Failed),
+            &given_back,
+            true,
+        ),
+        // Served before the suspension's own shrink, which takes it away again.
+        (
+            "f",
+            Some(("PATCH", "resources", r#"{"memory_mb":8192}"#)),
+            Some(DimensionState::AppliedLive),
+            &owners,
+            true,
+        ),
+    ] {
+        let name = digit.repeat(32);
+        let instance = InstanceId::new(name.clone()).expect("instance");
+        set(&instance, Some(policy));
+        let (saved, during) = (saved.clone(), instance.clone());
+        let meanwhile = move || {
+            let on_disk = std::fs::read_to_string(&saved).expect("saved");
+            assert!(on_disk.contains(during.as_str()), "{on_disk}");
+            let mut outcome = holding(3_072);
+            outcome.memory.state = state.unwrap_or(DimensionState::Unchanged);
+            let mut facade = FakeFacade::new(Mode::Succeed).resizing(outcome);
+            tick(&mut facade, &during);
+            assert!(facade.calls.is_empty(), "automatic sizing rests");
+            if let Some((method, route, body)) = sent {
+                let path = format!("/v1/sandboxes/{}/{route}", during.as_str());
+                let (status, body) = call(&mut facade, &identified(method, &path, body));
+                let refused = state == Some(DimensionState::Failed);
+                assert_eq!(status, if refused { 409 } else { 200 }, "{body}");
+            }
+        };
+        assert_eq!(&asked_while(&name, 3_072, meanwhile), asked, "{sent:?}");
+        assert_eq!(view(&instance).enabled, sized, "{sent:?}");
+    }
+    std::fs::remove_dir_all(&root).expect("the ranges were saved");
 }

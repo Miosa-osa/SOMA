@@ -176,9 +176,14 @@ fn resources<F: SandboxFacade + ?Sized>(
         (soma_local::ResizeRequest::default(), None)
     };
     let mut apply = || {
-        let outcome = facade
-            .resize(instance_id, request)
-            .map_err(resize_refusal)?;
+        let owners_size = request
+            .memory_mb
+            .and_then(|size| suspension::at_work::OwnersSize::asked(instance_id, size));
+        let resized = facade.resize(instance_id, request);
+        if let Some(owners_size) = owners_size {
+            owners_size.answered(&resized);
+        }
+        let outcome = resized.map_err(resize_refusal)?;
         let report = ResourcesReport::new(instance_id, operation_id.as_deref(), &outcome);
         if change && nothing_applied(&outcome) {
             let error = ApiError::new(

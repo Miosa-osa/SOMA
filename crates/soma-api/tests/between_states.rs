@@ -77,29 +77,38 @@ fn an_ending_the_facade_gave_up_waiting_for_is_answered_as_the_callers_version_n
 }
 
 /// Before it suspends, the service asks the machine's host to give the sandbox its default size
-/// back. A repeat that asked it too would wait there behind the first, holding a facade.
+/// back. A second suspension that asked it too would wait there behind the first, holding a
+/// facade, and be refused for the size the first gives back.
 #[test]
-fn a_repeat_of_a_suspension_at_work_is_refused_before_the_host_is_asked() {
-    let path = format!("/v1/sandboxes/{FIXTURE_INSTANCE_ID}/suspend");
-    let body = format!(r#"{{"operation_id":"{}"}}"#, "a".repeat(32));
-    let sent = stating("1.16", "POST", &path, &body);
+fn a_second_suspension_is_refused_before_the_host_is_asked_while_one_is_at_work() {
+    // Not the fixture's: another test of this file suspends that one at the same time.
+    let path = format!("/v1/sandboxes/{}/suspend", "5".repeat(32));
+    let sent = |id: &str| {
+        let body = format!(r#"{{"operation_id":"{}"}}"#, id.repeat(32));
+        stating("1.16", "POST", &path, &body)
+    };
+    let others = [sent("a"), sent("b")];
+    let sent = sent("a");
     let (answer, answered) = channel();
-    let repeat = sent.clone();
     let mut first = FakeFacade::new(Mode::Succeed);
     first.resize_meanwhile = Some(Box::new(move || {
-        let mut facade = FakeFacade::new(Mode::Succeed);
-        let refused = call(&mut facade, &repeat);
-        answer
-            .send((refused, facade.calls.len()))
-            .expect("the test waits");
+        for other in others {
+            let mut facade = FakeFacade::new(Mode::Succeed);
+            let refused = call(&mut facade, &other);
+            answer
+                .send((refused, facade.calls.len()))
+                .expect("the test waits");
+        }
     }));
 
     let _ended = call(&mut first, &sent);
-    let ((status, body), asked) = answered.recv().expect("the first asked its host");
-    assert_eq!(status, 429, "{body}");
-    assert_eq!(body["error"]["code"], "turn_busy");
-    assert_eq!(body["error"]["retryable"], true);
-    assert_eq!(asked, 0, "the host was not asked again");
+    for _sent in ["the repeat", "another suspension"] {
+        let ((status, body), asked) = answered.recv().expect("the first asked its host");
+        assert_eq!(status, 429, "{body}");
+        assert_eq!(body["error"]["code"], "turn_busy");
+        assert_eq!(body["error"]["retryable"], true);
+        assert_eq!(asked, 0, "the host was not asked again");
+    }
 
     let mut again = FakeFacade::new(Mode::Succeed);
     let _ended = call(&mut again, &sent);

@@ -57,6 +57,8 @@ pub(super) struct Engine {
     /// the engine reports after it has taken an operation.
     pub(super) exec_refusal: Mutex<Option<BackendFailureKind>>,
     pub(super) listed: Mutex<Vec<SandboxEntry>>,
+    /// Makes every listing fail, as a store that cannot be read does.
+    pub(super) unlistable: std::sync::atomic::AtomicBool,
     pub(super) restore_names: Mutex<Vec<Option<soma::MachineName>>>,
     /// The request of every restore that reached the facade, in order.
     pub(super) restored: Mutex<Vec<LaunchMachineRequest>>,

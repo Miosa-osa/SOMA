@@ -143,6 +143,14 @@ impl Sandboxes {
         true
     }
 
+    /// Whether `id` may be a sandbox of the previous run that is still to be recovered.
+    ///
+    /// Recorded for a restore first, it would be passed over by the recovery, which has its key,
+    /// project and lifetime from the ledger.
+    pub(in crate::runner) fn awaits_recovery(&self, id: &SandboxId) -> bool {
+        self.recovering.load(Ordering::Acquire) && !self.holds(id)
+    }
+
     /// Gives every sandbox recovered without a ledger entry its tenant's lifetime cap, counted
     /// from its first recovery because its true age is not known.
     ///

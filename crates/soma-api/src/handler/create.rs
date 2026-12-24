@@ -25,7 +25,7 @@ pub(super) fn create<F: SandboxFacade + ?Sized>(
     let (instance_id, request) = body.into_facade()?;
     // The identity is the caller's before anything is built on it, and a create that fails
     // gives a newly taken identity back.
-    let _launching = launching(&instance_id);
+    let held = launching(&instance_id);
     let claimed = super::scope::claim_launch(facade, &instance_id, tenant)?;
     let created = launch(
         facade,
@@ -36,6 +36,7 @@ pub(super) fn create<F: SandboxFacade + ?Sized>(
         (cpu_tier, network),
     );
     if claimed && created.is_err() {
+        drop(held);
         super::scope::release_launch(facade, &instance_id, tenant);
     }
     created

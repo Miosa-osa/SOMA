@@ -148,6 +148,7 @@ fn an_entry_too_long_to_read_back_is_not_written() {
     drop(sandboxes);
     let restarted = Sandboxes::persisted(Ledger::open(&directory).expect("ledger"));
     assert!(restarted.reserve_restore(short.clone(), long, Lifetime::from_seconds(60, None)));
+    assert!(restarted.confirm(&short));
     assert!(!entry(&directory, &short).exists());
 }
 
@@ -166,4 +167,51 @@ fn a_prune_keeps_the_entries_a_recovery_says_are_still_owed() {
     after.prune_ledger(&HashSet::from([unreadable.clone()]));
     assert!(entry(&directory, &unreadable).exists());
     assert!(!entry(&directory, &gone).exists());
+}
+
+/// A runner stopped while it restores a sandbox the ledger knows nothing of finds the key, project
+/// and lifetime at its next start, and a refused restore leaves nothing to find.
+#[test]
+fn a_restore_of_a_sandbox_with_no_entry_is_on_record_while_it_is_under_way() {
+    let directory = scratch("ledger-restore");
+    let open = || {
+        Arc::new(Sandboxes::persisted(
+            Ledger::open(&directory).expect("ledger"),
+        ))
+    };
+    let slot = Arc::new(AtomicI64::new(0));
+    let mut scoped = owner("t-1", Instant::now(), &slot);
+    scoped.project_id = Some("project-a".to_owned());
+    let id = SandboxId::mint('3');
+    let lifetime = || Lifetime::from_seconds(60, Some(3_600));
+    assert!(open().reserve_restore(id.clone(), scoped.clone(), lifetime()));
+
+    let restarted = open();
+    let mut labelled = owner("t-1", Instant::now(), &slot);
+    labelled.key_id = None;
+    assert!(restarted.recover(id.clone(), labelled, Lifetime::from_seconds(0, None), || ()));
+    let recovered = restarted.hold(&id, "t-1").expect("adopted").owner.clone();
+    assert_eq!(recovered.project_id.as_deref(), Some("project-a"));
+
+    let refused = SandboxId::mint('3');
+    let sandboxes = open();
+    assert!(sandboxes.reserve_restore(refused.clone(), scoped, lifetime()));
+    assert!(entry(&directory, &refused).exists());
+    sandboxes.abandon(&refused);
+    assert!(!entry(&directory, &refused).exists());
+}
+
+/// The idle timer used to run while the machine was built, so a sandbox whose launch outlasted it
+/// was ended before its owner could use it.
+#[test]
+fn the_idle_timer_starts_when_the_machine_is_up() {
+    let sandboxes = Sandboxes::new();
+    let reserved = Instant::now()
+        .checked_sub(Duration::from_secs(120))
+        .expect("a clock that old");
+    confirmed(&sandboxes, reserved, Lifetime::from_seconds(60, None));
+
+    let ended = sandboxes.claim_expired(Instant::now(), |_| None);
+
+    assert!(ended.is_empty(), "{ended:?}");
 }

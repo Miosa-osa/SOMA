@@ -85,3 +85,51 @@ async fn a_restarted_runner_still_deletes_a_checkpoint_by_its_id_alone() {
     assert_eq!(deleted.status, 200, "{:?}", body_of(&deleted));
     assert!(engine.checkpoints.lock().expect("checkpoints").is_empty());
 }
+
+/// A runner that serves before it could list its sandboxes. A restore of one used to record it,
+/// and its refusal then removed what the ledger held for the recovery still to come.
+#[tokio::test(start_paused = true)]
+async fn a_restore_waits_for_the_recovery_and_a_refused_one_costs_no_ledger_entry() {
+    let engine = Arc::new(Engine::default());
+    let (live, ending) = (SandboxId::mint('3'), SandboxId::mint('3'));
+    list_on_host(&engine, &live);
+    engine
+        .listed
+        .lock()
+        .expect("listed")
+        .push(SandboxEntry::new(
+            ending.instance_id().expect("instance"),
+            SandboxPhase::Terminating,
+            BackendKind::LinuxKvm,
+            Some(MachineName::parse(format!("t-{TENANT}")).expect("label")),
+            SandboxLiveness::Live,
+        ));
+    let runner = Arc::new(runner(&engine, r#""*""#, "null"));
+    let lifetimes = runner.journal().directory().join("lifetimes");
+    let entry = |id: &SandboxId| lifetimes.join(format!("{id}.json"));
+    for id in [&live, &ending] {
+        std::fs::write(entry(id), b"{}").expect("an entry of the earlier run");
+    }
+    engine.unlistable.store(true, Ordering::SeqCst);
+    runner.recover_before_serving().await;
+    let restore = |id: &SandboxId| {
+        let (runner, path) = (
+            Arc::clone(&runner),
+            format!("/api/v1/sandboxes/{id}/restore"),
+        );
+        async move { call(&runner, http::Method::POST, &path, "{}").await }
+    };
+
+    let early = restore(&live).await;
+    assert_eq!(early.status, 429, "{:?}", body_of(&early));
+    assert!(entry(&live).exists());
+
+    engine.unlistable.store(false, Ordering::SeqCst);
+    while runner.sandboxes().awaits_recovery(&ending) {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(runner.sandboxes().live(), 1, "the live one was adopted");
+    // The one still ending is not adopted, and a refused restore of it is not its end.
+    assert_eq!(restore(&ending).await.status, 400);
+    assert!(entry(&ending).exists());
+}

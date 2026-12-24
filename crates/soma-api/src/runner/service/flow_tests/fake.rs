@@ -222,6 +222,11 @@ impl SandboxFacade for Fake {
     }
 
     fn list(&mut self) -> Result<soma::MachineListing, ManagedFailure> {
+        if self.0.unlistable.load(Ordering::SeqCst) {
+            return Err(ManagedFailure::StateStore(
+                soma::StateStoreFailureKind::Unavailable,
+            ));
+        }
         Ok(soma::MachineListing::new(
             self.0.listed.lock().expect("listed").clone(),
         ))

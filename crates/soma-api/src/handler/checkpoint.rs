@@ -164,7 +164,7 @@ pub(super) fn fork<F: SandboxFacade + ?Sized>(
         ApiError::invalid("the source was created without a name; state `name` for the fork")
     })?;
     let destination = body.instance_id.clone();
-    let _launching = crate::owners::launching(&destination);
+    let held = crate::owners::launching(&destination);
     let claimed = super::scope::claim_launch(facade, &destination, tenant)?;
     let request =
         soma::LaunchMachineRequest::new(body.operation_id, body.instance_id, image, shape)
@@ -173,6 +173,7 @@ pub(super) fn fork<F: SandboxFacade + ?Sized>(
     let result = facade
         .fork(request, source, &body.checkpoint_id)
         .map_err(|failure| {
+            drop(held);
             if claimed {
                 super::scope::release_launch(facade, &destination, tenant);
             }

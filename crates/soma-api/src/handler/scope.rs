@@ -107,15 +107,10 @@ pub(super) fn reserve<F: SandboxFacade + ?Sized>(
         Access::Owner => Ok(false),
         Access::Other | Access::Unclaimed if tenant.is_platform() => Ok(false),
         Access::Other => Err(absent(Resource::Sandbox)),
-        Access::Unclaimed => {
-            if facade
-                .holds(identity)
-                .map_err(|failure| managed_error(&failure))?
-            {
-                return Err(absent(Resource::Sandbox));
-            }
-            claim(facade, Resource::Sandbox, identity.as_str(), tenant)
+        Access::Unclaimed if unowned_here(facade, identity, tenant)? => {
+            Err(absent(Resource::Sandbox))
         }
+        Access::Unclaimed => claim(facade, Resource::Sandbox, identity.as_str(), tenant),
     }
 }
 
@@ -129,23 +124,35 @@ pub(super) fn claim_launch<F: SandboxFacade + ?Sized>(
     identity: &InstanceId,
     tenant: &TenantId,
 ) -> Result<bool, ApiError> {
-    if !tenant.is_platform()
-        && let Some(owners) = facade.owners()
-        && owners
-            .access(Resource::Sandbox, identity.as_str(), tenant.as_str())
-            .map_err(|_| unavailable())?
-            == Access::Unclaimed
-        && facade
-            .holds(identity)
-            .map_err(|failure| managed_error(&failure))?
-    {
+    if unowned_here(facade, identity, tenant)? {
         return Err(taken());
     }
     claim(facade, Resource::Sandbox, identity.as_str(), tenant)
 }
 
-/// Gives back the identity a failed launch took, unless the launch left a sandbox behind it.
+/// Whether the sandbox `tenant` names is already on this host with no owner recorded.
+pub(super) fn unowned_here<F: SandboxFacade + ?Sized>(
+    facade: &mut F,
+    identity: &InstanceId,
+    tenant: &TenantId,
+) -> Result<bool, ApiError> {
+    let Some(owners) = facade.owners() else {
+        return Ok(false);
+    };
+    let access = owners
+        .access(Resource::Sandbox, identity.as_str(), tenant.as_str())
+        .map_err(|_| unavailable())?;
+    Ok(!tenant.is_platform()
+        && access == Access::Unclaimed
+        && facade
+            .holds(identity)
+            .map_err(|failure| managed_error(&failure))?)
+}
+
+/// Gives back the identity a failed launch, attach or import took, unless a sandbox or a volume of
+/// the tenant is there, or other work on the same identity relies on the owner recorded here.
 ///
+/// The caller lets go of its own hold on the identity ([`crate::owners::launching`]) first.
 /// What a launch that could not finish its cleanup left is still the tenant's to destroy or retry;
 /// without an owner only the platform could reach it.
 pub(super) fn release_launch<F: SandboxFacade + ?Sized>(
@@ -153,7 +160,13 @@ pub(super) fn release_launch<F: SandboxFacade + ?Sized>(
     identity: &InstanceId,
     tenant: &TenantId,
 ) {
-    if tenant.is_platform() || matches!(facade.holds(identity), Ok(false)) {
+    let Some(_alone) = crate::owners::releasing(identity) else {
+        return;
+    };
+    if tenant.is_platform()
+        || matches!(facade.holds(identity), Ok(false))
+            && !super::volume::may_have_one(facade, identity, tenant)
+    {
         release(facade, Resource::Sandbox, identity.as_str());
     }
 }

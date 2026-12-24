@@ -45,15 +45,19 @@ pub(super) fn serve<F: SandboxFacade + ?Sized>(
     let instance = request.instance_id.as_str();
     // An attach comes before the create of the sandbox it names, so it takes that identity too.
     // Every other operation is authorized by the volume's own owner below.
+    // Held until the attach is answered, whoever owns the identity: a create or another attach that
+    // fails meanwhile would forget the owner this one relies on.
+    let mut held = None;
     let reserved = match operation {
-        _ if instance.is_empty() => false,
+        _ if instance.is_empty() => None,
         VolumeOperation::Attach => {
             let identity = InstanceId::new(instance).map_err(|_| malformed())?;
-            scope::reserve(facade, &identity, tenant)?
+            held = Some(owners::launching(&identity));
+            scope::reserve(facade, &identity, tenant)?.then_some(identity)
         }
         _ => {
             scope::not_anothers(facade, instance, tenant)?;
-            false
+            None
         }
     };
     let volume = request.volume_id.as_str();
@@ -87,8 +91,9 @@ pub(super) fn serve<F: SandboxFacade + ?Sized>(
             .map(|report| (report, alone))
     });
     let (report, _alone) = served.inspect_err(|_| {
-        if reserved {
-            scope::release(facade, Resource::Sandbox, instance);
+        if let Some(identity) = &reserved {
+            drop(held.take());
+            scope::release_launch(facade, identity, tenant);
         }
     })?;
     match operation {

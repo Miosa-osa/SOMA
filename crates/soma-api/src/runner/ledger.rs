@@ -203,6 +203,11 @@ impl Ledger {
         }
     }
 
+    /// Whether there is an entry for one sandbox, readable or not.
+    pub(in crate::runner) fn names(&self, id: &SandboxId) -> bool {
+        self.path(id).exists()
+    }
+
     /// The entry of one sandbox, if there is a readable one.
     #[must_use]
     pub fn load(&self, id: &SandboxId) -> Option<Saved> {

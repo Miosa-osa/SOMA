@@ -18,7 +18,7 @@ use crate::owners::{Resource, launching};
 use crate::tenant::{TenantId, identify};
 use crate::wire::operation_id;
 
-mod at_work;
+pub(crate) mod at_work;
 mod sizing;
 
 use at_work::Suspending;
@@ -98,8 +98,8 @@ pub(super) fn suspend<F: SandboxFacade + ?Sized>(
         None => None,
     };
     let operation_id = operation_id(body.operation_id)?;
-    // Before the host is asked anything: it would answer a repeat only once the first is done.
-    let _suspending = Suspending::begin(&operation_id, instance_id).ok_or_else(|| {
+    // Before the host is asked anything: it would answer a second only once the first is done.
+    let suspending = Suspending::begin(instance_id).ok_or_else(|| {
         super::destroy::ending_error(&ManagedFailure::StateStore(StateStoreFailureKind::Conflict))
     })?;
     let request = SuspendRequest {
@@ -110,8 +110,13 @@ pub(super) fn suspend<F: SandboxFacade + ?Sized>(
         retention_secs: body.retention_secs.unwrap_or(DEFAULT_RETENTION_SECS),
     };
     let lowered = Lowered::before(facade, instance_id);
-    let suspended = facade.suspend(&request).map_err(|failure| {
-        lowered.give_back(facade, instance_id, &failure);
+    let suspended = facade.suspend(&request);
+    // The sandbox has ended, so its range goes with it, as a destroyed one's does.
+    if matches!(suspended, Ok(_) | Err(SuspensionFailure::Lost(_))) {
+        crate::autosize::forget(instance_id);
+    }
+    let suspended = suspended.map_err(|failure| {
+        lowered.give_back(facade, instance_id, &suspending, &failure);
         match &failure {
             SuspensionFailure::Managed(managed) => super::destroy::ending_error(managed),
             other => refusal(other),
@@ -173,9 +178,10 @@ pub(super) fn resume<F: SandboxFacade + ?Sized>(
         image: image(body.image)?,
         keep_alive: body.keep_alive,
     };
-    let _launching = launching(&request.instance_id);
+    let held = launching(&request.instance_id);
     let claimed = scope::claim_launch(facade, &request.instance_id, &owner)?;
     let outcome = facade.resume_suspension(&request).map_err(|failure| {
+        drop(held);
         if claimed {
             scope::release_launch(facade, &request.instance_id, &owner);
         }

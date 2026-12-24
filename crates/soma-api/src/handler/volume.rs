@@ -45,6 +45,21 @@ pub(super) fn binding<F: SandboxFacade + ?Sized>(
     ))
 }
 
+/// Whether a volume of `tenant` may be bound to `instance`: one is, or the host did not say.
+pub(super) fn may_have_one<F: SandboxFacade + ?Sized>(
+    facade: &mut F,
+    instance: &soma::InstanceId,
+    tenant: &TenantId,
+) -> bool {
+    match facade.volume_owned(instance.as_str()) {
+        Ok(None) => false,
+        Ok(Some(owned)) => {
+            scope::owns(facade, Resource::Volume, &owned.volume, tenant).unwrap_or(true)
+        }
+        Err(_) => true,
+    }
+}
+
 /// Detaches the volume one stop was running with, and reports it in the stop's answer.
 ///
 /// A volume recorded as anybody else's is neither touched nor named.

@@ -1,66 +1,75 @@
 //! The size a sandbox had before its suspension, and giving it back when it was not suspended.
 //!
-//! A capture holds no plugged memory, so a sandbox is first brought to its boot size, and its
-//! automatic sizing stops so nothing grows it again meanwhile. A suspension that is then refused
-//! leaves the sandbox running, so everything taken here is held in one value and given back
-//! together.
+//! A capture holds no plugged memory, so a sandbox is first brought to its boot size. Its
+//! automatic sizing rests while the suspension is at work ([`super::at_work::suspending`]), so
+//! nothing grows it again meanwhile, and its range is never touched: it stays as its owner has it,
+//! on disk too, whatever becomes of the suspension or of this process.
 
 use soma::InstanceId;
 use soma_local::{ResizeRequest, SuspensionFailure};
 
-use crate::autosize::{self, Policy};
+use super::at_work::Suspending;
 use crate::facade::SandboxFacade;
 
 /// What a suspension took from a sandbox before it asked for the capture.
 pub(super) struct Lowered {
-    policy: Option<Policy>,
     /// The total the sandbox had, when that was more than it booted with.
     grown_mb: Option<u64>,
+    /// The boot size, once it was asked for.
+    lowered_to_mb: Option<u64>,
 }
 
 impl Lowered {
-    /// Stops the sandbox's automatic sizing and gives its memory back down to its boot size.
+    /// Gives the sandbox's memory back down to its boot size.
     ///
     /// The guest gives back only what it is not using, and what it keeps makes the suspension
     /// refuse. The boot size is asked for also when nothing is plugged: the guest may still hold
     /// an offer it never took, which a suspension refuses too and only a resize withdraws.
     pub(super) fn before<F: SandboxFacade + ?Sized>(facade: &mut F, instance: &InstanceId) -> Self {
-        let policy = autosize::view(instance).policy;
-        autosize::set(instance, None);
-        let mut grown_mb = None;
+        let (mut grown_mb, mut lowered_to_mb) = (None, None);
         if let Ok(current) = facade.resize(instance, ResizeRequest::default())
             && current.memory.ceiling_mb > current.memory.booted_mb
         {
             grown_mb = (current.memory.plugged_mb > 0).then_some(current.memory.total_mb);
+            lowered_to_mb = Some(current.memory.booted_mb);
             let _ignored = facade.resize(instance, total(current.memory.booted_mb));
         }
-        Self { policy, grown_mb }
+        Self {
+            grown_mb,
+            lowered_to_mb,
+        }
     }
 
-    /// Gives back what was taken, unless `failure` says the sandbox has ended.
+    /// Gives back what was taken, unless `failure` says the sandbox has ended. A size its owner has
+    /// asked for since stands instead: the host may have served it before the boot size, which
+    /// then took it away again. One asked for while this one is given back is asked for once more.
     ///
     /// Every other failure may have left it running, and one that is gone answers a resize as
-    /// not found and has its range dropped by the next reading.
+    /// not found.
     pub(super) fn give_back<F: SandboxFacade + ?Sized>(
         self,
         facade: &mut F,
         instance: &InstanceId,
+        suspending: &Suspending,
         failure: &SuspensionFailure,
     ) {
+        let Some(mut asked_mb) = self.lowered_to_mb else {
+            return;
+        };
         if matches!(failure, SuspensionFailure::Lost(_)) {
             return;
         }
-        if let Some(grown_mb) = self.grown_mb {
-            let regrown = facade.resize(instance, total(grown_mb));
-            if !regrown.is_ok_and(|now| now.memory.total_mb == grown_mb) {
+        while let Some(owed_mb) = suspending.owners_size().or(self.grown_mb)
+            && owed_mb != asked_mb
+        {
+            asked_mb = owed_mb;
+            let regrown = facade.resize(instance, total(owed_mb));
+            if !regrown.is_ok_and(|now| now.memory.total_mb == owed_mb) {
                 eprintln!(
-                    "soma-api: {} was not suspended and did not get its {grown_mb} MiB back",
+                    "soma-api: {} was not suspended and did not get its {owed_mb} MiB back",
                     instance.as_str()
                 );
             }
-        }
-        if self.policy.is_some() {
-            autosize::set(instance, self.policy);
         }
     }
 }

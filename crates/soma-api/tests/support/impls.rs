@@ -61,6 +61,11 @@ impl SandboxFacade for FakeFacade {
             soma_api::retention::TerminalRecords::release(self, request.instance_id())
                 .expect("the sweep reads the record");
         }
+        if let Some(meanwhile) = self.launch_meanwhile.take()
+            && let Some(failure) = meanwhile()
+        {
+            return Err(failure);
+        }
         self.lifecycle(Call::Launch)
     }
 

@@ -217,6 +217,8 @@ async fn restore_verifies_the_durable_tenant_after_losing_its_registry() {
         200
     );
     assert_eq!(runner.sandboxes().live(), 1);
+    let lifetimes = runner.journal().directory().join("lifetimes");
+    assert!(lifetimes.join(format!("{own}.json")).exists());
     let seen = engine.restore_names.lock().expect("restore names");
     assert_eq!(
         seen.as_slice(),

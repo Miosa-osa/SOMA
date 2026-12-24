@@ -57,8 +57,8 @@ impl Runner {
             Err(refused) => return *refused,
         };
         let held = Hold {
-            id: &id,
-            tenant_id: &principal.key.tenant_id,
+            id,
+            tenant_id: principal.key.tenant_id.clone(),
             instance_id,
             backend,
         };
@@ -74,7 +74,7 @@ impl Runner {
 /// A call whose whole body is in hand, performed on one facade lease.
 async fn planned(
     call: FileCall,
-    held: Hold<'_>,
+    held: Hold,
     request: &RunnerRequest,
     timing: &mut Timing,
 ) -> RunnerResponse {
@@ -112,9 +112,9 @@ fn plan(call: FileCall, request: &RunnerRequest) -> Result<Plan, FileError> {
 }
 
 /// The sandbox a held file call reaches, and the backend it reaches it on.
-pub(super) struct Hold<'a> {
-    pub(super) id: &'a SandboxId,
-    pub(super) tenant_id: &'a str,
+pub(super) struct Hold {
+    pub(super) id: SandboxId,
+    pub(super) tenant_id: String,
     pub(super) instance_id: InstanceId,
     /// Every guest operation of the call is made on this, so each holds the call's places.
     pub(super) backend: Backend,

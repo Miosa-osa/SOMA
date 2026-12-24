@@ -6,6 +6,10 @@
 //! from the network. Once the body has ended at its closing delimiter the sibling is given its
 //! mode and renamed over the destination; anything that stops the upload first waits for any
 //! in-flight transfer, discards the sibling, and leaves the destination as it was.
+//!
+//! An upload runs to its end whether or not its request is still there ([`detached::finish`]):
+//! the transport ends the body of a client that went away with a fault, and the sibling is then
+//! discarded as for any other upload that stopped.
 
 mod raw;
 mod writing;
@@ -28,7 +32,7 @@ use crate::runner::{
 };
 
 use super::{
-    Runner, RunnerRequest, RunnerResponse, Timing,
+    Runner, RunnerRequest, RunnerResponse, Timing, detached,
     files::{Hold, refused, stopped},
 };
 use writing::Writing;
@@ -50,7 +54,7 @@ impl Runner {
     /// rather than reporting one of them as the whole.
     pub(super) async fn upload(
         &self,
-        held: Hold<'_>,
+        held: Hold,
         request: &RunnerRequest,
         _timing: &mut Timing,
     ) -> RunnerResponse {
@@ -69,37 +73,42 @@ impl Runner {
         let Some(chunks) = request.streamed.as_ref().and_then(StreamedBody::take) else {
             return refused(&FileError::missing_file());
         };
-        let mut writing = None;
-        let outcome = self
-            .receive(
-                &held,
-                reader,
-                UploadForm::new(&params),
-                chunks,
-                &mut writing,
-            )
-            .await;
-        let published = match (outcome, writing) {
-            (Ok(()), Some(file)) => self.publish(&held, file).await,
-            (Ok(()), None) => Err(Failed::Refused(FileError::missing_file())),
-            (Err(failed), Some(file)) => {
-                self.abort(&held, file).await;
-                Err(failed)
+        let form = UploadForm::new(&params);
+        to_its_end(FileCall::Upload, async move {
+            let mut writing = None;
+            let outcome = held.receive(reader, form, chunks, &mut writing).await;
+            match (outcome, writing) {
+                (Ok(()), Some(file)) => held.publish(file).await,
+                (Ok(()), None) => Err(Failed::Refused(FileError::missing_file())),
+                (Err(failed), Some(file)) => {
+                    held.abort(file).await;
+                    Err(failed)
+                }
+                (Err(failed), None) => Err(failed),
             }
-            (Err(failed), None) => Err(failed),
-        };
-        match published {
-            Ok(body) => RunnerResponse::new(201, body),
-            Err(Failed::Refused(error)) => refused(&error),
-            Err(Failed::Stopped(stop)) => stopped(FileCall::Upload, stop),
-            Err(Failed::Busy) => RunnerResponse::runtime_busy(),
-        }
+        })
+        .await
     }
+}
 
+/// Runs one upload to its end, also when its request goes away first, and answers it.
+async fn to_its_end(
+    call: FileCall,
+    work: impl Future<Output = Result<Vec<u8>, Failed>> + Send + 'static,
+) -> RunnerResponse {
+    // The work leaves nothing behind for an answer nobody reads, and `None` is a panic in it.
+    match detached::finish(work, |_unread| {}).await {
+        Some(Ok(body)) => RunnerResponse::new(201, body),
+        Some(Err(Failed::Refused(error))) => refused(&error),
+        Some(Err(Failed::Stopped(stop))) => stopped(call, stop),
+        Some(Err(Failed::Busy)) | None => RunnerResponse::runtime_busy(),
+    }
+}
+
+impl Hold {
     /// Reads the body to its closing delimiter, writing the file part as it arrives.
     async fn receive(
         &self,
-        held: &Hold<'_>,
         mut reader: Multipart,
         mut form: UploadForm,
         mut chunks: Receiver<BodyChunk>,
@@ -112,7 +121,7 @@ impl Runner {
                 .feed(&chunk, &mut events)
                 .map_err(|_| Failed::Refused(malformed()))?;
             for event in events.drain(..) {
-                self.take(held, &mut form, event, writing).await?;
+                self.take(&mut form, event, writing).await?;
             }
         }
         if !reader.finished() {
@@ -126,7 +135,6 @@ impl Runner {
     /// Applies one multipart event to the upload.
     async fn take(
         &self,
-        held: &Hold<'_>,
         form: &mut UploadForm,
         event: Event,
         writing: &mut Option<Writing>,
@@ -136,7 +144,7 @@ impl Runner {
             Step::Begin(destination) => {
                 let target = destination.target.clone();
                 let staged = self
-                    .on_guest(held, move |guest| Staged::begin(guest, target))
+                    .on_guest(move |guest| Staged::begin(guest, target))
                     .await?;
                 *writing = Some(Writing::new(destination, staged));
                 Ok(())
@@ -147,24 +155,24 @@ impl Runner {
                 };
                 file.pending.extend_from_slice(&bytes);
                 while file.pending.len() >= TRANSFER {
-                    file.start_flush(&held.backend, &held.instance_id).await?;
+                    file.start_flush(&self.backend, &self.instance_id).await?;
                 }
                 Ok(())
             }
         }
     }
 
-    async fn abort(&self, held: &Hold<'_>, file: Writing) {
+    async fn abort(&self, file: Writing) {
         let staged = file.settle_for_discard().await;
-        self.discard(held, staged).await;
+        self.discard(staged).await;
     }
 
     /// Writes what is left, publishes the sibling, and builds the `201` body.
-    async fn publish(&self, held: &Hold<'_>, mut file: Writing) -> Result<Vec<u8>, Failed> {
-        let written = match file.flush_tail(&held.backend, &held.instance_id).await {
+    async fn publish(&self, mut file: Writing) -> Result<Vec<u8>, Failed> {
+        let written = match file.flush_tail(&self.backend, &self.instance_id).await {
             Ok(()) => {
                 let mut staged = file.staged.clone();
-                self.on_guest(held, move |guest| staged.publish(guest, UPLOADED_MODE))
+                self.on_guest(move |guest| staged.publish(guest, UPLOADED_MODE))
                     .await
             }
             Err(failed) => Err(failed),
@@ -172,7 +180,7 @@ impl Runner {
         let size_bytes = match written {
             Ok(size) => size,
             Err(failed) => {
-                self.abort(held, file).await;
+                self.abort(file).await;
                 return Err(failed);
             }
         };
@@ -187,9 +195,9 @@ impl Runner {
         }))
     }
 
-    async fn discard(&self, held: &Hold<'_>, staged: Staged) {
+    async fn discard(&self, staged: Staged) {
         let _discarded = self
-            .on_guest(held, move |guest| {
+            .on_guest(move |guest| {
                 staged.discard(guest);
                 Ok(())
             })
@@ -199,10 +207,9 @@ impl Runner {
     /// Runs one guest sequence on a facade lease of its own, on the held call's backend.
     async fn on_guest<R: Send + 'static>(
         &self,
-        held: &Hold<'_>,
         work: impl FnOnce(&mut OnFacade<'_>) -> Result<R, Stop> + Send + 'static,
     ) -> Result<R, Failed> {
-        on_guest_with(&held.backend, &held.instance_id, work).await
+        on_guest_with(&self.backend, &self.instance_id, work).await
     }
 }
 

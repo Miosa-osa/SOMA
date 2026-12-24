@@ -28,6 +28,7 @@ pub use route::{AutosizeBody, serve};
 pub use saved::{FILE as SAVED_FILE, adopt_legacy, remember_in};
 
 use crate::facade::SandboxFacade;
+use crate::handler::suspension::at_work::suspending;
 
 /// How often each sandbox is read.
 pub const INTERVAL: Duration = Duration::from_secs(2);
@@ -160,7 +161,13 @@ pub fn spawn(
 }
 
 /// One reading and, when it calls for one, one change for one sandbox.
+///
+/// A sandbox this service is suspending is left alone, because grown again it could not be
+/// suspended. Its range stays, so a suspension that is refused leaves it as its owner has it.
 pub fn tick<F: SandboxFacade + ?Sized>(facade: &mut F, instance: &InstanceId) {
+    if suspending(instance) {
+        return;
+    }
     let current = match facade.resize(instance, soma_local::ResizeRequest::default()) {
         Ok(current) => current,
         // A stopped sandbox keeps the range its owner set, so its next start is sized as before.
@@ -229,7 +236,8 @@ pub fn tick<F: SandboxFacade + ?Sized>(facade: &mut F, instance: &InstanceId) {
         cpu_count: cpu.filter(|count| *count != sample.cpu_limit),
         memory_mb: memory,
     };
-    if request.cpu_count.is_none() && request.memory_mb.is_none() {
+    // Looked at again: a suspension may have begun since the reading.
+    if (request.cpu_count.is_none() && request.memory_mb.is_none()) || suspending(instance) {
         return;
     }
     match facade.resize(instance, request) {

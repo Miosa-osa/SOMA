@@ -108,6 +108,13 @@ fn error_object(error: &PlatformError) -> serde_json::Value {
 }
 
 impl Runner {
+    /// Whether the key table is too old, or too incomplete, for a sandbox to be started on it.
+    pub(in crate::runner::service) fn feed_is_stale(&self) -> bool {
+        !self.keys.has_received()
+            || self.keys.resync_required()
+            || self.keys.feed_age(Instant::now()) > self.config.feed_stale_after()
+    }
+
     /// The checks a create passes before it may take an admission slot.
     ///
     /// Returns the parameters, whose `project_id` is the one the caller named, and the entry of
@@ -117,10 +124,7 @@ impl Runner {
         principal: &Principal,
         body: &[u8],
     ) -> Result<(CreateParams, Option<String>), Box<RunnerResponse>> {
-        if !self.keys.has_received()
-            || self.keys.resync_required()
-            || self.keys.feed_age(Instant::now()) > self.config.feed_stale_after()
-        {
+        if self.feed_is_stale() {
             return Err(Box::new(RunnerResponse::feed_stale()));
         }
         // C7: the request's timeout, else the tenant's default, else this runner's.

@@ -29,6 +29,7 @@ use hyper_util::rt::TokioIo;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 
 use crate::runner::{
+    body::sent_whole,
     config::{ControlPlaneConfig, PeersConfig},
     control_plane::Client,
     limits::{Activity, IdleIo, TLS_HANDSHAKE_TIMEOUT},
@@ -155,7 +156,8 @@ impl Peers {
                     }
                     Some(Err(_)) => return,
                     None => {
-                        ended.store(true, Ordering::Release);
+                        let whole = sent_whole(&body, http::Version::HTTP_2);
+                        ended.store(whole, Ordering::Release);
                         return;
                     }
                 }

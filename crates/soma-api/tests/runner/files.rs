@@ -90,7 +90,7 @@ pub(crate) fn answer(
 }
 
 /// A started runner with a sandbox, and the sandbox's id.
-async fn sandbox() -> (Arc<Engine>, SocketAddr, String) {
+pub(crate) async fn sandbox() -> (Arc<Engine>, SocketAddr, String) {
     let (control_plane, state) = start_control_plane().await;
     let engine = Arc::new(Engine::default());
     let handle = start_runner(

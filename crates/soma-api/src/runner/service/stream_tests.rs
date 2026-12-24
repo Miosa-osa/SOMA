@@ -43,10 +43,7 @@ async fn a_streamed_command_ends_with_its_exit_event_and_is_journaled_as_exec() 
     assert!(text.ends_with("event: exit\ndata: {\"exit_code\":3}\n\n"));
 
     // The handler's own create paperwork is the transport's job; the stream journals itself.
-    wait_for(runner.journal(), 1);
-    let journal = std::fs::read_to_string(runner.journal().path()).expect("journal");
-    let line: serde_json::Value =
-        serde_json::from_str(journal.lines().next().expect("a line")).expect("JSON");
+    let line = first_journaled(&runner);
     assert_eq!(line["kind"], "exec");
     assert_eq!(line["exit_code"], 3);
     assert_eq!(line["status"], 200);
@@ -157,6 +154,13 @@ async fn a_character_split_across_chunks_arrives_whole() {
     assert!(!text.contains('\u{fffd}'));
 }
 
+/// The first line of the journal, once it is written.
+fn first_journaled(runner: &super::Runner) -> serde_json::Value {
+    wait_for(runner.journal(), 1);
+    let journal = std::fs::read_to_string(runner.journal().path()).expect("journal");
+    serde_json::from_str(journal.lines().next().expect("a line")).expect("JSON")
+}
+
 // The journal wait blocks its thread, so the runner's own task needs a thread of its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reader_that_leaves_does_not_stop_the_command_or_its_paperwork() {
@@ -235,10 +239,7 @@ async fn a_stream_that_dropped_output_for_a_stalled_reader_does_not_end_as_a_who
     release.send(()).expect("release the command");
 
     // The reader takes nothing more until the command is over and journaled.
-    wait_for(runner.journal(), 1);
-    let journal = std::fs::read_to_string(runner.journal().path()).expect("journal");
-    let line: serde_json::Value =
-        serde_json::from_str(journal.lines().next().expect("a line")).expect("JSON");
+    let line = first_journaled(&runner);
     assert_eq!(
         line["status"], 408,
         "the stream is not journaled as delivered"
@@ -257,4 +258,43 @@ async fn a_stream_that_dropped_output_for_a_stalled_reader_does_not_end_as_a_who
         !text.contains("event: exit"),
         "a cut-off stream has no exit"
     );
+}
+
+/// Every event started the limit again, so a reader that took each one just in time held a command
+/// that had long finished, and with it the sandbox, for as many limits as there were events.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reader_that_takes_every_event_just_in_time_does_not_hold_a_finished_command() {
+    use super::flow_tests::StreamScript;
+    use soma::OutputChannel;
+
+    let engine = Arc::new(Engine::default());
+    let (release, gate) = std::sync::mpsc::channel();
+    *engine.stream_script.lock().expect("script") = Some(StreamScript {
+        chunks: (0..64)
+            .map(|index| (OutputChannel::Stdout, format!("{index}\n").into_bytes()))
+            .collect(),
+        gate,
+    });
+    release.send(()).expect("the command does not wait");
+    let runner = runner(&engine, r#""*""#, "null");
+    let id = sandbox(&runner).await;
+    let mut streamed = call(
+        &runner,
+        http::Method::POST,
+        &format!("/api/v1/sandboxes/{id}/exec/stream"),
+        r#"{"command":"creep"}"#,
+    )
+    .await;
+    let mut events = streamed.stream.take().expect("a streamed body");
+    let mut text = String::new();
+    while let Some(chunk) = events.recv().await {
+        text.push_str(std::str::from_utf8(&chunk).expect("UTF-8"));
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let line = first_journaled(&runner);
+    assert_eq!(
+        (&line["status"], &line["exit_code"]),
+        (&408.into(), &0.into())
+    );
+    assert!(!text.contains("event: exit"));
 }

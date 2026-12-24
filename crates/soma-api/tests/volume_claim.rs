@@ -175,3 +175,126 @@ fn ending_a_sandbox_leaves_a_volume_that_is_not_the_callers_alone() {
         }
     }
 }
+
+/// An attach, or a create, that took a sandbox's identity and then failed while another create of
+/// the same tenant is at work on it. It used to forget the owner that create relies on, and the
+/// sandbox then answered nobody but the platform.
+#[test]
+fn a_failure_beside_a_create_of_the_same_sandbox_keeps_its_owner() {
+    for (name, path) in [
+        ("attach", "/v1/volumes/attach"),
+        ("create", "/v1/sandboxes"),
+    ] {
+        let root = std::env::temp_dir().join(format!("soma-beside-{name}-{}", std::process::id()));
+        let _absent = std::fs::remove_dir_all(&root);
+        let service = || {
+            let mut facade = FakeFacade::new(Mode::Succeed);
+            facade.owners = Owners::in_directory(root.clone());
+            facade
+        };
+        let create = format!(r#"{{"image":"node:22","instance_id":"{FIXTURE_INSTANCE_ID}"}}"#);
+        let body = if name == "attach" {
+            volume_body("1")
+        } else {
+            create.clone()
+        };
+        let mut creating = service();
+        let (launching, launched) = channel();
+        let (failed, first_failed) = channel::<()>();
+        creating.launch_meanwhile = Some(Box::new(move || {
+            launching.send(()).expect("the first waits");
+            let _ended = first_failed.recv();
+            None
+        }));
+        let (answer, answered) = channel();
+        let meanwhile = move || {
+            std::thread::spawn(move || {
+                let sent = as_tenant(OTHER, "POST", "/v1/sandboxes", &create);
+                let _ignored = answer.send(call(&mut creating, &sent));
+            });
+            launched.recv().expect("the create reached its launch");
+        };
+        let mut first = service();
+        if name == "attach" {
+            first.volume_meanwhile = Some(Box::new(move || {
+                meanwhile();
+                Some(FailureCode::VolumeBusy)
+            }));
+        } else {
+            first.launch_meanwhile = Some(Box::new(move || {
+                meanwhile();
+                Some(soma::ManagedFailure::State(
+                    soma::ManagedStateError::OperationConflict,
+                ))
+            }));
+        }
+
+        let (status, body) = call(&mut first, &as_tenant(OTHER, "POST", path, &body));
+        assert_eq!(status, 409, "{name}: {body}");
+        drop(first);
+        drop(failed);
+        let (status, body) = answered.recv().expect("the create ends");
+        assert_eq!(status, 201, "{name}: {body}");
+        let owner = service()
+            .owners
+            .owner(Resource::Sandbox, FIXTURE_INSTANCE_ID);
+        assert_eq!(owner.expect("read").as_deref(), Some(OTHER), "{name}");
+        std::fs::remove_dir_all(&root).expect("the owner records were on disk");
+    }
+}
+
+/// A failed attach whose sandbox another attach of the same tenant relies on, at work or answered.
+/// It used to forget the owner, and another tenant could then take the identity that volume is
+/// bound to. A volume of another tenant keeps nobody the owner.
+#[test]
+fn a_failed_attach_keeps_the_owner_another_attached_volume_relies_on() {
+    let other_volume = "a".repeat(32);
+    for (name, at_work, whose, kept) in [
+        ("at-work", true, None, true),
+        ("answered", false, Some(OTHER), true),
+        ("anothers", false, Some(OWNER), false),
+    ] {
+        let root = std::env::temp_dir().join(format!("soma-two-{name}-{}", std::process::id()));
+        let _absent = std::fs::remove_dir_all(&root);
+        let service = || {
+            let mut facade = FakeFacade::new(Mode::Succeed);
+            facade.owners = Owners::in_directory(root.clone());
+            facade
+        };
+        let (mut first, mut second) = (service(), service());
+        if let Some(tenant) = whose {
+            first = first.with_owned_volume(&other_volume, "attached");
+            let claimed = first.owners.claim(Resource::Volume, &other_volume, tenant);
+            claimed.expect("claim");
+        }
+        let (reached, waiting) = channel();
+        let (failed, first_failed) = channel::<()>();
+        let (answer, answered) = channel();
+        second.volume_meanwhile = Some(Box::new(move || {
+            reached.send(()).expect("the first waits");
+            let _ended = first_failed.recv();
+            None
+        }));
+        let body = volume_body("2").replace(VOLUME, &other_volume);
+        first.volume_meanwhile = Some(Box::new(move || {
+            if at_work {
+                std::thread::spawn(move || {
+                    let attach = as_tenant(OTHER, "POST", "/v1/volumes/attach", &body);
+                    let _ignored = answer.send(call(&mut second, &attach).0);
+                });
+                waiting.recv().expect("the second reached the host");
+            }
+            Some(FailureCode::VolumeBusy)
+        }));
+
+        let attach = as_tenant(OTHER, "POST", "/v1/volumes/attach", &volume_body("1"));
+        assert_eq!(call(&mut first, &attach).0, 409, "{name}");
+        drop(failed);
+        if at_work {
+            assert_eq!(answered.recv().expect("the second ends"), 200);
+        }
+        let owner = first.owners.owner(Resource::Sandbox, FIXTURE_INSTANCE_ID);
+        assert_eq!(owner.expect("read").is_some(), kept, "{name}");
+        std::fs::remove_dir_all(&root).expect("the owner records were on disk");
+    }
+}

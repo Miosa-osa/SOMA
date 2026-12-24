@@ -1,6 +1,9 @@
 //! Re-adopting, after a restart, the sandboxes the state store still holds.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::atomic::Ordering,
+    time::{Duration, Instant},
+};
 
 use soma::SandboxPhase;
 
@@ -30,6 +33,8 @@ impl Runner {
     /// still fails after a bounded wait the runner starts serving anyway, and the returned task
     /// keeps trying until one listing succeeds: a sandbox created in the meantime is left as it
     /// is, and every sandbox of the earlier run is adopted the moment the store can be read.
+    ///
+    /// Until then a restore of a sandbox this runner holds no record of is refused as busy.
     pub async fn recover_before_serving(self: &std::sync::Arc<Self>) {
         for _attempt in 0..ATTEMPTS_BEFORE_SERVING {
             if self.recover_sandboxes().await {
@@ -37,12 +42,14 @@ impl Runner {
             }
             tokio::time::sleep(RETRY).await;
         }
+        self.sandboxes.recovering.store(true, Ordering::Release);
         eprintln!("soma-api: runner is serving before its sandboxes were recovered; still trying");
         let runner = std::sync::Arc::clone(self);
         tokio::spawn(async move {
             while !runner.recover_sandboxes().await {
                 tokio::time::sleep(RETRY).await;
             }
+            runner.sandboxes.recovering.store(false, Ordering::Release);
         });
     }
 

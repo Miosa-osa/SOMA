@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Instant};
+use std::sync::Arc;
 
 use soma::{InstanceId, LaunchMachineRequest, MachineName, MachineShape, OciImage, OperationId};
 
@@ -53,10 +53,7 @@ impl Runner {
         let Some(source) = id.instance_id() else {
             return not_found();
         };
-        if !self.keys.has_received()
-            || self.keys.resync_required()
-            || self.keys.feed_age(Instant::now()) > self.config.feed_stale_after()
-        {
+        if self.feed_is_stale() {
             return RunnerResponse::feed_stale();
         }
         let Some(backend) = self.starting() else {

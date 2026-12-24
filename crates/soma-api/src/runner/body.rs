@@ -93,9 +93,24 @@ impl std::fmt::Debug for StreamedBody {
     }
 }
 
+/// Whether an HTTP/1.1 or HTTP/2 body that gives no more frames was sent whole.
+///
+/// `hyper` ends a body whose HTTP/2 stream was reset with `NO_ERROR` as it ends a complete one, so
+/// only the end the client marked counts there. An HTTP/1.1 body in chunks never says that it was
+/// ended, and one that was cut off is an error before it gets here.
+pub(crate) fn sent_whole(body: &impl hyper::body::Body, version: http::Version) -> bool {
+    body.size_hint().exact().is_none_or(|left| left == 0)
+        && (version != http::Version::HTTP_2 || body.is_end_stream())
+}
+
 /// Feeds an HTTP/1.1 or HTTP/2 body to its reader, once taken, until it ends, faults, or its
 /// reader leaves.
-pub async fn pump_hyper(mut body: hyper::body::Incoming, feeder: Feeder, limit: u64) {
+pub async fn pump_hyper(
+    mut body: hyper::body::Incoming,
+    version: http::Version,
+    feeder: Feeder,
+    limit: u64,
+) {
     let Some(sender) = feeder.wait().await else {
         return;
     };
@@ -107,8 +122,8 @@ pub async fn pump_hyper(mut body: hyper::body::Incoming, feeder: Feeder, limit: 
                 // Trailers carry no body bytes.
                 Err(_trailers) => continue,
             },
-            Ok(None) => return,
-            Ok(Some(Err(_))) => Err(BodyFault::Broken),
+            Ok(None) if sent_whole(&body, version) => return,
+            Ok(None | Some(Err(_))) => Err(BodyFault::Broken),
             Err(_) => Err(BodyFault::Stalled),
         };
         if !forward(&sender, chunk, &mut carried, limit).await {

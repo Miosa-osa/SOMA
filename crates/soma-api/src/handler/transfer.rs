@@ -3,9 +3,9 @@
 //! The raw export and receive routes are served by the connection (`crate::transfer`); these two
 //! carry small JSON bodies and run like any other handler, platform tenant only.
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-use super::success;
 use super::{ApiError, Response, SandboxFacade, parse};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+use super::{scope, success};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use crate::{owners::Resource, transfer::import_refusal};
 use crate::{route::TransferRoute, tenant::TenantId, transfer::refusal};
@@ -65,22 +65,14 @@ fn commit<F: SandboxFacade + ?Sized>(
 ) -> Result<Response, ApiError> {
     let body: CommitBody = parse(body)?;
     let stage = soma_local::ImportStage::existing(import).map_err(import_refusal)?;
-    let instance = body.receipt.instance_id.as_str();
-    let claimed = match body.tenant.as_deref().filter(|_| body.absent) {
-        Some(tenant) => {
-            let tenant = crate::tenant::identify(Some(tenant))?;
-            super::scope::claim(facade, Resource::Sandbox, instance, &tenant)?
-        }
-        None => false,
+    let instance = &body.receipt.instance_id;
+    let tenant = match body.tenant.as_deref().filter(|_| body.absent) {
+        Some(tenant) => Some(crate::tenant::identify(Some(tenant))?),
+        None => None,
     };
-    if let Err(failure) =
+    owned_by(facade, instance, tenant.as_ref(), |facade| {
         facade.commit_checkpoint_import(&body.owner, &body.receipt, &stage, body.absent)
-    {
-        if claimed {
-            super::scope::release(facade, Resource::Sandbox, instance);
-        }
-        return Err(refusal(failure));
-    }
+    })?;
     Ok(success(
         200,
         operation,
@@ -92,6 +84,37 @@ fn commit<F: SandboxFacade + ?Sized>(
         },
         None,
     ))
+}
+
+/// Runs `import` with `tenant`, when there is one, recorded as the owner of `instance`.
+///
+/// A sandbox already here that nobody owns gets its owner only once the import is accepted, which
+/// is a repeat of the import that brought it. A refused import never makes anybody its owner.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn owned_by<F: SandboxFacade + ?Sized>(
+    facade: &mut F,
+    instance: &soma::InstanceId,
+    tenant: Option<&TenantId>,
+    import: impl FnOnce(&mut F) -> Result<(), soma_local::CheckpointFailure>,
+) -> Result<(), ApiError> {
+    let Some(tenant) = tenant else {
+        return import(facade).map_err(refusal);
+    };
+    let held = crate::owners::launching(instance);
+    let unowned = scope::unowned_here(facade, instance, tenant)?;
+    let claim = |facade: &F| scope::claim(facade, Resource::Sandbox, instance.as_str(), tenant);
+    let claimed = !unowned && claim(facade)?;
+    if let Err(failure) = import(facade) {
+        drop(held);
+        if claimed {
+            scope::release_launch(facade, instance, tenant);
+        }
+        return Err(refusal(failure));
+    }
+    if unowned {
+        claim(facade)?;
+    }
+    Ok(())
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -125,3 +148,6 @@ fn commit<F: SandboxFacade + ?Sized>(
 fn abort(_import: &soma::OperationId, _operation: &'static str) -> Result<Response, ApiError> {
     Err(refusal(soma_local::CheckpointFailure::Unsupported))
 }
+
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod tests;

@@ -117,6 +117,9 @@ pub struct FakeFacade {
     pub suspended_for: Option<&'static str>,
     /// Runs the record sweep's release of the launching identity in the middle of its launch.
     pub swept_while_launching: bool,
+    /// What happens elsewhere in the service while the next launch is at work, and what that
+    /// launch then fails with, if anything.
+    pub launch_meanwhile: Option<Box<dyn FnOnce() -> Option<ManagedFailure> + Send>>,
     /// Which tenant owns each sandbox and volume, as the routes recorded it.
     pub owners: soma_api::owners::Owners,
     pub checkpoints: checkpoints::CheckpointFake,
@@ -169,6 +172,7 @@ impl FakeFacade {
             stopped: false,
             suspended_for: None,
             swept_while_launching: false,
+            launch_meanwhile: None,
             owners: soma_api::owners::Owners::in_memory(),
             checkpoints: checkpoints::CheckpointFake::default(),
             egress: egress::EgressFake::default(),

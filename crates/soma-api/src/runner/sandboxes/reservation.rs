@@ -112,12 +112,18 @@ impl Sandboxes {
         drop(records);
         if let Some(record) = &removed {
             record.owner.give_back_slot();
-            self.settle(id);
+            // What the ledger holds for a sandbox a restore did not bring back is not this
+            // reservation's: the start that can adopt the sandbox is owed it.
+            if !record.readmitted {
+                self.settle(id);
+            }
         }
         removed
     }
 
     /// Moves a record whose machine was just built on to `next`, if it is still waiting for one.
+    ///
+    /// Its idle timer starts here: nobody could use the sandbox while its machine was built.
     pub(super) fn launched(&self, id: &SandboxId, next: Phase) -> bool {
         let mut records = self.lock();
         let Some(record) = records
@@ -127,6 +133,12 @@ impl Sandboxes {
             return false;
         };
         record.phase = next;
+        record.clock.touch(Instant::now());
+        let readmitted = record.readmitted;
+        drop(records);
+        if readmitted {
+            self.settle(id);
+        }
         true
     }
 
