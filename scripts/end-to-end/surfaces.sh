@@ -128,10 +128,11 @@ process_blind_spot() {
         printf '%s live processes could not be inspected at all' "$unknown"
         return 0
     fi
-    added="$(comm -13 "$WORK/hidden.before" "$WORK/hidden.after" | wc -l)"
-    if (( added > 0 )); then
+    if ! added="$(comm -13 "$WORK/hidden.before" "$WORK/hidden.after")"; then
+        printf 'the two samples of hidden processes could not be compared'
+    elif [[ -n "$added" ]]; then
         printf '%s processes started since the first sample hide the environment that names a run' \
-            "$added"
+            "$(wc -l <<<"$added")"
     fi
 }
 
@@ -166,9 +167,12 @@ compared() {
     fi
 }
 
+# The verdict rests on what `comm` printed and on nothing that only words it: `bound` runs python3,
+# and when that failed over a leaked line its empty answer once read as clean.
 differed() {
     local name="$1" what="$4" added
-    added="$(comm -13 "$2" "$3" | bound)"
-    if [[ -z "$added" ]]; then verdict "$name" clean "no $what appeared"
-    else verdict "$name" leaked "$what appeared: $added"; fi
+    if ! added="$(comm -13 "$2" "$3")"; then
+        verdict "$name" unverified "the two samples of $what could not be compared"
+    elif [[ -z "$added" ]]; then verdict "$name" clean "no $what appeared"
+    else verdict "$name" leaked "$what appeared: $(printf '%s' "$added" | bound)"; fi
 }

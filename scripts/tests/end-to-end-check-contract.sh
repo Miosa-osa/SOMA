@@ -202,6 +202,28 @@ if [[ "$(uname -s)" == Linux ]]; then
     }
     probe before
 
+    # What only words a verdict must not decide it: a leak stays a leak when python3 fails. And a
+    # pair of samples that could not be compared is unverified, never clean.
+    nft_tables() { printf 'table inet leaked\ntable ip filter\n'; }
+    python3() { return 1; }
+    status=0
+    stage_cleanup_proof || status=$?
+    unset -f python3
+    [[ "$status" -ne 0 && "$(check_of nftables)" == leaked ]] || {
+        printf 'a leak that could not be worded was not a leak: %s\n' "$DETAIL" >&2
+        exit 1
+    }
+    comm() { return 1; }
+    stage_cleanup_proof || { printf 'samples not compared were a leak: %s\n' "$DETAIL" >&2; exit 1; }
+    unset -f comm
+    for name in processes netns nftables; do
+        [[ "$(check_of "$name")" == unverified ]] || {
+            printf 'samples that could not be compared were not unverified: %s\n' "$DETAIL" >&2
+            exit 1
+        }
+    done
+    nft_tables() { printf 'table ip filter\n'; }
+
     # A process that hides its environment and started during the runs may be a machine host. The
     # tree stands in for /proc, since the user running this may be able to read every process.
     PROC_ROOT="$FIXTURE_WORK/proc"

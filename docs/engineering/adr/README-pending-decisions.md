@@ -5,7 +5,7 @@ Each needs an owner to choose, and then an ADR before the code changes.
 Remove an entry when its ADR is written.
 
 The ADRs from the same rounds, 0081 to 0116, and the amendment to ADR 0031 are proposed and also wait for approval.
-ADRs 0049, 0053 and 0055, which are proposed as well, gained sentences in the latest round.
+Older ADRs gained sentences in the same rounds: 0020, 0021, 0034, 0042, 0058, 0077 and 0079, which are accepted, and 0048, 0049, 0051, 0053, 0054, 0055 and 0056, which are proposed.
 None of them was run on KVM.
 
 ## Defects left open because the fix needs a decision
@@ -231,6 +231,7 @@ The one rule that covers all of them: before a process of a new build is started
 | The `soma-hostd` socket path | An older daemon takes no lock beside its socket, so a new daemon can replace the socket of one that is between its bind and its listen. | [ADR 0109](0109-hostd-launch-starts-its-worker-and-one-daemon-serves-a-socket-path.md) |
 | The `soma-hostd` pool ledger | An older daemon ignores `owner.lock`, `operations.retired` and `retired.workers`, so two builds on one ledger reconcile each other's workers, after a rollback a late replay of a retired operation can be granted a second worker, and after a rollback over an interrupted retirement the older daemon reconciles the half-removed workers as open ones until the new build opens the ledger again and removes them. An older daemon writes Running records, if any, with no boot and no shape file, so such an Instance is kept across a reboot and counted at the configured shape. | [ADR 0031](0031-persistent-host-runtime-ownership.md), amendment, [ADR 0109](0109-hostd-launch-starts-its-worker-and-one-daemon-serves-a-socket-path.md) |
 | Volume owner records of `soma-api` | An older service writes the record before the host daemon has accepted the attach, so one killed meanwhile can leave a record for a tenant that was refused; it stands until the state directory is cleared or the platform acts on the volume. | [ADR 0053](0053-durable-data-volume.md) |
+| Sandbox and volume owner records of `soma-api` | An older service takes and heeds no lock for the identity a request works on, so its sweep can forget the owner of a launch of the new service that has no record yet, and the new service's sweep that of a launch in flight in the older one. The tenant is then shut out of its running sandbox, and another tenant that names the identity could take it. | [ADR 0055](0055-release-terminal-machine-records.md) |
 | The volume root of `soma-hostd` | A start takes back every create that did not end. An older daemon takes no lock on its pool ledger, so a create it is still working on is removed under it by the start of a new one. Two daemons of this build with different ledgers on one volume root do the same. | [ADR 0053](0053-durable-data-volume.md) |
 | The `soma-netd` state root | The ledger's retention and the recovered endpoints rest on one broker for one state root; an older broker reads no `.ports` file and prunes nothing. | [ADR 0083](0083-network-ledger-retention-and-port-records.md) |
 

@@ -13,7 +13,7 @@ before quoting it for anything.
 
 ## What it proves
 
-Six stages, in order. Each records `passed`, `failed`, or `skipped` with a bounded detail string.
+Eight stages, in order. Each records `passed`, `failed`, or `skipped` with a bounded detail string.
 Once a stage fails, every later stage is recorded `skipped` rather than attempted, so a break is
 never hidden by a cascade of secondary failures.
 
@@ -63,6 +63,7 @@ recorded separately in `cleanup-checks.tsv` as `clean`, `leaked`, or `unverified
   machine socket and must not change once the `runner_files` stage has ended.
 
 The stage fails only when a check observed a difference.
+`processes`, `netns` and `nftables` are also recorded `unverified` when the two samples could not be compared.
 An `unverified` check is printed in the summary and in `cleanup-checks.tsv` rather than being counted as a pass.
 With any check unverified the closing lines name the checks nothing is claimed about, and do not say that the sandbox left nothing behind.
 Such a run exits `3` and not `0`, because a surface nobody read was not shown to be clean.
