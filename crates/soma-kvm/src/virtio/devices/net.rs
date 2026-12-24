@@ -132,11 +132,18 @@ impl NetDevice {
     /// Raises or lowers the host-side link gate.
     ///
     /// Lowering it discards a frame held for a short receive ring, so nothing read before the
-    /// gate closed is delivered after it reopens.
+    /// gate closed is delivered after it reopens; the frame is counted in `rx_dropped`.
     pub const fn set_link(&mut self, up: bool) {
         self.link_up = up;
         if !up {
-            self.rx_held = None;
+            self.drop_held_rx();
+        }
+    }
+
+    /// Discards the held frame, counting it: it left the backend and never reaches the guest.
+    const fn drop_held_rx(&mut self) {
+        if self.rx_held.take().is_some() {
+            self.count_rx_dropped();
         }
     }
 
@@ -268,7 +275,7 @@ impl VirtioDevice for NetDevice {
         self.negotiated_features = 0;
         self.tx_scratch.clear();
         self.rx_scratch.clear();
-        self.rx_held = None;
+        self.drop_held_rx();
     }
 
     fn snapshot_state(&self) -> Vec<u8> {

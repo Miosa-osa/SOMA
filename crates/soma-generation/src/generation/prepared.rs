@@ -36,7 +36,7 @@ pub use reference::{
     MAX_PREPARED_REFERENCE_BYTES, ValidatedReference, entry_name_for_reference,
     validate_prepared_reference,
 };
-pub use rootfs_layout::build_oci_layout_from_rootfs_tar;
+pub use rootfs_layout::{RootfsTarDigests, build_oci_layout_from_rootfs_tar, rootfs_tar_digests};
 pub use shape::{PreparedCompileShape, select_compiler_profile};
 pub use stage::publish_prepared_bundle;
 

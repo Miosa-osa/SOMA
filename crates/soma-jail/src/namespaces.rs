@@ -81,11 +81,19 @@ const CAP_SETGID: u32 = 6;
 /// `setgroups` is already denied passes that state on to every child namespace, where the
 /// child's own `setgroups` would be refused, so such a launcher keeps the deny path.
 pub(crate) fn launcher_can_set_groups() -> bool {
-    let capable = i32::try_from(std::process::id())
+    let effective = i32::try_from(std::process::id())
         .ok()
         .and_then(|pid| process_status(pid).ok())
-        .is_some_and(|status| status.capabilities_effective & (1 << CAP_SETGID) != 0);
-    capable && fs::read_to_string("/proc/self/setgroups").is_ok_and(|state| state.trim() == "allow")
+        .map_or(0, |status| status.capabilities_effective);
+    may_set_groups(
+        effective,
+        fs::read_to_string("/proc/self/setgroups").ok().as_deref(),
+    )
+}
+
+/// The rule behind [`launcher_can_set_groups`]; an unreadable `setgroups` state is a denial.
+fn may_set_groups(capabilities_effective: u64, setgroups: Option<&str>) -> bool {
+    capabilities_effective & (1 << CAP_SETGID) != 0 && setgroups.map(str::trim) == Some("allow")
 }
 
 /// Writes `gid_map` and `uid_map` for `pid` as single identity entries.
@@ -281,14 +289,12 @@ mod tests {
         assert!(names.iter().any(|name| name == "lo"));
     }
 
-    /// The drop path needs a child that may call `setgroups`, which a denied namespace forbids.
     #[test]
-    fn a_launcher_whose_namespace_denies_setgroups_never_takes_the_drop_path() {
-        let Ok(state) = fs::read_to_string("/proc/self/setgroups") else {
-            return;
-        };
-        if state.trim() != "allow" {
-            assert!(!launcher_can_set_groups());
-        }
+    fn the_drop_path_needs_the_capability_and_an_allowing_namespace() {
+        let capable = 1 << CAP_SETGID;
+        assert!(may_set_groups(capable, Some("allow\n")));
+        assert!(!may_set_groups(capable, Some("deny\n")));
+        assert!(!may_set_groups(capable, None));
+        assert!(!may_set_groups(!capable, Some("allow\n")));
     }
 }

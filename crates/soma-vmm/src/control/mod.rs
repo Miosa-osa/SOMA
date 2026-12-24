@@ -23,6 +23,7 @@ pub use files::{
     write_file_request,
 };
 mod outcome;
+mod pairing;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod pty;
 mod reply;
@@ -31,6 +32,9 @@ mod window;
 
 pub use error::ControlError;
 pub use outcome::Outcome;
+pub use pairing::{
+    PairingError, WorkerIdentity, build_identity, declare_supervisor_build, supervisor_build,
+};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use pty::PtyRequest;
 pub use reply::Reply;
@@ -39,8 +43,9 @@ pub use window::{MAX_OUTPUT_WINDOW_BYTES, MAX_REPLY_BYTES, OutputStream, OutputW
 
 /// The version of this packet protocol.
 ///
-/// No packet carries it. The supervisor and the worker it executes always come from one
-/// installed release, because the worker is started from that release's binary for each launch,
-/// so the two ends never differ. The number names the packet layout in `--version` and in the
-/// compatibility table of `docs/product/reference/versioning.md`, and it changes whenever a packet's layout does.
+/// No request or reply packet carries it. The worker states it once, with its release and
+/// commit, after the attestation in the first packet it sends, and a supervisor asks nothing of
+/// a worker that states another; see [`WorkerIdentity`]. The number names the packet layout in
+/// `--version` and in the compatibility table of `docs/product/reference/versioning.md`, and it
+/// changes whenever a packet's layout does.
 pub const CONTROL_PROTOCOL_VERSION: u16 = 3;

@@ -8,15 +8,29 @@ use super::super::{
     DirectoryVolumes, VolumeError, VolumeRecordKind, VolumeSidecar, VolumeState, fs, io, now_nanos,
     reclaim,
 };
-use crate::VolumeId;
+use crate::{InstanceId, VolumeId};
 
 impl DirectoryVolumes {
-    pub(super) fn destroy_volume(&self, volume: VolumeId) -> Result<(), VolumeError> {
+    /// Destroys `volume` for `instance`, the Instance a caller named.
+    ///
+    /// `None` is the store finishing a destroy it already decided, which names nobody.
+    pub(super) fn destroy_volume(
+        &self,
+        volume: VolumeId,
+        instance: Option<InstanceId>,
+    ) -> Result<(), VolumeError> {
         let mut state = self
             .state
             .lock()
             .map_err(|_| VolumeError::Ledger("state lock"))?;
         let decided = match state.get(&volume) {
+            // A destroy erases the data, so it is refused before anything is recorded unless the
+            // caller names the Instance the volume is bound to (SOMA#268).
+            Some(sidecar) if instance.is_some_and(|named| named != sidecar.instance) => {
+                return Err(VolumeError::InstanceMismatch(
+                    "the volume is bound to another Instance",
+                ));
+            }
             Some(sidecar) => sidecar.state == VolumeState::Deleting,
             None if self.destroy_interrupted(volume) => {
                 if !self.encrypted {
@@ -74,7 +88,7 @@ impl DirectoryVolumes {
                 sidecar.state = VolumeState::Deleting;
             }
             if self.encrypted {
-                let _ = self.destroy_volume(volume);
+                let _ = self.destroy_volume(volume, None);
             }
         }
     }

@@ -20,6 +20,10 @@ use crate::volume::service::VolumeBinding;
 use crate::{InstanceId, VolumeId};
 
 impl VolumeStore for DirectoryVolumes {
+    fn readiness(&self) -> crate::volume::StoreReadiness {
+        self.store_readiness()
+    }
+
     #[cfg(target_os = "linux")]
     fn import_workspace(
         &self,
@@ -242,8 +246,8 @@ impl VolumeStore for DirectoryVolumes {
         })
     }
 
-    fn destroy(&self, volume: VolumeId) -> Result<(), VolumeError> {
-        self.destroy_volume(volume)
+    fn destroy(&self, volume: VolumeId, instance: InstanceId) -> Result<(), VolumeError> {
+        self.destroy_volume(volume, Some(instance))
     }
 
     fn inspect(&self, volume: VolumeId) -> Result<VolumeSidecar, VolumeError> {

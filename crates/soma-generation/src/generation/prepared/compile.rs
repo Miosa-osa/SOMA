@@ -3,13 +3,13 @@
 
 use std::{fs, path::Path};
 
-use soma::{MachineShape, OciImage, OciPlatform};
+use soma::{MachineShape, OciDigest, OciImage, OciPlatform};
 
 use super::{
     PreparedPublishError, PreparedPublishErrorKind,
     incoming::StagingGuard,
-    reference::validate_prepared_reference,
-    rootfs_layout::build_oci_layout_from_rootfs_tar,
+    reference::{ValidatedReference, validate_prepared_reference},
+    rootfs_layout::wrap_rootfs_tar,
     shape::{PreparedCompileShape, select_compiler_profile},
     tree::{require_real_dir, verify_err, write_private_file},
     verify_pinned_digest,
@@ -53,6 +53,9 @@ pub struct PreparedCompileRequest<'a> {
     pub reference: &'a str,
     pub input: PreparedCompileInput<'a>,
     pub shape: PreparedCompileShape,
+    /// The SHA-256 the caller expects of the rootfs archive's own bytes, when it states one.
+    /// Only a [`PreparedCompileInput::RootfsTar`] source has archive bytes to compare.
+    pub rootfs_tar_digest: Option<&'a OciDigest>,
 }
 
 /// The verified Candidate staged into `staging_entry`, ready for snapshot capture and promotion.
@@ -90,18 +93,7 @@ pub fn compile_prepared_candidate(
     let work = StagingGuard::create(staging_entry, ".compile-work")?;
 
     let generated_layout = work.path().join("oci-layout");
-    let layout_path = match request.input {
-        PreparedCompileInput::OciLayout(path) => {
-            require_real_dir(path, "OCI layout directory")?;
-            path
-        }
-        PreparedCompileInput::RootfsTar(tar_path) => {
-            fs::create_dir_all(&generated_layout)
-                .map_err(|_| compile_err("failed to create temporary OCI layout directory"))?;
-            build_oci_layout_from_rootfs_tar(tar_path, &generated_layout)?;
-            generated_layout.as_path()
-        }
-    };
+    let layout_path = source_layout(request, &validated, &generated_layout)?;
 
     let platform = OciPlatform::linux_amd64();
     let imported = import_oci_layout(ImportOciLayout::new(
@@ -119,7 +111,7 @@ pub fn compile_prepared_candidate(
     .map_err(|error| compile_err(&format!("rootfs normalization failed: {error}")))?;
 
     let workload = normalized.workload();
-    verify_pinned_digest(&validated, workload.manifest_digest())?;
+    require_pin(&validated, workload.manifest_digest())?;
     let image = OciImage::parse(validated.as_str()).map_err(|_| {
         PreparedPublishError::new(
             PreparedPublishErrorKind::InvalidReference,
@@ -186,6 +178,57 @@ pub fn compile_prepared_candidate(
         policy_version: profile.policy_version,
         memory_mib: request.shape.memory_mib,
         entry_count: normalized.entry_count(),
+    })
+}
+
+/// The OCI layout to import: the one the request names, or one generated around its archive.
+fn source_layout<'a>(
+    request: &PreparedCompileRequest<'a>,
+    validated: &ValidatedReference,
+    generated_layout: &'a Path,
+) -> Result<&'a Path, PreparedPublishError> {
+    match request.input {
+        PreparedCompileInput::OciLayout(path) => {
+            if request.rootfs_tar_digest.is_some() {
+                return Err(source_err(
+                    "a rootfs archive digest applies only to a rootfs archive source",
+                ));
+            }
+            require_real_dir(path, "OCI layout directory")?;
+            Ok(path)
+        }
+        PreparedCompileInput::RootfsTar(tar_path) => {
+            fs::create_dir_all(generated_layout)
+                .map_err(|_| compile_err("failed to create temporary OCI layout directory"))?;
+            let wrapped = wrap_rootfs_tar(tar_path, generated_layout)?;
+            // Both are settled by the archive bytes alone, so a wrong archive or a pin over
+            // something other than the generated manifest is refused before anything is built.
+            if let Some(expected) = request.rootfs_tar_digest
+                && expected != &wrapped.archive_digest
+            {
+                return Err(verify_err(&format!(
+                    "the rootfs archive is {} rather than the digest the request states",
+                    wrapped.archive_digest.as_str()
+                )));
+            }
+            require_pin(validated, &wrapped.manifest_digest)?;
+            Ok(generated_layout)
+        }
+    }
+}
+
+/// Refuses a pin that is not the digest of the OCI manifest being compiled, naming that digest:
+/// it is the only pin this source can ever be published under, and the caller cannot read it
+/// from anywhere else.
+fn require_pin(
+    reference: &ValidatedReference,
+    manifest_digest: &OciDigest,
+) -> Result<(), PreparedPublishError> {
+    verify_pinned_digest(reference, manifest_digest).map_err(|_| {
+        verify_err(&format!(
+            "the pinned reference digest is not the OCI manifest digest {} of this source",
+            manifest_digest.as_str()
+        ))
     })
 }
 

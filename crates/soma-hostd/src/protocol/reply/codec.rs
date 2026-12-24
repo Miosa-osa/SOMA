@@ -89,6 +89,20 @@ impl Reply {
             | Self::VolumeInspected { .. }
             | Self::VolumeOpened { .. }
             | Self::VolumeOwned { .. } => encode_volume(&mut out, self),
+            Self::VolumeStore {
+                encrypted,
+                free_bytes,
+                reserve_bytes,
+            } => {
+                // One flag byte says what the two numbers mean, so a root that was not measured
+                // is never read as a root with nothing free.
+                out.extend_from_slice(&[
+                    16,
+                    u8::from(*encrypted) | (u8::from(free_bytes.is_some()) << 1),
+                ]);
+                out.extend_from_slice(&free_bytes.unwrap_or(0).to_be_bytes());
+                out.extend_from_slice(&reserve_bytes.to_be_bytes());
+            }
             Self::Failed(code) => {
                 out.push(0xff);
                 out.extend_from_slice(&code.to_be_bytes());
@@ -148,6 +162,18 @@ impl Reply {
                 worker: worker(&bytes[2..18])?,
             }),
             (Some(10..=15), _) => decode_volume(bytes),
+            (Some(16), 18) if bytes[1] <= 0b11 => {
+                let free = u64::from_be_bytes(array(&bytes[2..10]));
+                let measured = bytes[1] & 0b10 != 0;
+                if !measured && free != 0 {
+                    return Err(ProtocolError("volume store"));
+                }
+                Ok(Self::VolumeStore {
+                    encrypted: bytes[1] & 1 != 0,
+                    free_bytes: measured.then_some(free),
+                    reserve_bytes: u64::from_be_bytes(array(&bytes[10..18])),
+                })
+            }
             (Some(0xff), 3) => Ok(Self::Failed(u16::from_be_bytes([bytes[1], bytes[2]]))),
             _ => Err(ProtocolError("reply")),
         }

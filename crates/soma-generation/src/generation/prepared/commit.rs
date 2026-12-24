@@ -115,7 +115,13 @@ fn find_existing_claimant(
         if kind.is_symlink() {
             return Err(verify_err("prepared store root contains a symbolic link"));
         }
-        if !kind.is_dir() || entry.file_name() == INCOMING {
+        // Staging is never an entry, whether it is the publisher's own `.incoming` or a copy an
+        // operator is still writing beside it under a name that starts the same way.
+        let staging = entry
+            .file_name()
+            .as_encoded_bytes()
+            .starts_with(INCOMING.as_bytes());
+        if !kind.is_dir() || staging {
             continue;
         }
         let path = entry.path();

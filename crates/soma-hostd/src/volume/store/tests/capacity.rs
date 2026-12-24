@@ -73,3 +73,34 @@ fn a_volume_the_store_holds_still_attaches_below_the_reserve() {
     let full = with_repairs(&directory, Box::new(CleanRepair)).with_reserve(u64::MAX);
     full.attach(&attach(1, 1, 2, 10)).expect("re-attach");
 }
+
+/// The readiness read answers what a create would decide, from the same facts.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_readiness_read_agrees_with_what_an_attach_that_creates_a_volume_answers() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let roomy = with_repairs(&directory, Box::new(CleanRepair));
+    let readiness = roomy.readiness();
+    assert!(readiness.encrypted);
+    assert!(readiness.free_bytes.is_some(), "the root was measured");
+    assert_eq!(readiness.reserve_bytes, 1 << 30);
+    assert_eq!(
+        readiness.accepts_new_volumes(),
+        roomy.attach(&attach(1, 1, 1, 10)).is_ok()
+    );
+
+    let full = with_repairs(&directory, Box::new(CleanRepair)).with_reserve(u64::MAX);
+    assert!(!full.readiness().accepts_new_volumes());
+    assert!(full.attach(&attach(2, 2, 2, 10)).is_err());
+
+    let plain = tempfile::tempdir().expect("temp dir");
+    let unencrypted = DirectoryVolumes::open_uncertified(
+        &plain.path().join("volumes"),
+        &plain.path().join("records"),
+        Box::new(CleanRepair),
+        false,
+    )
+    .expect("opens");
+    assert!(!unencrypted.readiness().encrypted);
+    assert!(!unencrypted.readiness().accepts_new_volumes());
+}

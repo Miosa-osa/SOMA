@@ -37,6 +37,98 @@ pub fn build_oci_layout_from_rootfs_tar(
     rootfs_tar: &Path,
     out_layout: &Path,
 ) -> Result<OciDigest, PreparedPublishError> {
+    wrap_rootfs_tar(rootfs_tar, out_layout).map(|wrapped| wrapped.manifest_digest)
+}
+
+/// The two digests the bytes of one rootfs archive settle.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RootfsTarDigests {
+    /// The SHA-256 of the archive file's own bytes.
+    pub archive: OciDigest,
+    /// The digest of the OCI manifest SOMA generates around the archive, which a Generation
+    /// compiled from it records as its source and a digest-pinned reference must equal.
+    pub manifest: OciDigest,
+}
+
+/// Reads one rootfs `.tar` or `.tar.gz` archive and reports its digests without writing a layout.
+///
+/// The generated manifest is a function of the archive bytes alone, so this answers which
+/// manifest a compile of the archive would be certified from for the cost of hashing it.
+///
+/// # Errors
+///
+/// Returns the refusals of [`build_oci_layout_from_rootfs_tar`].
+pub fn rootfs_tar_digests(rootfs_tar: &Path) -> Result<RootfsTarDigests, PreparedPublishError> {
+    require_archive(rootfs_tar)?;
+    let (compressed, archive, size) = stream_layer(rootfs_tar, None)?;
+    let diff_id = if compressed {
+        hash_gunzip(rootfs_tar)?
+    } else {
+        archive.clone()
+    };
+    let documents = LayoutDocuments::of(compressed, &archive, size, &diff_id)?;
+    Ok(RootfsTarDigests {
+        manifest: Sha256Digest::of(&documents.manifest).to_oci(),
+        archive,
+    })
+}
+
+/// What wrapping one rootfs archive produced.
+pub(super) struct WrappedRootfs {
+    /// The digest of the generated OCI manifest, which a digest-pinned reference must equal.
+    pub(super) manifest_digest: OciDigest,
+    /// The SHA-256 of the archive file's own bytes, hashed while they were copied into the
+    /// layout, so it names exactly the bytes that are compiled.
+    pub(super) archive_digest: OciDigest,
+}
+
+/// Builds the layout [`build_oci_layout_from_rootfs_tar`] describes and also reports the digest
+/// of the archive bytes it read.
+pub(super) fn wrap_rootfs_tar(
+    rootfs_tar: &Path,
+    out_layout: &Path,
+) -> Result<WrappedRootfs, PreparedPublishError> {
+    require_archive(rootfs_tar)?;
+    let blobs = out_layout.join("blobs/sha256");
+    fs::create_dir_all(&blobs).map_err(|_| compile_err("failed to create OCI layout blobs dir"))?;
+    let temp_layer = blobs.join(".layer.staging");
+    let (compressed, layer_digest, layer_size) = stream_layer(rootfs_tar, Some(&temp_layer))?;
+    let final_layer = blobs.join(hex_of(&layer_digest));
+    fs::rename(&temp_layer, &final_layer)
+        .map_err(|_| compile_err("failed to place rootfs layer blob in OCI layout"))?;
+
+    let diff_id = if compressed {
+        hash_gunzip(&final_layer)?
+    } else {
+        layer_digest.clone()
+    };
+    let documents = LayoutDocuments::of(compressed, &layer_digest, layer_size, &diff_id)?;
+    write_blob(&blobs, &documents.config)?;
+    let manifest_digest = write_blob(&blobs, &documents.manifest)?;
+
+    let index_bytes = serde_json::to_vec(&serde_json::json!({
+        "schemaVersion": 2,
+        "manifests": [{
+            "mediaType": MANIFEST_MEDIA_TYPE,
+            "digest": manifest_digest.as_str(),
+            "size": documents.manifest.len(),
+            "platform": { "architecture": "amd64", "os": "linux" },
+        }],
+    }))
+    .map_err(|_| compile_err("failed to encode OCI index"))?;
+    write_file(&out_layout.join("index.json"), &index_bytes)?;
+    write_file(
+        &out_layout.join("oci-layout"),
+        br#"{"imageLayoutVersion":"1.0.0"}"#,
+    )?;
+    Ok(WrappedRootfs {
+        manifest_digest,
+        archive_digest: layer_digest,
+    })
+}
+
+/// Refuses anything but a regular, non-empty archive file within the size bound.
+fn require_archive(rootfs_tar: &Path) -> Result<(), PreparedPublishError> {
     let meta = fs::symlink_metadata(rootfs_tar).map_err(|_| {
         PreparedPublishError::new(
             PreparedPublishErrorKind::InvalidSource,
@@ -58,87 +150,65 @@ pub fn build_oci_layout_from_rootfs_tar(
             "rootfs tar archive is empty or exceeds the supported size bound",
         ));
     }
-
-    let blobs = out_layout.join("blobs/sha256");
-    fs::create_dir_all(&blobs).map_err(|_| compile_err("failed to create OCI layout blobs dir"))?;
-    let temp_layer = blobs.join(".layer.staging");
-    let (compressed, layer_digest, layer_size) = stream_layer(rootfs_tar, &temp_layer)?;
-    let layer_hex = hex_of(&layer_digest);
-    let final_layer = blobs.join(layer_hex);
-    fs::rename(&temp_layer, &final_layer)
-        .map_err(|_| compile_err("failed to place rootfs layer blob in OCI layout"))?;
-
-    let diff_id = if compressed {
-        hash_gunzip(&final_layer)?
-    } else {
-        layer_digest.clone()
-    };
-    let layer_media_type = if compressed {
-        GZIP_TAR_MEDIA_TYPE
-    } else {
-        TAR_MEDIA_TYPE
-    };
-
-    let config_bytes = serde_json::to_vec(&serde_json::json!({
-        "architecture": "amd64",
-        "os": "linux",
-        "rootfs": {
-            "type": "layers",
-            "diff_ids": [diff_id.as_str()],
-        },
-        "config": {},
-    }))
-    .map_err(|_| compile_err("failed to encode OCI config"))?;
-    let config_digest = write_blob(&blobs, &config_bytes)?;
-
-    let manifest_bytes = serde_json::to_vec(&serde_json::json!({
-        "schemaVersion": 2,
-        "mediaType": MANIFEST_MEDIA_TYPE,
-        "config": {
-            "mediaType": CONFIG_MEDIA_TYPE,
-            "digest": config_digest.as_str(),
-            "size": config_bytes.len(),
-        },
-        "layers": [{
-            "mediaType": layer_media_type,
-            "digest": layer_digest.as_str(),
-            "size": layer_size,
-        }],
-    }))
-    .map_err(|_| compile_err("failed to encode OCI manifest"))?;
-    let manifest_digest = write_blob(&blobs, &manifest_bytes)?;
-
-    let index_bytes = serde_json::to_vec(&serde_json::json!({
-        "schemaVersion": 2,
-        "manifests": [{
-            "mediaType": MANIFEST_MEDIA_TYPE,
-            "digest": manifest_digest.as_str(),
-            "size": manifest_bytes.len(),
-            "platform": {
-                "architecture": "amd64",
-                "os": "linux",
-            },
-        }],
-    }))
-    .map_err(|_| compile_err("failed to encode OCI index"))?;
-    write_file(&out_layout.join("index.json"), &index_bytes)?;
-    write_file(
-        &out_layout.join("oci-layout"),
-        br#"{"imageLayoutVersion":"1.0.0"}"#,
-    )?;
-    Ok(manifest_digest)
+    Ok(())
 }
 
+/// The image configuration and manifest generated around one archive. Both are settled by the
+/// archive bytes, so the layout written and the digests reported without one always agree.
+struct LayoutDocuments {
+    config: Vec<u8>,
+    manifest: Vec<u8>,
+}
+
+impl LayoutDocuments {
+    fn of(
+        compressed: bool,
+        layer_digest: &OciDigest,
+        layer_size: u64,
+        diff_id: &OciDigest,
+    ) -> Result<Self, PreparedPublishError> {
+        let config = serde_json::to_vec(&serde_json::json!({
+            "architecture": "amd64",
+            "os": "linux",
+            "rootfs": { "type": "layers", "diff_ids": [diff_id.as_str()] },
+            "config": {},
+        }))
+        .map_err(|_| compile_err("failed to encode OCI config"))?;
+        let config_digest = Sha256Digest::of(&config).to_oci();
+        let manifest = serde_json::to_vec(&serde_json::json!({
+            "schemaVersion": 2,
+            "mediaType": MANIFEST_MEDIA_TYPE,
+            "config": {
+                "mediaType": CONFIG_MEDIA_TYPE,
+                "digest": config_digest.as_str(),
+                "size": config.len(),
+            },
+            "layers": [{
+                "mediaType": if compressed { GZIP_TAR_MEDIA_TYPE } else { TAR_MEDIA_TYPE },
+                "digest": layer_digest.as_str(),
+                "size": layer_size,
+            }],
+        }))
+        .map_err(|_| compile_err("failed to encode OCI manifest"))?;
+        Ok(Self { config, manifest })
+    }
+}
+
+/// Hashes the archive, copying its bytes to `destination` when there is one.
 fn stream_layer(
     source: &Path,
-    destination: &Path,
+    destination: Option<&Path>,
 ) -> Result<(bool, OciDigest, u64), PreparedPublishError> {
     let mut reader = File::open(source).map_err(|_| compile_err("failed to open rootfs tar"))?;
-    let mut out = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(destination)
-        .map_err(|_| compile_err("failed to create staged layer file"))?;
+    let mut out = destination
+        .map(|destination| {
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(destination)
+                .map_err(|_| compile_err("failed to create staged layer file"))
+        })
+        .transpose()?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0_u8; 64 * 1024];
     let mut total = 0_u64;
@@ -161,8 +231,10 @@ fn stream_layer(
             .filter(|size| *size <= MAX_ROOTFS_ARCHIVE_BYTES)
             .ok_or_else(|| verify_err("rootfs tar archive exceeded size bound"))?;
         hasher.update(&buffer[..count]);
-        out.write_all(&buffer[..count])
-            .map_err(|_| compile_err("failed to write staged layer file"))?;
+        if let Some(out) = out.as_mut() {
+            out.write_all(&buffer[..count])
+                .map_err(|_| compile_err("failed to write staged layer file"))?;
+        }
     }
     let compressed = first_len == 2 && first_two == [0x1f, 0x8b];
     Ok((compressed, finish_digest(hasher), total))

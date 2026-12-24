@@ -14,6 +14,7 @@ pub mod ext4;
 pub mod keyring;
 pub mod mount;
 pub mod placement;
+pub mod readiness;
 pub mod rebuild;
 pub mod record;
 pub mod repair;
@@ -29,6 +30,7 @@ pub use placement::{
     DEFAULT_RECORD_DIR, DEFAULT_VOLUME_DIR, ENCRYPTED_MOUNT_ENV, RECORD_DIR_ENV, on_volatile_mount,
     record_dir, refuse_volatile,
 };
+pub use readiness::StoreReadiness;
 pub use rebuild::{RebuildReport, StoppedVolume, rebuild};
 pub use record::{
     VOLUME_RECORD_LEN, VOLUME_RECORD_MAGIC, VOLUME_RECORD_VERSION, VolumeRecord, VolumeRecordKind,

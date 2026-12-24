@@ -78,3 +78,32 @@ fn a_start_of_a_volume_a_live_machine_holds_is_refused_as_busy() {
         .binding(instance(9))
         .expect("once the machine is gone the start proceeds");
 }
+
+/// SOMA#268: a destroy erases the data, so it is refused unless it names the bound Instance.
+#[test]
+fn a_destroy_naming_another_instance_is_refused_and_changes_nothing() {
+    let (work, volumes) = store();
+    volumes.attach(&attach(1, 9, 1, 10)).expect("attaches");
+    fs::File::create(volumes.file(volume(1))).expect("volume file");
+    let records = record_count(work.path(), volume(1));
+    for bound in [VolumeState::Attached, VolumeState::Detached] {
+        assert_eq!(
+            volumes.destroy(volume(1), instance(8)),
+            Err(VolumeError::InstanceMismatch(
+                "the volume is bound to another Instance"
+            ))
+        );
+        assert!(volumes.file(volume(1)).exists(), "the data is still there");
+        assert_eq!(volumes.inspect(volume(1)).expect("exists").state, bound);
+        if bound == VolumeState::Attached {
+            volumes.detach(&detach(1, 9, 2)).expect("detaches");
+        }
+    }
+    assert_eq!(record_count(work.path(), volume(1)), records + 2);
+    volumes
+        .destroy(volume(1), instance(9))
+        .expect("the bound Instance destroys it");
+    assert!(!volumes.directory(volume(1)).exists());
+    // Nothing is left to protect, so a replay succeeds whoever it names.
+    volumes.destroy(volume(1), instance(8)).expect("replays");
+}

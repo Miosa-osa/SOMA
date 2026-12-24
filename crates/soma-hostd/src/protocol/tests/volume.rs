@@ -144,3 +144,44 @@ fn workspace_import_frames_bind_source_and_cold_destination() {
     bytes.pop();
     assert!(Request::decode(&bytes).is_err());
 }
+
+#[test]
+fn a_volume_store_read_round_trips_and_keeps_an_unmeasured_root_apart_from_a_full_one() {
+    let read = Request::VolumeStoreRead;
+    assert_eq!(read.encode(), [24]);
+    assert_eq!(Request::decode(&read.encode()).expect("decodes"), read);
+    assert_eq!(Request::decode(&[24, 0]), Err(ProtocolError("request")));
+
+    for free_bytes in [Some(0), Some(7 << 30), None] {
+        let reply = Reply::VolumeStore {
+            encrypted: true,
+            free_bytes,
+            reserve_bytes: 1 << 30,
+        };
+        let encoded = reply.encode();
+        assert_eq!(encoded.len(), 18);
+        assert_eq!(Reply::decode(&encoded).expect("decodes"), reply);
+    }
+
+    // A frame that says the root was not measured carries no free bytes, and an unknown flag is
+    // refused rather than read as one this build knows.
+    let mut unmeasured = Reply::VolumeStore {
+        encrypted: false,
+        free_bytes: None,
+        reserve_bytes: 1,
+    }
+    .encode();
+    unmeasured[9] = 1;
+    assert_eq!(
+        Reply::decode(&unmeasured),
+        Err(ProtocolError("volume store"))
+    );
+    let mut flagged = Reply::VolumeStore {
+        encrypted: true,
+        free_bytes: Some(1),
+        reserve_bytes: 1,
+    }
+    .encode();
+    flagged[1] |= 0b100;
+    assert_eq!(Reply::decode(&flagged), Err(ProtocolError("reply")));
+}

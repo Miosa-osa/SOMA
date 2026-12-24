@@ -48,6 +48,22 @@ fn large_write_range_request_round_trips_compactly() {
 }
 
 #[test]
+fn a_whole_file_replacement_carries_its_bytes_raw() {
+    let bytes = [9, 0, 255, 17].repeat(1024 * 1024);
+    let operation = FileOperation::Replace {
+        path: b"/etc/app.toml".to_vec(),
+        bytes: bytes.clone(),
+    };
+    let mut wire = Vec::new();
+    write_file_request(&mut wire, &operation).expect("encoded request");
+    assert!(wire.len() < bytes.len() + 512, "got {} bytes", wire.len());
+    assert_eq!(
+        read_file_request(&mut wire.as_slice()).expect("decoded request"),
+        operation
+    );
+}
+
+#[test]
 fn reads_legacy_pure_json_frames() {
     let expected = FileAnswer::Read {
         bytes: vec![0, 127, 255],

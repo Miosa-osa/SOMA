@@ -29,11 +29,8 @@ pub fn daemon_on(runtime: &Arc<TestRuntime>, volumes: &Arc<DirectoryVolumes>, so
     thread::spawn(move || {
         let _ = daemon::serve(&served, &store, &path);
     });
-    let deadline = Instant::now() + PATIENCE;
-    while Instant::now() < deadline && !socket.exists() {
-        thread::sleep(Duration::from_millis(20));
-    }
-    assert!(socket.exists(), "the daemon never bound its socket");
+    // The path exists from `bind` on, but only a listening socket takes a connection.
+    drop(connect(socket));
 }
 
 /// Connects one client, waiting briefly for a listener that is still binding.

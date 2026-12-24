@@ -172,6 +172,7 @@ fn every_failure_code_survives_the_wire_and_an_unknown_one_is_not_invented() {
         FailureCode::VolumeRepairRefused,
         FailureCode::VolumeEncryption,
         FailureCode::VolumeGeometry,
+        FailureCode::VolumeInstanceMismatch,
     ] {
         assert_eq!(
             FailureCode::from_wire(failure_code(code)),
@@ -184,7 +185,7 @@ fn every_failure_code_survives_the_wire_and_an_unknown_one_is_not_invented() {
         None,
         "a code this build does not know stays a number rather than a refusal it does know"
     );
-    assert_eq!(FailureCode::from_wire(20), None);
+    assert_eq!(FailureCode::from_wire(21), None);
 }
 
 mod volume;

@@ -20,7 +20,7 @@ fn a_destroy_leaves_no_records_and_no_key_directory() {
     let directory = tempfile::tempdir().expect("temp dir");
     let volumes = with_repairs(&directory, Box::new(CleanRepair));
     volumes.attach(&attach(1, 9, 1, 10)).expect("attaches");
-    volumes.destroy(volume(1)).expect("destroys");
+    volumes.destroy(volume(1), instance(9)).expect("destroys");
 
     assert!(
         !record_directory(&directory, volume(1)).exists(),
@@ -88,7 +88,7 @@ fn a_destroy_whose_key_step_failed_succeeds_on_retry() {
     std::fs::create_dir(&sealed).expect("a directory no key unlink removes");
 
     assert!(matches!(
-        volumes.destroy(volume(1)),
+        volumes.destroy(volume(1), instance(9)),
         Err(VolumeError::Encryption(_))
     ));
     assert_eq!(
@@ -96,7 +96,9 @@ fn a_destroy_whose_key_step_failed_succeeds_on_retry() {
         Err(VolumeError::Busy("a delete is in progress"))
     );
     std::fs::remove_dir(&sealed).expect("obstacle");
-    volumes.destroy(volume(1)).expect("the retry finishes");
+    volumes
+        .destroy(volume(1), instance(9))
+        .expect("the retry finishes");
     volumes
         .attach(&attach(2, 9, 3, 10))
         .expect("the Instance is free to own another volume");

@@ -253,9 +253,7 @@ impl Ledger {
         {
             return;
         }
-        for worker in due {
-            index.forget(worker);
-        }
+        index.forget(&due);
         let _ = files::finish_retirement(&self.root);
     }
 

@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use crate::{GenerationId, InstanceId, OperationId, RequestFingerprint, VolumeId};
 
 use super::error::VolumeError;
+use super::readiness::StoreReadiness;
 use super::repair::RepairReceipt;
 use super::sidecar::{VolumeSidecar, VolumeState};
 
@@ -138,6 +139,11 @@ pub struct DetachOutcome {
 
 /// The volume lifecycle seam the daemon drives.
 pub trait VolumeStore {
+    /// Reads whether this store would accept a new volume, changing nothing.
+    fn readiness(&self) -> StoreReadiness {
+        StoreReadiness::UNSERVED
+    }
+
     /// Validates and repairs the workspace this running Instance already owns.
     ///
     /// # Errors
@@ -273,12 +279,17 @@ pub trait VolumeStore {
     /// Returns [`VolumeError::Missing`] when no volume belongs to this Instance.
     fn owned(&self, instance: InstanceId) -> Result<VolumeSidecar, VolumeError>;
 
-    /// Destroys the volume file and its data key.
+    /// Destroys the volume file and its data key, for the Instance the volume is bound to.
+    ///
+    /// A destroy erases the data, so `instance` must be the one the volume's record names.
+    /// A volume that is already gone is destroyed for any Instance, because nothing is left to
+    /// protect and a replay after a lost answer must succeed.
     ///
     /// # Errors
     ///
-    /// Returns [`VolumeError`] for a missing volume or a failed unlink.
-    fn destroy(&self, volume: VolumeId) -> Result<(), VolumeError>;
+    /// Returns [`VolumeError::InstanceMismatch`], with nothing changed, when the volume is bound
+    /// to another Instance, and [`VolumeError`] for a volume still in use or a failed unlink.
+    fn destroy(&self, volume: VolumeId, instance: InstanceId) -> Result<(), VolumeError>;
 
     /// Returns the sidecar projection of one volume.
     ///

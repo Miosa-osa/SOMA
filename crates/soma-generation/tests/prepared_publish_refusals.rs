@@ -218,3 +218,34 @@ fn archive_entries_and_headers_are_bounded_even_when_the_entries_are_skipped() {
         assert!(error.detail().contains(bound), "{}", error.detail());
     }
 }
+
+#[test]
+fn a_directory_bundle_is_held_to_the_hole_bound_an_archive_is() {
+    let fixture = CertifiedBundleFixture::build(b"hole-bound-fixture-v1");
+    let bundle = tempfile::tempdir().expect("bundle");
+    copy_dir(&fixture.bundle_dir, bundle.path());
+    // One blob that stores nothing and declares more zeros than a whole bundle may: reading it
+    // back to find its name wrong would cost 65 GiB of hashing for a file that costs nothing.
+    let hollow = bundle
+        .path()
+        .join("store/v1/blobs/sha256")
+        .join("0".repeat(64));
+    fs::File::create(&hollow)
+        .and_then(|file| file.set_len(65 << 30))
+        .expect("a sparse blob");
+
+    let store_root = tempfile::tempdir().expect("store root");
+    let error = publish_prepared_bundle(
+        store_root.path(),
+        &fixture.reference,
+        Some(&fixture.generation_id),
+        &PreparedBundleSource::Directory(bundle.path()),
+    )
+    .expect_err("refused");
+    assert!(
+        error.detail().contains("sparse holes"),
+        "{}",
+        error.detail()
+    );
+    assert!(incoming_children(store_root.path()).is_empty());
+}

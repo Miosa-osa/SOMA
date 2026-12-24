@@ -26,6 +26,8 @@ pub enum VolumeError {
     Ledger(&'static str),
     /// The volume store has no room for another volume.
     Capacity(&'static str),
+    /// The request names an Instance the volume is not bound to, so nothing was changed.
+    InstanceMismatch(&'static str),
 }
 
 impl VolumeError {
@@ -40,7 +42,8 @@ impl VolumeError {
             | Self::Encryption(detail)
             | Self::Geometry(detail)
             | Self::Ledger(detail)
-            | Self::Capacity(detail) => detail,
+            | Self::Capacity(detail)
+            | Self::InstanceMismatch(detail) => detail,
             Self::ChangedIntent => "changed intent under a replayed volume operation",
         }
     }
@@ -70,6 +73,7 @@ mod tests {
             VolumeError::ChangedIntent,
             VolumeError::Ledger("checksum"),
             VolumeError::Capacity("full"),
+            VolumeError::InstanceMismatch("bound elsewhere"),
         ];
         for error in errors {
             assert!(!error.detail().is_empty());

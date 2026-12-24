@@ -140,6 +140,8 @@ pub enum Request {
     WorkspaceRestoreReconcile(WorkspaceRestoreRequest),
     /// Import a verified backup into an empty detached workspace.
     WorkspaceImport(WorkspaceImportRequest),
+    /// Read whether the volume store would accept a new volume; an older daemon answers `Protocol`.
+    VolumeStoreRead,
 }
 
 impl Request {
@@ -165,10 +167,6 @@ impl Request {
                 out.push(5);
                 frame.encode_into(&mut out);
             }
-            Self::Get { instance } => {
-                out.push(6);
-                out.extend_from_slice(instance.as_bytes());
-            }
             Self::List { after } => {
                 out.push(7);
                 match after {
@@ -178,10 +176,6 @@ impl Request {
                     }
                     None => out.push(0),
                 }
-            }
-            Self::Destroy { instance } => {
-                out.push(8);
-                out.extend_from_slice(instance.as_bytes());
             }
             Self::VolumeAttach(frame) => {
                 out.push(9);
@@ -199,12 +193,16 @@ impl Request {
                 out.push(12);
                 out.extend_from_slice(volume.as_bytes());
             }
-            Self::VolumeOpen { instance } => {
-                out.push(13);
-                out.extend_from_slice(instance.as_bytes());
-            }
-            Self::VolumeOwned { instance } => {
-                out.push(14);
+            Self::Get { instance }
+            | Self::Destroy { instance }
+            | Self::VolumeOpen { instance }
+            | Self::VolumeOwned { instance } => {
+                out.push(match self {
+                    Self::Get { .. } => 6,
+                    Self::Destroy { .. } => 8,
+                    Self::VolumeOpen { .. } => 13,
+                    _ => 14,
+                });
                 out.extend_from_slice(instance.as_bytes());
             }
             Self::WorkspaceStage(frame) => {
@@ -235,6 +233,7 @@ impl Request {
                 out.push(23);
                 volumes::encode_import(frame, &mut out);
             }
+            Self::VolumeStoreRead => out.push(24),
             Self::VolumeCloneCheckpoint(frame) => {
                 out.push(15);
                 volumes::encode_checkpoint(frame, &mut out);
@@ -294,6 +293,7 @@ impl Request {
             (21, _) => volumes::decode_restore(bytes).map(Self::WorkspaceRestoreAbort),
             (22, _) => volumes::decode_restore(bytes).map(Self::WorkspaceRestoreReconcile),
             (23, _) => volumes::decode_import(bytes).map(Self::WorkspaceImport),
+            (24, 1) => Ok(Self::VolumeStoreRead),
             _ => Err(ProtocolError("request")),
         }
     }

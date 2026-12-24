@@ -52,7 +52,7 @@ pub use spec::{CgroupLimits, CpuMax, Identity, IoMax, JailSpec, LeafName, Rlimit
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use attest::attest;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub use cgroup::{CgroupError, CgroupLeaf, CgroupReadback};
+pub use cgroup::{CgroupError, CgroupLeaf, CgroupReadback, NameState};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use control::{ControlError, ControlSocket};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

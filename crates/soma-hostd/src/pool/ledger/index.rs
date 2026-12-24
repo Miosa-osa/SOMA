@@ -3,7 +3,7 @@
 //! A replayed claim and a repeated Destroy are answered from here, so neither one reads the
 //! directory, and it knows which workers are closed and therefore which records may be retired.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::{ClaimRecord, LedgerError, Record, RecordKind, fold};
 use crate::{InstanceId, OperationId, Phase, WorkerId, WorkerLedgerEntry};
@@ -108,23 +108,29 @@ impl Index {
             .collect()
     }
 
-    /// Drops one closed worker and everything it answered for.
-    pub(super) fn forget(&mut self, worker: WorkerId) {
-        self.sequences.remove(&worker);
-        self.closed.retain(|closed| *closed != worker);
-        self.unclaimed.retain(|closed| *closed != worker);
-        let Some(entry) = self.entries.remove(&worker) else {
-            return;
-        };
-        if let Some(operation) = entry.operation
-            && self.claims.get(&operation).map(|claim| claim.worker) == Some(worker)
-        {
-            self.claims.remove(&operation);
-        }
-        if let Some(instance) = entry.instance
-            && self.instances.get(&instance) == Some(&worker)
-        {
-            self.instances.remove(&instance);
+    /// Drops closed workers and everything they answered for.
+    ///
+    /// The queues are swept once for the whole batch, so a first pass over a large ledger costs
+    /// one walk of each queue and not one walk per retired worker.
+    pub(super) fn forget(&mut self, workers: &[WorkerId]) {
+        let gone: BTreeSet<WorkerId> = workers.iter().copied().collect();
+        self.closed.retain(|closed| !gone.contains(closed));
+        self.unclaimed.retain(|closed| !gone.contains(closed));
+        for worker in gone {
+            self.sequences.remove(&worker);
+            let Some(entry) = self.entries.remove(&worker) else {
+                continue;
+            };
+            if let Some(operation) = entry.operation
+                && self.claims.get(&operation).map(|claim| claim.worker) == Some(worker)
+            {
+                self.claims.remove(&operation);
+            }
+            if let Some(instance) = entry.instance
+                && self.instances.get(&instance) == Some(&worker)
+            {
+                self.instances.remove(&instance);
+            }
         }
     }
 

@@ -24,6 +24,8 @@ mod checkpoint;
 mod claim;
 mod file;
 mod recovery;
+#[cfg(test)]
+mod tests;
 mod workspace;
 
 /// Serves requests until the lifecycle ends, and returns the worker's exit status.

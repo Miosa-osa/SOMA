@@ -97,6 +97,8 @@ pub enum FailureCode {
     VolumeEncryption = 18,
     /// The requested class is below the volume's own, or its geometry disagrees with the sidecar.
     VolumeGeometry = 19,
+    /// A destroy named an Instance the volume is not bound to; the volume is unchanged.
+    VolumeInstanceMismatch = 20,
 }
 
 impl FailureCode {
@@ -127,6 +129,7 @@ impl FailureCode {
             17 => Some(Self::VolumeRepairRefused),
             18 => Some(Self::VolumeEncryption),
             19 => Some(Self::VolumeGeometry),
+            20 => Some(Self::VolumeInstanceMismatch),
             _ => None,
         }
     }
@@ -145,6 +148,7 @@ pub const fn volume_failure_code(error: &VolumeError) -> FailureCode {
         VolumeError::ChangedIntent => FailureCode::Conflict,
         VolumeError::Ledger(_) => FailureCode::Ledger,
         VolumeError::Capacity(_) => FailureCode::Capacity,
+        VolumeError::InstanceMismatch(_) => FailureCode::VolumeInstanceMismatch,
     }
 }
 

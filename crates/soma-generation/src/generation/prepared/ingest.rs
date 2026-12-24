@@ -18,6 +18,37 @@ use crate::{generation::manifest::MAX_MANIFEST_BYTES, store::ledger};
 const PUBLICATION_MAX_BYTES: u64 = 4_096;
 /// Maximum total bytes accepted from one staged bundle archive (256 GiB).
 pub(super) const MAX_BUNDLE_BYTES: u64 = 256 * 1024 * 1024 * 1024;
+/// Hole bytes all ingested files of one bundle may hold together (64 GiB).
+///
+/// Holes cost the source nothing, as a sparse file or as a sparse archive entry, but are still
+/// read back and hashed here, so this is the most zero-filled work a tiny bundle can demand.
+/// A directory source counts every byte its filesystem does not store as a hole, which on a
+/// compressing filesystem includes compressed data.
+const MAX_BUNDLE_HOLE_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+
+/// What the files ingested from one bundle have used of its bounds so far.
+#[derive(Default)]
+pub(super) struct BundleBudget {
+    bytes: u64,
+    holes: u64,
+}
+
+impl BundleBudget {
+    /// Charges one file before any of it is read, so a refusal costs nothing.
+    fn charge(&mut self, size: FileSize) -> Result<(), PreparedPublishError> {
+        self.bytes = self
+            .bytes
+            .checked_add(size.logical)
+            .filter(|total| *total <= MAX_BUNDLE_BYTES)
+            .ok_or_else(|| verify_err("bundle exceeds maximum total size"))?;
+        self.holes = self
+            .holes
+            .checked_add(size.logical.saturating_sub(size.stored))
+            .filter(|total| *total <= MAX_BUNDLE_HOLE_BYTES)
+            .ok_or_else(|| verify_err("bundle declares more sparse holes than allowed"))?;
+        Ok(())
+    }
+}
 
 /// Copies a staged bundle directory into `destination`, refusing symlinks, special files,
 /// hard-linked files, unexpected files, and content-addressed digest mismatches.
@@ -41,9 +72,9 @@ pub(super) fn copy_bundle_dir_safely(
         ));
     }
     validate_tree_no_links(source, false)?;
-    let mut total_bytes = 0_u64;
+    let mut budget = BundleBudget::default();
     let mut count = 0_usize;
-    copy_dir_entries(source, source, destination, &mut count, &mut total_bytes)
+    copy_dir_entries(source, source, destination, &mut count, &mut budget)
 }
 
 fn copy_dir_entries(
@@ -51,7 +82,7 @@ fn copy_dir_entries(
     current: &Path,
     destination: &Path,
     count: &mut usize,
-    total_bytes: &mut u64,
+    budget: &mut BundleBudget,
 ) -> Result<(), PreparedPublishError> {
     let entries =
         fs::read_dir(current).map_err(|_| verify_err("bundle directory cannot be read"))?;
@@ -71,7 +102,7 @@ fn copy_dir_entries(
             if matches!(rel.to_str(), Some("snapshot")) {
                 continue;
             }
-            copy_dir_entries(root, &path, destination, count, total_bytes)?;
+            copy_dir_entries(root, &path, destination, count, budget)?;
             continue;
         }
         if !meta.is_file() {
@@ -92,7 +123,7 @@ fn copy_dir_entries(
             logical: meta.len(),
             stored: stored_bytes(&meta),
         };
-        write_verified_bundle_file(destination, rel, kind, &mut reader, size, total_bytes)?;
+        write_verified_bundle_file(destination, rel, kind, &mut reader, size, budget)?;
     }
     Ok(())
 }
@@ -140,7 +171,7 @@ pub(super) fn write_verified_bundle_file(
     kind: BundleFileKind,
     reader: &mut impl io::Read,
     size: FileSize,
-    total_bytes: &mut u64,
+    budget: &mut BundleBudget,
 ) -> Result<(), PreparedPublishError> {
     let limit = match &kind {
         BundleFileKind::Metadata(limit) => *limit,
@@ -149,10 +180,7 @@ pub(super) fn write_verified_bundle_file(
     if size.logical > limit {
         return Err(verify_err("bundle file exceeds its allowed size bound"));
     }
-    *total_bytes = total_bytes
-        .checked_add(size.logical)
-        .filter(|total| *total <= MAX_BUNDLE_BYTES)
-        .ok_or_else(|| verify_err("bundle exceeds maximum total size"))?;
+    budget.charge(size)?;
     let target = destination.join(rel);
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)

@@ -87,13 +87,31 @@ pub(super) fn write_in(dir: BorrowedFd<'_>, file: &str, value: &str) -> io::Resu
     open_in(dir, file, flags)?.write_all(value.as_bytes())
 }
 
-/// Whether `path` still names the directory `dir` was opened on.
-///
-/// A removed leaf, or a successor created under the same name, is a different inode.
-pub(super) fn names_directory(path: &Path, dir: &fs::File) -> bool {
-    match (fs::symlink_metadata(path), dir.metadata()) {
-        (Ok(named), Ok(held)) => named.dev() == held.dev() && named.ino() == held.ino(),
-        _ => false,
+/// What the name of a leaf resolves to, compared with the directory its owner holds open.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NameState {
+    /// The name still resolves to the held directory.
+    Held,
+    /// The name is absent, or resolves to a successor with a different inode.
+    Gone,
+    /// The name or the held directory could not be examined; the errno is the reason.
+    ///
+    /// Nothing is proven either way, so a caller neither removes through the name nor treats
+    /// the leaf as released.
+    Unknown(i32),
+}
+
+/// Compares what `path` names now with the directory `dir` was opened on.
+pub(super) fn name_state(path: &Path, dir: &fs::File) -> NameState {
+    let held = match dir.metadata() {
+        Ok(held) => held,
+        Err(error) => return NameState::Unknown(errno_of(&error)),
+    };
+    match fs::symlink_metadata(path) {
+        Ok(named) if named.dev() == held.dev() && named.ino() == held.ino() => NameState::Held,
+        Ok(_) => NameState::Gone,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => NameState::Gone,
+        Err(error) => NameState::Unknown(errno_of(&error)),
     }
 }
 

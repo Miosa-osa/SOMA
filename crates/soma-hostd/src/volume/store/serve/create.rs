@@ -66,11 +66,22 @@ impl DirectoryVolumes {
     /// below its reserve answers a capacity refusal the caller can place elsewhere, instead of
     /// failing part way through the create.
     fn require_room(&self) -> Result<(), VolumeError> {
-        match free_bytes(&self.root) {
-            Some(free) if free < self.reserve => Err(VolumeError::Capacity(
+        if self.store_readiness().has_room() {
+            Ok(())
+        } else {
+            Err(VolumeError::Capacity(
                 "the volume store has no room for another volume",
-            )),
-            _ => Ok(()),
+            ))
+        }
+    }
+
+    /// What this store answers a readiness read with: the facts `require_room` and the
+    /// encryption check of an attach decide on, read the same way.
+    pub(in crate::volume::store) fn store_readiness(&self) -> crate::volume::StoreReadiness {
+        crate::volume::StoreReadiness {
+            encrypted: self.encrypted,
+            free_bytes: free_bytes(&self.root),
+            reserve_bytes: self.reserve,
         }
     }
 

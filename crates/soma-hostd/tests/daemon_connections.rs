@@ -11,7 +11,7 @@ mod support;
 
 use std::{sync::mpsc, thread, time::Duration};
 
-use soma_hostd::Request;
+use soma_hostd::{Request, daemon, daemon::DaemonError};
 
 use support::{client, harness, limits};
 
@@ -51,4 +51,68 @@ fn a_held_connection_does_not_take_the_daemon_from_the_next_client() {
     // `held` stays alive to the end of the test: the assertion above is exactly the case where a
     // connected client is not the client being served.
     drop(held);
+}
+
+#[test]
+fn a_second_daemon_never_takes_the_socket_of_one_that_still_answers() {
+    let harness = harness(limits(2, 6));
+    let directory = tempfile::tempdir().expect("a scratch directory");
+    let socket = directory.path().join("allocator.sock");
+    client::daemon_on(&harness.runtime, &harness.volumes, &socket);
+
+    // A daemon that took the path would serve forever, so it is started on its own thread.
+    let (sender, receiver) = mpsc::channel();
+    let (runtime, volumes, path) = (
+        harness.runtime.clone(),
+        harness.volumes.clone(),
+        socket.clone(),
+    );
+    let _second = thread::spawn(move || sender.send(daemon::serve(&runtime, &volumes, &path)));
+    assert_eq!(
+        receiver
+            .recv_timeout(PATIENCE)
+            .expect("the second daemon gave up"),
+        Err(DaemonError::Bind(libc::EADDRINUSE))
+    );
+    let after = client::connect(&socket).call(&Request::Reconcile);
+    assert!(after.is_ok(), "the first daemon still answers on its path");
+
+    // What a dead daemon left behind answers nobody, and is replaced.
+    let stale = directory.path().join("stale.sock");
+    drop(std::os::unix::net::UnixListener::bind(&stale).expect("a listener that then dies"));
+    client::daemon_on(&harness.runtime, &harness.volumes, &stale);
+    assert!(client::connect(&stale).call(&Request::Reconcile).is_ok());
+}
+
+#[test]
+fn a_daemon_still_starting_on_a_path_keeps_it() {
+    let harness = harness(limits(2, 6));
+    let directory = tempfile::tempdir().expect("a scratch directory");
+    let socket = directory.path().join("allocator.sock");
+    // A daemon that has not reached `listen` yet answers nobody, exactly as a dead one, and
+    // holds only the lock of its path.
+    let starting = std::fs::File::create(directory.path().join("allocator.sock.lock"))
+        .expect("the lock file of the path");
+    starting.try_lock().expect("the path is locked");
+    drop(std::os::unix::net::UnixListener::bind(&socket).expect("a name nobody listens on"));
+
+    let (sender, receiver) = mpsc::channel();
+    let (runtime, volumes, path) = (
+        harness.runtime.clone(),
+        harness.volumes.clone(),
+        socket.clone(),
+    );
+    let _second = thread::spawn(move || sender.send(daemon::serve(&runtime, &volumes, &path)));
+    assert_eq!(
+        receiver
+            .recv_timeout(PATIENCE)
+            .expect("the second daemon gave up"),
+        Err(DaemonError::Bind(libc::EADDRINUSE))
+    );
+    assert!(socket.exists(), "the name of the starting daemon is kept");
+
+    // The kernel releases the lock when its holder dies, and the path is then free to take.
+    drop(starting);
+    client::daemon_on(&harness.runtime, &harness.volumes, &socket);
+    assert!(client::connect(&socket).call(&Request::Reconcile).is_ok());
 }

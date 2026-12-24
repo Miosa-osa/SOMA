@@ -14,7 +14,7 @@ mod socket;
 
 pub use error::ClientError;
 
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 use error::refused;
 use socket::Connection;
@@ -70,7 +70,23 @@ impl HostClient {
     /// learns that this Host has no persistent Runtime rather than that it refused the work.
     pub fn connect(socket: &Path) -> Result<Self, ClientError> {
         Ok(Self {
-            connection: Connection::open(socket)?,
+            connection: Connection::open(socket, None)?,
+        })
+    }
+
+    /// Connects to the Host daemon serving `socket`, for one exchange that ends within `limit`.
+    ///
+    /// The connect and the call that follows share `limit`. It is for a read whose caller can
+    /// do without the answer, not for an operation the Host must be given time to finish.
+    ///
+    /// # Errors
+    ///
+    /// Returns what [`Self::connect`] returns, and [`ClientError::Receive`] with `ETIMEDOUT`
+    /// when the listener did not take the connection in time. A call on this connection then
+    /// returns [`ClientError::Send`] or [`ClientError::Receive`] when the time runs out.
+    pub fn connect_within(socket: &Path, limit: Duration) -> Result<Self, ClientError> {
+        Ok(Self {
+            connection: Connection::open(socket, Some(limit))?,
         })
     }
 

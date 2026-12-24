@@ -23,10 +23,11 @@ pub use dispatch::{handle, launch_bytes};
 
 use std::{
     ffi::CString,
-    fmt, fs,
+    fmt,
+    fs::{self, File, OpenOptions, TryLockError},
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd},
-        unix::ffi::OsStrExt,
+        unix::{ffi::OsStrExt, fs::OpenOptionsExt},
     },
     path::Path,
     sync::{
@@ -83,9 +84,13 @@ const MAXIMUM_CONNECTIONS: usize = 1024;
 /// client lives: serving one on the accept loop would hold the daemon away from every client
 /// behind it.
 ///
+/// One daemon serves a socket path at a time: the daemon holds an exclusive lock on the sibling
+/// file `<socket>.lock` for as long as it lives, and leaves that file behind when it exits.
+///
 /// # Errors
 ///
-/// Returns the listener failure.
+/// Returns the listener failure, which is `Bind(EADDRINUSE)` when another daemon holds the
+/// path's lock or still answers on the path.
 pub fn serve<L, R, V>(
     runtime: &Arc<Runtime<L, R>>,
     volumes: &Arc<V>,
@@ -103,7 +108,7 @@ where
         // permitted.
         let raw = unsafe {
             libc::accept4(
-                listener.as_raw_fd(),
+                listener.socket.as_raw_fd(),
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
                 libc::SOCK_CLOEXEC,
@@ -178,28 +183,94 @@ fn errno() -> i32 {
     std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
 }
 
-fn listen(path: &Path) -> Result<OwnedFd, DaemonError> {
-    // The pool behind `serve` holds the ledger's ownership lock, so no other daemon over the same
-    // ledger is alive and what is at this path was left by one that died.
-    let _ = fs::remove_file(path);
-    let c_path = CString::new(path.as_os_str().as_bytes()).map_err(|_| DaemonError::SocketPath)?;
-    if c_path.as_bytes().len() >= 108 {
-        return Err(DaemonError::SocketPath);
-    }
+/// A fresh `SOCK_SEQPACKET` socket with `flags` added.
+fn seqpacket(flags: libc::c_int) -> Result<OwnedFd, DaemonError> {
     // SAFETY: `socket` has no memory preconditions; the descriptor is checked before ownership
     // is taken.
-    let raw = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0) };
+    let raw = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_SEQPACKET | flags, 0) };
     if raw < 0 {
         return Err(DaemonError::Socket(errno()));
     }
     // SAFETY: `raw` is a freshly created descriptor owned by nothing else.
-    let listener = unsafe { OwnedFd::from_raw_fd(raw) };
+    Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+}
+
+/// Takes the lock that makes this daemon the only one starting or serving on `path`.
+///
+/// The lock is an exclusive `flock` on the sibling file `<path>.lock`, held until the daemon
+/// exits and released by the kernel when it dies.
+/// A daemon between `bind` and `listen` refuses connections exactly as a dead one does, so the
+/// probe in [`clear_abandoned`] alone would let a second daemon unlink a live daemon's name.
+/// The file is never removed: unlinking it would let two daemons lock two different inodes.
+fn lock_path(path: &Path) -> Result<File, DaemonError> {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".lock");
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(name)
+        .map_err(|error| DaemonError::Bind(error.raw_os_error().unwrap_or(0)))?;
+    match lock.try_lock() {
+        Ok(()) => Ok(lock),
+        Err(TryLockError::WouldBlock) => Err(DaemonError::Bind(libc::EADDRINUSE)),
+        Err(TryLockError::Error(error)) => {
+            Err(DaemonError::Bind(error.raw_os_error().unwrap_or(0)))
+        }
+    }
+}
+
+/// Removes what a dead daemon left at `address`, and refuses a path a live listener answers on.
+///
+/// The caller holds the path's lock, so no daemon that takes it is starting here.
+/// The probe still runs for a listener that never takes that lock, such as an older daemon:
+/// one that answers is not displaced.
+/// An older daemon caught between its own `bind` and `listen` is not told apart from a dead
+/// one, so old and new daemons must not be started on one path at the same time.
+fn clear_abandoned(path: &Path, address: &libc::sockaddr_un) -> Result<(), DaemonError> {
+    let probe = seqpacket(libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK)?;
+    // SAFETY: `address` is fully initialised and its exact size is passed.
+    let connected = unsafe {
+        libc::connect(
+            probe.as_raw_fd(),
+            std::ptr::from_ref(address).cast(),
+            std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t,
+        )
+    };
+    match if connected == 0 { 0 } else { errno() } {
+        libc::ENOENT => Ok(()),
+        libc::ECONNREFUSED => {
+            let _ = fs::remove_file(path);
+            Ok(())
+        }
+        // Connected, or queued behind a full backlog: a daemon is serving here.
+        0 | libc::EAGAIN => Err(DaemonError::Bind(libc::EADDRINUSE)),
+        unknown => Err(DaemonError::Bind(unknown)),
+    }
+}
+
+/// The listening socket and the path lock that has to live exactly as long as it does.
+struct Listener {
+    socket: OwnedFd,
+    _lock: File,
+}
+
+fn listen(path: &Path) -> Result<Listener, DaemonError> {
+    let c_path = CString::new(path.as_os_str().as_bytes()).map_err(|_| DaemonError::SocketPath)?;
+    if c_path.as_bytes().len() >= 108 {
+        return Err(DaemonError::SocketPath);
+    }
     // SAFETY: `sockaddr_un` is a plain C aggregate for which all-zero bytes are valid.
     let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
     address.sun_family = libc::AF_UNIX as libc::sa_family_t;
     for (slot, byte) in address.sun_path.iter_mut().zip(c_path.as_bytes()) {
         *slot = *byte as libc::c_char;
     }
+    let lock = lock_path(path)?;
+    clear_abandoned(path, &address)?;
+    let listener = seqpacket(libc::SOCK_CLOEXEC)?;
     // SAFETY: `address` is fully initialised and its exact size is passed.
     let bound = unsafe {
         libc::bind(
@@ -215,5 +286,8 @@ fn listen(path: &Path) -> Result<OwnedFd, DaemonError> {
     if unsafe { libc::listen(listener.as_raw_fd(), 16) } != 0 {
         return Err(DaemonError::Listen(errno()));
     }
-    Ok(listener)
+    Ok(Listener {
+        socket: listener,
+        _lock: lock,
+    })
 }

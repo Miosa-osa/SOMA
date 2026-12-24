@@ -34,6 +34,14 @@ pub fn write_file_request(socket: &mut impl Write, operation: &FileOperation) ->
             .map_err(io::Error::other)?;
             write_binary_frame(socket, &header, bytes)
         }
+        FileOperation::Replace { path, bytes } => {
+            let header = serde_json::to_vec(&FileOperation::Replace {
+                path: path.clone(),
+                bytes: Vec::new(),
+            })
+            .map_err(io::Error::other)?;
+            write_binary_frame(socket, &header, bytes)
+        }
         FileOperation::WriteRange {
             path,
             offset,
@@ -121,6 +129,10 @@ enum Envelope {
 fn attach_request_payload(operation: FileOperation, payload: Vec<u8>) -> io::Result<FileOperation> {
     match operation {
         FileOperation::Write { path, bytes } if bytes.is_empty() => Ok(FileOperation::Write {
+            path,
+            bytes: payload,
+        }),
+        FileOperation::Replace { path, bytes } if bytes.is_empty() => Ok(FileOperation::Replace {
             path,
             bytes: payload,
         }),

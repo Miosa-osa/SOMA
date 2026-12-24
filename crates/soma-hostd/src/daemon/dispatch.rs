@@ -94,7 +94,7 @@ pub fn handle<L: WorkerLauncher, R: ResourceBroker, V: VolumeStore>(
                 Err(error) => Reply::Failed(failure_code(volume_failure_code(&error))),
             }
         }
-        Request::VolumeDestroy(frame) => match volumes.destroy(frame.volume) {
+        Request::VolumeDestroy(frame) => match volumes.destroy(frame.volume, frame.instance) {
             Ok(()) => Reply::VolumeDestroyed {
                 volume: frame.volume,
                 state: VolumeState::Deleting.code(),
@@ -136,6 +136,14 @@ pub fn handle<L: WorkerLauncher, R: ResourceBroker, V: VolumeStore>(
             },
             Err(error) => Reply::Failed(failure_code(volume_failure_code(&error))),
         },
+        Request::VolumeStoreRead => {
+            let readiness = volumes.readiness();
+            Reply::VolumeStore {
+                encrypted: readiness.encrypted,
+                free_bytes: readiness.free_bytes,
+                reserve_bytes: readiness.reserve_bytes,
+            }
+        }
         Request::VolumeRead { volume } => match volumes.inspect(volume) {
             Ok(read) => Reply::VolumeInspected {
                 volume: read.volume,

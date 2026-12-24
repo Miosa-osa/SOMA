@@ -23,9 +23,10 @@ use std::{
 };
 
 pub use error::CgroupError;
+pub use files::NameState;
 
 use self::files::{
-    errno_of, io_max_line, names_directory, parse_max, read, read_in, require_cgroup2, write_in,
+    errno_of, io_max_line, name_state, parse_max, read, read_in, require_cgroup2, write_in,
 };
 use crate::spec::{CgroupLimits, CpuMax, LeafName};
 
@@ -242,11 +243,13 @@ impl CgroupLeaf {
     /// # Errors
     ///
     /// Returns [`CgroupError::Remove`] with the last errno if the leaf still exists at the
-    /// deadline.
+    /// deadline, or if its name cannot be examined: a leaf that cannot be seen is not gone.
     pub fn remove(&self, deadline: Instant) -> Result<(), CgroupError> {
         loop {
-            if !self.exists() {
-                return Ok(());
+            match self.name_state() {
+                NameState::Held => {}
+                NameState::Gone => return Ok(()),
+                NameState::Unknown(errno) => return Err(CgroupError::Remove(errno)),
             }
             match fs::remove_dir(&self.path) {
                 Ok(()) => return Ok(()),
@@ -262,10 +265,19 @@ impl CgroupLeaf {
         }
     }
 
-    /// Whether the leaf's name still resolves to this leaf's own directory.
+    /// What the leaf's name resolves to now: this leaf, nothing or a successor, or unknown.
+    #[must_use]
+    pub fn name_state(&self) -> NameState {
+        name_state(&self.path, &self.dir)
+    }
+
+    /// Whether the leaf's name is proven to still resolve to this leaf's own directory.
+    ///
+    /// `false` covers a name that could not be examined as well as one that is gone, so it does
+    /// not prove the leaf was released; [`Self::name_state`] tells the two apart.
     #[must_use]
     pub fn exists(&self) -> bool {
-        names_directory(&self.path, &self.dir)
+        self.name_state() == NameState::Held
     }
 
     #[must_use]

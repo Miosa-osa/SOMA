@@ -4,6 +4,7 @@ mod support;
 
 use std::{
     fs::{self, File},
+    io::Write as _,
     path::Path,
     sync::OnceLock,
 };
@@ -37,6 +38,13 @@ fn a_published_entry_is_itself_a_bundle_another_store_accepts() {
     let origin = tempfile::tempdir().expect("origin");
     let bundle = PreparedBundleSource::Directory(&shared_bundle().bundle_dir);
     let entry = publish(origin.path(), &bundle).expect("publish").entry_path;
+    // A certified entry carries its sparse memory image under `snapshot/`, which no source
+    // ingests: the directory walk passes it by, and the archive must step over it as well.
+    fs::create_dir(entry.join("snapshot")).expect("snapshot directory");
+    let mut memory = File::create(entry.join("snapshot/memory")).expect("memory image");
+    memory.write_all(&[0x5a; 4096]).expect("resident page");
+    memory.set_len(64 << 20).expect("a hole behind it");
+    drop(memory);
     let archive = origin.path().join("entry.tar");
     let mut builder = tar::Builder::new(File::create(&archive).expect("create tar"));
     builder.append_dir_all(".", &entry).expect("append entry");

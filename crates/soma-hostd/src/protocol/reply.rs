@@ -133,6 +133,15 @@ pub enum Reply {
         /// The volume state code.
         state: u8,
     },
+    /// What the volume store says about accepting a new volume.
+    VolumeStore {
+        /// Whether the volume root is on this host's encrypted data mount.
+        encrypted: bool,
+        /// The free bytes of the volume root, or `None` when they could not be measured.
+        free_bytes: Option<u64>,
+        /// The free bytes the root keeps for the volumes it already holds.
+        reserve_bytes: u64,
+    },
     /// A typed failure code from [`crate::failure_code`].
     Failed(u16),
 }

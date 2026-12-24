@@ -45,28 +45,22 @@ pub(super) fn perform<'a>(
         repaired
     };
     match operation {
-        // A listing asks the guest for sizes and times when it can give them, and otherwise
-        // takes the plain listing, whose entries carry no metadata and say so.
-        soma::FileOperation::ReadDirectory { path } => {
-            let (repaired, level) = repaired
-                .ensure_guest_api(api, || nonce_text(&fresh16()).into_bytes())
-                .map_err(|_| SessionError::File)?;
-            let request = if level.has_ranged_files() {
-                soma_guest::FileRequest::ReadDirectoryDetailed {
-                    path: path.as_slice().into(),
-                    offset: 0,
-                }
-            } else {
-                soma_guest::FileRequest::ReadDirectory {
-                    path: path.as_slice().into(),
-                    offset: 0,
-                }
-            };
-            repaired
-                .file(request)
-                .map(|(session, outcome)| (session, answer_from(outcome)))
-                .map_err(|_| SessionError::File)
+        soma::FileOperation::ReadDirectory { path } => list(repaired, path, 0, api),
+        soma::FileOperation::ReadDirectoryFrom { path, offset } => {
+            list(repaired, path, *offset, api)
         }
+        soma::FileOperation::MakeDirectoryWith {
+            path,
+            parents,
+            mode,
+        } => repaired
+            .make_directory(path, *parents, *mode)
+            .map(|(session, outcome)| (session, answer_from(outcome)))
+            .map_err(|_| SessionError::File),
+        soma::FileOperation::Replace { path, bytes } => repaired
+            .replace_whole_file(path, nonce_text(&fresh16()).as_bytes(), bytes, bound)
+            .map(|(session, written)| (session, write_answer(written, bytes.len())))
+            .map_err(|_| SessionError::File),
         soma::FileOperation::ReadRange {
             path,
             offset,
@@ -108,7 +102,7 @@ pub(super) fn perform<'a>(
             .map(|(session, written)| (session, write_answer(written, bytes.len())))
             .map_err(|_| SessionError::File),
         other => {
-            // The remaining four are exactly one guest request each, so the mapping builds it and
+            // The remaining ones are exactly one guest request each, so the mapping builds it and
             // this only carries it. An operation the mapping does not build is a mapping bug
             // rather than a guest condition, and ends the session rather than inventing an answer.
             let request = single_request(other).ok_or(SessionError::File)?;
@@ -118,6 +112,36 @@ pub(super) fn perform<'a>(
                 .map_err(|_| SessionError::File)
         }
     }
+}
+
+/// Lists a directory from `offset`.
+///
+/// A listing asks the guest for sizes and times when it can give them, and otherwise takes the
+/// plain listing, whose entries carry no metadata and say so.
+fn list<'a>(
+    repaired: RepairedHostControl<HostIo<'a>>,
+    path: &[u8],
+    offset: u32,
+    api: &mut Option<GuestApi>,
+) -> Result<Answered<'a>, SessionError> {
+    let (repaired, level) = repaired
+        .ensure_guest_api(api, || nonce_text(&fresh16()).into_bytes())
+        .map_err(|_| SessionError::File)?;
+    let request = if level.has_ranged_files() {
+        soma_guest::FileRequest::ReadDirectoryDetailed {
+            path: path.into(),
+            offset,
+        }
+    } else {
+        soma_guest::FileRequest::ReadDirectory {
+            path: path.into(),
+            offset,
+        }
+    };
+    repaired
+        .file(request)
+        .map(|(session, outcome)| (session, answer_from(outcome)))
+        .map_err(|_| SessionError::File)
 }
 
 /// Lowercase hexadecimal text of random bytes, which is alphanumeric as a probe nonce must be.

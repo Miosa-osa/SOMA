@@ -20,6 +20,7 @@ use std::{
         unix::ffi::OsStrExt,
     },
     path::Path,
+    time::{Duration, Instant},
 };
 
 use super::ClientError;
@@ -31,11 +32,17 @@ const SUN_PATH_LIMIT: usize = 108;
 /// One connected client socket.
 pub(super) struct Connection {
     socket: OwnedFd,
+    /// When connecting, sending and receiving must all be over, if the caller set a bound.
+    deadline: Option<Instant>,
 }
 
 impl Connection {
     /// Connects to the daemon listening on `path`.
-    pub(super) fn open(path: &Path) -> Result<Self, ClientError> {
+    ///
+    /// With `within`, the connect and the one exchange that follows share that much time, so a
+    /// daemon that listens and never answers ends the call instead of holding its caller.
+    pub(super) fn open(path: &Path, within: Option<Duration>) -> Result<Self, ClientError> {
+        let deadline = within.map(|limit| Instant::now() + limit);
         let target =
             CString::new(path.as_os_str().as_bytes()).map_err(|_| ClientError::SocketPath)?;
         if target.as_bytes().len() >= SUN_PATH_LIMIT {
@@ -56,6 +63,7 @@ impl Connection {
         for (slot, byte) in address.sun_path.iter_mut().zip(target.as_bytes()) {
             *slot = *byte as libc::c_char;
         }
+        bound(&socket, deadline).map_err(ClientError::Socket)?;
         // SAFETY: `address` is fully initialised and its exact size is passed.
         let connected = unsafe {
             libc::connect(
@@ -65,13 +73,21 @@ impl Connection {
             )
         };
         if connected != 0 {
-            return Err(ClientError::Connect(errno()));
+            let errno = errno();
+            // A bounded connect that ran out of time met a listener whose queue is full. That
+            // is a daemon that does not answer, not the absence of one, so it is not reported
+            // as the failure a caller may read as permission to own the lifecycle itself.
+            if deadline.is_some() && errno == libc::EAGAIN {
+                return Err(ClientError::Receive(libc::ETIMEDOUT));
+            }
+            return Err(ClientError::Connect(errno));
         }
-        Ok(Self { socket })
+        Ok(Self { socket, deadline })
     }
 
     /// Sends one request frame and returns the one reply frame it produced.
     pub(super) fn exchange(&self, request: &[u8]) -> Result<Vec<u8>, ClientError> {
+        bound(&self.socket, self.deadline).map_err(ClientError::Send)?;
         // SAFETY: `request` is a valid buffer for its full length.
         let sent = unsafe {
             libc::send(
@@ -87,6 +103,7 @@ impl Connection {
         // The buffer is one byte longer than a legal frame so an oversized reply is truncated
         // by the kernel into a length no decoder accepts, rather than read as a valid frame.
         let mut frame = [0_u8; MAX_FRAME + 1];
+        bound(&self.socket, self.deadline).map_err(ClientError::Receive)?;
         // SAFETY: `frame` is a valid writable buffer of exactly the passed length.
         let received = unsafe {
             libc::recv(
@@ -106,6 +123,42 @@ impl Connection {
         }
         Ok(frame[..received as usize].to_vec())
     }
+}
+
+/// Limits the socket's next blocking call to the time left before `deadline`, if there is one.
+///
+/// Returns the errno, which is `ETIMEDOUT` when no time is left.
+fn bound(socket: &OwnedFd, deadline: Option<Instant>) -> Result<(), i32> {
+    let Some(deadline) = deadline else {
+        return Ok(());
+    };
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(libc::ETIMEDOUT);
+    }
+    // An all-zero value means no limit to the kernel, so a remainder under a microsecond is
+    // rounded up to one.
+    let limit = libc::timeval {
+        tv_sec: left.as_secs() as libc::time_t,
+        tv_usec: libc::suseconds_t::from(left.subsec_micros().max(1)),
+    };
+    for option in [libc::SO_SNDTIMEO, libc::SO_RCVTIMEO] {
+        // SAFETY: `limit` is an initialised `timeval` that outlives the call, and its exact
+        // size is passed.
+        let set = unsafe {
+            libc::setsockopt(
+                socket.as_raw_fd(),
+                libc::SOL_SOCKET,
+                option,
+                (&raw const limit).cast(),
+                std::mem::size_of::<libc::timeval>() as libc::socklen_t,
+            )
+        };
+        if set != 0 {
+            return Err(errno());
+        }
+    }
+    Ok(())
 }
 
 fn errno() -> i32 {

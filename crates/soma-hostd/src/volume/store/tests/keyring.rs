@@ -50,7 +50,7 @@ fn a_created_volume_carries_a_data_key_that_its_destruction_removes() {
         "no key material is written into the volume's own directory"
     );
 
-    volumes.destroy(volume(1)).expect("destroy");
+    volumes.destroy(volume(1), instance(1)).expect("destroy");
     assert!(
         !sealed.exists(),
         "destroying a volume destroys the key it was written under"

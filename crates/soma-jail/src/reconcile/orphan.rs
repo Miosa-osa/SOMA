@@ -89,6 +89,7 @@ pub(crate) fn create_jail_root(jail_root: &Path, leaf: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::NameState;
 
     #[test]
     fn a_name_is_reclaimable_only_while_one_ledger_owns_it() {
@@ -131,7 +132,7 @@ mod tests {
             "soma-held",
             &root.path().join("jail")
         ));
-        assert!(owner.exists());
+        assert_eq!(owner.name_state(), NameState::Held);
         drop(owner);
         assert!(rival.claim(), "a dead owner's leaf is claimable");
     }
@@ -144,12 +145,58 @@ mod tests {
         let stale = CgroupLeaf::open_existing(root.path(), "soma-reused").expect("stale");
         fs::remove_dir(&path).expect("removed under its owner");
         fs::create_dir(&path).expect("successor");
-        assert!(!stale.exists());
+        assert_eq!(stale.name_state(), NameState::Gone);
         assert!(!stale.claim());
         // The kill is aimed at the directory the stale owner opened, which is gone.
         assert!(stale.kill_all().is_err());
         assert!(!path.join("cgroup.kill").exists());
         assert_eq!(stale.remove(Instant::now()), Ok(()));
         assert!(path.is_dir(), "the successor must survive");
+    }
+
+    #[test]
+    fn a_leaf_whose_name_cannot_be_examined_is_kept_and_retried() {
+        use super::super::{Disposition, JailLedger, Residual, ResidualKind};
+
+        let parent = tempfile::tempdir().expect("parent");
+        let (root, aside) = (parent.path().join("cgroup"), parent.path().join("aside"));
+        let jail = parent.path().join("jail");
+        fs::create_dir_all(root.join("soma-unseen")).expect("leaf");
+        fs::create_dir(&jail).expect("jail root");
+        let mut ledger = JailLedger::new("soma-unseen".into(), jail.clone());
+        ledger.record_cgroup(CgroupLeaf::open_existing(&root, "soma-unseen").expect("leaf"));
+        ledger.record_jail_root();
+        // A file where the cgroup root was makes the leaf's name fail with ENOTDIR: the leaf
+        // still exists, it just cannot be seen through its name.
+        fs::rename(&root, &aside).expect("hide");
+        fs::write(&root, b"").expect("blocker");
+        let residual = |kind| Residual {
+            kind,
+            errno: libc::ENOTDIR,
+        };
+        assert_eq!(
+            ledger.reconcile(Instant::now()),
+            Disposition::Incomplete {
+                residuals: vec![
+                    residual(ResidualKind::JailRoot),
+                    residual(ResidualKind::Cgroup)
+                ],
+            }
+        );
+        assert!(jail.is_dir() && aside.join("soma-unseen").is_dir());
+        fs::remove_file(&root).expect("unblock");
+        fs::rename(&aside, &root).expect("restore");
+        // Both are retried once the name resolves again: the root goes, and the leaf reaches
+        // `rmdir`, which outside cgroupfs trips over the plain file the kill write left.
+        assert_eq!(
+            ledger.reconcile(Instant::now()),
+            Disposition::Incomplete {
+                residuals: vec![Residual {
+                    kind: ResidualKind::Cgroup,
+                    errno: libc::ENOTEMPTY,
+                }],
+            }
+        );
+        assert!(!jail.exists());
     }
 }

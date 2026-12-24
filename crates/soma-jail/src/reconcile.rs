@@ -9,7 +9,7 @@ use std::{
 };
 
 use crate::{
-    cgroup::{CgroupError, CgroupLeaf},
+    cgroup::{CgroupError, CgroupLeaf, NameState},
     process::{send_signal, wait_exit},
 };
 
@@ -176,23 +176,30 @@ impl JailLedger {
         }
         // The jail root goes while this ledger's leaf still reserves the name; once the leaf is
         // removed another launcher may own a root under the same path.
-        let name_lost = self.cgroup.as_ref().is_some_and(|leaf| !leaf.exists());
-        if self.jail_root_created && name_lost {
-            // The leaf vanished under its owner, so nothing proves the root is still this
-            // ledger's; it is reported once and left for the next launch of the name.
-            self.jail_root_created = false;
-            residuals.push(Residual {
+        match self.cgroup.as_ref().map(CgroupLeaf::name_state) {
+            _ if !self.jail_root_created => {}
+            Some(NameState::Gone) => {
+                // The leaf vanished under its owner, so nothing proves the root is still this
+                // ledger's; it is reported once and left for the next launch of the name.
+                self.jail_root_created = false;
+                residuals.push(Residual {
+                    kind: ResidualKind::JailRoot,
+                    errno: libc::ESTALE,
+                });
+            }
+            // A name that cannot be examined proves nothing either way: the root stays owned
+            // and the next call retries it.
+            Some(NameState::Unknown(errno)) => residuals.push(Residual {
                 kind: ResidualKind::JailRoot,
-                errno: libc::ESTALE,
-            });
-        } else if self.jail_root_created {
-            match remove_directory(&self.jail_root) {
+                errno,
+            }),
+            Some(NameState::Held) | None => match remove_directory(&self.jail_root) {
                 Ok(()) => self.jail_root_created = false,
                 Err(errno) => residuals.push(Residual {
                     kind: ResidualKind::JailRoot,
                     errno,
                 }),
-            }
+            },
         }
         if let Some(leaf) = &self.cgroup
             && remove_leaf(leaf, deadline, &mut residuals)

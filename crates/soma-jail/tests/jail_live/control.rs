@@ -83,10 +83,17 @@ impl Jail {
         }
     }
 
-    /// The probe's first packet, decoded strictly.
+    /// The child's first packet, decoded strictly.
+    ///
+    /// The real worker follows its attestation with the release it was built as, which the
+    /// probe does not, so that part is taken off before the attestation is read.
     pub(crate) fn report(&mut self) -> ProbeReport {
         let Some(text) = self.control.recv(RECV_TIMEOUT) else {
             panic!("no probe report; child {}", self.describe_exit());
+        };
+        let text = match soma_vmm::control::WorkerIdentity::split(&text) {
+            Ok((attestation, _)) => attestation.to_owned(),
+            Err(_) => text,
         };
         ProbeReport::decode(&text).unwrap_or_else(|error| panic!("{error}: {text:?}"))
     }

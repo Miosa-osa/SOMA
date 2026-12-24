@@ -106,10 +106,14 @@ pub(super) fn single_request(operation: &FileOperation) -> Option<GuestFileReque
             path: path.as_slice().into(),
             mode: *mode,
         }),
+        // These are sequences or carry an offset, and the worker builds them itself.
         FileOperation::Read { .. }
         | FileOperation::Write { .. }
         | FileOperation::ReadRange { .. }
-        | FileOperation::WriteRange { .. } => None,
+        | FileOperation::WriteRange { .. }
+        | FileOperation::ReadDirectoryFrom { .. }
+        | FileOperation::MakeDirectoryWith { .. }
+        | FileOperation::Replace { .. } => None,
     }
 }
 
@@ -122,6 +126,8 @@ pub(super) const fn needs_ranged_files(operation: &FileOperation) -> bool {
             | FileOperation::SetMode { .. }
             | FileOperation::ReadRange { .. }
             | FileOperation::WriteRange { .. }
+            | FileOperation::Replace { .. }
+            | FileOperation::MakeDirectoryWith { mode: Some(_), .. }
     )
 }
 
@@ -140,7 +146,10 @@ pub(super) fn admissible(operation: &FileOperation) -> bool {
         }
     }
     match operation {
-        FileOperation::SetMode { mode, .. } => *mode <= soma_guest::MAX_FILE_MODE,
+        FileOperation::SetMode { mode, .. }
+        | FileOperation::MakeDirectoryWith {
+            mode: Some(mode), ..
+        } => *mode <= soma_guest::MAX_FILE_MODE,
         FileOperation::ReadRange { length, .. } => {
             usize::try_from(*length).is_ok_and(|length| length <= soma::MAX_FILE_BYTES)
         }

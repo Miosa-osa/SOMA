@@ -111,6 +111,38 @@ fn mrg_rxbuf_short_ring_holds_the_frame_until_the_driver_posts_more() {
 }
 
 #[test]
+fn a_held_frame_discarded_by_a_lowered_link_is_counted_as_dropped() {
+    let (mut rig, mut t, host) = boot_offload(true, NET_OFFLOAD_FEATURES);
+    let hdr = VirtioNetHdr {
+        flags: VIRTIO_NET_HDR_F_NEEDS_CSUM,
+        gso_type: VIRTIO_NET_HDR_GSO_TCPV4,
+        hdr_len: 54,
+        gso_size: 1448,
+        csum_start: 34,
+        csum_offset: 16,
+        num_buffers: 0,
+    };
+    let mut big = hdr.to_bytes().to_vec();
+    big.extend_from_slice(&frame(10_000, 0xaa));
+    host.push_inbound(&big);
+    post_rx(&mut rig, 4096);
+    let starved = deliver_rx(&mut t, &rig.mem, 8).expect("deliver");
+    assert!(starved.rx_starved);
+    assert_eq!(t.device().counters().rx_dropped, 0);
+
+    // The frame already left the backend, so losing it here must show in the counters.
+    t.device_mut().set_link(false);
+    assert_eq!(t.device().counters().rx_dropped, 1);
+    t.device_mut().set_link(true);
+    post_rx(&mut rig, 4096);
+    assert_eq!(
+        deliver_rx(&mut t, &rig.mem, 8).expect("deliver").completed,
+        0
+    );
+    assert_eq!(t.device().counters().rx_ok, 0);
+}
+
+#[test]
 fn legacy_device_with_vnet_hdr_backend_stays_compatible_and_drops_unnegotiated_offloads() {
     let backend = LoopbackBackend::default().with_vnet_hdr(true);
     let host = backend.handle();

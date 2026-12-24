@@ -100,6 +100,20 @@ impl CpuBurstMode {
     }
 }
 
+impl CpuSharePlan {
+    /// This plan with half the fair-share weight when `eco`, and unchanged otherwise.
+    ///
+    /// Only `cpu.weight` changes: the machine keeps its quota and loses ground to its neighbours
+    /// only while the host is contended. The result stays inside the range Linux accepts.
+    #[must_use]
+    pub fn eco(mut self, eco: bool) -> Self {
+        if eco {
+            self.cpu_weight = (self.cpu_weight / 2).clamp(CPU_WEIGHT_MIN, CPU_WEIGHT_MAX);
+        }
+        self
+    }
+}
+
 /// Complete cgroup v2 CPU scheduling parameters computed for a sandbox.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CpuSharePlan {
@@ -118,6 +132,17 @@ pub struct CpuSharePlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_eco_plan_halves_the_weight_and_keeps_the_quota() {
+        let shared = CpuBurstMode::Elastic.plan(2, 8, 32);
+        let eco = shared.eco(true);
+        assert_eq!((shared.cpu_weight, eco.cpu_weight), (200, 100));
+        assert_eq!(eco.cpu_max, shared.cpu_max);
+        assert_eq!(eco.cpu_max_burst_us, shared.cpu_max_burst_us);
+        assert_eq!(shared.eco(false), shared);
+        assert_eq!(CpuBurstMode::Strict.plan(1, 1, 1).eco(true).cpu_weight, 50);
+    }
 
     #[test]
     fn elastic_mode_bursts_small_sandbox_to_boot_shape_on_32_thread_host() {

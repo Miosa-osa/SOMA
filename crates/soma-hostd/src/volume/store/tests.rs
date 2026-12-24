@@ -161,7 +161,7 @@ fn a_detach_of_an_unknown_volume_is_missing() {
 fn a_destroy_removes_the_volume_and_a_later_inspect_is_missing() {
     let (_work, volumes) = store();
     volumes.attach(&attach(1, 9, 1, 10)).expect("attaches");
-    volumes.destroy(volume(1)).expect("destroys");
+    volumes.destroy(volume(1), instance(9)).expect("destroys");
     assert!(volumes.inspect(volume(1)).is_err());
     assert!(!volumes.directory(volume(1)).exists());
 }
@@ -245,7 +245,7 @@ fn live_workspace_publishes_only_after_the_worker_holds_the_disk() {
         VolumeState::Attached
     );
     assert!(matches!(
-        volumes.destroy(volume(1)),
+        volumes.destroy(volume(1), instance(9)),
         Err(VolumeError::Busy(_))
     ));
     assert!(matches!(

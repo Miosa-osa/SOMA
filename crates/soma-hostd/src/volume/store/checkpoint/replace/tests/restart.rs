@@ -18,7 +18,10 @@ fn saved_workspace(saved_path: &Path) -> RequestFingerprint {
 
 fn competing_workspace_mutations_wait(store: &DirectoryVolumes, request: &WorkspaceRestoreRequest) {
     let busy = VolumeError::Busy("a workspace restore is staged");
-    assert_eq!(store.destroy(request.volume), Err(busy.clone()));
+    assert_eq!(
+        store.destroy(request.volume, request.checkpoint.source),
+        Err(busy.clone())
+    );
     assert!(matches!(
         store.binding(request.checkpoint.source),
         Err(error) if error == busy

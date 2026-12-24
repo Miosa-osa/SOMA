@@ -6,9 +6,9 @@
 //! descriptor the launcher sealed into a manifest slot before the exec.
 //!
 //! The worker therefore starts by proving where it is: it attests the sealed descriptor table,
-//! its ephemeral identity, and its empty root, sends that attestation over the control
-//! descriptor, and refuses to serve anything at all when the attestation does not describe a
-//! jail. Once it is admitted it serves the lifecycle contract of this crate, one bounded
+//! its ephemeral identity, and its empty root, sends that attestation and the release it was
+//! built as over the control descriptor, and refuses to serve anything at all when the
+//! attestation does not describe a jail. Once it is admitted it serves the lifecycle contract of this crate, one bounded
 //! request packet at a time, until it is told to stop.
 //!
 //! This binary does not restore a machine. It is the process the jail constrains and the
@@ -51,7 +51,10 @@ fn run() -> i32 {
     let attestation = attest(&manifest);
     // The attestation is sent even when it refuses service, because it is the only way the
     // supervisor can learn which property of the jail was not met.
-    control.send(&attestation.encode());
+    // What this worker is follows in the same packet, so a supervisor from another release asks
+    // nothing of it.
+    let identity = soma_vmm::control::WorkerIdentity::of(&soma_version::build!());
+    control.send(&format!("{}{}", attestation.encode(), identity.encode()));
     if admission::admits_service(&attestation) {
         // This process holds one machine, so a guest that ends it from inside ends the process,
         // and the exit status tells the supervisor whether the guest shut down or restarted.

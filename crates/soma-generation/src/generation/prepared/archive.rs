@@ -12,7 +12,7 @@ use tar::Archive;
 
 use super::{
     PreparedPublishError,
-    ingest::{MAX_BUNDLE_BYTES, classify_bundle_path, write_verified_bundle_file},
+    ingest::{BundleBudget, MAX_BUNDLE_BYTES, classify_bundle_path, write_verified_bundle_file},
     staged_write::FileSize,
     tree::{MAX_BUNDLE_ENTRIES, verify_err},
 };
@@ -55,13 +55,16 @@ fn extract_tar_entries(
     });
     let mut seen = BTreeSet::new();
     let mut count = 0_usize;
-    let mut total_bytes = 0_u64;
+    let mut budget = BundleBudget::default();
     let mut skipped_bytes = 0_u64;
+    // Stored bytes of a skipped entry, which the reader steps over on its way to the next header.
+    let mut stepped_over = 0_u64;
     let mut entries = archive
         .entries()
         .map_err(|_| verify_err("bundle archive is not a valid tar stream"))?;
     loop {
-        allowance.set(MAX_ENTRY_METADATA_BYTES);
+        allowance.set(MAX_ENTRY_METADATA_BYTES.saturating_add(stepped_over));
+        stepped_over = 0;
         let Some(entry) = entries.next() else {
             return Ok(());
         };
@@ -88,7 +91,6 @@ fn extract_tar_entries(
         } else {
             size
         };
-        allowance.set(stored_size);
         let rel = normalize_archive_path(
             &entry
                 .path()
@@ -111,26 +113,21 @@ fn extract_tar_entries(
             classify_bundle_path(&rel)?
         };
         if let Some(kind) = kind {
-            write_verified_bundle_file(
-                destination,
-                &rel,
-                kind,
-                &mut entry,
-                FileSize {
-                    logical: size,
-                    stored: stored_size,
-                },
-                &mut total_bytes,
-            )?;
+            allowance.set(stored_size);
+            let size = FileSize {
+                logical: size,
+                stored: stored_size,
+            };
+            write_verified_bundle_file(destination, &rel, kind, &mut entry, size, &mut budget)?;
             continue;
         }
+        // A skipped entry is never read back, so a sparse one is not expanded and its holes
+        // cost nothing: only the bytes the archive stores for it are stepped over.
         skipped_bytes = skipped_bytes
-            .checked_add(size)
+            .checked_add(stored_size)
             .filter(|total| *total <= MAX_BUNDLE_BYTES)
             .ok_or_else(|| verify_err("bundle archive skips more than the maximum total size"))?;
-        // Consumed here so that the next header is read under the metadata allowance alone.
-        io::copy(&mut entry, &mut io::sink())
-            .map_err(|_| verify_err("bundle archive entry is corrupt"))?;
+        stepped_over = stored_size;
     }
 }
 
