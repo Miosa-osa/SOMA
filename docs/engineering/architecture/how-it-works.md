@@ -546,7 +546,7 @@ SOMA_EROFS_TOOLS=/absolute/path/to/erofs-utils-1.9.4 \
 Cargo runs an integration test from the package root, so a relative path in any of the test's path variables resolves inside `crates/soma-kvm` rather than the repository root.
 Write absolute paths, or leave the kernel and agent variables unset and let their defaults find the artifacts.
 With `SOMA_GUEST_AGENT` unset the test looks for `target/x86_64-unknown-linux-musl/release/soma-guest-agent` under the workspace root, which is exactly what `scripts/build-guest-agent.sh` writes.
-With `SOMA_X86_64_VMLINUX` unset the test scans `kernel/out` under the workspace root and polls for a stable `vmlinux-<ver>-soma-v1` for up to 45 minutes before it fails.
+With `SOMA_X86_64_VMLINUX` unset the test looks in `kernel/out` under the workspace root for the `vmlinux-<ver>-soma-v1` of the version `kernel/source.json` names, passes over an image of any other version, and polls for a stable one for up to 45 minutes before it fails.
 Both variables may name absolute paths to override those defaults.
 `SOMA_OCI_BUSYBOX_LAYOUT` and `SOMA_OCI_NODE_LAYOUT` may name pre-exported OCI layouts.
 On a host where the `docker` CLI is rootless Podman, the tests' own `docker save` export does not produce the layout they expect; export the layouts once with `podman save --format oci-dir -o <dir> <image>` and pass them through those two variables.

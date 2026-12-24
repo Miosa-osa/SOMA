@@ -93,7 +93,7 @@ verify_bundle() {
     # The names given are checked below to be exactly what the archive and its records hold, so
     # a host bundle that does not name soma-vmm is one that does not ship it.
     if [[ "$kind" == host ]]; then
-        printf '%s\n' "$@" | grep -Fxq soma-vmm || fail 'the host bundle holds no soma-vmm'
+        grep -Fxq soma-vmm <<< "$(printf '%s\n' "$@")" || fail 'the host bundle holds no soma-vmm'
     fi
     archive="$directory/${bundle_name}.tar.gz"
     records="$directory/${bundle_name}.binaries.json"

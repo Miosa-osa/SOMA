@@ -17,7 +17,8 @@
 #                       [--command CMD ARG...]
 #
 # It exits 0 when every stage passed and every cleanup check was made, 1 when a stage failed, 2 on
-# a usage or platform error, and 3 when every stage passed but a cleanup check could not be made.
+# a usage or platform error or when the results could not be written, and 3 when every stage passed
+# but a cleanup check could not be made.
 # --accept-unverified names the checks (processes, netns, nftables) this host is known to be unable
 # to show the caller, and a run that could not make one of those still exits 0 and says so.
 
@@ -47,7 +48,6 @@ EXPECT="^v[0-9]"
 GUEST_COMMAND=(/usr/local/bin/node --version)
 RUN_SETUP=0
 PURGE=0
-ACCEPT_UNVERIFIED=""
 DETAIL=""
 FIRST_FAILURE=""
 ENTRY=""
@@ -74,7 +74,7 @@ parse_args() {
             *) die "unknown argument: $1" ;;
         esac
     done
-    [[ ",${ACCEPT_UNVERIFIED//,/,,}," =~ ^(,(processes|netns|nftables)?,)*$ ]] ||
+    [[ ",${ACCEPT_UNVERIFIED//,/,,}," =~ ^(,($ACCEPTABLE_CHECKS)?,)*$ ]] ||
         die "--accept-unverified takes processes, netns or nftables, not: $ACCEPT_UNVERIFIED"
     [[ -n "$WORK" ]] || WORK="$(mktemp -d "${TMPDIR:-/tmp}/soma-e2e.XXXXXXXX")"
     mkdir -p "$WORK" || die "cannot create the work directory $WORK"
@@ -123,10 +123,10 @@ stage_host_setup() {
 stage_build() {
     ./scripts/build-soma.sh || return 1
     local kernel agent="target/$MUSL_TARGET/release/soma-guest-agent"
-    kernel="$(compgen -G 'kernel/out/vmlinux-*-soma-v1' | head -1)"
+    kernel="$(python3 kernel/check-build.py --image)"
     [[ -x target/release/soma ]] || { DETAIL="target/release/soma is missing"; return 1; }
     [[ -f "$agent" ]] || { DETAIL="the guest agent is missing"; return 1; }
-    [[ -n "$kernel" ]] || { DETAIL="no built kernel under kernel/out"; return 1; }
+    [[ -f "$kernel" ]] || { DETAIL="no built kernel under kernel/out"; return 1; }
     DETAIL="soma=$(sha256sum target/release/soma | cut -c1-12) kernel=$(basename "$kernel")"
     DETAIL="$DETAIL agent=$(sha256sum "$agent" | cut -c1-12)"
 }
@@ -230,45 +230,38 @@ large_script() {
 stage_cleanup_proof() {
     settle_processes
     probe after
-    local checks="$WORK/cleanup-checks.tsv" leaked=0 notes=()
-    : >"$checks"
+    local leaked=0 notes=()
+    CHECKS=()
     verdict() {
-        printf '%s\t%s\t%s\n' "$1" "$2" "$3" >>"$checks"
+        CHECKS+=("$1"$'\t'"$2"$'\t'"$3")
         notes+=("$1=$2")
         [[ "$2" != leaked ]] || leaked=1
     }
-    local heads after
+    local found status=0
     # A head is a file. The empty shard directories (h00 to h15) are the head store's own layout,
     # made once by the first launch that uses the sharded store, and are not a leak.
-    heads="$(find "$HEAD_DIR" -mindepth 1 ! -type d | wc -l)"
-    if (( heads == 0 )); then verdict overlay_heads clean "the head directory holds no head file"
-    else verdict overlay_heads leaked "$heads entries left in $HEAD_DIR"; fi
+    found="$(entries "$HEAD_DIR" -mindepth 1 ! -type d)" || status=$?
+    if [[ -n "$found" ]]; then verdict overlay_heads leaked "${#found} entries left in $HEAD_DIR"
+    elif (( status != 0 )); then verdict overlay_heads unverified "$HEAD_DIR could not be searched"
+    else verdict overlay_heads clean "the head directory holds no head file"; fi
     local blind
-    # A process of this run that is seen is a leak whatever else is hidden. With none seen, the
-    # check is clean only when nothing stood between this user and the processes that could be one.
-    blind="$(process_blind_spot)"
-    if [[ -z "$blind" || -n "$(comm -13 "$WORK/procs.before" "$WORK/procs.after")" ]]; then
-        differed processes "$WORK/procs.before" "$WORK/procs.after" "processes of this run"
-    else
-        verdict processes unverified "$blind"
-    fi
-    compared netns "$WORK/netns.before" "$WORK/netns.after" "network namespaces"
-    compared nftables "$WORK/nft.before" "$WORK/nft.after" "nftables tables"
-    after="$(state_fingerprint "$STATE_ROOT")"
-    if [[ "$after" == "$STATE_BASE" ]]; then
-        verdict state_root clean "$after, unchanged across every run after the first"
-    else
-        verdict state_root leaked "went from $STATE_BASE to $after across one run"
-    fi
+    # A process of this run that is seen is a leak whatever else is hidden, on either side. With
+    # none seen, the check is clean only when nothing stood between this user and one.
+    blind="$(process_blind_spot)" || blind="what hides a process could not be told"
+    judge processes procs "processes of this run" "$blind"
+    compared netns netns "network namespaces"
+    compared nftables nft "nftables tables"
+    unchanged state_root "$STATE_ROOT" "$STATE_BASE" "across every run after the first"
     # Its one run writes records and a journal, which stay. A machine's socket does not, and
     # nothing still writes there once the stage has ended.
-    after="$(state_fingerprint "$RUNNER_STATE")"
-    if [[ -n "$(find "$RUNNER_STATE" -type s)" ]]; then
+    status=0
+    found="$(entries "$RUNNER_STATE" -type s)" || status=$?
+    if [[ -n "$found" ]]; then
         verdict runner_state leaked "a machine socket is left in $RUNNER_STATE"
-    elif [[ "$after" == "$RUNNER_BASE" ]]; then
-        verdict runner_state clean "$after and no socket, unchanged since its stage ended"
+    elif (( status != 0 )); then
+        verdict runner_state unverified "$RUNNER_STATE could not be searched for a machine socket"
     else
-        verdict runner_state leaked "went from $RUNNER_BASE to $after after its stage ended"
+        unchanged runner_state "$RUNNER_STATE" "$RUNNER_BASE" "since its stage ended, with no socket"
     fi
     DETAIL="${notes[*]}"
     return "$leaked"

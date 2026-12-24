@@ -85,16 +85,16 @@ case "$said" in
 esac
 STUB
 export STUB_LOG="$WORK/sequence"
-mkdir "$WORK/reports"
-said="$(PATH="$WORK/bin:$PATH" SOMA_JUMP=jump SOMA_GATE_HOST=gate SOMA_BUILD_HOST=build \
-    SOMA_PROTECTED_HOSTS=other "$TEST_REPO_ROOT/scripts/stepa-gate.sh" --reference stub:1 \
-    --report-dir "$WORK/reports" 2>&1)" && fail 'the stubbed sequence did not stop at the API helper'
+mkdir "$WORK/reports" "$WORK/carry"
+# The API of this host is not on the default address, and the curl stub answers on no other.
+said="$(SOMA_GATE_URL=127.0.0.1:9 PATH="$WORK/bin:$PATH" SOMA_JUMP=jump SOMA_GATE_HOST=gate \
+    SOMA_BUILD_HOST=build SOMA_PROTECTED_HOSTS=other "$TEST_REPO_ROOT/scripts/stepa-gate.sh" \
+    --reference stub:1 --report-dir "$WORK/reports" 2>&1)" && fail 'the stubbed sequence did not stop at the API helper'
 [[ "$said" == *'could not place the API helper'* ]] || fail "the sequence stopped early: $said"
 vcpus="$(sed -n 's/.*SOMA_PREPARE_VCPUS=\([0-9]*\) .*prepare-generation.sh.*/\1/p' "$STUB_LOG")"
 [[ -n "$vcpus" ]] || fail 'the recapture does not say how many vCPUs to boot'
 
 # An entry the build host could not read whole is not carried as if it were.
-mkdir "$WORK/carry"
 said="$(STUB_REFERENCE='' PATH="$WORK/bin:$PATH" SOMA_JUMP=jump SOMA_GATE_HOST=gate \
     SOMA_BUILD_HOST=build SOMA_PROTECTED_HOSTS=other "$TEST_REPO_ROOT/scripts/stepa-gate.sh" \
     --reference stub:1 --skip-recapture --report-dir "$WORK/carry" 2>&1)" &&
@@ -132,10 +132,10 @@ cat >"$WORK/bin/ssh" <<'STUB'
 #!/usr/bin/env bash
 remote="$2"
 case "$remote" in
-    *"'/srv/soma/stepa-tools/stepa-api.sh "*"'")
+    *"'SOMA_GATE_URL="*" /srv/soma/stepa-tools/stepa-api.sh "*"'")
         inner="${remote#*\'}"
         read -r -a words <<<"${inner%\'}"
-        exec bash "$GATE_HELPER" "${words[@]:1}"
+        exec env "${words[0]}" bash "$GATE_HELPER" "${words[@]:2}"
         ;;
     # A reboot: the host still answers with its old boot id, then not at all, then with a new one.
     # STUB_STUCK is a host that refuses, one that ignores it, or one that never comes back.
@@ -172,7 +172,7 @@ args = sys.argv[1:]
 method = args[args.index("-X") + 1]
 body = args[args.index("-d") + 1] if "-d" in args else ""
 url = next(arg for arg in args if arg.startswith("http://"))
-route = url.split("/v1/", 1)[1]
+route = url.split("http://127.0.0.1:9/v1/", 1)[1]
 status = os.environ.get("STUB_HTTP", "200")
 with open(os.environ["STUB_LOG"] + ".api", "a") as log:
     log.write(f"{method} {route}\n")

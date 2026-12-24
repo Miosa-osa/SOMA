@@ -65,4 +65,36 @@ fresh
 rm "$WORK/kernel/out/manifest.json"
 expect_stale 'manifest.json'
 
+# An image of an older version may lie beside the built one, and is not the one a Generation gets.
+fresh
+version="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["kernel_version"])' \
+    "$WORK/kernel/source.json")"
+printf 'older' >"$WORK/kernel/out/vmlinux-0.0.1-soma-v1"
+mkdir -p "$WORK/scripts" "$WORK/tools/erofs" "$WORK/tools/e2fsprogs"
+mkdir -p "$WORK/target/x86_64-unknown-linux-musl/release" "$WORK/target/release/examples"
+: >"$WORK/target/x86_64-unknown-linux-musl/release/soma-guest-agent"
+printf '#!/bin/sh\n' >"$WORK/target/release/examples/prepare_generation"
+chmod +x "$WORK/target/release/examples/prepare_generation"
+cp "$TEST_REPO_ROOT/kernel/check-build.py" "$WORK/kernel/"
+cp "$TEST_REPO_ROOT/scripts/prepare-generation.sh" "$WORK/scripts/"
+chosen_kernel() {
+    # shellcheck disable=SC2016 # expanded by the shell that sources the script
+    bash -c 'source "$1"; FS_TOOLS="$2"; resolve_inputs; printf "%s\n" "$KERNEL"' _ \
+        "$WORK/scripts/prepare-generation.sh" "$WORK/tools" 2>&1
+}
+chosen="$(chosen_kernel)"
+[[ "$chosen" == */kernel/out/"vmlinux-$version-soma-v1" ]] || {
+    printf 'the kernel of a Generation is %s, not the built version %s\n' "$chosen" "$version" >&2
+    exit 1
+}
+rm "$WORK/kernel/out/vmlinux-$version-soma-v1"
+if chosen="$(chosen_kernel)"; then
+    printf 'an older kernel was taken for one that is not built: %s\n' "$chosen" >&2
+    exit 1
+fi
+[[ "$chosen" == *"no built kernel "*"vmlinux-$version-soma-v1"* ]] || {
+    printf 'the refusal does not name the kernel that is missing: %s\n' "$chosen" >&2
+    exit 1
+}
+
 printf 'kernel build check contract passed\n'

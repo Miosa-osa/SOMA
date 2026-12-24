@@ -56,8 +56,8 @@ preflight() {
         die "kernel/out is a dangling symlink to $(readlink kernel/out); build it with kernel/build.sh or repoint the link"
     fi
     [[ -e kernel/out ]] || die "kernel/out does not exist; run scripts/build-soma.sh"
-    KERNEL="$(compgen -G 'kernel/out/vmlinux-*-soma-v1' | head -1 || true)"
-    [[ -n "$KERNEL" ]] || die "kernel/out holds no vmlinux-*-soma-v1; run scripts/build-soma.sh"
+    KERNEL="$(python3 kernel/check-build.py --image)"
+    [[ -f "$KERNEL" ]] || die "no built kernel $KERNEL; run scripts/build-soma.sh"
 
     [[ -d "$FS_TOOLS/erofs" && -d "$FS_TOOLS/e2fsprogs" ]] || \
         die "$FS_TOOLS has no erofs/ and e2fsprogs/; run scripts/build-fs-tools.sh or pass --fs-tools"

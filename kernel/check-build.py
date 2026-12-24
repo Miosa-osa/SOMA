@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Tell whether kernel/out holds the kernel this checkout describes.
 
-Usage: check-build.py [KERNEL_DIRECTORY]
+Usage: check-build.py [--image] [KERNEL_DIRECTORY]
 
 build.sh records the digest of every input in out/manifest.json. This compares
 them with the files in the checkout, and the kernel with its recorded digest.
 Prints each difference and exits 1 when the kernel must be rebuilt.
+With --image it only prints the path of the kernel source.json names, built or
+not. A kernel of another version may lie beside it, so every script that needs
+the built kernel asks here instead of matching file names.
 """
 
 import hashlib
@@ -23,6 +26,10 @@ def digest(path):
     except OSError:
         return None
     return found.hexdigest()
+
+
+def image(kernel, version):
+    return kernel / "out" / f"vmlinux-{version}-soma-v1"
 
 
 def differences(kernel):
@@ -44,7 +51,7 @@ def differences(kernel):
             "Dockerfile": (built["builder"]["dockerfile_sha256"], digest(kernel / "Dockerfile")),
             "the built kernel": (
                 built["output"]["sha256"],
-                digest(kernel / "out" / f"vmlinux-{version}-soma-v1"),
+                digest(image(kernel, version)),
             ),
         }
     except (OSError, ValueError, KeyError, TypeError):
@@ -57,7 +64,15 @@ def differences(kernel):
 
 
 def main():
-    kernel = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parent
+    arguments = sys.argv[1:]
+    only_image = arguments[:1] == ["--image"]
+    if only_image:
+        arguments.pop(0)
+    kernel = Path(arguments[0]) if arguments else Path(__file__).resolve().parent
+    if only_image:
+        source = json.loads((kernel / "source.json").read_text(encoding="utf-8"))
+        print(image(kernel, source["kernel_version"]))
+        return 0
     found = differences(kernel)
     for line in found:
         print(f"  {line}")

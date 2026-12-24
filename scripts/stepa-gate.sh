@@ -245,14 +245,15 @@ cat >"${HELPER}" <<ADAPTER
 # the jump host; the helper below builds the JSON on the host so nothing is quoted twice.
 set -euo pipefail
 JUMP="${JUMP}"; HOST="${HOST}"; TOOLS="${TOOLS}"; TENANT="${TENANT}"; REFERENCE="${REFERENCE}"; VOLUME="${VOLUME}"
-SHAPE='${SHAPE}'
+SHAPE='${SHAPE}'; URL="${URL}"
+api_call() { ssh "\${JUMP}" "sudo -n ssh -o BatchMode=yes root@\${HOST} 'SOMA_GATE_URL=\${URL} \${TOOLS}/stepa-api.sh \$1'"; }
 case "\$1" in
-    write) printf '%s' "\$4" | ssh "\${JUMP}" "sudo -n ssh -o BatchMode=yes root@\${HOST} '\${TOOLS}/stepa-api.sh write-stdin \$2 \$3'" ;;
-    read)  ssh "\${JUMP}" "sudo -n ssh -o BatchMode=yes root@\${HOST} '\${TOOLS}/stepa-api.sh read \$2 \$3'" ;;
-    exec)  printf '%s' "\$3" | ssh "\${JUMP}" "sudo -n ssh -o BatchMode=yes root@\${HOST} '\${TOOLS}/stepa-api.sh exec-stdin \$2'" ;;
-    stop)  ssh "\${JUMP}" "sudo -n ssh -o BatchMode=yes root@\${HOST} '\${TOOLS}/stepa-api.sh delete \$2'" ;;
+    write) printf '%s' "\$4" | api_call "write-stdin \$2 \$3" ;;
+    read)  api_call "read \$2 \$3" ;;
+    exec)  printf '%s' "\$3" | api_call "exec-stdin \$2" ;;
+    stop)  api_call "delete \$2" ;;
     # On stdin: the host's shell would expand the braces of a shape given as an argument.
-    start) printf '%s' "\${SHAPE}" | ssh "\${JUMP}" "sudo -n ssh -o BatchMode=yes root@\${HOST} '\${TOOLS}/stepa-api.sh create-stdin \$2 \${REFERENCE} \${VOLUME}'" ;;
+    start) printf '%s' "\${SHAPE}" | api_call "create-stdin \$2 \${REFERENCE} \${VOLUME}" ;;
     boot-id) ssh "\${JUMP}" "sudo -n ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 root@\${HOST} 'cat /proc/sys/kernel/random/boot_id'" ;;
     api-id) ssh "\${JUMP}" "sudo -n ssh -o BatchMode=yes root@\${HOST} 'systemctl show soma-api.service -p InvocationID --value'" ;;
     # Of the process that serves, not of the bundle: the bundle on disk may not be what was started.

@@ -33,19 +33,13 @@ build_agent() {
 
 build_kernel() {
     log "building the pinned guest kernel"
-    local stale current older
+    local stale
     if stale="$(python3 kernel/check-build.py)"; then
         printf '  kernel/out was built from this checkout, skipping\n'
         return
     fi
     printf '  building, because:\n%s\n' "$stale"
     ./kernel/build.sh
-    # What reads kernel/out takes the kernel by pattern, so another version must not stay beside it.
-    current="kernel/out/vmlinux-$(python3 -c \
-        'import json; print(json.load(open("kernel/source.json"))["kernel_version"])')-soma-v1"
-    while IFS= read -r older; do
-        [[ "$older" == "$current" ]] || rm -f -- "$older" "$older.sha256"
-    done < <(compgen -G "kernel/out/vmlinux-*-soma-v1")
 }
 
 digest() { sha256sum "$1" 2>/dev/null | cut -c1-16; }
@@ -53,9 +47,9 @@ digest() { sha256sum "$1" 2>/dev/null | cut -c1-16; }
 report() {
     log "artifacts"
     local kernel
-    kernel="$(compgen -G "kernel/out/vmlinux-*-soma-v1" | head -1 || true)"
+    kernel="$(python3 kernel/check-build.py --image)"
     local ok=1
-    for pair in "soma:$SOMA_BIN" "guest-agent:$AGENT_BIN" "kernel:${kernel:-MISSING}"; do
+    for pair in "soma:$SOMA_BIN" "guest-agent:$AGENT_BIN" "kernel:$kernel"; do
         local name="${pair%%:*}" path="${pair#*:}"
         if [[ -f "$path" ]]; then
             printf '  ok    %-12s %s  (%s)\n' "$name" "$path" "$(digest "$path")"

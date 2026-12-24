@@ -75,7 +75,7 @@ $ skopeo copy --override-os linux --override-arch amd64 \
 $ cargo run --release -p soma-generation --example prepare_from_template -- \
     templates/minimal.toml \
     /tmp/layout \
-    kernel/out/vmlinux-6.12.8-soma-v1 \
+    "$(python3 kernel/check-build.py --image)" \
     kernel/out/final.config \
     target/x86_64-unknown-linux-musl/release/soma-guest-agent \
     /srv/soma/fs-tools/erofs \

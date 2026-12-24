@@ -47,7 +47,7 @@ recorded separately in `cleanup-checks.tsv` as `clean`, `leaked`, or `unverified
   host from reading as this run's orphan.
   A process that started during the runs and whose environment this user cannot open may be a machine host, so the check is recorded `unverified` rather than `clean` while one is alive.
   The settling wait is extended for such a process as it is for a visible one, and the processes that could not be opened are listed in `hidden.before` and `hidden.after` in the work directory.
-  It is also recorded `unverified` when a live process has a `stat` that cannot be read, when `/proc` is mounted with `hidepid` and the check is not run as root, and when `/proc` lists no process.
+  It is also recorded `unverified` when a live process has a `stat` that cannot be read, when the mount options of `/proc` cannot be read, when `/proc` is mounted with `hidepid` and the check is not run as root, and when `/proc` lists no process.
   The reason text in `cleanup-checks.tsv` names which of these it was.
   A visible process of this run is still recorded `leaked`, whatever else could not be read.
   On a host where a jailed worker's environment is never readable to the user running the check, `processes` reads `unverified` on every run.
@@ -63,13 +63,17 @@ recorded separately in `cleanup-checks.tsv` as `clean`, `leaked`, or `unverified
   machine socket and must not change once the `runner_files` stage has ended.
 
 The stage fails only when a check observed a difference.
-`processes`, `netns` and `nftables` are also recorded `unverified` when the two samples could not be compared.
+Any of the six checks is recorded `unverified` when a command it rests on failed, such as a `find` that could not read the directory or two samples that could not be compared.
+A head file, a process of this run, a machine socket, or a namespace or table that was not there before the runs is still recorded `leaked` when it was found although the search failed.
+The verdicts and the samples they rest on are held in memory, so a work disk that is full cannot turn a leak into `clean`.
 An `unverified` check is printed in the summary and in `cleanup-checks.tsv` rather than being counted as a pass.
 With any check unverified the closing lines name the checks nothing is claimed about, and do not say that the sandbox left nothing behind.
 Such a run exits `3` and not `0`, because a surface nobody read was not shown to be clean.
 `--accept-unverified` takes the checks, out of `processes`, `netns` and `nftables`, that the host is known to be unable to show the user running the check.
+The other three can always be shown to that user, so an `unverified` one of them is never accepted.
 A run whose only unverified checks are accepted ones exits `0`, and its closing line still names them.
 `results.json` lists every unverified check under `cleanup_unverified`, accepted or not.
+The closing line offers `--accept-unverified` only when every unverified check is one it takes.
 
 ## What it does not prove
 
@@ -133,7 +137,7 @@ scripts/end-to-end-check.sh --image alpine:3.20 --expect 'Alpine Linux' \
     --command /bin/cat /etc/os-release
 ```
 
-The exit status is `0` when every stage passed and every cleanup check was made or accepted unmade, `1` when a stage failed, `2` on a usage or platform error, and `3` when every stage passed but a cleanup check that was not accepted could not be made.
+The exit status is `0` when every stage passed and every cleanup check was made or accepted unmade, `1` when a stage failed, `2` on a usage or platform error or when the results could not be written, and `3` when every stage passed but a cleanup check that was not accepted could not be made.
 An option that takes a value and is given none exits `2` with the message `<option> needs a value`.
 
 ## What it writes
@@ -147,6 +151,9 @@ Inside the work directory:
   200 characters so a summary stays readable; the log is where the whole failure lives.
 - `run-first.json` and `run-second.json`: the two machine envelopes, kept so a receipt can be
   re-read without another run.
+
+`results.json` and `cleanup-checks.tsv` of an earlier run in the same work directory are removed before this run's are written.
+When either cannot be written the summary says so in place of the path, whatever the exit status.
 
 The summary prints the same table to the terminal and, on failure, names the stage and the log to
 open.

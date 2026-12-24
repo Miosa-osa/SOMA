@@ -30,26 +30,26 @@ pub fn kernel_candidates() -> Vec<PathBuf> {
     candidates
 }
 
-fn find_kernel_once(candidates: &[PathBuf]) -> Option<PathBuf> {
-    for dir in candidates {
-        let Ok(entries) = fs::read_dir(dir) else {
-            continue;
-        };
-        let mut found: Vec<PathBuf> = entries
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| name.starts_with("vmlinux-") && name.ends_with("-soma-v1"))
-            })
-            .collect();
-        found.sort();
-        if let Some(path) = found.pop() {
-            return Some(path);
-        }
-    }
-    None
+/// The file name `kernel/build.sh` gives the kernel `kernel/source.json` pins.
+///
+/// An image of another version may lie beside it, so no name is matched by pattern.
+pub fn pinned_kernel_name() -> String {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kernel/source.json");
+    let source = fs::read_to_string(source).expect("read kernel/source.json");
+    let version = source
+        .split_once("\"kernel_version\": \"")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .map(|(version, _)| version)
+        .expect("kernel/source.json names a kernel_version");
+    format!("vmlinux-{version}-soma-v1")
+}
+
+pub fn find_kernel_once(candidates: &[PathBuf]) -> Option<PathBuf> {
+    let name = pinned_kernel_name();
+    candidates
+        .iter()
+        .map(|dir| dir.join(&name))
+        .find(|path| path.is_file())
 }
 
 pub fn sha256_of(path: &Path) -> Option<String> {
@@ -103,7 +103,8 @@ pub fn kernel_path() -> PathBuf {
         }
         assert!(
             started.elapsed() < wait,
-            "prerequisite failed: no stable pinned kernel vmlinux-<ver>-soma-v1 appeared in {candidates:?} within {wait:?}; set SOMA_X86_64_VMLINUX"
+            "prerequisite failed: no stable pinned kernel {} appeared in {candidates:?} within {wait:?}; set SOMA_X86_64_VMLINUX",
+            pinned_kernel_name()
         );
         thread::sleep(KERNEL_POLL.min(wait));
     }

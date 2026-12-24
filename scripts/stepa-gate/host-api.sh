@@ -8,7 +8,8 @@
 # a command that did not run to its end in the guest and exit zero there.
 
 set -euo pipefail
-URL="${SOMA_GATE_URL:-127.0.0.1:18787}"
+# No default of its own: the adapter passes the address the sequence attached and created on.
+URL="${SOMA_GATE_URL:?the caller names the API}"
 TENANT="${SOMA_GATE_TENANT:-step-a-cert}"
 command_() {
     local instance="$1" script="$2" body answer

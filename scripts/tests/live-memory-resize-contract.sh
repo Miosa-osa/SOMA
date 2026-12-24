@@ -169,4 +169,16 @@ STORE="$FIXTURE_WORK/prepared"
 [[ "$(cat "$STORE/built")" == "vcpus=$VCPUS boot=$BOOT_MIB ceiling=$(( BOOT_MIB + PLUG_MIB ))" ]] \
     || fail "the prepare stage built a machine that cannot be resized: $(cat "$STORE/built")"
 
+# This check has no cleanup checks, and its record is written all the same.
+LOG_DIR="$FIXTURE_WORK/logs"
+printf 'earlier\n' >"$WORK/cleanup-checks.tsv"
+NAMES=(launch) STATUSES=(passed) DETAILS=(ok) DURATIONS=(1)
+( summarize ) >"$FIXTURE_WORK/summary" 2>&1 \
+    || fail "a run whose stages passed was not a pass: $(cat "$FIXTURE_WORK/summary")"
+python3 -c 'import json, sys
+found = json.load(open(sys.argv[1]))
+assert found["first_failure"] is None and found["stages"][0]["status"] == "passed", found
+' "$WORK/results.json" || fail "the results of a run were not written"
+[[ ! -e "$WORK/cleanup-checks.tsv" ]] || fail "the checks of an earlier run were left for this one"
+
 printf 'live memory resize contract: ok\n'

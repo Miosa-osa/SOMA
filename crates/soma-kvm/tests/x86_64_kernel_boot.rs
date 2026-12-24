@@ -38,7 +38,7 @@ mod live {
     };
 
     use crate::{
-        x86_64_discover::{kernel_path, sha256_of},
+        x86_64_discover::{find_kernel_once, kernel_path, pinned_kernel_name, sha256_of},
         x86_64_host_sample::{self, Sampler},
         x86_64_newc,
     };
@@ -126,6 +126,20 @@ mod live {
         for line in lines.iter().rev().take(12).rev() {
             eprintln!("  | {line}");
         }
+    }
+
+    #[test]
+    fn an_image_of_another_version_is_not_taken_for_the_pinned_kernel() {
+        let out = tempfile::tempdir().unwrap();
+        let candidates = [out.path().to_path_buf()];
+        // Both sort after every 6.12.1xx name, the second whatever is pinned.
+        for other in ["vmlinux-6.12.99-soma-v1", "vmlinux-99.9.9-soma-v1"] {
+            fs::write(out.path().join(other), b"other").unwrap();
+        }
+        assert_eq!(find_kernel_once(&candidates), None);
+        let pinned = out.path().join(pinned_kernel_name());
+        fs::write(&pinned, b"pinned").unwrap();
+        assert_eq!(find_kernel_once(&candidates), Some(pinned));
     }
 
     #[test]

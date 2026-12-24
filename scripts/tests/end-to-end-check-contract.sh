@@ -6,6 +6,9 @@
 # envelope, and the truncation it applies to a detail string, are worth holding still. The
 # fixture is a real `soma run --format json` envelope from a KVM host; the failing cases are
 # derived from it so each one differs from a passing run in exactly one field.
+#
+# The commands and probes replaced below are called by the scripts this sources.
+# shellcheck disable=SC2317,SC2329
 
 set -euo pipefail
 
@@ -133,7 +136,7 @@ if [[ "$(uname -s)" == Linux ]]; then
 
     # A surface that could not be read is unverified, never clean, and the closing line says so.
     # The listing failing after a good first sample is the case an empty listing used to hide.
-    check_of() { awk -F '\t' -v name="$1" '$1 == name { print $2 }' "$WORK/cleanup-checks.tsv"; }
+    check_of() { printf '%s\n' "${CHECKS[@]}" | awk -F '\t' -v name="$1" '$1 == name { print $2 }'; }
     nft_tables() { printf 'table ip filter\n'; }
     netns_names() { printf 'held\n'; }
     probe before
@@ -159,6 +162,10 @@ if [[ "$(uname -s)" == Linux ]]; then
     grep -qx 'NOT VERIFIED: nftables. Run where it can be read, or pass --accept-unverified.' \
         "$FIXTURE_WORK/summary" || {
         printf 'the summary does not name the unmade check: %s\n' "$(cat "$FIXTURE_WORK/summary")" >&2
+        exit 1
+    }
+    [[ "$(grep -c "$(printf '\tunverified\t')" "$WORK/cleanup-checks.tsv")" == 2 ]] || {
+        printf 'the written checks do not name the unmade ones\n' >&2
         exit 1
     }
     grep -q '"first_failure":null,"cleanup_unverified":\["netns","nftables"\],' "$WORK/results.json" || {
@@ -227,7 +234,8 @@ if [[ "$(uname -s)" == Linux ]]; then
     # A process that hides its environment and started during the runs may be a machine host. The
     # tree stands in for /proc, since the user running this may be able to read every process.
     PROC_ROOT="$FIXTURE_WORK/proc"
-    mkdir -p "$PROC_ROOT/7" "$PROC_ROOT/8" "$PROC_ROOT/9" "$PROC_ROOT/10"
+    mkdir -p "$PROC_ROOT/7" "$PROC_ROOT/8" "$PROC_ROOT/9" "$PROC_ROOT/10" "$PROC_ROOT/self"
+    : >"$PROC_ROOT/self/mounts"
     printf '7 (old (one) S 1 7 7 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 111 0 0\n' >"$PROC_ROOT/7/stat"
     printf '8 (kworker/0:1) I 2 0 0 0 -1 69238880 0 0 0 0 0 0 0 0 20 0 1 0 999 0 0\n' >"$PROC_ROOT/8/stat"
     printf '9 (gone) Z 1 9 9 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 999 0 0\n' >"$PROC_ROOT/9/stat"
@@ -248,7 +256,7 @@ if [[ "$(uname -s)" == Linux ]]; then
     }
 
     # What stands between this user and a process is said, and none of it reads as clean.
-    reason_of() { awk -F '\t' '$1 == "processes" { print $3 }' "$WORK/cleanup-checks.tsv"; }
+    reason_of() { printf '%s\n' "${CHECKS[@]}" | awk -F '\t' '$1 == "processes" { print $3 }'; }
     expect_blind() {
         probe before
         stage_cleanup_proof || { printf '%s was called leaked: %s\n' "$1" "$DETAIL" >&2; exit 1; }
@@ -264,7 +272,8 @@ if [[ "$(uname -s)" == Linux ]]; then
     expect_blind 'a process with no readable stat' '1 live processes could not be inspected'
     rm -rf -- "$PROC_ROOT/12"
     # Under hidepid=2 the directory is not listed at all, so only the mount options can tell.
-    mkdir -p "$PROC_ROOT/self"
+    rm -- "$PROC_ROOT/self/mounts"
+    expect_blind 'a /proc whose mount options are not known' 'mount options'
     printf 'proc %s proc rw,nosuid,hidepid=0 0 0\nproc %s proc rw,nosuid,hidepid=invisible 0 0\n' \
         "$PROC_ROOT" "$PROC_ROOT" >"$PROC_ROOT/self/mounts"
     caller_uid() { printf '1000\n'; }
