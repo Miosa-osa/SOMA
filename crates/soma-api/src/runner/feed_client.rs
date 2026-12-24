@@ -37,17 +37,22 @@ impl LineReader {
     ///
     /// # Errors
     ///
-    /// Returns an invalid-data error for a sequence that went backwards outside a snapshot, a
-    /// line that is not UTF-8, or a line longer than any real event. The caller reconnects from
-    /// the last applied sequence. A malformed or refused event is skipped and logged instead.
+    /// Returns an invalid-data error for a sequence that went backwards outside a snapshot, or a
+    /// line longer than any real event. The caller reconnects from the last applied sequence. A
+    /// malformed or refused event is skipped and logged instead, unless losing it may leave
+    /// withdrawn access in force, which forces a full resync.
     pub fn push(&mut self, chunk: &[u8], table: &KeyTable, now: Instant) -> io::Result<usize> {
         self.buffer.extend_from_slice(chunk);
         let mut applied = 0;
         while let Some(end) = self.buffer.iter().position(|byte| *byte == b'\n') {
             let line: Vec<u8> = self.buffer.drain(..=end).collect();
-            let line = std::str::from_utf8(&line[..end])
-                .map_err(|_| invalid("a feed line is not UTF-8"))?
-                .trim();
+            let Ok(line) = std::str::from_utf8(&line[..end]).map(str::trim) else {
+                eprintln!("soma-api: runner feed: skipped a line that is not UTF-8");
+                table.skip(None, now);
+                table.owe_resync(now);
+                pay_owed_resync(table, now)?;
+                continue;
+            };
             if line.is_empty() {
                 continue;
             }
@@ -63,10 +68,15 @@ impl LineReader {
                         &format!("a malformed event: {error}: {line}"),
                     ));
                 }
-                // Anything else that cannot be read only fails to add access; skip it.
+                // Anything else is skipped, and may still owe a resync, which is not forced for
+                // every such line.
                 Err(error) => {
                     eprintln!("soma-api: runner feed: skipped a malformed event: {error}: {line}");
                     table.skip(seq_of(line), now);
+                    if owes_resync(kind_of(line).as_deref()) {
+                        table.owe_resync(now);
+                    }
+                    pay_owed_resync(table, now)?;
                     continue;
                 }
             };
@@ -86,10 +96,18 @@ impl LineReader {
                         "soma-api: runner feed: skipped an event the table refused: {violation:?}: {line}"
                     );
                     table.skip(Some(event.seq()), now);
+                    if owes_resync(kind_of(line).as_deref()) {
+                        table.owe_resync(now);
+                    }
                 }
             }
+            pay_owed_resync(table, now)?;
         }
         if self.buffer.len() > MAX_LINE_BYTES {
+            // The same line may meet every connection that asks from the last applied sequence,
+            // and hide all that follows it. A full snapshot is the way past it.
+            table.owe_resync(now);
+            pay_owed_resync(table, now)?;
             return Err(invalid("a feed line exceeded the line limit"));
         }
         Ok(applied)
@@ -112,13 +130,23 @@ fn narrows(kind: Option<&str>, table: &KeyTable) -> bool {
     }
 }
 
+/// Whether a skipped line of this kind owes a full resync.
+///
+/// One that does not name its kind may have taken access away. One that opens or ends a snapshot
+/// loses that snapshot: its data lands on the live table without removing anything, or never does.
+fn owes_resync(kind: Option<&str>) -> bool {
+    matches!(kind, None | Some("snapshot_begin" | "snapshot_end"))
+}
+
 /// Follows the feed for the life of the process, reconnecting with `after=<last seq>`.
 pub fn spawn(client: Arc<Client>, table: Arc<KeyTable>) {
     tokio::spawn(async move {
         let mut backoff = MIN_BACKOFF;
         loop {
             match follow(&client, &table).await {
-                Ok(applied) if applied > 0 => backoff = MIN_BACKOFF,
+                // A connection that ended before the snapshot did costs another whole one, so it
+                // does not count as progress.
+                Ok(applied) if applied > 0 && !table.awaits_snapshot() => backoff = MIN_BACKOFF,
                 Ok(_) => {}
                 Err(error) => eprintln!("soma-api: runner feed: {error}"),
             }
@@ -158,6 +186,17 @@ async fn follow(client: &Client, table: &KeyTable) -> io::Result<usize> {
             }
         }
     }
+}
+
+/// Forces the resync a lost line owes, once it is due (see [`KeyTable::take_owed_resync`]).
+///
+/// Asked after every line, so that a resync which had to wait needs no second bad line: the
+/// control plane's heartbeats alone bring it about.
+fn pay_owed_resync(table: &KeyTable, now: Instant) -> io::Result<()> {
+    if table.take_owed_resync(now) {
+        return Err(resync(table, "a line that could not be used was lost"));
+    }
+    Ok(())
 }
 
 /// Forces a full resync and ends the connection (see [`KeyTable::require_resync`]).

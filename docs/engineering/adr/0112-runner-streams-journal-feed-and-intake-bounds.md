@@ -54,11 +54,29 @@ This is a known limit, stated on `shipper::stalled`.
 
 ### When the feed refuses creates
 
-`crates/soma-api/src/runner/feed_client.rs` holds the rule.
+`crates/soma-api/src/runner/feed_client.rs` holds the rule, and `key_owed_resync.rs` beside it decides when a line that was skipped forces a resync.
 
 - An event that takes access away, and that cannot be read or applied, ends the feed connection and marks the key table as needing a full resync.
   A `key_revoke` always counts; a `tenant_policy` and a `key_upsert` count outside a snapshot.
 - Until the next full snapshot has ended, every create, restore and fork on the runner is answered `503 feed_stale`, for every tenant.
+- A line that does not name its kind, because it is not JSON, is not UTF-8 or runs past 64 KiB without an end, may have been any event, so outside a snapshot it forces the same resync.
+  So does a `snapshot_begin` or `snapshot_end` that cannot be used, because the snapshot is lost with it.
+  As first built it was skipped, and a key whose revoke it carried stayed admitted until the next full snapshot.
+  Such lines force at most one resync a minute, because a control plane that keeps sending one would otherwise cost a snapshot, and refused creates, each time.
+  One that comes sooner is remembered, and the first line after the minute forces the resync, a heartbeat included; a snapshot that ends before then settles it.
+  So a revoke lost that way can go unnoticed for about a minute, where the first is acted on at once.
+  A line of this sort that arrives while a full snapshot is still to come does not force one at once, or that snapshot would never be read.
+  The line may have been the one that opens the snapshot, so if none has opened a minute later the resync is forced again.
+- Inside a snapshot such a line waits for the end of that snapshot, which settles it, because a line that is part of every snapshot would otherwise force a resync each time.
+  The line may have been that end, so a snapshot still open five minutes later is given up and the resync is forced.
+  Three limits follow.
+  A revoke lost that way leaves its key admitted if the snapshot listed the key.
+  After a lost end, a suspension or a new limit takes up to five minutes and one more snapshot to come into force.
+  A control plane that needs more than five minutes to finish a snapshot after such a line, and repeats the line in each, never completes one, and creates stay refused.
+- A connection that ends before the full snapshot it was waiting for, or was receiving, is followed by one that asks for everything with `after=0`.
+  As first built it asked from the last sequence number it had read, so a suspension received after a lost end was dropped with the unfinished snapshot and never asked for again.
+  The runner waits up to 5 seconds before each such connection, and a connection that ended inside a snapshot does not shorten that wait.
+- A line past 64 KiB always ends the connection, so one that is part of every snapshot keeps each from being completed.
 - Inside a snapshot an unreadable `tenant_policy` or `key_upsert` is skipped, which leaves that key or tenant out of the table and so refuses it.
 
 One bad line for one tenant therefore stops creates for all tenants until the control plane has sent a whole snapshot again.
@@ -185,7 +203,7 @@ A sandbox the ledger does not know is recovered with no project, so its checkpoi
 - A caller that receives `502 FORWARD_OUTCOME_UNKNOWN` reads the sandbox's state at the owner before it sends the request again; a caller that treated every forward failure as `421` must add that case.
 - Usage read from the journal is short by the dropped entries after a full disk, and the only trace is the writer's count on standard error.
 - A reader of the journal sees `create` lines with status 503 for creates whose client went away during the launch, where it saw none.
-- A control plane that sends a revoke the runner cannot read stops creates on that runner until its next snapshot; it does not stop commands on sandboxes that already run.
+- A control plane that sends a revoke the runner cannot read, or a line that is not JSON, stops creates on that runner until its next snapshot; it does not stop commands on sandboxes that already run.
 - A tenant that sends many large bodies at once receives `429 runtime_busy` while other tenants are served.
 - A QUIC client pays one more round trip on its first connection.
 - A caller that read `404 CHECKPOINT_NOT_FOUND` from a sandbox-scoped checkpoint delete as "gone" was wrong whenever the forward had failed; it now receives `421` and sends the delete to the owner.
@@ -206,6 +224,9 @@ The authors of the changes reported these tests as passing against a fake facade
 - `a_create_dropped_while_its_command_runs_keeps_the_sandbox_on_record`, `an_abandoned_create_takes_down_the_machine_it_was_building` and `an_early_create_dropped_before_its_answer_is_journaled` cover the line of a create nobody waited for.
 - `batches_past_a_gap_in_the_offsets_are_stalled_ones` covers the shipper.
 - `an_unappliable_revoke_forces_a_full_resync` covers the feed.
+  `a_line_nobody_can_read_forces_a_resync_but_not_one_for_every_copy`, `a_line_that_is_not_utf8_or_never_ends_forces_a_resync_once_a_minute` and `a_snapshot_pays_the_resync_a_lost_line_owes` cover the lines that name no event.
+  `a_resync_whose_snapshot_never_opened_is_forced_again` and `what_follows_a_lost_snapshot_end_is_asked_for_again` cover a lost beginning and a lost end of a snapshot.
+  All of these run against the key table and with no control plane, and the wait between connections has no test.
 - `one_tenant_cannot_take_the_budget_from_the_others` and `the_whole_budget_binds_whatever_the_shares_say` cover the body budget.
 - `a_command_the_owner_took_and_never_answered_is_not_sent_to_the_owner_again` in `crates/soma-api/tests/runner/forward_unanswered.rs` covers the forward, against an owner on mTLS and HTTP/2 that counts the request and resets its stream.
 

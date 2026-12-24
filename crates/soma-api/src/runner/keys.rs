@@ -10,6 +10,7 @@ pub use crate::runner::principal::{
     Joined, KeyRecord, Principal, Projects, Refusal, Scopes, Tenant, TenantPolicy,
 };
 use entries::Entries;
+use owed_resync::OwedResync;
 
 use crate::runner::{feed::FeedEvent, ids::decode_sha256_hex, journal::ExpireReason};
 
@@ -34,6 +35,7 @@ struct State {
     /// A revoke could not be applied: the table may still admit a revoked key, so creates are
     /// refused until a full snapshot has been applied again.
     resync_required: bool,
+    owed_resync: OwedResync,
     /// The live table was written since startup (a snapshot ended or a delta landed outside one),
     /// so a key it lacks is one the control plane does not list, not one not heard of yet.
     loaded: bool,
@@ -76,11 +78,6 @@ impl KeyTable {
     #[must_use]
     pub fn last_seq(&self) -> u64 {
         self.read().last_seq
-    }
-
-    /// Marks a new feed connection: the last one's half-built snapshot is forgotten.
-    pub fn begin_connection(&self) {
-        self.write().staging = None;
     }
 
     /// Counts a skipped malformed line for sequence and age, so a reconnect skips it too.
@@ -147,6 +144,7 @@ impl KeyTable {
                 state.live = staged;
                 state.forget_unlisted_scopes();
                 state.resync_required = false;
+                state.owed_resync.settle();
                 state.loaded = true;
             }
             FeedEvent::KeyUpsert { key_hash, .. } => {
@@ -265,6 +263,10 @@ impl State {
         Arc::clone(self.counters.entry(tenant_id.to_owned()).or_default())
     }
 
+    fn awaits_snapshot(&self) -> bool {
+        self.staging.is_some() || self.resync_required || !self.loaded
+    }
+
     /// Where a data event lands: the snapshot being built, or the live table between snapshots,
     /// which a delta landing on it has then loaded.
     fn target(&mut self) -> &mut Entries {
@@ -275,6 +277,8 @@ impl State {
 
 #[path = "key_entries.rs"]
 mod entries;
+#[path = "key_owed_resync.rs"]
+mod owed_resync;
 #[cfg(test)]
 #[path = "keys_sequence_tests.rs"]
 mod sequence_tests;
