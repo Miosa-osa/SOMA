@@ -9,7 +9,8 @@
 //! end a long-lived sandbox that is polled or driven through a terminal.
 //!
 //! The session always ends, and its exit status says which way: on a stop the Machine
-//! completed, on a shutdown request, or when the control socket reaches end of stream because
+//! completed, on a shutdown request, once an operation ended the machine and that was answered
+//! (the supervisor reads this process as the machine it holds), or when the control socket reaches end of stream because
 //! the supervisor is gone.
 
 use soma_jail::{DescriptorManifest, DescriptorRole, Phase, attest, install_filter};
@@ -46,6 +47,9 @@ pub fn serve(control: &Channel, manifest: &DescriptorManifest) -> i32 {
     // The broker's attestations, held only for the recovery that follows them.
     let mut attested = soma_kvm::snapshot::RestoreAttestations::default();
     loop {
+        if machine.is_lost() {
+            return exit::MACHINE_LOST;
+        }
         let (count, descriptors) = match control.receive(&mut buffer) {
             Ok((0, _)) => return exit::SUPERVISOR_GONE,
             Ok(packet) => packet,

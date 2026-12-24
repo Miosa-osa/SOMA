@@ -3,7 +3,8 @@
 use std::{io::BufReader, os::unix::net::UnixListener, thread};
 
 use soma::{
-    BackendFailureKind, EffectiveNetwork, MachineState, ObservationUnavailable, SandboxLiveness,
+    BackendFailureKind, CleanupDisposition, EffectiveNetwork, MachineState, ObservationUnavailable,
+    SandboxLiveness,
 };
 
 use super::{ONE, abandoned, channel, instance};
@@ -95,4 +96,32 @@ fn inspect_resident_refuses_a_jailed_machine_whose_worker_exited() {
         "a dead jailed soma-vmm must never answer MachineState::Ready"
     );
     assert!(!backend.worker_alive(&id));
+}
+
+/// The host of a machine that a failed operation ended leaves by itself, and the release that this
+/// failure asks for can reach it just before.
+#[test]
+fn a_cleanup_whose_host_leaves_without_an_answer_finds_nothing_left() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let id = instance(ONE);
+    let socket = channel::socket_path(directory.path(), &id);
+    let listener = UnixListener::bind(&socket).expect("bind live host socket");
+    let server = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("cleanup call");
+        let call = channel::read_line::<Call>(&mut BufReader::new(&stream)).expect("cleanup");
+        assert!(matches!(call, Call::Cleanup { .. }));
+        std::fs::remove_file(&socket).expect("the host gives up its name");
+    });
+    let mut backend = KvmBackend::owned_as(
+        Role::Hosted(directory.path().to_path_buf()),
+        None,
+        Some("off".as_ref()),
+    )
+    .expect("a backend");
+
+    let evidence = backend
+        .release_hosted(directory.path(), &id, true)
+        .expect("nobody holds the machine any more");
+    assert_eq!(evidence.machine(), CleanupDisposition::NotOwned);
+    server.join().expect("server thread");
 }

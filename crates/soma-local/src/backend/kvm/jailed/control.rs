@@ -3,8 +3,8 @@
 //! One packet out is one request and one packet in is one reply. Every exchange carries a
 //! deadline, because the process on the other end is one this host may not reach any other way:
 //! it has no name, no socket of its own, and no path anything can address it by. A worker that
-//! stops answering is therefore a machine that is gone, and saying so promptly is the only way
-//! a bounded operation stays bounded.
+//! stops answering is therefore a machine this host cannot use again, whether or not its guest
+//! still runs, and saying so promptly is the only way a bounded operation stays bounded.
 
 use std::{
     os::fd::{AsFd as _, BorrowedFd},

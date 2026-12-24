@@ -1,4 +1,4 @@
-//! What a host does once its guest ended the machine: release it, and start it again when the
+//! What a host does once its machine ended by itself: release it, and start it again when the
 //! guest asked for that (SOMA#258).
 
 use std::path::{Path, PathBuf};
@@ -32,13 +32,13 @@ pub(super) fn may_start_again(request: &LaunchWire) -> bool {
     first
 }
 
-/// Releases the machine its guest ended, and answers whether a restart started it again.
+/// Releases the machine that ended, and answers whether a restart started it again.
 ///
 /// What the machine held on this host is released either way. A restart starts it again only
 /// over a release that proved every jail the record names gone, and only as a machine whose jail
 /// is written down: otherwise this host leaves, and the record it leaves is what the jails are
 /// reclaimed from.
-pub(super) fn guest_ended(
+pub(super) fn machine_ended(
     backend: &mut KvmBackend,
     socket: &Path,
     instance: &InstanceId,
@@ -48,6 +48,8 @@ pub(super) fn guest_ended(
         let _ignored = jail_record::release(backend, instance, Force::Immediately, socket);
         return false;
     };
+    // What this process saw of a guest it held itself, so the next machine starts without it.
+    let _taken = soma_vmm::sandbox::guest_end::take_observed();
     // The release forgets the machine, and with it what its workspace is.
     let workspace = backend.current_workspace(instance);
     if jail_record::release(backend, instance, Force::ToStartAgain, socket).is_err() {
@@ -151,7 +153,7 @@ mod tests {
     use soma::{BackendFailureKind, InstanceId, VolumeAttachment};
     use soma_jail::ControlSocket;
 
-    use super::{KvmBackend, PersistenceBinding, Workspace, extras, guest_ended, scratch_volume};
+    use super::{KvmBackend, PersistenceBinding, Workspace, extras, machine_ended, scratch_volume};
     use crate::backend::kvm::{
         Role,
         held::Held,
@@ -212,7 +214,7 @@ mod tests {
             };
             let socket = directory.path().join("host.sock");
 
-            let again = guest_ended(&mut backend, &socket, &instance, Some(&mut restart));
+            let again = machine_ended(&mut backend, &socket, &instance, Some(&mut restart));
 
             assert_eq!(again, started);
             assert_eq!(asked, Some((Workspace::Scratch, b"saved".to_vec())));

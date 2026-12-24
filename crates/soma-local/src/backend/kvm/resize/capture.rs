@@ -19,7 +19,8 @@ impl KvmBackend {
         instance: &InstanceId,
         capture: impl FnOnce(&mut Self) -> Result<T, CheckpointFailure>,
     ) -> Result<T, CheckpointFailure> {
-        let live = self.live_for(instance).ok_or(CheckpointFailure::NotFound)?;
+        use CheckpointFailure::{NotFound, Unconfirmed};
+        let live = self.addressed(instance, NotFound, Unconfirmed)?;
         let booted = live.memory_mib;
         // A paused guest cannot move its memory, and its capture is refused on its own terms.
         let before = (!live.paused)

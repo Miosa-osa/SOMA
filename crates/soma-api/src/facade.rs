@@ -187,6 +187,15 @@ pub trait SandboxFacade: SandboxStorage {
                 .any(|held| held.instance_id() == instance_id))
     }
 
+    /// Whether any durable record of `instance_id` is here, one of an ended sandbox included.
+    ///
+    /// # Errors
+    ///
+    /// Returns the facade's typed managed failure when that cannot be read.
+    fn has_record(&mut self, instance_id: &InstanceId) -> Result<bool, ManagedFailure> {
+        Ok(self.holds(instance_id)? || self.terminal_census()?.terminal().contains(instance_id))
+    }
+
     /// Counts this service's durable records and names the ones that reached a terminal phase.
     ///
     /// # Errors

@@ -76,8 +76,7 @@ impl Machine {
         let outcome = match self.platform.execute_streaming(request, guest, sink) {
             Ok(outcome) => outcome,
             Err(failure) => {
-                self.state = State::Failed;
-                self.guest = None;
+                self.lose();
                 return Err(Failure::new(
                     FailureKind::ExecuteFailed,
                     FailurePhase::Execute,

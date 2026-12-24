@@ -48,6 +48,14 @@ pub(super) fn ending_error(failure: &ManagedFailure) -> ApiError {
     }
 }
 
+/// The refusal of a stop, which alone may be sent again after it found an interrupted command.
+pub(super) fn stopping_error(failure: &ManagedFailure) -> ApiError {
+    match failure {
+        ManagedFailure::Operation(failure) => crate::failure::stop_error(failure),
+        other => ending_error(other),
+    }
+}
+
 /// What a destroy accepts: its operation identity, and whether its checkpoints go with it.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]

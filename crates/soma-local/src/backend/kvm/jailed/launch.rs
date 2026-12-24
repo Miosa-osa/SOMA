@@ -252,6 +252,8 @@ impl Jailed {
     }
 
     /// Whether this jailed worker process is still running (neither exited nor reaped).
+    ///
+    /// One whose jail a release could not prove gone was killed by that release.
     pub(in super::super) fn worker_alive(&self) -> bool {
         #[cfg(test)]
         if !self.test_worker_alive {
@@ -259,6 +261,8 @@ impl Jailed {
         }
         self.handle
             .as_ref()
-            .is_none_or(|handle| super::super::host::worker_is_running(handle.pid()))
+            .map_or(self.unproven.is_none(), |handle| {
+                super::super::host::worker_is_running(handle.pid())
+            })
     }
 }

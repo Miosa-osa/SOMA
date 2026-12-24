@@ -45,8 +45,8 @@ pub const fn from_status(status: i32) -> Option<GuestEnd> {
 
 /// The end a guest of this process asked for, without clearing it.
 ///
-/// Lets an inspection racing with the watcher thread observe that the guest powered itself off
-/// before the watcher has written the shutdown marker.
+/// Lets a watcher thread, and whoever it tells, both see the end before the one that deals with it
+/// takes it.
 #[must_use]
 pub fn peek_observed() -> Option<GuestEnd> {
     from_status(i32::from(OBSERVED.load(Ordering::Acquire)))

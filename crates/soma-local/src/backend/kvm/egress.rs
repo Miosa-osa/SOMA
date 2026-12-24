@@ -12,14 +12,19 @@ impl KvmBackend {
     /// merely has public egress, or none, is refused rather than altered. The network the machine
     /// reports about itself follows the change, so an inspection never describes a window that is
     /// closed as open, or the reverse.
+    ///
+    /// A close needs only the broker, so it is made for a machine that no longer answers too: its
+    /// guest may still use the network, and an open is refused.
     pub(super) fn set_egress_resident(
         &mut self,
         instance: &InstanceId,
         request: EgressSetRequest,
     ) -> Result<EgressSetOutcome, EgressSetFailure> {
-        let Some(live) = self.live_for(instance) else {
-            return Err(EgressSetFailure::NotFound);
-        };
+        let held = self.live.as_mut().filter(|live| &live.instance == instance);
+        let live = held.ok_or(EgressSetFailure::NotFound)?;
+        if request.open && !live.held.is_usable() {
+            return Err(EgressSetFailure::Unavailable);
+        }
         if !live.windowed {
             return Err(EgressSetFailure::NotWindowed);
         }

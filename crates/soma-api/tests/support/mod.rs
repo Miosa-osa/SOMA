@@ -138,6 +138,8 @@ pub struct FakeFacade {
     pub egress: egress::EgressFake,
     /// The failure the next command answers with, as an engine reported it.
     pub command_failure: Option<ManagedFailure>,
+    /// The failure the next stop answers with, as an engine reported it.
+    pub stop_failure: Option<ManagedFailure>,
     /// What the next command waits for before it answers, as a command that takes its time.
     pub command_running: Option<Box<dyn FnOnce() + Send>>,
     /// How the sandbox behind the terminal routes is occupied.
@@ -195,6 +197,7 @@ impl FakeFacade {
             checkpoints: checkpoints::CheckpointFake::default(),
             egress: egress::EgressFake::default(),
             command_failure: None,
+            stop_failure: None,
             command_running: None,
             terminal: TerminalMode::default(),
             host_capacity: None,

@@ -70,6 +70,24 @@ impl Machine {
     }
 }
 
+impl Machine {
+    /// Whether the machine was Ready and then ended or stopped being usable, without a stop.
+    ///
+    /// An operation whose outcome is not certain ends the sandbox session, which releases the
+    /// guest, so a worker that holds such a Machine has nothing left to serve. A Launch that failed
+    /// never held one and is not lost.
+    #[must_use]
+    pub const fn is_lost(&self) -> bool {
+        matches!(self.state, State::Lost)
+    }
+
+    /// Records that a machine that served can serve no more.
+    fn lose(&mut self) {
+        self.state = State::Lost;
+        self.guest = None;
+    }
+}
+
 impl Default for Machine {
     fn default() -> Self {
         Self::new()
@@ -83,6 +101,9 @@ enum State {
     Launching,
     Ready,
     Paused,
+    /// A Launch, a preparation or a stop that failed.
     Failed,
+    /// It was Ready, and an operation on it failed ([`Machine::is_lost`]).
+    Lost,
     Stopped,
 }

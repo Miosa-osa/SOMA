@@ -69,7 +69,7 @@ impl Machine {
     fn validate_stop(&self, request: &Stop) -> Result<(), Failure> {
         if !matches!(
             self.state,
-            State::Ready | State::Paused | State::Failed | State::Launching
+            State::Ready | State::Paused | State::Failed | State::Lost | State::Launching
         ) {
             return Err(lifecycle_failure());
         }

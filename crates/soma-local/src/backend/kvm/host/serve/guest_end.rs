@@ -2,8 +2,12 @@
 //!
 //! The guest ends its machine on its own, so nothing asks this host about it: a watcher thread
 //! learns of it, either from this process's own sandbox thread or from the jailed worker's exit
-//! status, and tells the serve loop over the host's own socket, as the idle watcher does. The
-//! loop then answers on the one thread that owns the machine. A restart starts the same Instance
+//! status, and tells the serve loop over the host's own socket, as the idle watcher does. What it
+//! says is only that the loop should look: how the machine ended is read by the loop from this
+//! host's own machine ([`ended`]), because a line on a socket can come from another host. The
+//! watcher says it until the end is dealt with, so a line that was lost costs a moment.
+//!
+//! The loop then answers on the one thread that owns the machine. A restart starts the same Instance
 //! again in place, with the workspace it has now, so the desktop comes back by itself. When that
 //! workspace cannot be confirmed, or the machine was given a saved disk, the host ends instead
 //! and the machine reads as lost; [`restart`](super::restart) holds the rules. A shutdown releases
@@ -11,8 +15,10 @@
 //! it down rather than that its machine was lost.
 
 use std::{
+    io::{ErrorKind, Read as _},
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
+    sync::Arc,
     thread,
     time::Duration,
 };
@@ -20,25 +26,47 @@ use std::{
 use soma_kvm::x86_64::GuestEnd;
 use soma_vmm::sandbox::guest_end;
 
-use super::super::{channel, wire::Call};
+use super::{
+    super::{channel, wire::Call},
+    named,
+};
 
 /// How often the watcher looks for the guest's own end.
 const POLL: Duration = Duration::from_millis(25);
+/// How long the watcher waits before it says again that the machine ended.
+const AGAIN: Duration = Duration::from_secs(1);
 
 /// The marker a guest shutdown leaves beside the host's socket.
 pub(in crate::backend::kvm) fn shutdown_marker(socket: &Path) -> PathBuf {
     socket.with_extension("guest-shutdown")
 }
 
-/// How the guest has already ended its machine, if it has, without consuming that state. A
-/// power-off leaves its marker beside `socket`.
-pub(super) fn note_observed(worker: Option<i32>, socket: &Path) -> Option<GuestEnd> {
-    let end = match worker.map(worker_status) {
-        None => guest_end::peek_observed(),
-        Some(Worker::Ended(end)) => end,
+/// How a machine ended that nobody here released.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum End {
+    /// Its guest ended it from inside.
+    Guest(GuestEnd),
+    /// Its jailed worker died otherwise: a crash, an out-of-memory kill, a kill from outside.
+    Worker,
+}
+
+/// How this host's own machine ended, if it did, without consuming that state.
+///
+/// `worker` is the jailed worker holding the machine; without one this process holds it. A worker
+/// that was already reaped has been released, so it names no end.
+pub(super) fn ended(worker: Option<i32>) -> Option<End> {
+    match worker.map(worker_status) {
+        None => guest_end::peek_observed().map(End::Guest),
+        Some(Worker::Ended(end)) => Some(end.map_or(End::Worker, End::Guest)),
         Some(Worker::Running | Worker::Gone) => None,
-    };
-    if end == Some(GuestEnd::PowerOff) {
+    }
+}
+
+/// The same, for the serve loop, which releases the machine next: a power-off leaves its marker
+/// beside `socket` before that.
+pub(super) fn noted(worker: Option<i32>, socket: &Path) -> Option<End> {
+    let end = ended(worker);
+    if end == Some(End::Guest(GuestEnd::PowerOff)) {
         let _ignored = std::fs::write(shutdown_marker(socket), b"");
     }
     end
@@ -49,66 +77,36 @@ pub(in crate::backend::kvm) fn worker_is_running(pid: i32) -> bool {
     matches!(worker_status(pid), Worker::Running)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum WatchAction {
-    Continue,
-    GuestEnded { reboot: bool },
-    WorkerEnded,
-    Stop,
-}
-
-fn next_action(worker: Option<Worker>, resident_end: Option<GuestEnd>) -> WatchAction {
-    match worker {
-        None => match resident_end {
-            None => WatchAction::Continue,
-            Some(GuestEnd::PowerOff) => WatchAction::GuestEnded { reboot: false },
-            Some(GuestEnd::Reboot) => WatchAction::GuestEnded { reboot: true },
-        },
-        Some(Worker::Running) => WatchAction::Continue,
-        Some(Worker::Ended(Some(GuestEnd::PowerOff))) => WatchAction::GuestEnded { reboot: false },
-        Some(Worker::Ended(Some(GuestEnd::Reboot))) => WatchAction::GuestEnded { reboot: true },
-        // The jailed worker exited unexpectedly (crash, OOM, or external kill): tear down the host
-        // so its socket never stays bound reporting a dead machine as ready. This is not the idle
-        // shutdown, which the loop answers by carrying on for a machine that is asked to stay.
-        Some(Worker::Ended(None)) => WatchAction::WorkerEnded,
-        Some(Worker::Gone) => WatchAction::Stop,
-    }
-}
-
-/// Starts the watcher for the machine just launched; `worker` is its jailed worker, if any.
-pub(super) fn watch(socket: PathBuf, worker: Option<i32>) {
+/// Starts the one watcher of this host, for whichever machine `worker` names at the time.
+///
+/// It ends when the host's name is gone or nobody listens behind it, because then the host is
+/// leaving. Any other failure to connect, such as a process out of descriptors, passes.
+pub(super) fn watch(socket: PathBuf, worker: Arc<named::Worker>) {
     let _ignored = thread::Builder::new()
         .name("soma-machine-guest-end".to_owned())
         .spawn(move || {
             loop {
                 thread::sleep(POLL);
-                let action = match worker {
-                    None => next_action(None, guest_end::take_observed()),
-                    Some(pid) => next_action(Some(worker_status(pid)), None),
-                };
-                match action {
-                    WatchAction::Continue => {}
-                    WatchAction::Stop => return,
-                    WatchAction::WorkerEnded => {
-                        if let Ok(mut stream) = UnixStream::connect(&socket) {
-                            let _ignored = channel::write_line(&mut stream, &Call::WorkerEnded);
-                        }
-                        return;
-                    }
-                    WatchAction::GuestEnded { reboot } => {
-                        if !reboot {
-                            // Written before the serve loop releases the machine so an inspect
-                            // racing with release reads `guest_shutdown` rather than
-                            // `machine_lost` (SOMA#258).
-                            let _ignored = std::fs::write(shutdown_marker(&socket), b"");
-                        }
-                        if let Ok(mut stream) = UnixStream::connect(&socket) {
-                            let _ignored =
-                                channel::write_line(&mut stream, &Call::GuestEnded { reboot });
-                        }
-                        return;
-                    }
+                if ended(worker.pid()).is_none() {
+                    continue;
                 }
+                match UnixStream::connect(&socket) {
+                    Ok(mut stream) => {
+                        let _ignored = channel::write_line(&mut stream, &Call::WorkerEnded);
+                        // The loop answers nothing and closes the connection once it is done.
+                        let _closed = stream.read(&mut [0]);
+                    }
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            ErrorKind::NotFound | ErrorKind::ConnectionRefused
+                        ) =>
+                    {
+                        return;
+                    }
+                    Err(_) => {}
+                }
+                thread::sleep(AGAIN);
             }
         });
 }
@@ -144,9 +142,15 @@ fn worker_status(pid: i32) -> Worker {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::{
+        os::unix::net::UnixListener,
+        process::{Child, Command, Stdio},
+        time::Instant,
+    };
 
-    use super::shutdown_marker;
+    use soma_vmm::sandbox::guest_end::{GUEST_POWER_OFF_STATUS, GUEST_REBOOT_STATUS};
+
+    use super::*;
 
     /// The host writes the marker the runtime reads.
     #[test]
@@ -169,32 +173,68 @@ mod tests {
         );
     }
 
-    #[test]
-    fn jailed_watcher_keeps_polling_while_running_and_reports_an_unexpected_exit() {
-        use super::{GuestEnd, WatchAction, Worker, next_action};
+    /// A worker of this process that ended with `status`, and its number.
+    fn exited(status: i32) -> (Child, i32) {
+        let mut child = Command::new("sh")
+            .args(["-c", &format!("read _; exit {status}")])
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("a worker");
+        let pid = i32::try_from(child.id()).expect("a pid");
+        assert_eq!(ended(Some(pid)), None, "a running worker has not ended");
+        drop(child.stdin.take());
+        while worker_is_running(pid) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        (child, pid)
+    }
 
-        assert_eq!(
-            next_action(Some(Worker::Running), None),
-            WatchAction::Continue
-        );
-        assert_eq!(
-            next_action(Some(Worker::Ended(Some(GuestEnd::PowerOff))), None),
-            WatchAction::GuestEnded { reboot: false }
-        );
-        assert_eq!(
-            next_action(Some(Worker::Ended(Some(GuestEnd::Reboot))), None),
-            WatchAction::GuestEnded { reboot: true }
-        );
-        assert_eq!(
-            next_action(Some(Worker::Ended(None)), None),
-            WatchAction::WorkerEnded
-        );
-        assert_eq!(next_action(Some(Worker::Gone), None), WatchAction::Stop);
-        assert_eq!(next_action(None, None), WatchAction::Continue);
-        assert_eq!(
-            next_action(None, Some(GuestEnd::PowerOff)),
-            WatchAction::GuestEnded { reboot: false }
-        );
+    #[test]
+    fn a_worker_names_its_end_until_it_is_reaped() {
+        for (status, end) in [
+            (GUEST_POWER_OFF_STATUS, End::Guest(GuestEnd::PowerOff)),
+            (GUEST_REBOOT_STATUS, End::Guest(GuestEnd::Reboot)),
+            (1, End::Worker),
+        ] {
+            let (mut child, pid) = exited(status);
+            assert_eq!(ended(Some(pid)), Some(end));
+            child.wait().expect("reaped");
+            assert_eq!(ended(Some(pid)), None);
+        }
+    }
+
+    /// The first connects fail as they do when descriptors run out, and the line of the next one
+    /// is lost.
+    #[test]
+    fn the_watcher_says_that_the_machine_ended_until_it_is_heard() {
+        let directory = tempfile::tempdir().expect("directory");
+        let socket = directory.path().join("host.sock");
+        std::os::unix::fs::symlink(&socket, &socket).expect("a name that cannot be resolved");
+        let (mut child, pid) = exited(GUEST_REBOOT_STATUS);
+        let worker = Arc::new(named::Worker::default());
+        worker.now(Some(pid));
+
+        watch(socket.clone(), worker);
+        thread::sleep(POLL * 8);
+        let bound = directory.path().join("bound.sock");
+        let listener = UnixListener::bind(&bound).expect("a listener");
+        listener.set_nonblocking(true).expect("nonblocking");
+        std::fs::rename(&bound, &socket).expect("the name resolves again");
+
+        let end = Instant::now() + Duration::from_secs(20);
+        let connected = || loop {
+            match listener.accept() {
+                Ok((stream, _)) => return stream,
+                Err(_) => thread::sleep(POLL),
+            }
+            assert!(Instant::now() < end, "the watcher gave up");
+        };
+        drop(connected());
+        let stream = connected();
+        stream.set_nonblocking(false).expect("blocking");
+        let call = channel::hear(&stream, Duration::from_secs(10), 1024);
+        assert!(matches!(call, Some(Call::WorkerEnded)));
+        child.wait().expect("reaped");
     }
 
     #[test]

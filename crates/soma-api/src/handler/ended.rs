@@ -1,110 +1,108 @@
-//! The owner of an ended sandbox whose volume is still bound to its identity (ADR 0055).
+//! Giving back the owner of an identity that names nothing on this host any more (ADR 0055).
+//!
+//! One rule decides, wherever it is asked: an identity that nobody holds, that has no sandbox
+//! record and that no volume of its owner is bound to, is given back. A request that ends one of
+//! the three applies it at once; the record sweep applies it to every recorded owner in turn, so
+//! an identity a request could not decide on is not lost, also over a restart.
 
 use std::{
-    collections::BTreeSet,
-    sync::{Mutex, MutexGuard, PoisonError},
+    io,
+    time::{Duration, Instant},
 };
 
 use soma::InstanceId;
 
-use super::scope::{owns, release, unavailable};
+use super::scope::release;
 use crate::{
-    envelope::ApiError,
     facade::SandboxFacade,
-    owners::{Resource, releasing},
-    tenant::TenantId,
+    owners::{Access, Resource, releasing},
     volumes::{READ_LIMIT, VolumeFailure},
 };
 
-/// The identities whose volume was destroyed while nobody could tell whether its owner may go: the
-/// identity was held, or the store or the daemon did not answer. The record sweep asks again.
+/// How long one sweep goes on looking at owners before it leaves the rest to the next.
 ///
-/// It is this process's memory, so a restart leaves such an owner recorded.
-static UNDECIDED: Mutex<BTreeSet<InstanceId>> = Mutex::new(BTreeSet::new());
+/// The sweep holds a pooled facade meanwhile. The last read may outlast this by [`READ_LIMIT`].
+const RECONCILE_LIMIT: Duration = Duration::from_secs(1);
 
-fn undecided() -> MutexGuard<'static, BTreeSet<InstanceId>> {
-    UNDECIDED.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Whether the owner recorded for `identity` has to outlive the sandbox's record, because a volume
-/// of that tenant is bound to the identity: another tenant that took it would shut the owner out of
-/// its own volume. The volume's destroy gives the identity back.
+/// Applies the rule to the recorded owners that follow `after`, and around to it again, until all
+/// have been looked at, [`RECONCILE_LIMIT`] is over or the host daemon does not answer.
 ///
-/// `silent` says the host daemon did not answer an earlier read, and is set when it does not answer
-/// this one: each costs its whole limit, so nothing is asked of it again.
-///
-/// # Errors
-///
-/// Returns a refusal when the owner or the volume could not be read.
-pub(crate) fn outlives_its_record<F: SandboxFacade + ?Sized>(
-    facade: &mut F,
-    identity: &InstanceId,
-    silent: &mut bool,
-) -> Result<bool, ApiError> {
-    let Some(tenant) = recorded_owner(facade, identity)? else {
-        return Ok(false);
+/// `after` is left at the last identity looked at, so one the daemon is slow about does not keep
+/// the next sweep from the others.
+pub(crate) fn reconcile<F: SandboxFacade + ?Sized>(facade: &mut F, after: &mut Option<InstanceId>) {
+    let started = Instant::now();
+    let Some(owners) = facade.owners() else {
+        return;
     };
-    if *silent {
-        return Err(VolumeFailure::Transport.refusal());
-    }
-    match facade.volume_owned(identity.as_str(), Some(READ_LIMIT)) {
-        Ok(None) => Ok(false),
-        Ok(Some(owned)) => owns(facade, Resource::Volume, &owned.volume, &tenant),
-        Err(failure) => {
-            *silent = failure == VolumeFailure::Transport;
-            Err(failure.refusal())
-        }
-    }
-}
-
-/// Gives back the identity whose volume was just destroyed, when that volume was all that kept its
-/// owner recorded. What cannot be decided now is left to [`settle`].
-pub(super) fn release_after_volume<F: SandboxFacade + ?Sized>(facade: &mut F, identity: &str) {
-    if let Ok(identity) = InstanceId::new(identity) {
-        give_back(facade, identity, &mut false);
-    }
-}
-
-/// Asks again about every identity left undecided, for as long as the host daemon answers.
-pub(crate) fn settle<F: SandboxFacade + ?Sized>(facade: &mut F, silent: &mut bool) {
-    let owed = undecided().clone();
-    for identity in owed {
-        if *silent {
+    let mut owned = match owners.identities(Resource::Sandbox) {
+        Ok(owned) => owned,
+        Err(error) => {
+            eprintln!("soma-api: the record sweep could not list the sandbox owners: {error}");
             return;
         }
-        undecided().remove(&identity);
-        give_back(facade, identity, silent);
+    };
+    owned.sort_unstable();
+    if let Some(after) = after.as_ref() {
+        let seen = owned.partition_point(|identity| identity.as_str() <= after.as_str());
+        owned.rotate_left(seen);
+    }
+    for identity in owned {
+        if started.elapsed() >= RECONCILE_LIMIT {
+            return;
+        }
+        let Ok(identity) = InstanceId::new(identity) else {
+            continue;
+        };
+        let answered = give_back(facade, &identity);
+        *after = Some(identity);
+        if !answered {
+            return;
+        }
     }
 }
 
-fn give_back<F: SandboxFacade + ?Sized>(facade: &mut F, identity: InstanceId, silent: &mut bool) {
-    let stays = releasing(&identity).and_then(|_alone| match facade.holds(&identity) {
-        // The release of its record decides.
-        Ok(true) => Some(true),
-        Ok(false) => {
-            let stays = outlives_its_record(facade, &identity, silent).ok()?;
-            if !stays {
+/// Forgets the owner of `identity` when nothing needs it any more, and otherwise leaves it to the
+/// next [`reconcile`].
+///
+/// A record keeps the owner whatever its phase: an ended sandbox still replays the operation that
+/// ended it, and a launch that could not finish its cleanup is still the tenant's to destroy.
+/// A caller lets go of its own hold on the identity ([`crate::owners::launching`]) first.
+///
+/// Answers `false` when the host daemon did not answer, which costs the whole of [`READ_LIMIT`].
+pub(super) fn give_back<F: SandboxFacade + ?Sized>(facade: &mut F, identity: &InstanceId) -> bool {
+    if facade.owners().is_none() {
+        return true;
+    }
+    let Some(_alone) = releasing(identity) else {
+        return true;
+    };
+    if !matches!(facade.has_record(identity), Ok(false)) {
+        return true;
+    }
+    match facade.volume_owned(identity.as_str(), Some(READ_LIMIT)) {
+        Ok(bound) => {
+            let relied_on = bound.map(|bound| owned_together(facade, identity, &bound.volume));
+            if matches!(relied_on, None | Some(Ok(false))) {
                 release(facade, Resource::Sandbox, identity.as_str());
             }
-            Some(stays)
+            true
         }
-        Err(_) => None,
-    });
-    if stays.is_none() {
-        undecided().insert(identity);
+        Err(failure) => failure != VolumeFailure::Transport,
     }
 }
 
-fn recorded_owner<F: SandboxFacade + ?Sized>(
+/// Whether the tenant that owns `identity` also owns `volume`, which is bound to it: another tenant
+/// that took the identity would shut that one out of its own volume.
+fn owned_together<F: SandboxFacade + ?Sized>(
     facade: &F,
     identity: &InstanceId,
-) -> Result<Option<TenantId>, ApiError> {
+    volume: &str,
+) -> io::Result<bool> {
     let Some(owners) = facade.owners() else {
-        return Ok(None);
+        return Ok(false);
     };
-    owners
-        .owner(Resource::Sandbox, identity.as_str())
-        .map_err(|_| unavailable())?
-        .map(|owner| crate::tenant::identify(Some(&owner)))
-        .transpose()
+    let Some(owner) = owners.owner(Resource::Sandbox, identity.as_str())? else {
+        return Ok(false);
+    };
+    Ok(owners.access(Resource::Volume, volume, &owner)? == Access::Owner)
 }

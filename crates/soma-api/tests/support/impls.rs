@@ -59,8 +59,9 @@ impl SandboxFacade for FakeFacade {
         self.launched_cpu_tier = request.cpu_tier();
         self.egress.windowed = request.windowed_egress();
         if self.swept_while_launching {
-            soma_api::retention::TerminalRecords::release(self, request.instance_id(), &mut false)
+            soma_api::retention::TerminalRecords::release(self, request.instance_id())
                 .expect("the sweep reads the record");
+            soma_api::retention::TerminalRecords::reconcile_owners(self, &mut None);
         }
         if let Some(meanwhile) = self.launch_meanwhile.take()
             && let Some(failure) = meanwhile()
@@ -155,6 +156,17 @@ impl SandboxFacade for FakeFacade {
         ))
     }
 
+    /// One record is read, so this is no listing.
+    fn has_record(&mut self, instance_id: &soma::InstanceId) -> Result<bool, ManagedFailure> {
+        let listed = self.sandboxes.iter().map(SandboxEntry::instance_id);
+        let unreadable = self
+            .unreadable
+            .iter()
+            .map(soma::UnreadableRecord::instance_id);
+        let mut here = listed.chain(unreadable).chain(&self.ended);
+        Ok(here.any(|id| id == instance_id))
+    }
+
     fn terminal_census(&mut self) -> Result<soma::TerminalCensus, ManagedFailure> {
         Ok(soma::TerminalCensus::new(
             self.ended.len(),
@@ -164,12 +176,16 @@ impl SandboxFacade for FakeFacade {
 
     fn release(
         &mut self,
-        _instance_id: &soma::InstanceId,
+        instance_id: &soma::InstanceId,
     ) -> Result<soma::MachineRelease, ManagedFailure> {
+        self.ended.retain(|ended| ended != instance_id);
         Ok(soma::MachineRelease::Released)
     }
 
     fn stop(&mut self, _request: StopMachineRequest) -> Result<LifecycleOutcome, ManagedFailure> {
+        if let Some(failure) = self.stop_failure.take() {
+            return Err(failure);
+        }
         self.lifecycle(Call::Stop)
     }
 

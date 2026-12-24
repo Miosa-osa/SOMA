@@ -31,12 +31,38 @@ The machine ends when its caller stops or destroys it, when its guest ends, or w
 
 ADR 0079 has the watcher of a jailed worker send the idle shutdown when the worker ends without its guest having ended it.
 A shutdown request ends only a host that is idle by then, so on that message a host whose worker had crashed stayed, holding its socket name and reading as live, and one asked to stay never ended.
-The watcher therefore sends a message of its own, `worker_ended`, and the loop answers it by releasing what is left and ending, whatever the machine was launched with.
-The loop first reads from the worker itself that it ended, so a message that reaches the host of another machine under the same name ends nothing.
-The message is sent only by a host to its own socket, and a host built before it refuses the line as a call it does not know.
+The watcher therefore sends a message of its own, `worker_ended`, whatever the machine was launched with.
+It is the one message for every end nobody here asked for: a worker that died, a guest that shut down and a guest that restarted.
+It does not say which, because the loop reads that from its own worker, or from its own process for a machine that is not in a jail, and does nothing while that machine runs.
+A message that reaches the host of another machine under the same name therefore ends, restarts and marks nothing.
+As first built a guest's own end was a message `guest_ended` that said how and was believed, so the watcher of a displaced host could release or restart a healthy machine.
+This build refuses that line, which hosts of earlier builds still send, as a call it does not know.
+The loop answers `worker_ended` by starting the machine again after a restart, as below, and otherwise by releasing what is left and ending.
+The watcher repeats the message, a second apart, until the loop has dealt with the end or the host's name is gone.
+As first built it connected once, so a host out of descriptors at that moment kept a machine that had ended, and one whose guest had restarted refused every request until it was destroyed.
 An inspection that finds the machine gone ends the host too, and this host releases the machine first and gives up its name last.
 It then closes the connection without an answer, which the caller reads as an unavailable machine, and the caller's next look finds no host.
 A host whose network lease the broker did not confirm released keeps its name and stays to ask again (ADR 0096), so there the caller is told of a failure and not yet of a lost machine.
+
+A jailed worker ends with its machine.
+A command, file, terminal, pause, resume, memory, workspace or checkpoint exchange that fails inside the worker ends the guest there, because its outcome is not certain.
+The worker answers that failure and then exits with status 10, so the watcher ends its host and the sandbox reads as lost.
+Status 10 names no end of the guest, so the machine is not started again.
+As first built the worker process stayed after its machine was gone, so a host that looked at the process took a dead machine for a running one.
+A worker whose launch failed never held a serving machine and is still ended by its host.
+The host may now leave just before the release that a failed command asks for is answered, so a caller whose release gets no answer looks again, and completes it as it does when it finds no host.
+
+An inspection therefore ends a machine whose worker is gone, and keeps one whose worker runs and gave no usable answer.
+A host stops using a machine after an exchange that timed out or whose reply did not fit, because a late reply would be read as the answer to the next request, and it never uses that machine again.
+The guest may still serve its network then, so a read must not end it.
+The inspection is refused as unavailable, the sandbox does not read as lost, and a stop or a destroy ends it by force.
+Every other request to that machine is refused as unavailable too, and a checkpoint as unconfirmed, except that a close of its egress window is still made.
+Before, a pause, a resume, a checkpoint, a resize, a tunnel and an egress change answered that the sandbox was not found, and a command could answer that it was not supported.
+An egress close answered as not found also counted as made, while the guest could still have been using the network.
+An inspection that comes before a worker that reported a failure has left is refused in the same way, and the next one reads the lost machine.
+As first built the inspection could not tell a machine that gave no answer from a dead one and released it.
+An inspection of a machine without `keep_alive` starts its 30 minutes again in this case too, so one that is polled stays until its caller ends it.
+A machine that is not in a jail is ended by its own process at that moment, so an inspection finds it gone.
 
 A guest that restarts itself ends its machine too, and its host starts the Instance again in place.
 That start boots the Generation with a new root disk and never the checkpoint or the suspension the machine came from.
@@ -102,4 +128,8 @@ None of this was exercised on a KVM host.
 The tests cover the request path, the pool claim, the idle decision, the wire frame, the revision and the refusal mapping, on a host without `/dev/kvm`.
 `a_host_ends_with_its_dead_worker` and `a_host_asked_to_stay_ends_with_its_dead_worker_too` in `crates/soma-local/src/backend/kvm/host/serve/worker_tests.rs` drive the serve loop and its watcher over a child process that lives and is then killed.
 `only_a_machine_that_was_given_no_saved_disk_is_started_again` in the same file holds which machines a guest restart ends.
-`a_refused_inspection_of_a_dead_machine_returns_once_its_host_cannot_be_found` in the same file holds the order in which an inspection ends one.
+`a_refused_inspection_of_a_dead_machine_returns_once_its_host_cannot_be_found` in the same file holds the order in which an inspection ends one, and `an_inspection_leaves_a_running_machine_that_stopped_answering` that it ends no running one.
+That test also holds what the other requests to such a machine answer.
+`only_an_operation_that_ended_a_ready_machine_loses_it` in `crates/soma-vmm/src/tests/pause.rs` holds which failures end a worker, over a test platform; the exit itself needs a machine that reached Ready, so no test here runs it.
+`a_cleanup_whose_host_leaves_without_an_answer_finds_nothing_left` in `crates/soma-local/src/backend/kvm/host/tests/liveness.rs` covers a release whose host leaves first.
+`the_watcher_says_that_the_machine_ended_until_it_is_heard` in `guest_end.rs` beside it covers a connect that fails and a line that is lost.

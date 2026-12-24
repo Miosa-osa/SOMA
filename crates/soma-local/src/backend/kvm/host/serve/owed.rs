@@ -100,7 +100,7 @@ fn settle_within(
                     }
                 }
                 // There is no machine left to end, or to start again.
-                Some(Call::Shutdown | Call::GuestEnded { .. } | Call::WorkerEnded) | None => {}
+                Some(Call::Shutdown | Call::WorkerEnded) | None => {}
                 Some(call) => {
                     let answer: Answer = requests::perform(backend, call);
                     let _ignored = channel::answer(&stream, &answer);

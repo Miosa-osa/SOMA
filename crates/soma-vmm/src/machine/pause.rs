@@ -22,8 +22,7 @@ impl Machine {
             return Ok(());
         }
         self.platform.pause().map_err(|failure| {
-            self.state = State::Failed;
-            self.guest = None;
+            self.lose();
             Failure::new(
                 FailureKind::PauseFailed,
                 FailurePhase::Pause,
@@ -53,8 +52,7 @@ impl Machine {
             return Ok(());
         }
         self.platform.resume().map_err(|failure| {
-            self.state = State::Failed;
-            self.guest = None;
+            self.lose();
             Failure::new(
                 FailureKind::ResumeFailed,
                 FailurePhase::Resume,

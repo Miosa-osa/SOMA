@@ -108,7 +108,7 @@ fn dispatch<F: SandboxFacade + ?Sized>(
             let stop = request.operation_id().clone();
             let outcome = facade
                 .stop(request)
-                .map_err(|f| destroy::ending_error(&f))?;
+                .map_err(|f| destroy::stopping_error(&f))?;
             crate::egress::forget(&instance_id);
             // The stop released the volume the sandbox was running with, and its answer says so:
             // the state a stopped sandbox's data is in is part of what a stop reports.

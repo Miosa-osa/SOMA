@@ -165,6 +165,15 @@ impl LocalRuntime {
         Ok(destroyed)
     }
 
+    /// Whether the store has any record of one Machine, whatever its phase.
+    ///
+    /// # Errors
+    ///
+    /// Returns the facade's typed managed failure when the store cannot be read.
+    pub fn has_record(&mut self, instance: &soma::InstanceId) -> Result<bool, ManagedFailure> {
+        self.engine.has_record(instance)
+    }
+
     /// Counts the durable records and names the ones that reached a terminal phase.
     ///
     /// # Errors

@@ -80,3 +80,33 @@ fn failed_resume_stays_reclaimable_and_is_not_replayed_as_success() {
     );
     machine.stop(stop([0x43; 16])).unwrap();
 }
+
+/// A worker ends with a machine that is lost, so a refusal and a launch that failed are not that.
+#[test]
+fn only_an_operation_that_ended_a_ready_machine_loses_it() {
+    let instance = launch().instance_id();
+    for stage in [TestStage::UserExecute, TestStage::Pause, TestStage::Resume] {
+        let mut machine = Machine::with_platform(DeterministicPlatform::failing_at(stage));
+        machine.launch(launch()).unwrap();
+        machine
+            .pause(InstanceId::new([0xaa; 16]).unwrap())
+            .unwrap_err();
+        assert!(!machine.is_lost(), "a refusal leaves the machine");
+        match stage {
+            TestStage::UserExecute => drop(machine.execute(execute([0x46; 16])).unwrap_err()),
+            TestStage::Pause => drop(machine.pause(instance).unwrap_err()),
+            _ => {
+                machine.pause(instance).unwrap();
+                assert!(!machine.is_lost());
+                machine.resume(instance).unwrap_err();
+            }
+        }
+        assert!(machine.is_lost());
+        machine.stop(stop([0x47; 16])).unwrap();
+        assert!(!machine.is_lost());
+    }
+
+    let mut machine = Machine::with_platform(DeterministicPlatform::failing_at(TestStage::Restore));
+    machine.launch(launch()).unwrap_err();
+    assert!(!machine.is_lost(), "nothing was ever there to lose");
+}

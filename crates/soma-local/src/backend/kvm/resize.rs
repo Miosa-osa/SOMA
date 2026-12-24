@@ -28,9 +28,8 @@ impl KvmBackend {
         instance: &InstanceId,
         request: ResizeRequest,
     ) -> Result<ResizeOutcome, ResizeFailure> {
-        let Some(live) = self.live_for(instance) else {
-            return Err(ResizeFailure::NotFound);
-        };
+        use ResizeFailure::{NotFound, Unavailable};
+        let live = self.addressed(instance, NotFound, Unavailable)?;
         let jailed = matches!(live.held, Held::Jailed(_));
         let host_pid = live.held.host_pid();
         let cpu = match request.cpu_count {

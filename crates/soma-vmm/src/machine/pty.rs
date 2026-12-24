@@ -21,8 +21,7 @@ impl Machine {
             return Err(instance_mismatch());
         }
         self.platform.pty(request.operation()).map_err(|failure| {
-            self.state = State::Failed;
-            self.guest = None;
+            self.lose();
             Failure::new(
                 FailureKind::ExecuteFailed,
                 FailurePhase::Execute,

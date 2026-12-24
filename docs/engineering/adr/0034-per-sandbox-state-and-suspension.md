@@ -242,6 +242,9 @@ Where this cut differs from the decision and the gates below, stated so nobody r
   So no sandbox of such a Generation can be suspended until a Suspension carries its volume or resumes over it, which is not designed.
 - A machine launched with an egress a window can open (`network.windowed`) is refused the same way and runs on.
   A Suspension does not record it, and as first built the resumed sandbox could never open a window, with nothing said.
+  The refusal is made by the machine host alone, so it holds only for a sandbox whose host was started by a build that has it.
+  A machine host outlives an upgrade of the service, and one started by an earlier build still suspends such a sandbox.
+  Launching the sandbox again after the upgrade ends that.
 - A paused machine is refused and stays paused.
   [ADR 0108](0108-local-suspension-custody-sealed-checkpoints-and-the-docker-contract.md) records how these refusals are made and what happened before.
 - A jailed machine refuses.

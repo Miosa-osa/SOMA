@@ -107,7 +107,7 @@ fn owned_by<F: SandboxFacade + ?Sized>(
     if let Err(failure) = import(facade) {
         drop(held);
         if claimed {
-            scope::release_launch(facade, instance, tenant);
+            super::ended::give_back(facade, instance);
         }
         return Err(refusal(failure));
     }

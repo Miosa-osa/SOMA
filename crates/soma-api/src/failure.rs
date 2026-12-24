@@ -20,10 +20,10 @@ pub fn named_codes_known() -> bool {
 
 /// Translates a facade managed failure into an HTTP refusal.
 ///
-/// Every code and message here is copied from the CLI's failure table rather than reworded, so
-/// the same engine condition reports identically whether an operator reached it through the CLI
-/// or through this service. Only the HTTP status is new, because the CLI carries a process exit
-/// code in its place.
+/// A code this table shares with the CLI's failure table means the same engine condition there. The
+/// tables are not identical: this one names some conditions the CLI reports under a broader code,
+/// words some messages for its own routes, and carries an HTTP status in place of the CLI's exit
+/// code. A failed stop is translated by [`stop_error`].
 #[must_use]
 pub fn managed_error(failure: &ManagedFailure) -> ApiError {
     let error = refusal(failure);
@@ -84,6 +84,24 @@ pub fn run_error(failure: &RunFailure) -> ApiError {
     run_kind_error(failure.kind())
 }
 
+/// Translates a failed stop, which differs from every other operation in one answer.
+///
+/// A stop that finds a command whose process died releases the sandbox and reports the
+/// interruption without recording itself; the identical stop sent again records it (ADR 0114).
+#[must_use]
+pub fn stop_error(failure: &RunFailure) -> ApiError {
+    match failure.kind() {
+        RunFailureKind::Interrupted => ApiError::new(
+            502,
+            "guest_interrupted",
+            "a command was interrupted and its sandbox released before this stop was recorded; \
+             send the stop again to record it",
+            true,
+        ),
+        kind => run_kind_error(kind),
+    }
+}
+
 fn run_kind_error(kind: RunFailureKind) -> ApiError {
     match kind {
         RunFailureKind::TimedOut => ApiError::new(
@@ -98,11 +116,12 @@ fn run_kind_error(kind: RunFailureKind) -> ApiError {
             "guest output exceeded its declared allowance",
             false,
         ),
+        // Finding it released the sandbox, so the same request sent again can only find none.
         RunFailureKind::Interrupted => ApiError::new(
             502,
             "guest_interrupted",
-            "guest execution was interrupted",
-            true,
+            "guest execution was interrupted and its sandbox released",
+            false,
         ),
         RunFailureKind::SpawnFailed { .. } => ApiError::new(
             400,
@@ -200,7 +219,8 @@ fn backend_error(kind: BackendFailureKind) -> ApiError {
         BackendFailureKind::PreparedNotOffered => ApiError::new(
             422,
             "prepared_not_offered",
-            "this host always builds this request on demand, and the create required a              prepared machine",
+            "this host always builds this request on demand, and the create required a \
+             prepared machine",
             false,
         ),
         BackendFailureKind::GuestAgentOutdated => ApiError::new(

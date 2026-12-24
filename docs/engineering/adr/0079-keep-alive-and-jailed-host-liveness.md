@@ -28,6 +28,8 @@ Two details of point 3 were changed by [ADR 0090](0090-keep-alive-required-prepa
 The watcher sends `Call::WorkerEnded` instead of `Call::Shutdown`, because the serve loop answers a shutdown request by carrying on when the machine is kept or not idle.
 An inspection that finds the worker dead releases the machine first, gives up the socket name last and then closes the connection without an answer, so the caller's next look finds no host.
 A host whose network release is unconfirmed keeps its name while it asks again.
+A worker whose machine ended after a failed operation now exits too, so its process stands for its machine.
+An inspection of a jailed machine whose worker runs and gave no usable answer is refused and ends nothing.
 
 A host that runs out of descriptors or memory while it accepts waits 50 milliseconds and accepts again.
 Before, that one failure released a healthy machine.

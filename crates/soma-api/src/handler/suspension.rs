@@ -190,7 +190,7 @@ pub(super) fn resume<F: SandboxFacade + ?Sized>(
     let outcome = facade.resume_suspension(&request).map_err(|failure| {
         drop(held);
         if claimed {
-            scope::release_launch(facade, &request.instance_id, &owner);
+            super::ended::give_back(facade, &request.instance_id);
         }
         refusal(&failure)
     })?;

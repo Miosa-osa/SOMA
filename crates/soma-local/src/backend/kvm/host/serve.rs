@@ -41,6 +41,8 @@ use crate::backend::kvm::{
     prepared,
 };
 
+use guest_end::End;
+
 use super::{
     Launched, channel, jail_record, window,
     wire::{Answer, Call, LaunchWire, Ready},
@@ -179,29 +181,42 @@ fn answer_until_released(
         Arc::clone(&worker),
     );
     worker.now(backend.worker_pid(instance));
-    guest_end::watch(socket.to_path_buf(), worker.pid());
+    guest_end::watch(socket.to_path_buf(), Arc::clone(&worker));
     // What shuts this machine's egress window without waiting for this loop.
     let watch = window::Watch::start(socket, instance, backend.egress_denier(instance));
     for mut stream in accept::connections(listener) {
         let Some(call) = requests::receive(&stream) else {
             continue;
         };
-        let ends = match call {
+        let ended = match call {
             // It may have waited behind a request that used the machine after it was sent.
-            Call::Shutdown => Some(idle::ends(
-                request.keep_alive,
-                idle::idle_secs(&activity, started),
-            )),
-            // The end of a machine asked to stay as well: nothing is left to keep.
-            Call::WorkerEnded => Some(worker.ended()),
+            Call::Shutdown
+                if idle::ends(request.keep_alive, idle::idle_secs(&activity, started)) =>
+            {
+                break;
+            }
+            Call::Shutdown => continue,
+            // Believed only of a machine this host sees ended: the watcher of a host whose name
+            // was taken reaches the host that took it. The end of a machine asked to stay ends
+            // its host as well, because nothing is left to keep.
+            Call::WorkerEnded => match guest_end::noted(worker.pid(), socket) {
+                None => continue,
+                end => end,
+            },
             _ => None,
         };
-        match ends {
-            Some(true) => break,
-            Some(false) => continue,
-            None => idle::stamp(&activity, started),
-        }
+        idle::stamp(&activity, started);
         watch.settle(backend, instance);
+        if let Some(end) = ended {
+            let again = end == End::Guest(GuestEnd::Reboot) && restart::may_start_again(request);
+            if restart::machine_ended(backend, socket, instance, again.then_some(&mut *restart)) {
+                worker.now(backend.worker_pid(instance));
+                watch.rebind(backend.egress_denier(instance));
+                idle::stamp(&activity, started);
+                continue;
+            }
+            return owed::leave(listener, socket, (backend, instance), watch, None);
+        }
         if let Call::SetEgress {
             instance_id,
             request,
@@ -210,20 +225,6 @@ fn answer_until_released(
             let flip = || backend.set_egress_resident(instance_id, *request);
             watch.answer(&mut stream, *request, flip);
             continue;
-        }
-        if let Call::GuestEnded { reboot } = call {
-            if !reboot {
-                let _ignored = std::fs::write(guest_end::shutdown_marker(socket), b"");
-            }
-            let again = reboot && restart::may_start_again(request);
-            if restart::guest_ended(backend, socket, instance, again.then_some(&mut *restart)) {
-                worker.now(backend.worker_pid(instance));
-                guest_end::watch(socket.to_path_buf(), worker.pid());
-                watch.rebind(backend.egress_denier(instance));
-                idle::stamp(&activity, started);
-                continue;
-            }
-            return owed::leave(listener, socket, (backend, instance), watch, None);
         }
         if let Call::Tunnel { instance_id, port } = &call {
             // The caller's connection becomes the tunnel, so it is handed over and the loop
@@ -242,6 +243,8 @@ fn answer_until_released(
             forced,
         } = &call
         {
+            // A command that shut the guest down is followed by this rather than by the watcher.
+            let _ended = guest_end::noted(worker.pid(), socket);
             let force = requests::force_for(*forced);
             let answer = requests::release(backend, instance_id, force, socket);
             let released = matches!(answer, Answer::Cleaned { .. });
@@ -254,11 +257,14 @@ fn answer_until_released(
         let is_inspect = matches!(call, Call::Inspect { .. });
         let answer = requests::perform(backend, call);
         if is_inspect && matches!(answer, Answer::Refused(_)) {
-            let end = guest_end::note_observed(worker.pid(), socket);
             // The machine is gone, so the name goes before the caller hears the refusal, which it
             // reads from its connection closing, and its next look finds no host. A restart is
-            // left to the watcher, whose message is on its way.
-            if end != Some(GuestEnd::Reboot) && !backend.worker_alive(instance) {
+            // left to the watcher, which says so until this loop has heard it. A worker that
+            // reports a failed operation has ended its machine and leaves right after, so one
+            // that runs gave no answer: its guest may still serve. A read does not end it; the
+            // refusal is answered, and a stop or a destroy ends it.
+            let end = guest_end::noted(worker.pid(), socket);
+            if end != Some(End::Guest(GuestEnd::Reboot)) && !backend.worker_alive(instance) {
                 let _ignored = jail_record::release(backend, instance, Force::Immediately, socket);
                 return owed::leave(listener, socket, (backend, instance), watch, Some(stream));
             }

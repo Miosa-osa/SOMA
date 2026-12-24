@@ -126,8 +126,8 @@ fn a_detached_volume_is_not_attached_again_by_a_guest_restart() {
     );
 }
 
-/// Listens as the daemon does, answers `replies`, one connection each, and then takes one more
-/// request that it never answers. It gives up after [`SILENCE`], so a caller with no limit fails
+/// Listens as the daemon does, answers `replies`, one connection and [`THOUGHT`] each, and then
+/// takes one more request that it never answers. It gives up after [`SILENCE`], so a caller with no limit fails
 /// its test and does not hang it.
 fn falls_silent(socket: &Path, replies: Vec<Reply>) {
     use rustix::net::{
@@ -142,6 +142,7 @@ fn falls_silent(socket: &Path, replies: Vec<Reply>) {
         for reply in replies {
             let connection = accept(&listener).expect("a request");
             recv(&connection, &mut [0_u8; 512], RecvFlags::empty()).expect("read");
+            std::thread::sleep(THOUGHT);
             send(&connection, &reply.encode(), SendFlags::empty()).expect("answered");
         }
         let _unanswered = accept(&listener);
@@ -150,6 +151,7 @@ fn falls_silent(socket: &Path, replies: Vec<Reply>) {
 }
 
 const SILENCE: Duration = Duration::from_secs(10);
+const THOUGHT: Duration = Duration::from_secs(2);
 
 /// The thread that waits for the store is the only one that answers for the Instance.
 #[test]
@@ -159,17 +161,17 @@ fn a_store_that_stops_answering_does_not_hold_the_host() {
         volume: soma_hostd::VolumeId::new([7; 16]).expect("volume"),
         state: VolumeState::Attached.code(),
     };
-    let (short, long) = (Duration::from_millis(200), SILENCE * 2);
-    // Silent at the first question, and then at the second: each has a limit of its own.
-    for (replies, limits) in [(vec![], (short, long)), (vec![owned], (long, short))] {
+    let limit = Duration::from_secs(3);
+    // Silent at the first question, and then at the second, which has only what the first left.
+    for replies in [vec![], vec![owned]] {
         let directory = tempfile::tempdir().expect("directory");
         let socket = directory.path().join("hostd.sock");
         falls_silent(&socket, replies);
         let started = std::time::Instant::now();
 
-        let disk = owned_volume(&instance, GIB, &socket, limits);
+        let disk = owned_volume(&instance, GIB, &socket, limit);
 
         assert_eq!(disk.err(), Some(BackendFailureKind::Unavailable));
-        assert!(started.elapsed() < SILENCE / 2, "the wait has a limit");
+        assert!(started.elapsed() < limit + THOUGHT, "one limit holds both");
     }
 }

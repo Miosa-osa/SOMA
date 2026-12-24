@@ -35,6 +35,8 @@ Both surfaces reported that failure as final.
   The code and the exit status are unchanged.
 - The MCP tool `soma_stop` no longer marks the same failure, of kind `internal`, as permanent.
 - Every other command and tool reports an interrupted command as not retryable, as before.
+- `soma-api` answers the same way: `502 guest_interrupted` has `retryable` true and the message above from `POST /v1/sandboxes/{instance}/stop`, and `retryable` false from every other route.
+  Before, it answered `retryable` true everywhere, which told the caller of a command to send again what can only find no sandbox.
 
 ## Consequences
 
@@ -63,6 +65,8 @@ The authors of the changes reported these tests as passing.
   Each asserts that the first answer is retryable and carries the receipt, and that the identical stop is then answered as stopped.
 - `a_command_that_finds_itself_abandoned_is_not_told_to_ask_again` in both files shows the same condition reported by the command itself is not retryable.
 - `a_stop_that_finds_an_interrupted_command_succeeds_when_sent_again` covers the engine behavior the mappings rest on, with a test backend.
+
+`only_a_stop_that_finds_an_abandoned_command_is_worth_sending_again` in `crates/soma-api/tests/command_stopped.rs` sends the engine's two failures through the HTTP routes.
 
 These replace two tests that read the mapping tables back and could not fail for what they named.
 A first version of them called `stop_failure` and `map_stop_failure` directly, so pointing either surface's stop at the general mapping again left them green.

@@ -149,28 +149,6 @@ pub(super) fn unowned_here<F: SandboxFacade + ?Sized>(
             .map_err(|failure| managed_error(&failure))?)
 }
 
-/// Gives back the identity a failed launch, attach or import took, unless a sandbox or a volume of
-/// the tenant is there, or other work on the same identity relies on the owner recorded here.
-///
-/// The caller lets go of its own hold on the identity ([`crate::owners::launching`]) first.
-/// What a launch that could not finish its cleanup left is still the tenant's to destroy or retry;
-/// without an owner only the platform could reach it.
-pub(super) fn release_launch<F: SandboxFacade + ?Sized>(
-    facade: &mut F,
-    identity: &InstanceId,
-    tenant: &TenantId,
-) {
-    let Some(_alone) = crate::owners::releasing(identity) else {
-        return;
-    };
-    if tenant.is_platform()
-        || matches!(facade.holds(identity), Ok(false))
-            && !super::volume::may_have_one(facade, identity, tenant)
-    {
-        release(facade, Resource::Sandbox, identity.as_str());
-    }
-}
-
 /// The sandboxes on this host that are not ending and that no owner record names.
 ///
 /// Every tenant reads such a sandbox as absent, so each is named on the service's log when it

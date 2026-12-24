@@ -196,6 +196,10 @@ impl SandboxFacade for LocalFacade {
         }
     }
 
+    fn has_record(&mut self, instance_id: &soma::InstanceId) -> Result<bool, ManagedFailure> {
+        self.runtime.has_record(instance_id)
+    }
+
     fn terminal_census(&mut self) -> Result<soma::TerminalCensus, ManagedFailure> {
         self.runtime.terminal_census()
     }

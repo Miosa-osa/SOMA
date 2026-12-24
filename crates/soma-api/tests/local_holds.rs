@@ -27,6 +27,8 @@ fn an_identity_with_no_record_is_not_held_and_one_with_an_unreadable_record_is_n
         .expect("the record is written");
 
     assert_eq!(facade.holds(&absent), Ok(false));
+    assert_eq!(facade.has_record(&absent), Ok(false));
+    assert_eq!(facade.has_record(&unreadable), Ok(true));
     assert!(
         matches!(
             facade.holds(&unreadable),

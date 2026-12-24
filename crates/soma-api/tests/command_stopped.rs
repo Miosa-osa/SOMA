@@ -15,6 +15,10 @@ mod support;
 #[path = "../../soma/tests/support/mod.rs"]
 mod engine_support;
 
+/// A sandbox whose command's process died, on the same engine.
+#[path = "../../soma-cli/src/app/failure_tests/abandoned.rs"]
+mod abandoned;
+
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use soma::{
     DirectCommand, Engine, ExecuteMachineRequest, ExecutionLimits, InstanceId,
@@ -115,4 +119,24 @@ fn a_refusal_with_no_output_carries_no_result() {
 
     assert_eq!(status, 404);
     assert!(body["result"].is_null());
+}
+
+/// Finding a command whose process died releases the sandbox, so the same command can never run.
+/// This route said it was worth sending again while the CLI and the MCP server said it was not.
+/// Only a stop is, as there: the identical stop then records the sandbox as stopped.
+#[test]
+fn only_a_stop_that_finds_an_abandoned_command_is_worth_sending_again() {
+    let engine = || abandoned::engine_after_an_abandoned_command();
+    let command = engine().execute_machine(abandoned::abandoned_command());
+    let (status, body) = run(command.expect_err("the command's process died"));
+    assert_eq!((status, &body["error"]["retryable"]), (502, &false.into()));
+    assert_eq!(body["error"]["code"], "guest_interrupted");
+
+    let stop = soma::StopMachineRequest::new(abandoned::operation('5'), abandoned::instance());
+    let mut facade = FakeFacade::new(Mode::Succeed);
+    facade.stop_failure = Some(engine().stop_machine(stop).expect_err("the same"));
+    let path = format!("/v1/sandboxes/{FIXTURE_INSTANCE_ID}/stop");
+    let (status, body) = call(&mut facade, &identified("POST", &path, ""));
+    assert_eq!((status, &body["error"]["retryable"]), (502, &true.into()));
+    assert_eq!(body["error"]["code"], "guest_interrupted");
 }

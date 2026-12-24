@@ -209,6 +209,10 @@ impl<F: SandboxFacade> SandboxFacade for FacadeLease<F> {
         self.deref_mut().holds(instance_id)
     }
 
+    fn has_record(&mut self, instance_id: &soma::InstanceId) -> Result<bool, ManagedFailure> {
+        self.deref_mut().has_record(instance_id)
+    }
+
     fn terminal_census(&mut self) -> Result<soma::TerminalCensus, ManagedFailure> {
         self.deref_mut().terminal_census()
     }

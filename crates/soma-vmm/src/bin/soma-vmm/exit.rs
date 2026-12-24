@@ -25,5 +25,7 @@ pub const SUPERVISOR_GONE: i32 = 7;
 pub const GUEST_POWER_OFF: i32 = 8;
 /// The guest restarted the machine from inside, as `GUEST_REBOOT_STATUS`.
 pub const GUEST_REBOOT: i32 = 9;
+/// An operation on the machine failed and ended it, so this worker holds nothing any more.
+pub const MACHINE_LOST: i32 = 10;
 /// The build target is not one this worker runs on.
 pub const UNSUPPORTED: i32 = 6;

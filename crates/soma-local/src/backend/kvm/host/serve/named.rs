@@ -63,15 +63,6 @@ impl Worker {
         Some(self.0.load(Ordering::Acquire)).filter(|pid| *pid > 0)
     }
 
-    /// Whether there was a worker and it no longer runs.
-    ///
-    /// The loop asks this before it ends on a message that says so: the watcher of a host whose
-    /// name was taken reaches the host that took it, whose own worker still runs.
-    pub(super) fn ended(&self) -> bool {
-        self.pid()
-            .is_some_and(|pid| !super::guest_end::worker_is_running(pid))
-    }
-
     /// Kills the worker, if it still runs, without reaping it: the release does that.
     ///
     /// The release may reap it at any moment, after which its number can be another process's.

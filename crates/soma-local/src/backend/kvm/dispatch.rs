@@ -241,14 +241,7 @@ impl KvmBackend {
         let outcome = match self.hosted_directory() {
             None => self.cleanup_resident(&instance, force),
             Some(directory) => {
-                let forced = matches!(force, Force::Immediately);
-                match host::cleanup(&directory, &instance, forced) {
-                    Ok(evidence) => Ok(evidence),
-                    Err(HostFailure::Absent) => {
-                        self.release_unserved(&directory, &instance, forced)
-                    }
-                    Err(HostFailure::Refused(kind)) => Err(kind),
-                }
+                self.release_hosted(&directory, &instance, matches!(force, Force::Immediately))
             }
         };
         let evidence = outcome.map_err(|kind| self.fail(operation, kind))?;

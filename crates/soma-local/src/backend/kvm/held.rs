@@ -44,7 +44,7 @@ impl Held {
         }
     }
 
-    /// Whether the underlying VM worker process is still running.
+    /// Whether the process holding the machine still runs; a jailed worker ends with its machine.
     pub(super) fn worker_alive(&self) -> bool {
         match self {
             Self::Resident(session) => session.is_usable(),

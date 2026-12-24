@@ -3,7 +3,7 @@
 use std::{
     num::NonZeroU64,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use soma::{BackendFailureKind, InstanceId, VolumeAttachment};
@@ -21,11 +21,11 @@ use super::Live;
 
 type Transition = Result<Reply, BackendFailureKind>;
 
-/// How long a restart waits for the store to say what the Instance owns, a read of its records.
-const OWNED_WITHIN: Duration = Duration::from_secs(10);
-/// How long a restart waits for the store to open the volume, which checks and may repair its
-/// filesystem first. The host answers nobody meanwhile, so it is not longer.
-const OPENED_WITHIN: Duration = Duration::from_secs(120);
+/// How long a restart waits for the store in all: to say what the Instance owns, and to open that
+/// volume, which checks and may repair its filesystem first. Either question also waits for a
+/// check of the same volume that another request started, so they share one limit. The host
+/// answers nobody meanwhile, so it is not longer.
+const CONFIRMED_WITHIN: Duration = Duration::from_secs(120);
 
 /// What a machine's workspace device stands on, read when its guest ends it to start again.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -64,36 +64,32 @@ impl Workspace {
         let socket = socket.ok_or(BackendFailureKind::Unavailable)?;
         // The store opens no volume a machine this process aborted still holds.
         held::finish_released();
-        owned_volume(
-            instance,
-            size_class_gib,
-            socket,
-            (OWNED_WITHIN, OPENED_WITHIN),
-        )
+        owned_volume(instance, size_class_gib, socket, CONFIRMED_WITHIN)
     }
 }
 
 /// The attached volume the store at `socket` says `instance` owns, asked for and then opened
-/// within the two limits.
+/// before `limit` is over.
 fn owned_volume(
     instance: &InstanceId,
     size_class_gib: u32,
     socket: &Path,
-    (owned_within, opened_within): (Duration, Duration),
+    limit: Duration,
 ) -> Result<VolumeAttachment, BackendFailureKind> {
     let instance = soma_hostd::InstanceId::from_hex(instance.as_str())
         .map_err(|_| BackendFailureKind::WorkloadRejected)?;
-    let ask = |request, limit| {
-        HostClient::connect_within(socket, limit)
+    let asked = Instant::now();
+    let ask = |request| {
+        HostClient::connect_within(socket, limit.saturating_sub(asked.elapsed()))
             .and_then(|host| host.call(&request))
             .map_err(|_| BackendFailureKind::Unavailable)
     };
     // Opening a volume attaches it, so whether it is attached is read before.
-    let owned = match ask(Request::VolumeOwned { instance }, owned_within)? {
+    let owned = match ask(Request::VolumeOwned { instance })? {
         Reply::VolumeOwned { volume, state } if state == VolumeState::Attached.code() => volume,
         _ => return Err(BackendFailureKind::ResourceConflict),
     };
-    match ask(Request::VolumeOpen { instance }, opened_within)? {
+    match ask(Request::VolumeOpen { instance })? {
         Reply::VolumeOpened {
             volume,
             size_class_gib: opened,

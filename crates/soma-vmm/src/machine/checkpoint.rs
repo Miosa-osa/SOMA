@@ -82,8 +82,7 @@ impl Machine {
         match self.platform.checkpoint(job, deadline) {
             Ok(digest) => Ok((instance, digest)),
             Err(CheckpointJobError::SourceUnconfirmed) => {
-                self.state = State::Failed;
-                self.guest = None;
+                self.lose();
                 Err(CheckpointJobError::SourceUnconfirmed)
             }
             Err(error) => Err(error),

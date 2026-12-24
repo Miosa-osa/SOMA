@@ -83,8 +83,10 @@ fn a_destroy_replays_until_its_record_is_released_and_then_reads_as_never_create
         .destroy_machine(destroy('2', instance()))
         .expect("an exact repeat replays while the record is retained");
     assert_eq!(first, replay);
+    assert_eq!(engine.has_record(&instance()), Ok(true));
 
     engine.release_machine(&instance()).expect("release");
+    assert_eq!(engine.has_record(&instance()), Ok(false));
 
     assert!(not_found(&engine.destroy_machine(destroy('2', instance()))));
     assert!(not_found(&engine.destroy_machine(destroy('4', instance()))));
@@ -129,6 +131,7 @@ fn an_undecodable_record_is_counted_and_never_released() {
 
     let census = engine.terminal_census().expect("census");
     assert_eq!(census.records(), 1);
+    assert_eq!(engine.has_record(&other_instance()), Ok(true));
     assert!(census.terminal().is_empty());
     assert!(matches!(
         engine.release_machine(&other_instance()),

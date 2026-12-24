@@ -33,14 +33,15 @@ A volume that the service has recorded for another tenant, or for none, is left 
 
 ### A failed launch or attach keeps an owner that others rely on
 
-A create, a fork, a resume of a Suspension, an attach or an import that fails gives back the identity it had claimed (`release_launch` in `crates/soma-api/src/handler/scope.rs`).
+A create, a fork, a resume of a Suspension, an attach or an import that fails gives back the identity it had claimed (`give_back` in `crates/soma-api/src/handler/ended.rs`).
 Before, an attach or an import that failed did so even when the same tenant had created that sandbox meanwhile, which left a running sandbox with no owner.
 
 - The owner stays while another launch or attach of the same identity is at work in the service.
-- It stays while the host holds a sandbox of that identity or a volume of that tenant is bound to it, or while the host does not say.
+- It stays while the host has any record of a sandbox of that identity, an ended one included, or a volume of that tenant is bound to it, or while the host does not say.
   A host whose volume root is not on its encrypted mount says that there is no volume, which [ADR 0053](0053-durable-data-volume.md) records as a limit.
   The question about the volume is one more request to `soma-hostd` for each such failure.
-- When two of them overlap and both fail, the tenant can stay on record as the owner of an identity nothing uses, and another tenant that names it is refused.
+- An owner that stays for one of these reasons is given back by the service's sweep once none of them holds ([ADR 0055](0055-release-terminal-machine-records.md)).
+  As first built, two of them that overlapped and both failed could leave the tenant on record as the owner of an identity nothing used, for good.
 
 ### What a resize answers
 

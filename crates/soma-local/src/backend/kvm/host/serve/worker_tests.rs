@@ -5,6 +5,7 @@
 
 use std::{
     ffi::OsStr,
+    io::Write as _,
     os::unix::net::UnixStream,
     process::Command,
     sync::mpsc::{Receiver, channel},
@@ -68,15 +69,23 @@ fn a_host_stays_for_a_live_worker_and_ends_with_a_dead_one(keep_alive: bool) {
         Jailed::for_test_with_pid(socket, Some(pid))
     });
 
-    // A line that says what is not so, as one meant for another host of this name does.
+    // Lines that say what is not so, as those meant for another host of this name do. A host of
+    // an earlier build sends the last two.
     let socket = channel::socket_path(directory.path(), &instance);
-    let mut stray = UnixStream::connect(socket).expect("the host serves");
-    channel::write_line(&mut stray, &Call::WorkerEnded).expect("written");
+    for line in [
+        r#""worker_ended""#,
+        r#"{"guest_ended":{"reboot":true}}"#,
+        r#"{"guest_ended":{"reboot":false}}"#,
+    ] {
+        let mut stray = UnixStream::connect(&socket).expect("the host serves");
+        writeln!(stray, "{line}").expect("written");
+    }
     // Longer than several looks of the watcher.
     assert!(
         leaving.recv_timeout(Duration::from_millis(300)).is_err(),
         "the worker lives, so its host stays"
     );
+    assert!(!guest_end::shutdown_marker(&socket).exists());
     assert!(host::inspect(directory.path(), &instance).is_ok());
 
     worker.kill().expect("the worker is killed");
@@ -132,6 +141,79 @@ fn only_a_machine_that_was_given_no_saved_disk_is_started_again() {
         }
         worker.wait().expect("reaped");
     }
+}
+
+/// A power-off is told from a lost machine by the marker, which is there once the host is not.
+#[test]
+fn a_host_whose_guest_powered_off_leaves_its_marker() {
+    let directory = tempfile::tempdir().expect("directory");
+    let status = soma_vmm::sandbox::guest_end::status(GuestEnd::PowerOff);
+    let mut worker = Command::new("sh")
+        .args(["-c", &format!("exit {status}")])
+        .spawn()
+        .expect("a worker");
+    let pid = i32::try_from(worker.id()).expect("a pid");
+    let (instance, leaving) = serving(directory.path(), true, move |socket| {
+        Jailed::for_test_with_pid(socket, Some(pid))
+    });
+    assert_eq!(leaving.recv_timeout(Duration::from_secs(20)), Ok(RELEASED));
+    let socket = channel::socket_path(directory.path(), &instance);
+    assert!(guest_end::shutdown_marker(&socket).exists());
+    worker.wait().expect("reaped");
+}
+
+/// A machine whose worker runs and gave no answer is refused, and reading it does not end it. No
+/// request takes it for absent, because it still has to be destroyed.
+#[test]
+fn an_inspection_leaves_a_running_machine_that_stopped_answering() {
+    let directory = tempfile::tempdir().expect("directory");
+    let (instance, leaving) = serving(directory.path(), true, |socket| {
+        let mut jailed = Jailed::for_test(socket);
+        jailed.poison(BackendFailureKind::Unavailable);
+        jailed
+    });
+
+    for _again in 0..2 {
+        assert!(matches!(
+            host::inspect(directory.path(), &instance),
+            Err(host::HostFailure::Refused(BackendFailureKind::Unavailable))
+        ));
+    }
+    assert_eq!(
+        host::liveness(directory.path(), &instance),
+        SandboxLiveness::Live
+    );
+    let (directory_path, asked) = (directory.path(), &instance);
+    let operation = host::tests::launch_wire(true).operation_id;
+    assert_eq!(
+        host::pause(directory_path, asked),
+        Err(crate::PauseFailure::Unavailable)
+    );
+    assert_eq!(
+        host::resume(directory_path, asked),
+        Err(crate::PauseFailure::Unavailable)
+    );
+    assert_eq!(
+        host::checkpoint(directory_path, asked, &operation),
+        Err(crate::CheckpointFailure::Unconfirmed)
+    );
+    assert_eq!(
+        host::resize(directory_path, asked, crate::ResizeRequest::default()),
+        Err(crate::ResizeFailure::Unavailable)
+    );
+    let egress = |open| crate::EgressSetRequest { open, dns: false };
+    assert_eq!(
+        host::set_egress(directory_path, asked, egress(true)),
+        Err(crate::EgressSetFailure::Unavailable)
+    );
+    // A close is looked at, and this machine has no window to close.
+    assert_eq!(
+        host::set_egress(directory_path, asked, egress(false)),
+        Err(crate::EgressSetFailure::NotWindowed)
+    );
+    assert!(leaving.try_recv().is_err(), "the host keeps the machine");
+    assert!(host::cleanup(directory.path(), &instance, false).is_ok());
+    assert_eq!(leaving.recv_timeout(Duration::from_secs(20)), Ok(RELEASED));
 }
 
 /// The engine reads a refused inspection and then looks for the host: one that still answered

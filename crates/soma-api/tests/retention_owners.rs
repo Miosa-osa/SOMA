@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use soma::InstanceId;
 use soma_api::{
     FacadePool,
-    owners::{Resource, releasing},
+    owners::{Owners, Resource, releasing},
     retention::{Retention, Sweep, sweep},
     volumes::VolumeClient,
 };
@@ -77,10 +77,12 @@ fn the_record_sweep_keeps_the_owner_a_volume_still_relies_on() {
     let pool = ended(std::slice::from_ref(&id));
     let nowhere = VolumeClient::at(Some("/nonexistent/soma-hostd.sock".into()));
     with(&pool, |facade| facade.volume_daemon = Some(nowhere));
-    assert_eq!(swept(&pool).released, 0, "an unanswered read keeps it");
+    assert_eq!(swept(&pool).released, 1, "a record needs no answer");
+    swept(&pool);
+    assert_eq!(owner(&pool, &id).as_deref(), Some(OWNER), "unanswered");
     with(&pool, |facade| facade.volume_daemon = None);
-    assert_eq!(swept(&pool).released, 1);
-    assert_eq!(owner(&pool, &id).as_deref(), Some(OWNER));
+    swept(&pool);
+    assert_eq!(owner(&pool, &id).as_deref(), Some(OWNER), "still bound");
 
     destroy_volume(&pool, &id);
     assert_eq!(owner(&pool, &id), None);
@@ -93,7 +95,6 @@ fn an_owner_a_volumes_destroy_could_not_give_back_goes_with_the_next_sweep() {
     let id = identity('e');
     let pool = ended(std::slice::from_ref(&id));
     assert_eq!(swept(&pool).released, 1);
-    with(&pool, |facade| facade.ended.clear());
 
     let held = releasing(&id).expect("nothing else holds it");
     destroy_volume(&pool, &id);
@@ -104,14 +105,85 @@ fn an_owner_a_volumes_destroy_could_not_give_back_goes_with_the_next_sweep() {
     assert_eq!(owner(&pool, &id), None);
 }
 
+/// The volume of an ended sandbox was attached to another one, and only the destroy of a volume
+/// still bound to the first identity ever gave that one back, so its owner stayed for good.
+#[test]
+fn an_owner_whose_volume_moved_to_another_sandbox_goes_with_the_next_sweep() {
+    let id = identity('9');
+    let pool = ended(std::slice::from_ref(&id));
+    swept(&pool);
+    swept(&pool);
+    assert_eq!(owner(&pool, &id).as_deref(), Some(OWNER), "still bound");
+
+    with(&pool, |facade| facade.owned = None);
+    swept(&pool);
+    assert_eq!(owner(&pool, &id), None);
+}
+
+/// The destroy of a volume took the owner while the ended sandbox's record was there, and the
+/// sandbox's own destroy, sent again, was answered `404` instead of its receipt.
+#[test]
+fn a_volume_destroyed_before_its_sandboxs_record_is_released_leaves_the_owner_to_the_record() {
+    let id = identity('8');
+    let pool = ended(std::slice::from_ref(&id));
+    destroy_volume(&pool, &id);
+    assert_eq!(owner(&pool, &id).as_deref(), Some(OWNER));
+    let again = as_tenant(
+        OWNER,
+        "DELETE",
+        &format!("/v1/sandboxes/{}", id.as_str()),
+        "",
+    );
+    assert_eq!(with(&pool, |facade| call(facade, &again).0), 200);
+
+    swept(&pool);
+    swept(&pool);
+    assert_eq!(owner(&pool, &id), None);
+}
+
+/// An attach the host daemon never answered kept the owner it had just recorded, and nothing asked
+/// again, neither in the process that recorded it nor in the next one.
+#[test]
+fn an_owner_an_unanswered_attach_recorded_goes_with_a_sweep_of_the_next_process() {
+    let id = identity('7');
+    let root = std::env::temp_dir().join(format!("soma-kept-owner-{}", std::process::id()));
+    let _ignored = std::fs::remove_dir_all(&root);
+    let mut facade = FakeFacade::new(Mode::Succeed);
+    facade.owners = Owners::in_directory(root.clone());
+    facade.volume_daemon = Some(VolumeClient::at(Some("/nonexistent/hostd.sock".into())));
+    facade.volume_meanwhile = Some(Box::new(|| Some(soma_hostd::FailureCode::VolumeBusy)));
+    let named = id.as_str();
+    let attach = format!(
+        r#"{{"operation_id":"{named}","instance_id":"{named}","volume_id":"{VOLUME}","request_fingerprint":"{named}{named}","tenant":"{OWNER}"}}"#
+    );
+    let attach = as_tenant(OWNER, "POST", "/v1/volumes/attach", &attach);
+    assert_eq!(call(&mut facade, &attach).0, 409);
+    drop(facade);
+
+    let pool = ended(&[]);
+    with(&pool, |facade| {
+        facade.owned = None;
+        facade.owners = Owners::in_directory(root.clone());
+    });
+    assert_eq!(
+        owner(&pool, &id).as_deref(),
+        Some(OWNER),
+        "nobody could say"
+    );
+    swept(&pool);
+    assert_eq!(owner(&pool, &id), None);
+    let _ignored = std::fs::remove_dir_all(&root);
+}
+
 /// The sweep waited without end for a daemon that listens and never answers, so no record was
-/// released again. It waits once, and what needs no answer is released all the same.
+/// released again. It waits once in each sweep, about the next owner each time, and every record
+/// is released all the same.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_host_daemon_that_never_answers_costs_a_sweep_one_bounded_read() {
     use rustix::net::{
-        AddressFamily, SocketAddrUnix, SocketFlags, SocketType, accept_with, bind, listen,
-        socket_with,
+        AddressFamily, RecvFlags, SocketAddrUnix, SocketFlags, SocketType, accept_with, bind,
+        listen, recv, socket_with,
     };
     let socket = std::env::temp_dir().join(format!("soma-silent-{}.sock", std::process::id()));
     let _ignored = std::fs::remove_file(&socket);
@@ -135,14 +207,27 @@ fn a_host_daemon_that_never_answers_costs_a_sweep_one_bounded_read() {
     });
     // On its own thread, so a sweep with no bound shows up as a missing answer.
     let (sender, receiver) = std::sync::mpsc::channel();
-    std::thread::spawn(move || sender.send(swept(&pool)));
+    std::thread::spawn(move || {
+        let open = || pool.acquire_timeout(Duration::ZERO).map(Box::new);
+        let mut retention = Retention::new(Duration::ZERO);
+        let mut released = 0;
+        for _ in 0..3 {
+            let done = sweep(&mut retention, &open, Instant::now());
+            released += done.expect("a sweep").released;
+        }
+        sender.send(released)
+    });
     let done = receiver.recv_timeout(Duration::from_secs(20));
     let _ignored = std::fs::remove_file(&socket);
-    assert_eq!(done.expect("the sweep ended").released, 1);
+    assert_eq!(done.expect("the sweeps ended"), 3);
 
-    let mut asked = 0;
-    while accept_with(&listener, SocketFlags::CLOEXEC).is_ok() {
-        asked += 1;
+    // The first sweep found every record in place and had nothing to ask.
+    for named in [0xaa, 0xbb] {
+        let asked = accept_with(&listener, SocketFlags::CLOEXEC).expect("a question");
+        let mut frame = [0; 256];
+        let (_, length) = recv(&asked, &mut frame[..], RecvFlags::empty()).expect("a frame");
+        let about = |window: &[u8]| *window == [named; 16];
+        assert!(frame[..length].windows(16).any(about), "{named:x}");
     }
-    assert_eq!(asked, 1);
+    assert!(accept_with(&listener, SocketFlags::CLOEXEC).is_err());
 }

@@ -37,7 +37,7 @@ pub(super) fn create<F: SandboxFacade + ?Sized>(
     );
     if claimed && created.is_err() {
         drop(held);
-        super::scope::release_launch(facade, &instance_id, tenant);
+        super::ended::give_back(facade, &instance_id);
     }
     created
 }

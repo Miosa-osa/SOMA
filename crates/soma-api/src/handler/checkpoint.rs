@@ -175,7 +175,7 @@ pub(super) fn fork<F: SandboxFacade + ?Sized>(
         .map_err(|failure| {
             drop(held);
             if claimed {
-                super::scope::release_launch(facade, &destination, tenant);
+                super::ended::give_back(facade, &destination);
             }
             super::managed_error(&failure)
         })?;

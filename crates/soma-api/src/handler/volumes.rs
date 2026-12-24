@@ -93,7 +93,7 @@ pub(super) fn serve<F: SandboxFacade + ?Sized>(
     let (report, _alone) = served.inspect_err(|_| {
         if let Some(identity) = &reserved {
             drop(held.take());
-            scope::release_launch(facade, identity, tenant);
+            super::ended::give_back(facade, identity);
         }
     })?;
     match operation {
@@ -104,7 +104,9 @@ pub(super) fn serve<F: SandboxFacade + ?Sized>(
         }
         VolumeOperation::Destroy => {
             scope::release(facade, Resource::Volume, volume);
-            super::ended::release_after_volume(facade, instance);
+            if let Ok(identity) = InstanceId::new(instance) {
+                super::ended::give_back(facade, &identity);
+            }
         }
         VolumeOperation::Detach | VolumeOperation::Read => {}
     }

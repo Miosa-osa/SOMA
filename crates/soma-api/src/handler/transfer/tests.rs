@@ -64,7 +64,7 @@ impl SandboxFacade for Host {
         unreachable!("one record is read")
     }
     fn terminal_census(&mut self) -> Result<soma::TerminalCensus, ManagedFailure> {
-        unreachable!("the sweep counts")
+        Ok(soma::TerminalCensus::default())
     }
     fn release(&mut self, _: &InstanceId) -> Result<soma::MachineRelease, ManagedFailure> {
         unreachable!("the sweep releases")

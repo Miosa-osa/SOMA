@@ -128,6 +128,30 @@ impl Owners {
         }
     }
 
+    /// Every identity an owner is recorded for, in no order.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of a directory that exists but cannot be read.
+    pub fn identities(&self, resource: Resource) -> io::Result<Vec<String>> {
+        let Some(root) = &self.root else {
+            let records = self.records();
+            let named = records.keys().filter(|(kind, _)| *kind == resource);
+            return Ok(named.map(|(_, identity)| identity.clone()).collect());
+        };
+        let entries = match fs::read_dir(root.join(resource.directory())) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            entries => entries?,
+        };
+        let mut identities = Vec::new();
+        for entry in entries {
+            // A name that is no identity is a record still being written, or one a crash left so.
+            let name = entry?.file_name().into_string().ok();
+            identities.extend(name.filter(|name| key(name).as_ref() == Some(name)));
+        }
+        Ok(identities)
+    }
+
     /// What `tenant` may see of one identity.
     ///
     /// # Errors

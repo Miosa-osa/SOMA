@@ -24,8 +24,7 @@ impl Machine {
             return Err(lifecycle_failure());
         }
         self.platform.change_workspace(change).map_err(|_| {
-            self.state = State::Failed;
-            self.guest = None;
+            self.lose();
             lifecycle_failure()
         })
     }

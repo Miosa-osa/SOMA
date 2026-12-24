@@ -108,3 +108,14 @@ fn a_launch_a_termination_claimed_is_a_settled_refusal() {
     assert_eq!(error.body().code, "state_conflict");
     assert!(!error.body().retryable);
 }
+
+/// The source's own indentation was sent to the caller in the middle of the sentence.
+#[test]
+fn a_required_preparation_refusal_reads_as_one_sentence() {
+    let error = backend_error(BackendFailureKind::PreparedNotOffered);
+    assert!(
+        !error.body().message.contains("  "),
+        "{}",
+        error.body().message
+    );
+}

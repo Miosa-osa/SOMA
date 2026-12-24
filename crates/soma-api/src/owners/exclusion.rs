@@ -1,7 +1,7 @@
 //! Keeps the record sweep and a launch of the same identity out of each other's way.
 //!
-//! A launch claims its owner before it writes its record, and the sweep releases an ended record
-//! and then forgets its owner. Interleaved, the sweep would forget the owner the launch had just
+//! A launch claims its owner before it writes its record, and the sweep forgets the owner of an
+//! identity that has none. Interleaved, the sweep would forget the owner the launch had just
 //! relied on and leave a running sandbox nobody but the platform can reach. Both run in this one
 //! process, so the exclusion is held in its memory.
 

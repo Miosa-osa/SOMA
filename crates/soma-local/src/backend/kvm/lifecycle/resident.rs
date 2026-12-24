@@ -2,11 +2,11 @@
 
 use soma::{
     BackendFailureKind, CleanupDisposition, CleanupEvidence, EffectiveNetwork, InstanceId,
-    MachineState, NetworkCleanupEvidence,
+    MachineState, NetworkCleanupEvidence, SandboxLiveness,
 };
 use soma_guest::GuestCommand;
 
-use crate::backend::kvm::KvmBackend;
+use crate::backend::kvm::{KvmBackend, host};
 
 use super::super::evidence::command_status;
 use super::{COMMAND_CEILING, Force, Ran, lookup};
@@ -46,11 +46,10 @@ impl KvmBackend {
         instance: &InstanceId,
         port: u16,
     ) -> Result<std::os::fd::OwnedFd, crate::TunnelFailure> {
-        let Some(live) = self.live_for(instance) else {
-            return Err(crate::TunnelFailure::NotFound);
-        };
+        use crate::TunnelFailure::{NotFound, Unavailable};
+        let live = self.addressed(instance, NotFound, Unavailable)?;
         if live.paused {
-            return Err(crate::TunnelFailure::Unavailable);
+            return Err(Unavailable);
         }
         live.egress.connect_guest(port)
     }
@@ -59,12 +58,9 @@ impl KvmBackend {
         &mut self,
         instance: &InstanceId,
     ) -> Result<(), crate::PauseFailure> {
-        let live = self
-            .live_for(instance)
-            .ok_or(crate::PauseFailure::NotFound)?;
-        live.held
-            .pause()
-            .map_err(|_| crate::PauseFailure::Unavailable)?;
+        use crate::PauseFailure::{NotFound, Unavailable};
+        let live = self.addressed(instance, NotFound, Unavailable)?;
+        live.held.pause().map_err(|_| Unavailable)?;
         live.paused = true;
         Ok(())
     }
@@ -73,12 +69,11 @@ impl KvmBackend {
         &mut self,
         instance: &InstanceId,
     ) -> Result<(), crate::ResumeFailure> {
-        let live = self
-            .live_for(instance)
-            .ok_or(crate::ResumeFailure::NotFound)?;
+        use crate::PauseFailure::{NotFound, Unavailable};
+        let live = self.addressed(instance, NotFound, Unavailable)?;
         live.held.resume().map_err(|error| {
             eprintln!("soma: resident resume refused: {error:?}");
-            crate::ResumeFailure::Unavailable
+            Unavailable
         })?;
         live.paused = false;
         Ok(())
@@ -89,9 +84,8 @@ impl KvmBackend {
         instance: &InstanceId,
         operation: &soma::OperationId,
     ) -> Result<crate::CheckpointReceipt, crate::CheckpointFailure> {
-        let live = self
-            .live_for(instance)
-            .ok_or(crate::CheckpointFailure::NotFound)?;
+        use crate::CheckpointFailure::{NotFound, Unconfirmed};
+        let live = self.addressed(instance, NotFound, Unconfirmed)?;
         // The checkpoint records the launch policy, but it cannot restore a window's
         // current posture or deadline. Capture must refuse before it can publish state
         // that a later fixed-policy restore might reopen.
@@ -99,9 +93,7 @@ impl KvmBackend {
             return Err(crate::CheckpointFailure::Unsupported);
         }
         self.capture_at_boot_memory(instance, |backend| {
-            let live = backend
-                .live_for(instance)
-                .ok_or(crate::CheckpointFailure::NotFound)?;
+            let live = backend.addressed(instance, NotFound, Unconfirmed)?;
             super::super::checkpoint::perform(
                 &mut live.held,
                 instance,
@@ -120,10 +112,11 @@ impl KvmBackend {
     ) -> Result<(MachineState, EffectiveNetwork), BackendFailureKind> {
         // A sandbox this Backend is not driving cannot be observed, and reporting it as stopped
         // would claim knowledge of a machine this process never owned.
-        let Some(live) = self.live_for(instance) else {
+        let Some(live) = self.live.as_ref().filter(|live| &live.instance == instance) else {
             return Err(self.absent_kind(instance));
         };
-        if !live.held.worker_alive() {
+        // One that ended, and one whose worker gave no answer and is not asked again.
+        if !live.held.is_usable() || !live.held.worker_alive() {
             return Err(BackendFailureKind::Unavailable);
         }
         let network = live.network.clone();
@@ -192,6 +185,25 @@ impl KvmBackend {
         .with_method(method))
     }
 
+    /// Releases an Instance through the machine host that serves it, or without one.
+    ///
+    /// A host that saw its machine end by itself may leave with this request unanswered, and then
+    /// there is nobody left to ask.
+    pub(in crate::backend::kvm) fn release_hosted(
+        &mut self,
+        directory: &std::path::Path,
+        instance: &InstanceId,
+        forced: bool,
+    ) -> Result<CleanupEvidence, BackendFailureKind> {
+        host::cleanup(directory, instance, forced).or_else(|failure| {
+            if host::liveness(directory, instance) == SandboxLiveness::Absent {
+                self.release_unserved(directory, instance, forced)
+            } else {
+                Err(Self::host_kind(failure))
+            }
+        })
+    }
+
     /// Releases an Instance that no machine host answers for.
     ///
     /// A process still in the host's live cgroup, or a jail a host left unproven, is a machine
@@ -205,7 +217,7 @@ impl KvmBackend {
         instance: &InstanceId,
         forced: bool,
     ) -> Result<CleanupEvidence, BackendFailureKind> {
-        if !super::super::host::gone(directory, instance, forced, self.jail.as_ref()) {
+        if !host::gone(directory, instance, forced, self.jail.as_ref()) {
             return Err(BackendFailureKind::CleanupFailure);
         }
         self.release_unowned(instance)

@@ -53,11 +53,7 @@ impl TerminalRecords for Records {
         Ok(census(held.len(), terminal))
     }
 
-    fn release(
-        &mut self,
-        instance_id: &InstanceId,
-        _silent: &mut bool,
-    ) -> Result<MachineRelease, ManagedFailure> {
+    fn release(&mut self, instance_id: &InstanceId) -> Result<MachineRelease, ManagedFailure> {
         if self
             .failing_releases
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {

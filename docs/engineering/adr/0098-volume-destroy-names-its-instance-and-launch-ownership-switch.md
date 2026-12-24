@@ -89,7 +89,7 @@ A cleanup of an Instance this backend holds no machine for now fails as a cleanu
 The repeat cannot reap the dead worker, because no handle to it outlives the first attempt, so a zombie can remain until the process that launched it exits.
 
 A machine host does not live for as long as its Instance can be asked about.
-It leaves by itself when its guest powers off or its worker dies, when nobody has used a machine without `keep_alive` for 30 minutes, when its listener fails, and when the client of its launch is gone before the answer, and it can be killed.
+It leaves by itself when its guest powers off or its worker dies, which its watcher tells it until it has acted on it (ADR 0090), when nobody has used a machine without `keep_alive` for 30 minutes, when its listener fails, and when the client of its launch is gone before the answer, and it can be killed.
 As first built, a host that left with its jail unproven left nothing that said so: the next destroy found no host, looked only at the host's own live cgroup leaf, and answered a complete cleanup of an Instance nobody held.
 A host now writes the name of its jail's cgroup leaf beside its socket once the machine is launched, in `crates/soma-local/src/backend/kvm/host/jail_record.rs`, and removes it only when a release of its own proved gone every jail the record names.
 A cleanup that finds no host reads that record, kills what the leaf still holds, removes the leaf and the jail root, and answers a cleanup failure, every time it is asked, until nothing is left.
@@ -123,10 +123,13 @@ As first built the relaunch repeated the first launch's request, so a restored o
 The host now asks the volume store which volume the Instance owns, requires that it is attached, and opens it through the store, which repairs it as every start does.
 A machine launched by a restore, a fork or a resume is not started again at all, whatever its workspace, because its root disk would be lost ([ADR 0090](0090-keep-alive-required-preparation-and-prewarm-revision.md)).
 A workspace that was detached is refused, as is a durable one the store does not confirm: no socket is configured, the daemon does not answer, no volume or a detached one is recorded, the volume is still in use or cannot be repaired, or its size class is not the Generation's.
-The daemon is given 10 seconds to say what the Instance owns and 120 seconds to open the volume, which includes the filesystem check, and an answer that is later counts as none.
-The host answers no other request while it waits, so an inspect or a destroy sent then is answered after it.
-Both limits were chosen and not measured: a repair that takes longer loses the machine and not the volume.
-They bound these two questions only, and with launch ownership on the relaunch still registers with the daemon without a limit.
+The daemon is given 120 seconds in all to say what the Instance owns and to open the volume, which includes the filesystem check, and an answer that is later counts as none.
+The limit was chosen and not measured: a check of the machine's own volume that takes longer loses the machine and not the volume, also when another request started that check.
+A check of another volume no longer counts against it, because the daemon checks volumes independently of each other ([ADR 0053](0053-durable-data-volume.md)).
+As first built the first question had 10 seconds of its own and the daemon held its index of all volumes during every check, so a check of another tenant's volume that took longer than that lost the machine of a guest that restarted meanwhile.
+The host answers no other request until the restart is over, which is the release of the old machine, this wait and the launch.
+A caller waits 120 seconds for an inspect or a destroy, so one sent during a restart is answered after it only when the rest of the restart takes less than that; otherwise the caller is refused and has to ask again.
+The limit bounds these two questions only, and with launch ownership on the relaunch still registers with the daemon without a limit.
 The host then releases the machine and leaves, and the Instance reads as lost.
 The volume keeps its data and the state the store had, and a new start can attach it.
 A detach that the guest confirmed and the store did not record is refused too, and so is an attach that the guest confirmed and the store did not record.
@@ -182,7 +185,8 @@ Both run without root, so the jail is a directory with a file in it and its cgro
 `the_ownership_switch_opens_a_backend_on_a_socket_nothing_serves` in `crates/soma-local/src/backend/kvm/opening_tests.rs` opens a backend with a socket that nothing serves: the opening is refused without the switch and succeeds with it off.
 `only_the_off_words_of_the_ownership_switch_drop_the_socket` in `crates/soma-local/src/backend/kvm/runtime_tests.rs` checks which values count as off.
 `a_machine_starts_again_with_the_volume_the_store_says_it_owns` and `a_detached_volume_is_not_attached_again_by_a_guest_restart` in `crates/soma-local/src/backend/kvm/lifecycle/workspace/restart_tests.rs` ask a real daemon and volume store, over its socket, for the disk of a machine that has nothing behind it.
-`a_store_that_stops_answering_does_not_hold_the_host` beside them uses a listener that answers nothing, or only the first question, with short limits in place of the real ones.
+`a_store_that_stops_answering_does_not_hold_the_host` beside them uses a listener that answers nothing, or only the first question and that late, with a short limit in place of the real one.
+`a_slow_check_of_one_volume_holds_up_no_request_for_another` in `crates/soma-hostd/src/volume/store/tests/checking.rs` asks the store what one Instance owns, and opens, detaches and destroys its volume, while the check of another volume stands still.
 `a_restart_takes_the_volume_of_the_store_and_not_of_the_first_launch` in `crates/soma-local/src/backend/kvm/host/serve/restart.rs` builds what a relaunch passes to the launch, for a request that names no volume and for one that names another.
 `only_the_launch_that_names_the_scratch_disk_keeps_what_is_on_it` in `crates/soma-local/src/backend/kvm/scratch_volume.rs` covers a scratch disk that is kept and a stale one that is removed.
 `a_restart_is_given_the_scratch_disk_as_the_guest_left_it` in `crates/soma-local/src/backend/kvm/host/serve/restart.rs` drives the host's answer to a guest restart with a stand-in for the launch.

@@ -97,6 +97,18 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         Ok(census)
     }
 
+    /// Whether the store has any record of one Instance, whatever its phase.
+    ///
+    /// A record that cannot be decoded is there all the same.
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed durable-store failure when the record cannot be read.
+    pub fn has_record(&mut self, instance_id: &InstanceId) -> Result<bool, ManagedFailure> {
+        let stored = self.state.load(instance_id).map_err(store_failure)?;
+        Ok(stored.is_some())
+    }
+
     /// Releases the durable record of one Instance that reached a terminal phase.
     ///
     /// After a release the identity reads as absent: an inspect, stop, or destroy answers

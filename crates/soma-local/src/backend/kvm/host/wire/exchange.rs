@@ -117,16 +117,14 @@ pub(in crate::backend::kvm::host) enum Call {
     },
     /// End the host, because nothing has addressed its machine for long enough.
     Shutdown,
-    /// The guest ended its machine from inside; the host's own watcher sends it (SOMA#258).
-    GuestEnded {
-        /// A restart, which the host answers by starting the same Instance again in place.
-        reboot: bool,
-    },
-    /// The jailed worker holding the machine ended and its guest did not end it: a crash, an
-    /// out-of-memory kill, a kill from outside. The host's own watcher sends it (ADR 0090).
+    /// The machine ended by itself: its guest shut down or restarted, or its worker died. The
+    /// host's own watcher sends it (ADR 0090).
     ///
-    /// Apart from `Shutdown`, which a machine asked to stay answers by carrying on. A host of a
-    /// build before it does not name the variant and refuses the line.
+    /// It does not say how, because the host reads that from its own machine and does nothing
+    /// when that still runs. A host of an earlier build also sends `guest_ended`, which said how
+    /// and was believed; this build does not name it and refuses the line.
+    ///
+    /// Apart from `Shutdown`, which a machine asked to stay answers by carrying on.
     WorkerEnded,
 }
 
