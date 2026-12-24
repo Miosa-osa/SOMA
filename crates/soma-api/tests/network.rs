@@ -249,3 +249,31 @@ fn an_open_whose_record_went_while_the_host_was_asked_is_denied_again() {
     assert_eq!(facade.egress.requests, vec![OPEN, CLOSED]);
     assert!(!facade.egress.open, "the host was left denied");
 }
+
+/// An open does not wait on its facade for another change of the sandbox's egress: at a host that
+/// does not answer, each open that waited would then have asked that host in its turn.
+#[test]
+fn an_open_sent_while_the_host_is_asked_for_another_is_told_to_ask_again() {
+    let id = instance('5');
+    let mut facade = windowed(&id);
+    let (answer, answered) = std::sync::mpsc::channel();
+    let second = id.clone();
+    facade.egress.meanwhile = Some(Box::new(move || {
+        std::thread::spawn(move || {
+            let mut other = FakeFacade::new(Mode::Succeed);
+            let refused = open(&mut other, "soma-platform", &second, "call-1", 60_000);
+            let _ignored = answer.send((refused, other.egress.requests.len()));
+        });
+        let ((status, body), asked) = answered
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("the second open was answered while the first was in flight");
+        assert_eq!(
+            (status, &body["error"]["code"], &body["error"]["retryable"]),
+            (409, &json!("egress_window_opening"), &json!(true))
+        );
+        assert_eq!(asked, 0, "the host was not asked for it");
+    }));
+
+    let (status, body) = open(&mut facade, OWNER, &id, "call-1", 60_000);
+    assert_eq!(status, 200, "{body}");
+}

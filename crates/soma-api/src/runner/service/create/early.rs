@@ -99,7 +99,7 @@ impl Runner {
         prepared: &PreparedCreate,
         sender: tokio::sync::watch::Sender<LaunchState>,
     ) {
-        let backend = self.backend.clone();
+        let backend = prepared.backend.clone();
         let sandboxes = Arc::clone(&self.sandboxes);
         let id = prepared.id.clone();
         let launch = prepared.launch.clone();

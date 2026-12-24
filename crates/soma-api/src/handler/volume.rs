@@ -6,8 +6,12 @@
 
 use crate::envelope::ApiError;
 use crate::facade::{SandboxFacade, VolumeFailure};
+use crate::owners::Resource;
 use crate::report::VolumeReady;
+use crate::tenant::TenantId;
 use crate::volumes::{FsckReport, VOLUME_DEVICE, VolumeBody, VolumeOperation};
+
+use super::scope;
 
 /// The volume attachment one start binds, from the volume the host has for this Instance.
 ///
@@ -43,6 +47,8 @@ pub(super) fn binding<F: SandboxFacade + ?Sized>(
 
 /// Detaches the volume one stop was running with, and reports it in the stop's answer.
 ///
+/// A volume recorded as anybody else's is neither touched nor named.
+///
 /// A stop is a clean detach followed by destroying the machine, so the machine stops first and
 /// the volume is released after it: a detach that fails leaves the sandbox stopped with its disk
 /// intact, which is the state a retry can finish from.
@@ -54,6 +60,7 @@ pub(super) fn detach_for_stop<F: SandboxFacade + ?Sized>(
     facade: &mut F,
     instance: &soma::InstanceId,
     operation: &soma::OperationId,
+    tenant: &TenantId,
 ) -> Result<Option<VolumeReady>, ApiError> {
     let Some(owned) = facade
         .volume_owned(instance.as_str())
@@ -61,6 +68,11 @@ pub(super) fn detach_for_stop<F: SandboxFacade + ?Sized>(
     else {
         return Ok(None);
     };
+    // The host finds the volume by the Instance alone. After a reboot has cleared the owner
+    // records, a sandbox of one tenant can carry the identity another tenant's volume is bound to.
+    if !scope::owns(facade, Resource::Volume, &owned.volume, tenant)? {
+        return Ok(None);
+    }
     // The detach is keyed by the stop's own operation, so a replayed stop replays the same detach
     // rather than asking the store for a second one under a fresh identity. The fingerprint is
     // derived from the same two values for the same reason: the store refuses a changed intent.
@@ -92,8 +104,9 @@ pub(super) fn detach_for_destroy<F: SandboxFacade + ?Sized>(
     facade: &mut F,
     instance: &soma::InstanceId,
     operation: &soma::OperationId,
+    tenant: &TenantId,
 ) {
-    if let Err(error) = detach_for_stop(facade, instance, operation) {
+    if let Err(error) = detach_for_stop(facade, instance, operation, tenant) {
         eprintln!(
             "soma-api: the volume of destroyed sandbox {} was not detached: {}",
             instance.as_str(),

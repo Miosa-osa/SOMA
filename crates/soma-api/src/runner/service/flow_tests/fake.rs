@@ -37,11 +37,7 @@ impl SandboxFacade for Fake {
 
     fn launch(&mut self, _: LaunchMachineRequest) -> Result<LifecycleOutcome, ManagedFailure> {
         self.0.launches.fetch_add(1, Ordering::SeqCst);
-        // Held before the machine is built, so a test can watch the answer a create gives while
-        // its launch is still in flight.
-        if let Some(gate) = self.0.launch_gate.lock().expect("gate").take() {
-            let _ = gate.recv();
-        }
+        self.0.hold_launch();
         if let Some(kind) = self.0.launch_refusal.lock().expect("refusal").take() {
             return Err(ManagedFailure::Backend(kind));
         }
@@ -80,16 +76,25 @@ impl SandboxFacade for Fake {
             .and_then(|listed| listed.name().cloned()))
     }
 
+    fn recorded_shape(
+        &mut self,
+        _: &soma::InstanceId,
+    ) -> Result<Option<soma::MachineShape>, ManagedFailure> {
+        Ok(self.0.recorded_shape.lock().expect("shape").clone())
+    }
+
     fn restore(
         &mut self,
         request: LaunchMachineRequest,
         _: &soma::OperationId,
     ) -> Result<LifecycleOutcome, ManagedFailure> {
+        self.0.hold_launch();
         self.0
             .restore_names
             .lock()
             .expect("restore names")
             .push(request.machine_name().cloned());
+        self.0.restored.lock().expect("restored").push(request);
         Ok(lifecycle())
     }
 

@@ -117,8 +117,12 @@ impl Runner {
                 created: Instant::now(),
                 slot: self.keys.counter(tenant),
             };
-            self.sandboxes.recover(id.clone(), owner, lifetime);
-            adopted.push(id);
+            // Nothing has asked its host yet, so its record says it may be windowed from the
+            // moment it can be addressed: this pass can run while the runner serves.
+            let unasked = || self.windows.maybe_windowed(&id);
+            if self.sandboxes.recover(id.clone(), owner, lifetime, unasked) {
+                adopted.push(id);
+            }
         }
         self.sandboxes.prune_ledger(&owed);
         // A restart loses every window's timer, so each adopted sandbox is told to deny: a window

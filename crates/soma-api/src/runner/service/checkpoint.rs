@@ -116,12 +116,10 @@ impl Runner {
                         tenant_id: principal.key.tenant_id.clone(),
                         project_id: held.owner.project_id.clone(),
                         scope_id: held.owner.scope_id.clone(),
-                        sandbox_id: id.clone(),
                         instance_id,
                         checkpoint_id: receipt.checkpoint_id.clone(),
                         state_digest,
-                        image: self.image.clone(),
-                        shape: self.config.launch.shape.clone(),
+                        image: self.sandboxes.image_of(&id),
                     });
                 }
                 let encoded = public_wire::encode(&CheckpointResponse {

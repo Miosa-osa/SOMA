@@ -20,31 +20,6 @@ use crate::{
     volumes::VolumeFailure,
 };
 
-/// The existing sandbox a route acts on, if it acts on one.
-pub(crate) const fn addressed(route: &Route) -> Option<&InstanceId> {
-    match route {
-        Route::GetSandbox(id)
-        | Route::StopSandbox(id)
-        | Route::PauseSandbox(id)
-        | Route::ResumeSandbox(id)
-        | Route::CheckpointSandbox(id)
-        | Route::ListCheckpoints(id)
-        | Route::DiscardCheckpoint(id)
-        | Route::RestoreSandbox(id)
-        | Route::ForkSandbox(id)
-        | Route::SuspendSandbox(id)
-        | Route::Autosize(id, _)
-        | Route::DestroySandbox(id)
-        | Route::RunCommand(id)
-        | Route::Filesystem(id, _)
-        | Route::Terminal(id, _)
-        | Route::Tunnel(id, _)
-        | Route::Network(id, _)
-        | Route::Resources(id, _) => Some(id),
-        _ => None,
-    }
-}
-
 /// Refuses a route on a sandbox another tenant owns, as if that sandbox did not exist.
 ///
 /// # Errors
@@ -55,7 +30,7 @@ pub(crate) fn admit<F: SandboxFacade + ?Sized>(
     route: &Route,
     tenant: &TenantId,
 ) -> Result<(), ApiError> {
-    addressed(route).map_or(Ok(()), |id| {
+    route.addressed().map_or(Ok(()), |id| {
         require(facade, Resource::Sandbox, id.as_str(), tenant)
     })
 }
@@ -88,17 +63,28 @@ pub(super) fn require<F: SandboxFacade + ?Sized>(
     identity: &str,
     tenant: &TenantId,
 ) -> Result<(), ApiError> {
+    owns(facade, resource, identity, tenant)?
+        .then_some(())
+        .ok_or_else(|| absent(resource))
+}
+
+/// Whether `tenant` is the recorded owner of an identity, or the platform.
+pub(super) fn owns<F: SandboxFacade + ?Sized>(
+    facade: &F,
+    resource: Resource,
+    identity: &str,
+    tenant: &TenantId,
+) -> Result<bool, ApiError> {
     let Some(owners) = facade.owners() else {
-        return Ok(());
+        return Ok(true);
     };
-    match owners
+    let access = owners
         .access(resource, identity, tenant.as_str())
-        .map_err(|_| unavailable())?
-    {
-        Access::Owner => Ok(()),
-        Access::Other | Access::Unclaimed if tenant.is_platform() => Ok(()),
-        Access::Other | Access::Unclaimed => Err(absent(resource)),
-    }
+        .map_err(|_| unavailable())?;
+    Ok(match access {
+        Access::Owner => true,
+        Access::Other | Access::Unclaimed => tenant.is_platform(),
+    })
 }
 
 /// Takes a sandbox identity for `tenant` ahead of the create that names it, as the attach of its
@@ -203,7 +189,8 @@ pub fn ownerless<F: SandboxFacade + ?Sized>(facade: &mut F) -> Result<Vec<Instan
     Ok(ownerless)
 }
 
-/// Takes an identity for `tenant` before the operation that creates it runs.
+/// Takes an identity for `tenant`: a sandbox's before the launch that creates it runs, a volume's
+/// once the host accepted its attach.
 ///
 /// Answers whether this request took it first, so the caller gives it back if the operation then
 /// fails. An identity another tenant holds is refused as one already in use.
@@ -222,10 +209,15 @@ pub(super) fn claim<F: SandboxFacade + ?Sized>(
     {
         Claim::New => Ok(true),
         Claim::Kept => Ok(false),
-        Claim::Refused => Err(match resource {
-            Resource::Sandbox => taken(),
-            Resource::Volume => VolumeFailure::Refused(FailureCode::VolumeBusy as u16).refusal(),
-        }),
+        Claim::Refused => Err(held(resource)),
+    }
+}
+
+/// The refusal of an identity another tenant holds, as one already in use.
+pub(super) fn held(resource: Resource) -> ApiError {
+    match resource {
+        Resource::Sandbox => taken(),
+        Resource::Volume => VolumeFailure::Refused(FailureCode::VolumeBusy as u16).refusal(),
     }
 }
 

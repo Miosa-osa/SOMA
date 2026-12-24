@@ -216,7 +216,8 @@ fn a_recovered_sandbox_keeps_the_lifetime_and_owner_it_was_created_with() {
     // What recovery knows without the ledger: the tenant label and a default idle timeout.
     let mut labelled = owner("t-1", Instant::now(), &slot);
     labelled.key_id = None;
-    after.recover(id.clone(), labelled, Lifetime::from_seconds(300, None));
+    let idle = Lifetime::from_seconds(300, None);
+    after.recover(id.clone(), labelled, idle, || ());
 
     let recovered = after.hold(&id, "t-1").expect("adopted").owner.clone();
     assert_eq!(recovered.key_id.as_deref(), Some("k-1"));
@@ -245,7 +246,7 @@ fn an_unrecorded_sandbox_still_owes_its_cap_after_a_second_restart() {
     let adopt = |sandboxes: &Sandboxes| {
         let mut labelled = owner("t-1", Instant::now(), &slot);
         labelled.key_id = None;
-        sandboxes.recover(id.clone(), labelled, Lifetime::from_seconds(0, None));
+        sandboxes.recover(id.clone(), labelled, Lifetime::from_seconds(0, None), || ());
     };
 
     // The first start after the upgrade finds no entry, and ends before the feed says anything.

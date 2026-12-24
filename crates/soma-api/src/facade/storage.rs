@@ -85,7 +85,7 @@ pub trait SandboxStorage {
     /// An empty list is a statement that the host holds none for this sandbox: the runner drops
     /// its record of every checkpoint a list lacks. A facade that captures checkpoints must
     /// therefore list them here. The default cannot list, and says so with `Unsupported`, which
-    /// is never read as a sandbox with no checkpoints.
+    /// is never read as a sandbox with no checkpoints, by the runner or by a destroy.
     ///
     /// # Errors
     ///

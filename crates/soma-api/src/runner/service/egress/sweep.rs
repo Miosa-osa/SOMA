@@ -11,8 +11,9 @@
 //! hosts of several tenants at the same time.
 //!
 //! A pool of fewer than thirty-two facades has one closer. There a host that does not answer
-//! holds every other window's close until its control call gives up. The windows never tried
-//! are then closed before that host is asked again.
+//! holds every other window's close until its control call gives up. The windows found due by
+//! then, and for a sweep interval after, are closed before that host is asked again. The ones
+//! that run out later wait behind it, so a steady stream of them holds back no retry.
 //!
 //! The sweep is not part of the reaper. A reaper pass can wait on a destroy, and a window that
 //! has run out does not wait behind it.
@@ -26,19 +27,16 @@ use std::{
     time::Instant,
 };
 
-use soma_local::EgressSetFailure;
-
 use crate::{
     admission::WindowClosers,
-    runner::{backend::Backend, ids::SandboxId, sandboxes::Sandboxes, windows::Windows},
+    runner::{
+        REAP_INTERVAL, backend::Backend, ids::SandboxId, sandboxes::Sandboxes, windows::Windows,
+    },
 };
 
-use super::{
-    EgressTurns, Runner,
-    change::{CLOSED, Change, flip},
-};
+use super::{EgressTurns, Runner, change::Change};
 
-/// Which closes are under way, and which windows were tried and are still due.
+/// Which closes are under way, and since when each due window has waited for one.
 #[derive(Debug, Default)]
 pub(in crate::runner::service) struct Closing {
     state: Mutex<State>,
@@ -51,8 +49,9 @@ pub(in crate::runner::service) struct Closing {
 struct State {
     running: usize,
     tenants: HashMap<String, usize>,
-    /// When the last close of each window that is still due ended.
-    tried: HashMap<SandboxId, Instant>,
+    /// The due windows, and since when each has waited to be closed: since a sweep first found
+    /// it due, or a sweep interval after the end of a close that left it due.
+    waiting: HashMap<SandboxId, Instant>,
 }
 
 /// One close's place among the closers, until dropped.
@@ -67,16 +66,16 @@ impl Closing {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Puts `due` in the order its windows are closed in: the ones never tried first, then the
-    /// ones whose last close ended longest ago. A window whose host did not confirm is therefore
-    /// behind every window that has waited longer than it, however often it is looked at. The
-    /// record of a window that is no longer due is dropped.
-    fn order(&self, due: &mut [SandboxId]) {
+    /// Puts `due` in the order its windows are closed in, the longest waiting first, as the
+    /// loopback listener's sweep does. A window whose host did not confirm is therefore behind
+    /// the windows found due before its retry was, and ahead of every one found due later,
+    /// however many of those there are. The record of a window that is no longer due is dropped.
+    fn order(&self, due: &mut [SandboxId], now: Instant) {
         let listed: HashSet<&SandboxId> = due.iter().collect();
         let mut state = self.lock();
-        state.tried.retain(|id, _| listed.contains(id));
+        state.waiting.retain(|id, _| listed.contains(id));
         drop(listed);
-        due.sort_by_key(|id| state.tried.get(id).copied());
+        due.sort_by_cached_key(|id| *state.waiting.entry(id.clone()).or_insert(now));
     }
 
     /// Takes a place for a close of one of `tenant`'s windows, if the runner and the tenant
@@ -98,13 +97,15 @@ impl Closing {
         })
     }
 
-    /// Records how a close of `id` ended: a window still due is remembered as tried now.
+    /// Records how a close of `id` ended: a window still due waits for its retry from a sweep
+    /// interval after now.
     fn ended(&self, id: &SandboxId, settled: bool) {
         let mut state = self.lock();
         if settled {
-            state.tried.remove(id);
+            state.waiting.remove(id);
         } else {
-            state.tried.insert(id.clone(), Instant::now());
+            let retry = Instant::now() + REAP_INTERVAL;
+            state.waiting.insert(id.clone(), retry);
         }
     }
 
@@ -155,8 +156,9 @@ impl Sweep {
     /// A sandbox whose egress another call is changing right now, a close of this sweep
     /// included, is left to that call and to the next sweep.
     fn run(&self) {
-        let mut due = self.windows.expired(Instant::now());
-        self.closing.order(&mut due);
+        let now = Instant::now();
+        let mut due = self.windows.expired(now);
+        self.closing.order(&mut due, now);
         let closers = self.backend.window_closers();
         for id in due {
             let Some(instance) = id.instance_id() else {
@@ -213,7 +215,7 @@ impl Runner {
     /// or not its caller is still around, and returns without waiting for any of them.
     ///
     /// A close the host does not confirm is tried again by a later sweep, after the windows
-    /// that have waited longer; a sandbox that is gone has nothing left to close. Must be called
+    /// that have waited longer and before the ones found due later; a sandbox that is gone has nothing left to close. Must be called
     /// on the runner's asynchronous runtime.
     pub fn sweep_windows(&self) {
         Sweep {
@@ -232,6 +234,13 @@ impl Runner {
     /// answered are windowed, and are recorded as such. One that answered with its egress still
     /// open is windowed too, and is not shut: this pass records no window for it, so nothing
     /// here asks it again, and it is logged for the operator.
+    ///
+    /// Each was recorded as one that may be windowed when it was adopted, and only its host's
+    /// own word changes that. Until its host has answered, and for good when it could not be
+    /// asked, an open asks the host instead of being refused.
+    ///
+    /// The hosts are asked one at a time, and the runner may be serving meanwhile, so each deny
+    /// holds its sandbox's turn as any other change does.
     pub(in crate::runner::service) async fn close_recovered_windows(
         &self,
         recovered: &[SandboxId],
@@ -240,17 +249,23 @@ impl Runner {
             let Some(instance) = id.instance_id() else {
                 continue;
             };
-            let denied = self
+            let turn = self.egress_turns.take(id).await;
+            let (windows, sandbox) = (Arc::clone(&self.windows), id.clone());
+            let asked = self
                 .backend
-                .call(move |facade| flip(facade, &instance, CLOSED))
+                .call(move |facade| {
+                    let _turn = turn;
+                    Change {
+                        facade,
+                        windows: &windows,
+                        id: &sandbox,
+                        instance: &instance,
+                    }
+                    .recover();
+                })
                 .await;
-            match denied {
-                Ok((Ok(_), _)) => self.windows.created(id, "denied", true),
-                Ok((Err(EgressSetFailure::FlipFailed), _)) => {
-                    self.windows.created(id, "denied", true);
-                    eprintln!("soma-api: runner could not confirm the egress of {id} denied");
-                }
-                Ok((Err(_), _)) | Err(_) => {}
+            if asked.is_err() {
+                eprintln!("soma-api: runner could not ask the host of {id} to deny its egress");
             }
         }
     }

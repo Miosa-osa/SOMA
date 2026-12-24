@@ -70,7 +70,7 @@ impl Runner {
         // still there when it finishes: see `abandoned_launch`.
         let sandboxes = std::sync::Arc::clone(&self.sandboxes);
         let owned = prepared.id.clone();
-        let outcome = self
+        let outcome = prepared
             .backend
             .call(move |facade| {
                 if !facade.hosts_addressable_sandboxes() {

@@ -7,6 +7,8 @@
 
 use std::time::{Duration, Instant};
 
+use soma::OciImage;
+
 use crate::runner::{
     idle::Clock,
     ids::SandboxId,
@@ -83,6 +85,9 @@ pub(super) struct Record {
     pub(super) paused: bool,
     /// Recovered with no ledger entry, so its tenant's lifetime cap is still to be applied.
     pub(super) uncapped: bool,
+    /// The image its machine was launched from; `None` for one recovered after a restart,
+    /// whose durable record holds what the image resolved to and not the image.
+    pub(super) image: Option<OciImage>,
 }
 
 impl Record {
@@ -94,11 +99,24 @@ impl Record {
             in_flight: 0,
             paused: false,
             uncapped: false,
+            image: None,
         }
     }
 }
 
 impl Sandboxes {
+    /// Records the image a sandbox's machine was launched from.
+    pub(in crate::runner) fn launched_from(&self, id: &SandboxId, image: OciImage) {
+        if let Some(record) = self.lock().get_mut(id) {
+            record.image = Some(image);
+        }
+    }
+
+    /// The image a sandbox's machine was launched from, when this process launched it.
+    pub(in crate::runner) fn image_of(&self, id: &SandboxId) -> Option<OciImage> {
+        self.lock().get(id).and_then(|record| record.image.clone())
+    }
+
     /// Records that a sandbox is gone, giving its tenant slot back exactly once.
     ///
     /// A failed launch has already given the slot back, so its tombstone is only re-dated here:

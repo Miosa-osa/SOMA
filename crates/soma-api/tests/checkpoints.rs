@@ -166,30 +166,28 @@ fn the_checkpoint_listing_answers_each_published_receipt() {
     );
 }
 
-/// The storage trait's own listing answers that it cannot list, so the runner never reads it as
-/// a host that holds nothing. On this listener a facade with no store still answers as it did:
-/// an empty list, and a destroy that had nothing to discard.
+/// A facade that cannot list checkpoints cannot say there are none. A destroy asked to discard
+/// them is refused before it starts, and one that was not leaves the list out of its answer.
 #[test]
-fn a_facade_with_no_checkpoint_listing_answers_this_listener_as_one_with_none() {
+fn a_facade_that_cannot_list_checkpoints_never_says_there_are_none() {
     let mut facade = FakeFacade::new(Mode::Succeed);
     facade.checkpoints.unlisted = true;
     let path = format!("/v1/sandboxes/{FIXTURE_INSTANCE_ID}");
 
-    let listing = format!("{path}/checkpoints");
-    let (status, answer) = call(&mut facade, &identified("GET", &listing, ""));
-    assert_eq!(status, 200, "{answer}");
-    assert_eq!(answer["result"]["checkpoints"], serde_json::json!([]));
+    for refused in [
+        identified("GET", &format!("{path}/checkpoints"), ""),
+        identified("DELETE", &path, r#"{"discard_checkpoints":true}"#),
+    ] {
+        let (status, answer) = call(&mut facade, &refused);
+        assert_eq!(status, 409, "{answer}");
+        assert_eq!(answer["error"]["code"], "checkpoint_unsupported");
+        assert_eq!(answer["error"]["retryable"], false);
+    }
+    assert!(facade.calls.is_empty(), "the destroy never started");
 
-    let (status, answer) = call(
-        &mut facade,
-        &identified("DELETE", &path, r#"{"discard_checkpoints":true}"#),
-    );
+    let (status, answer) = call(&mut facade, &identified("DELETE", &path, ""));
     assert_eq!(status, 200, "{answer}");
-    assert_eq!(facade.calls, vec![Call::Destroy]);
-    assert_eq!(
-        answer["result"]["retained_checkpoints"],
-        serde_json::json!([])
-    );
+    assert!(answer["result"].get("retained_checkpoints").is_none());
 }
 
 /// answered `checkpoint_refused` before each cause had a code. A caller that states no API

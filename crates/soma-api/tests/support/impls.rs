@@ -20,6 +20,9 @@ impl SandboxFacade for FakeFacade {
         request: soma_api::ResizeRequest,
     ) -> Result<soma_api::ResizeOutcome, soma_api::ResizeFailure> {
         self.calls.push(Call::Resize(request));
+        if let Some(meanwhile) = self.resize_meanwhile.take() {
+            meanwhile();
+        }
         match (&self.mode, &self.resize_outcome) {
             (Mode::NotFound, _) => Err(soma_api::ResizeFailure::NotFound),
             _ if self.stopped => Err(soma_api::ResizeFailure::NotFound),

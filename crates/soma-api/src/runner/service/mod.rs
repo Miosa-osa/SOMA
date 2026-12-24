@@ -117,7 +117,7 @@ pub struct Runner {
     limiter: RateLimiter,
     backend: Backend,
     journal: Journal,
-    admission: tokio::sync::Semaphore,
+    admission: Arc<tokio::sync::Semaphore>,
     bodies: Arc<intake::Budget>,
     image: OciImage,
     peers: Option<Peers>,
@@ -144,7 +144,7 @@ impl Runner {
             }
         };
         Self {
-            admission: tokio::sync::Semaphore::new(config.admission()),
+            admission: Arc::new(tokio::sync::Semaphore::new(config.admission())),
             bodies: intake::Budget::new(),
             keys: Arc::new(KeyTable::new()),
             sandboxes: Arc::new(sandboxes),

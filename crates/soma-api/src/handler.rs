@@ -111,7 +111,7 @@ fn dispatch<F: SandboxFacade + ?Sized>(
             crate::egress::forget(&instance_id);
             // The stop released the volume the sandbox was running with, and its answer says so:
             // the state a stopped sandbox's data is in is part of what a stop reports.
-            let volume = volume::detach_for_stop(facade, &instance_id, &stop)?;
+            let volume = volume::detach_for_stop(facade, &instance_id, &stop, tenant)?;
             Ok(success(
                 200,
                 operation,
@@ -123,7 +123,7 @@ fn dispatch<F: SandboxFacade + ?Sized>(
             ))
         }
         Route::DestroySandbox(instance_id) => {
-            destroy::destroy(facade, operation, &instance_id, body)
+            destroy::destroy(facade, operation, &instance_id, body, tenant)
         }
         // A tunnel is a connection, not a request and a response: the server hands it to the
         // tunnel pump before a handler runs, so reaching this arm means the caller used a

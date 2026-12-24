@@ -99,7 +99,22 @@ impl<K: Clone + Eq + Hash> Windows<K> {
         entry.windowed = windowed;
     }
 
-    /// Whether the runner knows this sandbox as windowed.
+    /// Records that a sandbox may be windowed, while its host has not been asked. An open is then
+    /// the host's to answer, and [`Self::base`] stays unknown.
+    pub fn maybe_windowed(&self, id: &K) {
+        self.lock().entry(id.clone()).or_default().windowed = true;
+    }
+
+    /// Records that the host said the sandbox holds no bundle whose rules can change: nothing of
+    /// it is open, and one recorded only as [`Self::maybe_windowed`] is not windowed.
+    pub fn not_windowed(&self, id: &K) {
+        if let Some(entry) = self.lock().get_mut(id) {
+            entry.window = None;
+            entry.windowed &= entry.base.is_some();
+        }
+    }
+
+    /// Whether the runner knows this sandbox as windowed, or as one that may be.
     #[must_use]
     pub fn is_windowed(&self, id: &K) -> bool {
         self.lock().get(id).is_some_and(|entry| entry.windowed)

@@ -90,9 +90,19 @@ impl Sandboxes {
     /// recorded, or its create gave it up and its machine is being taken down: a recovery that
     /// runs while the runner serves can find that machine in a listing taken a moment earlier,
     /// and adopting it would count a sandbox that does not exist against its tenant.
-    pub fn recover(&self, id: SandboxId, owner: Owner, lifetime: Lifetime) {
+    ///
+    /// Returns whether it was adopted. `adopting` runs only then, and under the table's lock, so
+    /// what it records elsewhere is there before any call can address the sandbox, and nothing
+    /// that asks this table about it finds it missing meanwhile. It must not call back in here.
+    pub fn recover(
+        &self,
+        id: SandboxId,
+        owner: Owner,
+        lifetime: Lifetime,
+        adopting: impl FnOnce(),
+    ) -> bool {
         if self.minted_here(&id) {
-            return;
+            return false;
         }
         let saved = self
             .ledger
@@ -103,7 +113,7 @@ impl Sandboxes {
         let settled = unrecorded.then(|| id.clone());
         let mut records = self.lock();
         let std::collections::hash_map::Entry::Vacant(vacant) = records.entry(id) else {
-            return;
+            return false;
         };
         let record = if let Some(saved) = saved {
             let (created, clock) = saved.resume(Moment::now());
@@ -124,11 +134,13 @@ impl Sandboxes {
             record
         };
         record.owner.slot.fetch_add(1, Ordering::AcqRel);
+        adopting();
         vacant.insert(record);
         drop(records);
         if let Some(id) = settled {
             self.settle(&id);
         }
+        true
     }
 
     /// Gives every sandbox recovered without a ledger entry its tenant's lifetime cap, counted

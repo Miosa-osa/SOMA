@@ -14,10 +14,15 @@
 //! [`crate::local::TERMINATION_TURN_WAIT`], and is counted as the listener counts one: among its
 //! tenant's few places for endings, apart from the work it ends.
 //!
+//! A create, a restore and a fork start a machine, and take one of the runner's own places for
+//! creates instead: see [`Runner::starting`].
+//!
 //! The reaper and the egress sweep are the runner's own work and take no tenant's place. The
 //! reaper destroys one sandbox at a time, so it holds one facade at most. The sweep holds at
 //! most a fixed number of facades, and no more than a fixed few of them for one tenant's
 //! sandboxes: see `egress/sweep.rs`.
+
+use std::sync::Arc;
 
 use soma::InstanceId;
 
@@ -51,6 +56,16 @@ impl Runner {
         self.backend
             .admitted(&principal.key.tenant_id, instance, turn_use)
             .map_err(|busy| Box::new(RunnerResponse::platform(&over_share(&busy))))
+    }
+
+    /// The backend a request that starts a machine makes its calls on, or `None` when the runner
+    /// already starts as many as it may.
+    ///
+    /// The place belongs to the calls and not to the request, so there is no permit for a
+    /// request to drop while its launch is still running: see [`Backend::starting`].
+    pub(super) fn starting(&self) -> Option<Backend> {
+        let place = Arc::clone(&self.admission).try_acquire_owned().ok()?;
+        Some(self.backend.starting(place))
     }
 
     /// The backend a request for the loopback handler is served on: one with a place taken when

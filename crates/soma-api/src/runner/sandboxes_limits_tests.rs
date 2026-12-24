@@ -80,6 +80,7 @@ fn a_lifetime_too_long_to_count_is_one_that_never_ends() {
         adopted,
         owner("t-1", now, &slot),
         Lifetime::from_seconds(0, None),
+        || (),
     );
     sandboxes.cap_unrecorded(|_| Some(Some(Duration::MAX)));
     let later = now + Duration::from_secs(1_000_000);
@@ -102,6 +103,7 @@ fn a_recovery_does_not_adopt_a_sandbox_this_process_created_and_gave_up() {
         id.clone(),
         creator.clone(),
         Lifetime::from_seconds(60, None),
+        || (),
     );
     assert_eq!(sandboxes.live(), 0, "no sandbox exists to be counted");
     assert_eq!(slot.load(Ordering::Acquire), after_abandon);
@@ -115,6 +117,7 @@ fn a_recovery_does_not_adopt_a_sandbox_this_process_created_and_gave_up() {
         SandboxId::mint('3'),
         creator,
         Lifetime::from_seconds(60, None),
+        || (),
     );
     assert_eq!(sandboxes.live(), 1);
 }

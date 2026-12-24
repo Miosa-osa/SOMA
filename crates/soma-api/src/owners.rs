@@ -3,6 +3,7 @@
 //! The engine and the host daemon key sandboxes and volumes by identity alone, so the tenant a
 //! request carries in `x-soma-tenant` is recorded here when a create, a fork or an attach first
 //! takes an identity, and every later request on that identity is answered only for that tenant.
+//! A volume's is recorded only once the host daemon has accepted its attach.
 //! A request from any other tenant reads the resource as absent and changes nothing.
 //!
 //! The record is one small file per identity under the state root, so it outlives a restart of

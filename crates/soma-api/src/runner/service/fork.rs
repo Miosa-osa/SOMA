@@ -1,9 +1,13 @@
 use std::{sync::Arc, time::Instant};
 
-use soma::{LaunchMachineRequest, MachineName, MachineShape, OciImage, OperationId};
+use soma::{InstanceId, LaunchMachineRequest, MachineName, MachineShape, OciImage, OperationId};
 
 use crate::{
+    envelope::failure_body,
+    facade::SandboxFacade,
+    failure::managed_error,
     handler::checkpoint,
+    http::response::Response,
     runner::{
         idle::Lifetime,
         ids::SandboxId,
@@ -25,6 +29,9 @@ struct ForkBody {
     image: Option<String>,
     shape: Option<MachineShape>,
 }
+
+/// The fork's operation, its checkpoint, the image to launch and the shape, if one was stated.
+type Parsed = (OperationId, OperationId, OciImage, Option<MachineShape>);
 
 enum ForkDestination<'a> {
     Existing(Held<'a>),
@@ -52,7 +59,7 @@ impl Runner {
         {
             return RunnerResponse::feed_stale();
         }
-        let Ok(_permit) = self.admission.try_acquire() else {
+        let Some(backend) = self.starting() else {
             return RunnerResponse::runtime_busy();
         };
         let tenant = &principal.key.tenant_id;
@@ -66,8 +73,7 @@ impl Runner {
             return not_found();
         };
         let probe = source.clone();
-        match self
-            .backend
+        match backend
             .call(move |facade| facade.restore_owner(&probe))
             .await
         {
@@ -75,8 +81,7 @@ impl Runner {
             Ok((Ok(_), _)) => return not_found(),
             Ok((Err(_), _)) | Err(_) => return RunnerResponse::runtime_busy(),
         }
-        let (op_id, checkpoint_id, image, shape) = match self.parse_fork_body(tenant, &source, body)
-        {
+        let (op_id, checkpoint_id, image, stated) = match self.parse_fork_body(tenant, &id, body) {
             Ok(parsed) => parsed,
             Err(response) => return *response,
         };
@@ -96,15 +101,19 @@ impl Runner {
             Err(response) => return *response,
         };
         let registry = Arc::clone(&self.sandboxes);
-        let launch = LaunchMachineRequest::new(op_id, instance, image, shape)
-            .with_ephemeral_writeback(self.config.launch.ephemeral_writeback)
-            .with_huge_pages(self.config.launch.huge_pages)
-            .with_dedicated_cpu(self.config.launch.dedicated_cpu())
-            .with_name(owner);
+        let config = Arc::clone(&self.config);
         let destination_id = destination.as_str().to_owned();
-        let result = self
-            .backend
+        let result = backend
             .call(move |facade| {
+                let shape = match source_shape(facade, &source, stated) {
+                    Ok(shape) => shape.unwrap_or_else(|| config.launch.shape.clone()),
+                    Err(refused) => return refused,
+                };
+                let launch = LaunchMachineRequest::new(op_id, instance, image.clone(), shape)
+                    .with_ephemeral_writeback(config.launch.ephemeral_writeback)
+                    .with_huge_pages(config.launch.huge_pages)
+                    .with_dedicated_cpu(config.launch.dedicated_cpu())
+                    .with_name(owner);
                 let response = checkpoint::fork_as(
                     facade,
                     launch,
@@ -112,11 +121,12 @@ impl Runner {
                     &checkpoint_id,
                     destination.as_str(),
                 );
-                if response.status == 200
-                    && let Some(mut reservation) = reservation
-                {
-                    registry.confirm(&destination);
-                    reservation.disarm();
+                if response.status == 200 {
+                    if let Some(mut reservation) = reservation {
+                        registry.confirm(&destination);
+                        reservation.disarm();
+                    }
+                    registry.launched_from(&destination, image);
                 }
                 response
             })
@@ -138,9 +148,9 @@ impl Runner {
     fn parse_fork_body(
         &self,
         tenant: &str,
-        source: &soma::InstanceId,
+        source: &SandboxId,
         body: &[u8],
-    ) -> Result<(OperationId, OperationId, OciImage, MachineShape), Box<RunnerResponse>> {
+    ) -> Result<Parsed, Box<RunnerResponse>> {
         let Ok(body) = serde_json::from_slice::<ForkBody>(body) else {
             return Err(Box::new(RunnerResponse::platform(
                 &PlatformError::invalid_param(
@@ -149,31 +159,30 @@ impl Runner {
                 ),
             )));
         };
-        let retained = self
-            .checkpoints
-            .get(tenant, Some(source), body.checkpoint_id.as_str());
+        let retained = self.checkpoints.get(
+            tenant,
+            source.instance_id().as_ref(),
+            body.checkpoint_id.as_str(),
+        );
         let op_id = match body.operation_id {
             Some(op) => op,
             None => operation_id(None).map_err(|_| Box::new(RunnerResponse::runtime_busy()))?,
         };
         let image = match body.image {
-            Some(raw) => OciImage::parse(raw).map_err(|_| {
-                Box::new(RunnerResponse::platform(&PlatformError::invalid_param(
-                    "image",
-                    "expected a valid OCI image reference",
-                )))
-            })?,
+            Some(raw) => {
+                OciImage::parse(self.config.launch.relaunch_image(&raw)).map_err(|_| {
+                    Box::new(RunnerResponse::platform(&PlatformError::invalid_param(
+                        "image",
+                        "expected a valid OCI image reference",
+                    )))
+                })?
+            }
             None => retained
-                .as_ref()
-                .map_or_else(|| self.image.clone(), |entry| entry.image.clone()),
+                .and_then(|entry| entry.image)
+                .or_else(|| self.sandboxes.image_of(source))
+                .unwrap_or_else(|| self.image.clone()),
         };
-        let shape = body.shape.unwrap_or_else(|| {
-            retained.as_ref().map_or_else(
-                || self.config.launch.shape.clone(),
-                |entry| entry.shape.clone(),
-            )
-        });
-        Ok((op_id, body.checkpoint_id, image, shape))
+        Ok((op_id, body.checkpoint_id, image, body.shape))
     }
 
     fn reserve_fork(
@@ -214,6 +223,25 @@ impl Runner {
     }
 }
 
+/// The shape to fork with: the one stated, or else the one `source` was launched with.
+///
+/// A fork is admitted only for the shape its source was launched with, and the source's durable
+/// record is the one place that has it for every sandbox: any size, before and after a restart.
+/// `None` is a source whose record holds none.
+fn source_shape(
+    facade: &mut dyn SandboxFacade,
+    source: &InstanceId,
+    stated: Option<MachineShape>,
+) -> Result<Option<MachineShape>, Response> {
+    if stated.is_some() {
+        return Ok(stated);
+    }
+    facade.recorded_shape(source).map_err(|failure| {
+        let error = managed_error(&failure);
+        Response::new(error.status(), failure_body("sandbox.fork", error))
+    })
+}
+
 fn enrich_fork_body(body: &[u8], destination_id: &str) -> Vec<u8> {
     let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(body) else {
         return body.to_vec();
@@ -230,3 +258,7 @@ fn enrich_fork_body(body: &[u8], destination_id: &str) -> Vec<u8> {
 fn not_found() -> RunnerResponse {
     RunnerResponse::platform(&PlatformError::sandbox_not_found())
 }
+
+#[cfg(test)]
+#[path = "fork_tests.rs"]
+mod tests;

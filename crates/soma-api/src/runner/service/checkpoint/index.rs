@@ -2,12 +2,9 @@
 
 use std::{collections::HashMap, sync::Mutex};
 
-use soma::{GenerationId, InstanceId, MachineShape, OciImage, OperationId};
+use soma::{GenerationId, InstanceId, OciImage, OperationId};
 
-use crate::runner::{
-    ids::SandboxId,
-    principal::{KeyRecord, Placement},
-};
+use crate::runner::principal::{KeyRecord, Placement};
 
 /// Retained checkpoint metadata tracked by the runner so `DELETE /api/v1/checkpoints/{id}` and
 /// `POST /api/v1/sandboxes/{id}/fork` can resolve checkpoints without extra client fields.
@@ -18,12 +15,13 @@ pub(in crate::runner::service) struct RetainedCheckpoint {
     pub(in crate::runner::service) project_id: Option<String>,
     /// The scope entry that sandbox was placed in when its create named no project.
     pub(in crate::runner::service) scope_id: Option<String>,
-    pub(in crate::runner::service) sandbox_id: SandboxId,
     pub(in crate::runner::service) instance_id: InstanceId,
     pub(in crate::runner::service) checkpoint_id: OperationId,
     pub(in crate::runner::service) state_digest: GenerationId,
-    pub(in crate::runner::service) image: OciImage,
-    pub(in crate::runner::service) shape: MachineShape,
+    /// The image that sandbox was launched from, when this process launched it.
+    ///
+    /// Its shape is not kept here: the host's durable record holds it, and a fork reads it there.
+    pub(in crate::runner::service) image: Option<OciImage>,
 }
 
 /// The retained checkpoints, by the tenant that captured each and the id it gave it.

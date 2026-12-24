@@ -7,7 +7,7 @@ use soma::InstanceId;
 use soma_local::{EgressSetFailure, EgressSetRequest};
 
 use crate::{
-    egress::{OWED_DENY, owed, turn, windows},
+    egress::{OWED_DENY, owed, try_turn, turn, windows},
     route::NetworkRoute,
     runner::{
         clock::iso8601_micros,
@@ -100,6 +100,14 @@ pub(super) fn serve<F: SandboxFacade + ?Sized>(
     }
 }
 
+/// The refusal of an open sent while another call is changing the sandbox's egress.
+const OPENING: ApiError = ApiError::new(
+    409,
+    "egress_window_opening",
+    "another request is changing this sandbox's egress; ask again",
+    true,
+);
+
 fn open<F: SandboxFacade + ?Sized>(
     facade: &mut F,
     instance_id: &InstanceId,
@@ -127,8 +135,10 @@ fn open<F: SandboxFacade + ?Sized>(
         expires: Instant::now() + ttl,
         opening: false,
     };
-    // Held until the answer is recorded, so no close or expiry is recorded across this open.
-    let turn = turn(instance_id);
+    // Held until the answer is recorded, so no close or expiry is recorded across this open. It
+    // is not waited for: the change that holds it may be asking a host that does not answer, and
+    // each open that waited would hold a facade meanwhile and then ask that host in its turn.
+    let turn = try_turn(instance_id).ok_or(OPENING)?;
     if owed(instance_id) || windows().lapsed(instance_id) {
         // The deny owed since a restart or a failed close comes first: it may be open now. So
         // does the deny of a window that has run out and that the sweep has not shut yet.
@@ -146,12 +156,7 @@ fn open<F: SandboxFacade + ?Sized>(
             ));
         }
         Opening::InFlight => {
-            return Err(ApiError::new(
-                409,
-                "egress_window_opening",
-                "this window is still being opened; ask again",
-                true,
-            ));
+            return Err(OPENING);
         }
         Opening::Conflict(_) => {
             return Err(ApiError::new(
@@ -198,7 +203,9 @@ fn open<F: SandboxFacade + ?Sized>(
 }
 
 /// A close always asks the host to deny, whatever this service remembers: it is idempotent, and
-/// a service that lost its record still shuts the window.
+/// a service that lost its record still shuts the window. For the same reason it waits for the
+/// sandbox's turn where an open does not: a close refused while an open is in flight would leave
+/// that window open. The closes waiting are bounded by the sandbox's share of the facade pool.
 fn close<F: SandboxFacade + ?Sized>(
     facade: &mut F,
     instance_id: &InstanceId,

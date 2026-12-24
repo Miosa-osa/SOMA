@@ -102,6 +102,14 @@ impl LaunchConfig {
         None
     }
 
+    /// What a fork or a restore that states `stated` launches: the image a create under that
+    /// name does, or the reference itself when no create name reads as it. The engine holds either
+    /// to the workload the source was launched with.
+    #[must_use]
+    pub fn relaunch_image<'a>(&'a self, stated: &'a str) -> &'a str {
+        self.resolve_image(stated).unwrap_or(stated)
+    }
+
     /// Validates launch image, optional sized shapes, and `image_generations` entries at startup.
     pub(crate) fn validate(&self) -> io::Result<()> {
         let invalid = |msg: &str| {

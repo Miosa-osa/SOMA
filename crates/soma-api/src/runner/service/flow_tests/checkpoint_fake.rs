@@ -16,6 +16,15 @@ fn stored(instance: &soma::InstanceId, checkpoint: &soma::OperationId) -> String
 }
 
 impl Engine {
+    /// Holds a launch, a restore or a fork before its machine is built, so a test can watch what
+    /// the runner answers while one is still in flight.
+    pub(super) fn hold_launch(&self) {
+        let gate = self.launch_gate.lock().expect("gate").take();
+        if let Some(gate) = gate {
+            let _ = gate.recv();
+        }
+    }
+
     pub(super) fn fake_inspect(
         &self,
         request: &InspectMachineRequest,
@@ -139,7 +148,9 @@ impl Engine {
                 soma::ManagedStateError::MachineNotFound,
             ));
         }
+        self.hold_launch();
         self.forks.fetch_add(1, Ordering::SeqCst);
+        self.forked.lock().expect("forked").push(request.clone());
         outcome.instance_id = request.instance_id().clone();
         Ok(outcome)
     }

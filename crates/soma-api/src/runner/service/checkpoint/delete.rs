@@ -11,7 +11,7 @@ use super::{
     refusal::checkpoint_not_found,
 };
 
-#[derive(serde::Deserialize)]
+#[derive(Default, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DeleteCheckpointBody {
     sandbox_id: Option<String>,
@@ -22,8 +22,12 @@ impl Runner {
     /// The Instance and state digest of the checkpoint a delete names.
     ///
     /// `named` is the sandbox of a route that names one, which the caller has already checked
-    /// is this runner's. A sandbox named only in the body is checked here, before the host is
-    /// asked anything about it.
+    /// is this runner's. A sandbox named only in the body is checked here, before the index or
+    /// the host is asked anything about it.
+    ///
+    /// Everything the caller stated is read first and binds the lookup: an id is the caller's
+    /// own word, two of its sandboxes may each hold a checkpoint under it, and a delete that
+    /// names one of them must never remove the other's.
     pub(super) async fn resolve_checkpoint_for_delete(
         &self,
         principal: &Principal,
@@ -31,10 +35,34 @@ impl Runner {
         named: Option<&SandboxId>,
         body: &[u8],
     ) -> Result<(InstanceId, GenerationId), Box<RunnerResponse>> {
+        let stated = !body.iter().all(u8::is_ascii_whitespace);
+        let body = if stated {
+            serde_json::from_slice::<DeleteCheckpointBody>(body)
+                .map_err(|_| invalid("body", "expected sandbox_id and state_digest"))?
+        } else {
+            DeleteCheckpointBody::default()
+        };
+        let id = match (named, body.sandbox_id.as_deref()) {
+            (Some(named), Some(raw)) if SandboxId::parse(raw).as_ref() != Some(named) => {
+                return Err(invalid(
+                    "sandbox_id",
+                    "the body names another sandbox than the path",
+                ));
+            }
+            (Some(named), _) => Some(named.clone()),
+            (None, Some(raw)) => Some(self.addressed(raw)?),
+            (None, None) => None,
+        };
+        let instance = match &id {
+            None => None,
+            Some(id) => Some(
+                id.instance_id()
+                    .ok_or_else(|| Box::new(checkpoint_not_found()))?,
+            ),
+        };
         // Only this tenant's own entries are looked at. Another tenant that gave a checkpoint
         // the same id leaves this lookup as it would be without it, and so falls through to
-        // the body below instead of answering for a checkpoint that is not its own.
-        let instance = named.and_then(SandboxId::instance_id);
+        // the tenant label below instead of answering for a checkpoint that is not its own.
         let tenant = &principal.key.tenant_id;
         if let Some(entry) = self
             .checkpoints
@@ -44,34 +72,16 @@ impl Runner {
             if !entry.answers_to(&principal.key) {
                 return Err(Box::new(checkpoint_not_found()));
             }
-            if named.is_some_and(|expected| entry.sandbox_id != *expected) {
-                return Err(Box::new(checkpoint_not_found()));
-            }
-            return Ok((entry.instance_id, entry.state_digest));
+            // A digest the caller stated is the one the host is asked to match, and the host
+            // refuses a checkpoint that carries another.
+            let state_digest = body.state_digest.unwrap_or(entry.state_digest);
+            return Ok((entry.instance_id, state_digest));
         }
-        if body.iter().all(u8::is_ascii_whitespace) {
+        let (Some(id), Some(instance_id), true) = (id, instance, stated) else {
             return Err(Box::new(checkpoint_not_found()));
-        }
-        let Ok(parsed) = serde_json::from_slice::<DeleteCheckpointBody>(body) else {
-            return Err(Box::new(RunnerResponse::platform(
-                &PlatformError::invalid_param("body", "expected sandbox_id and state_digest"),
-            )));
         };
-        if named.is_none() && parsed.sandbox_id.is_none() {
-            return Err(Box::new(checkpoint_not_found()));
-        }
-        let Some(state_digest) = parsed.state_digest else {
-            return Err(Box::new(RunnerResponse::platform(
-                &PlatformError::invalid_param("state_digest", "expected state_digest"),
-            )));
-        };
-        let id = match (named, parsed.sandbox_id.as_deref()) {
-            (Some(named), _) => named.clone(),
-            (None, Some(raw)) => self.addressed(raw)?,
-            (None, None) => return Err(Box::new(checkpoint_not_found())),
-        };
-        let Some(instance_id) = id.instance_id() else {
-            return Err(Box::new(checkpoint_not_found()));
+        let Some(state_digest) = body.state_digest else {
+            return Err(invalid("state_digest", "expected state_digest"));
         };
         // The tenant label below knows nothing of projects, so the registry is asked first: a
         // sandbox it records outside this key's scope is not there for this key.
@@ -99,4 +109,10 @@ impl Runner {
             Ok((Err(_), _)) | Err(_) => Err(Box::new(RunnerResponse::runtime_busy())),
         }
     }
+}
+
+fn invalid(field: &str, message: &str) -> Box<RunnerResponse> {
+    Box::new(RunnerResponse::platform(&PlatformError::invalid_param(
+        field, message,
+    )))
 }

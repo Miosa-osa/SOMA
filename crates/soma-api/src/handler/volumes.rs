@@ -11,9 +11,9 @@ use crate::{
     envelope::ApiError,
     facade::SandboxFacade,
     http::response::Response,
-    owners::Resource,
+    owners::{Access, Resource},
     tenant::TenantId,
-    volumes::{VolumeBody, VolumeOperation},
+    volumes::{VolumeBody, VolumeFailure, VolumeOperation},
 };
 
 use super::{scope, success};
@@ -56,28 +56,55 @@ pub(super) fn serve<F: SandboxFacade + ?Sized>(
         }
     };
     let volume = request.volume_id.as_str();
-    let claimed = if operation == VolumeOperation::Attach {
-        scope::claim(facade, Resource::Volume, volume, tenant)
-    } else {
-        scope::require(facade, Resource::Volume, volume, tenant).map(|()| false)
+    let admitted = match operation {
+        VolumeOperation::Attach => attachable(facade, volume, tenant),
+        VolumeOperation::Detach | VolumeOperation::Destroy | VolumeOperation::Read => {
+            scope::require(facade, Resource::Volume, volume, tenant)
+        }
     };
-    let give_back = |facade: &mut F, claimed: bool| {
+    let served = admitted.and_then(|()| {
+        facade
+            .volume(operation, &request)
+            .map_err(VolumeFailure::refusal)
+    });
+    let report = served.inspect_err(|_| {
         if reserved {
             scope::release(facade, Resource::Sandbox, instance);
         }
-        if claimed {
-            scope::release(facade, Resource::Volume, volume);
-        }
-    };
-    let claimed = claimed.inspect_err(|_| give_back(facade, false))?;
-    let report = facade.volume(operation, &request).map_err(|failure| {
-        give_back(facade, claimed);
-        failure.refusal()
     })?;
-    if operation == VolumeOperation::Destroy {
-        scope::release(facade, Resource::Volume, volume);
+    match operation {
+        // Only now has the host found the volume to be this tenant's or new. An attach whose owner
+        // could not be written is answered as a failure, and repeating it records the owner.
+        VolumeOperation::Attach => {
+            scope::claim(facade, Resource::Volume, volume, tenant)?;
+        }
+        VolumeOperation::Destroy => scope::release(facade, Resource::Volume, volume),
+        VolumeOperation::Detach | VolumeOperation::Read => {}
     }
     Ok(success(200, operation.name(), &report, None))
+}
+
+/// Refuses a volume another tenant is recorded as the owner of, recording nothing.
+///
+/// Everything else on a volume is authorized by its owner record, so the record is written with
+/// [`scope::claim`] only once the host daemon, which compares the tenant with the volume's own record,
+/// has accepted the attach. Until then the caller has proved nothing and owns nothing.
+fn attachable<F: SandboxFacade + ?Sized>(
+    facade: &F,
+    volume: &str,
+    tenant: &TenantId,
+) -> Result<(), ApiError> {
+    match facade.owners() {
+        Some(owners)
+            if owners
+                .access(Resource::Volume, volume, tenant.as_str())
+                .map_err(|_| scope::unavailable())?
+                == Access::Other =>
+        {
+            Err(scope::held(Resource::Volume))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Parses one volume request; a read takes its identity from the path and carries no body.

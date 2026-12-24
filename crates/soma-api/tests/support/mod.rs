@@ -15,6 +15,7 @@ pub mod checkpoints;
 pub mod egress;
 pub mod egress_host;
 mod filesystem;
+pub mod held_pool;
 mod terminal;
 
 use filesystem::answer_for;
@@ -91,6 +92,11 @@ pub struct FakeFacade {
     tunnel_failure: Option<TunnelFailure>,
     /// What a resize answers; `None` is a backend that cannot resize.
     resize_outcome: Option<soma_api::ResizeOutcome>,
+    /// What happens elsewhere in the service while the host works on the next resize.
+    pub resize_meanwhile: Option<Box<dyn FnOnce() + Send>>,
+    /// What happens elsewhere while the host daemon works on the next volume operation, and
+    /// whether the daemon then accepts that operation.
+    pub volume_meanwhile: Option<Box<dyn FnOnce() -> bool + Send>>,
     /// What the host daemon answers when a start asks for the volume of an Instance.
     binding: Option<soma_api::volumes::VolumeBinding>,
     /// Every Instance whose volume a start asked about.
@@ -151,6 +157,8 @@ impl FakeFacade {
             unreadable: Vec::new(),
             tunnel_failure: None,
             resize_outcome: None,
+            resize_meanwhile: None,
+            volume_meanwhile: None,
             binding: None,
             volume_calls: Vec::new(),
             launched_volume: None,

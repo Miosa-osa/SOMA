@@ -6,6 +6,7 @@ use std::{
 
 use sha2::{Digest, Sha256};
 use soma::InstanceId;
+use tokio::sync::OwnedSemaphorePermit;
 
 use crate::{
     admission::{
@@ -45,6 +46,9 @@ pub struct Backend {
     turns: TurnAdmission,
     /// The place every call on this backend holds until its lease is back in the pool.
     turn: Option<Arc<TurnPermit>>,
+    /// The runner's place for a create every call on this backend holds as long, when it is
+    /// one that starts a machine.
+    create: Option<Arc<OwnedSemaphorePermit>>,
 }
 
 impl Backend {
@@ -55,6 +59,7 @@ impl Backend {
             terminal_waits: TerminalWaits::default(),
             turns: TurnAdmission::default(),
             turn: None,
+            create: None,
         }
     }
 
@@ -105,6 +110,19 @@ impl Backend {
         })
     }
 
+    /// This backend holding `place`, one of the runner's places for creates.
+    ///
+    /// The place is held as the ones of [`Self::admitted`] are: by every call made on the
+    /// backend, so a launch that outlives its request, because the request was answered early
+    /// or its client went away, still counts against the limit until it ends.
+    #[must_use]
+    pub fn starting(&self, place: OwnedSemaphorePermit) -> Self {
+        Self {
+            create: Some(Arc::new(place)),
+            ..self.clone()
+        }
+    }
+
     /// The bound on terminal reads that wait inside a guest while holding a facade.
     #[must_use]
     pub const fn terminal_waits(&self) -> &TerminalWaits {
@@ -143,12 +161,12 @@ impl Backend {
         call: impl FnOnce(&mut dyn SandboxFacade) -> R + Send + 'static,
     ) -> tokio::task::JoinHandle<Result<(R, CallTiming), Busy>> {
         let opener = Arc::clone(&self.opener);
-        let turn = self.turn.clone();
+        let places = (self.turn.clone(), self.create.clone());
         let queued = Instant::now();
         tokio::task::spawn_blocking(move || {
-            // Declared before the lease so that it is dropped after it on every path: the place
+            // Declared before the lease so that they are dropped after it on every path: a place
             // is free only once the facade it accounts for is back in the pool.
-            let _turn = turn;
+            let _places = places;
             let mut facade = opener().map_err(|_| Busy)?;
             let leased = Instant::now();
             let result = call(facade.as_mut());

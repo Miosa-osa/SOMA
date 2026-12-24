@@ -58,6 +58,8 @@ pub(super) struct Engine {
     pub(super) exec_refusal: Mutex<Option<BackendFailureKind>>,
     pub(super) listed: Mutex<Vec<SandboxEntry>>,
     pub(super) restore_names: Mutex<Vec<Option<soma::MachineName>>>,
+    /// The request of every restore that reached the facade, in order.
+    pub(super) restored: Mutex<Vec<LaunchMachineRequest>>,
     /// How long each command takes, for tests of commands that outlast the idle timeout.
     pub(super) exec_delay: Mutex<Duration>,
     /// How long each guest file operation takes, as one waiting for its sandbox's turn would.
@@ -104,6 +106,10 @@ pub(super) struct Engine {
     /// gives it, as a facade written before the listing existed does.
     pub(super) checkpoints_unlisted: std::sync::atomic::AtomicBool,
     pub(super) forks: AtomicUsize,
+    /// The request of every fork that reached the facade, in order.
+    pub(super) forked: Mutex<Vec<LaunchMachineRequest>>,
+    /// The shape the durable record of any sandbox holds, as its launch wrote it.
+    pub(super) recorded_shape: Mutex<Option<soma::MachineShape>>,
 }
 
 struct Fake(Arc<Engine>);

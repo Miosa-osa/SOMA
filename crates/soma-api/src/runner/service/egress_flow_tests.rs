@@ -10,6 +10,7 @@ use super::flow_tests::{Engine, body_of, call, created_id, runner, swept};
 
 mod lapsed;
 mod lifetime;
+mod recovered;
 mod sweep;
 mod turn;
 

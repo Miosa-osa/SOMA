@@ -87,8 +87,17 @@ pub(crate) fn discard(failure: CheckpointFailure) -> ApiError {
     }
 }
 
-/// The refusal of a listing: the store is there and could not be read.
-pub(crate) fn listing(_failure: CheckpointFailure) -> ApiError {
+/// The refusal of a listing: the facade cannot list checkpoints at all, which asking again does
+/// not change, or the store is there and could not be read.
+pub(crate) fn listing(failure: CheckpointFailure) -> ApiError {
+    if failure == CheckpointFailure::Unsupported {
+        return ApiError::new(
+            409,
+            "checkpoint_unsupported",
+            "this service cannot list the sandbox's checkpoints, so it cannot say there are none",
+            false,
+        );
+    }
     ApiError::new(
         503,
         "checkpoint_storage_unavailable",

@@ -288,6 +288,7 @@ fn resolve_transfer(method: Method, rest: &[&str]) -> Result<Route, ApiError> {
     transfer::resolve(method, rest).map(Route::CheckpointTransfer)
 }
 
+mod addressed;
 mod methods;
 pub mod network;
 mod operations;

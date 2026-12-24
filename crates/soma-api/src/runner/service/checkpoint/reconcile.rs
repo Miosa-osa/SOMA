@@ -61,12 +61,10 @@ impl Runner {
                     tenant_id: owner.tenant_id.clone(),
                     project_id: owner.project_id.clone(),
                     scope_id: owner.scope_id.clone(),
-                    sandbox_id: id.clone(),
                     instance_id: instance.clone(),
                     checkpoint_id: receipt.checkpoint_id,
                     state_digest,
-                    image: self.image.clone(),
-                    shape: self.config.launch.shape.clone(),
+                    image: self.sandboxes.image_of(&id),
                 });
             }
         }

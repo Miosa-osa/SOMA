@@ -2,7 +2,7 @@
 
 use std::{sync::Arc, time::Instant};
 
-use soma::MachineName;
+use soma::{MachineName, OciImage};
 
 use crate::{
     handler::checkpoint,
@@ -44,7 +44,7 @@ impl Runner {
         {
             return RunnerResponse::feed_stale();
         }
-        let Ok(_permit) = self.admission.try_acquire() else {
+        let Some(backend) = self.starting() else {
             return RunnerResponse::runtime_busy();
         };
         timing.wait = match self.wait_for_launch(&id, principal).await {
@@ -59,15 +59,14 @@ impl Runner {
                 // tenant label below may still vouch for, and one it records outside this key's
                 // scope, which is not there for this key and must not read as one that is.
                 let reach = self.sandboxes.reach(&id, principal);
-                let named = named_checkpoint(body);
+                let checkpoint = named(body, "checkpoint_id");
                 let Ok(placed) =
-                    self.durable_project(principal, reach, &instance, named.as_deref())
+                    self.durable_project(principal, reach, &instance, checkpoint.as_deref())
                 else {
                     return not_found();
                 };
                 let probe = instance.clone();
-                match self
-                    .backend
+                match backend
                     .call(move |facade| facade.restore_owner(&probe))
                     .await
                 {
@@ -103,16 +102,22 @@ impl Runner {
             Err(error) => return forward::unavailable(&error),
         };
         let registry = Arc::clone(&self.sandboxes);
+        let image = named(body, "image")
+            .map(|stated| self.config.launch.relaunch_image(&stated).to_owned());
         let body = body.to_vec();
-        let result = self
-            .backend
+        let result = backend
             .call(move |facade| {
-                let response = checkpoint::restore_as(facade, instance, &body, label);
-                if response.status == 200
-                    && let Some(mut reserved) = reservation
-                {
-                    registry.confirm(&id);
-                    reserved.disarm();
+                let response = checkpoint::restore_as(facade, instance, &body, label, |stated| {
+                    image.clone().unwrap_or(stated)
+                });
+                if response.status == 200 {
+                    if let Some(mut reserved) = reservation {
+                        registry.confirm(&id);
+                        reserved.disarm();
+                    }
+                    if let Some(image) = image.and_then(|image| OciImage::parse(image).ok()) {
+                        registry.launched_from(&id, image);
+                    }
                 }
                 response
             })
@@ -183,10 +188,10 @@ pub(super) fn readmitted(principal: &Principal, placed: Placement) -> Owner {
     }
 }
 
-/// The `checkpoint_id` a restore body names, if it can be read at all.
-fn named_checkpoint(body: &[u8]) -> Option<String> {
+/// The text a restore body gives `field`, if it can be read at all.
+fn named(body: &[u8], field: &str) -> Option<String> {
     let body: serde_json::Value = serde_json::from_slice(body).ok()?;
-    Some(body.get("checkpoint_id")?.as_str()?.to_owned())
+    Some(body.get(field)?.as_str()?.to_owned())
 }
 
 fn not_found() -> RunnerResponse {

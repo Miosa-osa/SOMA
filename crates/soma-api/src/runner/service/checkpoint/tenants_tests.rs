@@ -110,3 +110,62 @@ async fn a_name_one_tenant_used_twice_needs_its_sandbox() {
     // With one left, the name is enough again.
     assert_eq!(delete(&runner, TOKEN, &by_name).await.status, 200);
 }
+
+/// A delete by id used to be answered from the index before its body was read. With one of two
+/// checkpoints of the same id gone, a retry that named that one's sandbox removed the other.
+#[tokio::test]
+async fn a_delete_by_id_is_held_to_the_sandbox_and_digest_its_body_names() {
+    let engine = Arc::new(Engine::default());
+    engine.checkpoint_enabled.store(true, Ordering::SeqCst);
+    let runner = runner(&engine, r#""*""#, "null");
+    let first = captured(&runner, TOKEN).await;
+    let second = captured(&runner, TOKEN).await;
+    let by_name = format!("/api/v1/checkpoints/{}", backup());
+    let under_first = format!("/api/v1/sandboxes/{first}/checkpoints/{}", backup());
+    let digest = |pair: &str| format!("sha256:{}", pair.repeat(32));
+    let naming = |sandbox: &str, digest: &str| {
+        format!(r#"{{"sandbox_id":"{sandbox}","state_digest":"{digest}"}}"#)
+    };
+    let send = |path: String, body: String| {
+        let runner = &runner;
+        async move { call_as(runner, TOKEN, http::Method::DELETE, &path, &body).await }
+    };
+    let held = || engine.checkpoints.lock().expect("checkpoints").len();
+
+    // The id names two; the body says which, and the digest in the index is the default.
+    let deleted = send(by_name.clone(), format!(r#"{{"sandbox_id":"{second}"}}"#)).await;
+    assert_eq!(deleted.status, 200, "{:?}", body_of(&deleted));
+    assert_eq!(held(), 1);
+
+    // The one left is the first's, and nothing that names something else may remove it.
+    for (path, body, status) in [
+        (&by_name, naming(&second, &digest("22")), 404),
+        (
+            &by_name,
+            naming(SandboxId::mint('b').as_str(), &digest("22")),
+            421,
+        ),
+        (&by_name, naming(&first, &digest("99")), 409),
+        (
+            &by_name,
+            format!(r#"{{"state_digest":"{}"}}"#, digest("99")),
+            409,
+        ),
+        (&by_name, format!(r#"{{"sandbox":"{second}"}}"#), 400),
+        (&under_first, naming(&second, &digest("22")), 400),
+        (&under_first, naming(&first, &digest("99")), 409),
+    ] {
+        let refused = send(path.clone(), body.clone()).await;
+        assert_eq!(
+            refused.status,
+            status,
+            "{path} {body}: {:?}",
+            body_of(&refused)
+        );
+        assert_eq!(held(), 1, "{path} {body}");
+    }
+
+    let deleted = send(by_name, naming(&first, &digest("22"))).await;
+    assert_eq!(deleted.status, 200, "{:?}", body_of(&deleted));
+    assert_eq!(held(), 0);
+}

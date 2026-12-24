@@ -13,6 +13,7 @@ use soma_local::EgressSetFailure;
 
 use super::{WINDOWED, open, script, swept, windowed_sandbox};
 use crate::runner::{
+    REAP_INTERVAL,
     ids::SandboxId,
     service::{
         Runner,
@@ -157,39 +158,45 @@ async fn one_tenants_silent_hosts_hold_two_closers_and_another_tenants_window_st
     assert!(mine.iter().all(|id| closed(&runner, id)));
 }
 
-/// A window whose host did not confirm is tried again only after the windows that have waited
-/// longer, so a sandbox that never confirms cannot be picked ahead of them sweep after sweep.
+/// A window whose host did not confirm waits behind the windows found due before its retry was,
+/// and ahead of the ones found due later. The ones never tried used to go first whenever they
+/// ran out, so on a pool with one closer a steady stream of them held a retry back for good.
 #[tokio::test]
-async fn a_window_the_host_did_not_confirm_waits_behind_the_ones_never_tried() {
+async fn a_window_the_host_did_not_confirm_waits_its_turn_and_no_longer() {
     let engine = Arc::new(Engine::default());
-    let (runner, first) = windowed_sandbox(&engine).await;
-    assert_eq!(open(&runner, &first, "w", 1).await.status, 200);
+    // One closer, so the order the hosts are asked in is the order of the closes.
+    let runner = pooled_runner(&engine, 4);
     let token = crate::runner::keys::tests::TOKEN;
-    let tried = [first, lapsed(&runner, token).await];
+    let refuse_one = || script(&engine, vec![Err(EgressSetFailure::Unavailable)]);
+    let both = [lapsed(&runner, token).await, lapsed(&runner, token).await];
     tokio::time::sleep(Duration::from_millis(20)).await;
-    let refused = || Err(EgressSetFailure::Unavailable);
-    script(&engine, vec![refused(), refused()]);
-    swept(&runner).await;
-    assert!(tried.iter().all(|id| !closed(&runner, id)));
+    let before = asked(&engine);
+    let asks = || engine.egress_hosts.lock().expect("hosts").asked[before..].to_vec();
 
+    refuse_one();
+    swept(&runner).await;
+    let stuck = asks()[0].clone();
+    refuse_one();
+    swept(&runner).await;
+    assert_eq!(asks().len(), 2);
+    assert_ne!(asks()[1], stuck, "the other was found due before the retry");
+
+    // The retries fall due an interval after their closes ended, and these windows are found
+    // due only then.
+    tokio::time::sleep(REAP_INTERVAL + Duration::from_millis(50)).await;
     let fresh = [lapsed(&runner, token).await, lapsed(&runner, token).await];
     tokio::time::sleep(Duration::from_millis(20)).await;
-    let all: Vec<&String> = tried.iter().chain(&fresh).collect();
-    let silent = silence(&engine, &all);
-    let before = asked(&engine);
-    runner.sweep_windows();
-    until("two closes to reach their hosts", || {
-        asked(&engine) == before + 2
-    })
-    .await;
-
-    let mut expected: Vec<String> = fresh.iter().map(|id| instance(id)).collect();
-    expected.sort();
-    assert_eq!(asked_since(&engine, before), expected);
-
-    drop(silent);
+    let before_retry = asked(&engine);
     swept(&runner).await;
-    assert!(all.iter().all(|id| closed(&runner, id)));
+
+    let order = engine.egress_hosts.lock().expect("hosts").asked[before_retry..].to_vec();
+    assert_eq!(order.len(), 4);
+    assert_eq!(
+        order[..2],
+        asks()[..2],
+        "the retries go first, in their order"
+    );
+    assert!(both.iter().chain(&fresh).all(|id| closed(&runner, id)));
 }
 
 /// The closes are a share of the pool the runner was given. They used to be eight whatever its

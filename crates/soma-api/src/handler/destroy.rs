@@ -7,9 +7,8 @@ use soma::{
 };
 
 use super::{
-    ApiError, Response, SandboxFacade, SandboxReport,
-    checkpoint::{published, refusal},
-    managed_error, optional_body, success, volume,
+    ApiError, Response, SandboxFacade, SandboxReport, checkpoint::refusal, managed_error,
+    optional_body, success, volume,
 };
 
 /// What a stop, a suspension or a destroy answers when another operation still held the sandbox
@@ -76,7 +75,8 @@ struct DestroyReport {
     sandbox: SandboxReport,
     /// The checkpoints still published after the destroy.
     ///
-    /// Absent when they could not be read, or while the files of a discarded one remain.
+    /// Absent when they could not be read, when this facade cannot list them, or while the files
+    /// of a discarded one remain.
     ///
     /// Any entry means the host stopped the sandbox and kept its record and these checkpoints.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -94,6 +94,7 @@ pub(super) fn destroy<F: SandboxFacade + ?Sized>(
     operation: &'static str,
     instance_id: &InstanceId,
     body: &[u8],
+    tenant: &crate::tenant::TenantId,
 ) -> Result<Response, ApiError> {
     let body: DestroyBody = optional_body(body)?;
     let request = DestroyMachineRequest::new(
@@ -101,7 +102,7 @@ pub(super) fn destroy<F: SandboxFacade + ?Sized>(
         instance_id.clone(),
     );
     if body.discard_checkpoints {
-        let published = published(facade, instance_id).map_err(refusal::listing)?;
+        let published = facade.checkpoints(instance_id).map_err(refusal::listing)?;
         for receipt in published {
             let digest = GenerationId::new(receipt.state_digest)
                 .map_err(|_| refusal::listing(soma_local::CheckpointFailure::Storage))?;
@@ -118,11 +119,11 @@ pub(super) fn destroy<F: SandboxFacade + ?Sized>(
     let outcome = facade.destroy(request).map_err(|f| ending_error(&f))?;
     crate::autosize::forget(instance_id);
     crate::egress::forget(instance_id);
-    volume::detach_for_destroy(facade, instance_id, &destroy);
+    volume::detach_for_destroy(facade, instance_id, &destroy, tenant);
     // Unfinished discards are files no listing shows, so a list is only given once none is left.
     let retained_checkpoints = facade
         .finish_checkpoint_discards(instance_id)
-        .and_then(|()| published(facade, instance_id))
+        .and_then(|()| facade.checkpoints(instance_id))
         .ok()
         .map(|published| {
             published

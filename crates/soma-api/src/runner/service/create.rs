@@ -9,7 +9,7 @@ use soma::{DestroyMachineRequest, ExecutionReceipt, LaunchMachineRequest, Machin
 use crate::{
     facade::CommandOutcome,
     runner::{
-        backend::Busy,
+        backend::{Backend, Busy},
         clock::iso8601_micros,
         idle::Lifetime,
         ids::SandboxId,
@@ -47,6 +47,9 @@ use body::{CreateOutcome, abandoned_launch, created_entry};
 /// the launch, and everything the answer is made of, is the same for both, so it is gathered once
 /// rather than passed as six arguments each.
 struct PreparedCreate {
+    /// What the launch is made on. It holds the create's place until the launch has ended,
+    /// whichever door answered and whether or not the request is still there.
+    backend: Backend,
     /// The sandbox the runner minted for this create.
     id: SandboxId,
     /// The launch that brings its machine up.
@@ -84,7 +87,7 @@ impl Runner {
             }
         };
         let project = params.project_id.clone();
-        let Ok(_permit) = self.admission.try_acquire() else {
+        let Some(backend) = self.starting() else {
             return with_journal(
                 RunnerResponse::runtime_busy(),
                 journal(429, None, project).map(|mut entry| {
@@ -118,6 +121,8 @@ impl Runner {
             principal.tenant.policy.max_lifetime_seconds,
         );
         self.sandboxes.reserve(id.clone(), &owner, lifetime);
+        let image = params.image.clone().unwrap_or_else(|| self.image.clone());
+        self.sandboxes.launched_from(&id, image);
         // What the create named is remembered from here, so a window can be opened the moment the
         // sandbox is up and the answer can say what the sandbox was given.
         if let Some(egress) = params.egress {
@@ -136,6 +141,7 @@ impl Runner {
         };
         timing.prep = prep_started.elapsed();
         let prepared = PreparedCreate {
+            backend,
             id,
             launch,
             params,

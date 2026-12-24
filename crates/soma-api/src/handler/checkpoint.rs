@@ -5,7 +5,7 @@ use crate::{envelope::ApiError, facade::SandboxFacade, http::response::Response}
 mod launched;
 mod published;
 pub(crate) mod refusal;
-pub(super) use published::{list, published};
+pub(super) use published::list;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -72,16 +72,18 @@ pub(super) fn restore<F: SandboxFacade + ?Sized>(
     instance: InstanceId,
     body: &[u8],
 ) -> Result<Response, ApiError> {
-    try_restore(facade, instance, body, None)
+    try_restore(facade, instance, body, None, |stated| stated)
 }
 
+/// A restore for `owner`, launching what `image` reads the body's stated image as.
 pub(crate) fn restore_as<F: SandboxFacade + ?Sized>(
     facade: &mut F,
     instance: InstanceId,
     body: &[u8],
     owner: soma::MachineName,
+    image: impl FnOnce(String) -> String,
 ) -> Response {
-    try_restore(facade, instance, body, Some(owner))
+    try_restore(facade, instance, body, Some(owner), image)
         .unwrap_or_else(|error| super::refuse("sandbox.restore", error))
 }
 
@@ -90,6 +92,7 @@ fn try_restore<F: SandboxFacade + ?Sized>(
     instance: InstanceId,
     body: &[u8],
     owner: Option<soma::MachineName>,
+    image: impl FnOnce(String) -> String,
 ) -> Result<Response, ApiError> {
     if !facade.hosts_addressable_sandboxes() {
         return Err(super::MissingCapability::DurableMachineHosting.error());
@@ -100,7 +103,7 @@ fn try_restore<F: SandboxFacade + ?Sized>(
         return Err(ApiError::invalid("`keep_alive` is not accepted here"));
     }
     let _launching = crate::owners::launching(&instance);
-    let image = soma::OciImage::parse(body.image)
+    let image = soma::OciImage::parse(image(body.image))
         .map_err(|_| ApiError::invalid("the image reference is not a valid OCI reference"))?;
     let shape = launched::shape(facade, &instance, body.shape)?;
     let name = match owner {

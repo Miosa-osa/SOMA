@@ -118,6 +118,12 @@ impl SandboxStorage for FakeFacade {
         body: &VolumeBody,
     ) -> Result<VolumeReport, VolumeFailure> {
         self.volume_operations.push(operation.name());
+        if let Some(meanwhile) = self.volume_meanwhile.take()
+            && !meanwhile()
+        {
+            let busy = soma_hostd::FailureCode::VolumeBusy as u16;
+            return Err(VolumeFailure::Refused(busy));
+        }
         let named = (body.volume_id.clone(), body.instance_id.clone());
         match operation {
             VolumeOperation::Attach => self.volume_bound = Some(named),

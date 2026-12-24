@@ -21,14 +21,14 @@ use crate::{
 
 use super::wire::{OpenRequest, failure_error, flip_failed};
 
-pub(super) const CLOSED: EgressSetRequest = EgressSetRequest {
+const CLOSED: EgressSetRequest = EgressSetRequest {
     open: false,
     dns: false,
 };
 
 /// Asks the host for one change. A deny the host answers with the egress still open is a failed
 /// deny, not a done one: every caller records a window as shut when this answers `Ok`.
-pub(super) fn flip(
+fn flip(
     facade: &mut dyn SandboxFacade,
     instance: &InstanceId,
     request: EgressSetRequest,
@@ -100,6 +100,7 @@ impl Change<'_> {
         };
         let failure = match flip(self.facade, self.instance, asked) {
             Ok(outcome) if outcome.open => {
+                self.proven_windowed();
                 self.windows.opened(self.id, &wanted.window_id);
                 if let Some(open) = self
                     .windows
@@ -115,8 +116,15 @@ impl Change<'_> {
             Ok(_) => EgressSetFailure::FlipFailed,
             Err(failure) => failure,
         };
-        if self.deny().is_err() {
-            self.windows.owe(self.id, &wanted.window_id);
+        match self.deny() {
+            // A sandbox that holds no window is owed no deny.
+            Ok(_) | Err(EgressSetFailure::NotWindowed) => {}
+            Err(
+                EgressSetFailure::NotFound
+                | EgressSetFailure::NotActive
+                | EgressSetFailure::FlipFailed
+                | EgressSetFailure::Unavailable,
+            ) => self.windows.owe(self.id, &wanted.window_id),
         }
         Err(failure_error(failure))
     }
@@ -150,7 +158,7 @@ impl Change<'_> {
 
     /// Shuts the window on record when it has run out, and answers whether the sweep is done
     /// with it: `false` is a close the host did not confirm, which a later sweep tries again. A
-    /// sandbox that is gone has nothing left to close.
+    /// sandbox that is gone, or that holds no window at all, has nothing left to close.
     ///
     /// The sweep listed the window before it had the turn, and an open or a close may have
     /// replaced or shut it since, so it is looked at again here: a window that is not due is
@@ -164,7 +172,7 @@ impl Change<'_> {
             return true;
         }
         match self.deny() {
-            Ok(_) => true,
+            Ok(_) | Err(EgressSetFailure::NotWindowed) => true,
             Err(EgressSetFailure::NotFound) => {
                 self.windows.forget(self.id);
                 true
@@ -179,10 +187,60 @@ impl Change<'_> {
         }
     }
 
-    /// Asks the host to deny, and forgets the window only when the host confirmed.
+    /// Shuts whatever window the previous process left open on a sandbox a recovery adopted.
+    ///
+    /// The runner may be serving, so a window on record is one this process opened since: its
+    /// open asked the host itself and the sweep owns its end, and it is not denied here.
+    pub(super) fn recover(&mut self) {
+        if self.windows.current(self.id).is_some() {
+            return;
+        }
+        if !self.facade.holds_egress_windows() {
+            self.windows.not_windowed(self.id);
+            return;
+        }
+        match self.deny() {
+            Ok(_) | Err(EgressSetFailure::NotWindowed) => {}
+            Err(EgressSetFailure::NotFound) => self.windows.forget(self.id),
+            Err(EgressSetFailure::FlipFailed) => {
+                self.proven_windowed();
+                eprintln!(
+                    "soma-api: runner could not confirm the egress of {} denied",
+                    self.id
+                );
+            }
+            Err(EgressSetFailure::NotActive | EgressSetFailure::Unavailable) => eprintln!(
+                "soma-api: runner could not ask the host of {} to deny its egress",
+                self.id
+            ),
+        }
+    }
+
+    /// Asks the host to deny, and forgets the window only when the host confirmed, or said the
+    /// sandbox holds none.
     fn deny(&mut self) -> Result<EgressSetOutcome, EgressSetFailure> {
-        let outcome = flip(self.facade, self.instance, CLOSED)?;
-        self.windows.closed(self.id);
-        Ok(outcome)
+        let answered = flip(self.facade, self.instance, CLOSED);
+        match answered {
+            Ok(_) => {
+                self.proven_windowed();
+                self.windows.closed(self.id);
+            }
+            Err(EgressSetFailure::NotWindowed) => self.windows.not_windowed(self.id),
+            Err(
+                EgressSetFailure::NotFound
+                | EgressSetFailure::NotActive
+                | EgressSetFailure::FlipFailed
+                | EgressSetFailure::Unavailable,
+            ) => {}
+        }
+        answered
+    }
+
+    /// Records a sandbox known only as one that may be windowed as windowed: its host has just
+    /// changed its rules, or tried to, and only a sandbox created denied and windowed has rules to change.
+    fn proven_windowed(&self) {
+        if self.windows.is_windowed(self.id) && self.windows.base(self.id).is_none() {
+            self.windows.created(self.id, "denied", true);
+        }
     }
 }

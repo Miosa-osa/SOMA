@@ -4,15 +4,19 @@
 //! machine, and hold a pooled facade while they wait. Without a bound, one long command and enough
 //! requests behind it at the same sandbox hold every facade, and every other tenant is refused.
 //!
-//! A read of one sandbox, a pause, a resume, a checkpoint, an egress change and a tunnel's dial
-//! take no turn, but each asks the machine's host, which answers one request at a time. Behind a
-//! running command they wait as long, on a facade as well, so they are counted as the same work.
+//! A read of one sandbox, a read or a change of its size or of its automatic sizing, a pause, a
+//! resume, a checkpoint, an egress change and a tunnel's dial take no turn, but each asks the
+//! machine's host, which answers one request at a time. Behind a running command they wait as
+//! long, on a facade as well, so they are counted as the same work. So is a volume operation: an
+//! attach and a detach may ask that host, and every one asks the host daemon, which repairs one
+//! volume at a time while the rest wait.
 //!
 //! A stop, a suspension and a destroy wait for that turn too, for at most
-//! [`crate::local::TERMINATION_TURN_WAIT`] each. They are counted apart from the work they end,
-//! and a destroy apart from a stop, so a sandbox with its share of commands waiting can still be
-//! stopped, and one with stops waiting behind a command can still be destroyed. Their shares are
-//! small: nothing is gained by a third stop of one sandbox waiting beside two.
+//! [`crate::local::TERMINATION_TURN_WAIT`] each; a suspension first asks the machine's host for
+//! the sandbox's size, which waits behind a command for longer. They are counted apart from the
+//! work they end, and a destroy apart from a stop, so a sandbox with its share of commands waiting
+//! can still be stopped, and one with stops waiting behind a command can still be destroyed. Their
+//! shares are small: nothing is gained by a third stop of one sandbox waiting beside two.
 
 use std::{
     collections::HashMap,
@@ -70,7 +74,8 @@ impl WindowClosers {
 pub enum TurnUse {
     /// A command, a filesystem call or a terminal call, and any other call that waits for the
     /// machine's host behind one: an inspection, a pause, a resume, a checkpoint, an egress
-    /// change, a tunnel's dial.
+    /// change, a tunnel's dial, a read or change of the size or the automatic sizing. A volume
+    /// operation as well.
     Work,
     /// A stop or a suspension, which waits for a running command.
     Stop,
@@ -78,7 +83,8 @@ pub enum TurnUse {
     Destroy,
 }
 
-/// One count: a tenant's, or one sandbox's as one tenant names it, of one kind of request.
+/// One count: a tenant's, or one sandbox's or volume's as one tenant names it, of one kind of
+/// request.
 type Place = (TurnUse, String, Option<String>);
 
 /// How many turn-taking requests may be in flight, shared by every connection thread.
@@ -142,12 +148,23 @@ impl TurnAdmission {
         instance: &InstanceId,
         turn_use: TurnUse,
     ) -> Result<TurnPermit, ApiError> {
+        self.try_admit_at(tenant, instance.as_str(), turn_use)
+    }
+
+    /// [`Self::try_admit`] at whatever `place` names: a sandbox as the caller spelled it, or a
+    /// volume read by its own id, which names no sandbox.
+    pub(crate) fn try_admit_at(
+        &self,
+        tenant: &TenantId,
+        place: &str,
+        turn_use: TurnUse,
+    ) -> Result<TurnPermit, ApiError> {
         let (per_sandbox, per_tenant) = match turn_use {
             TurnUse::Work => (self.per_sandbox, self.per_tenant),
             TurnUse::Stop | TurnUse::Destroy => (ENDINGS_PER_SANDBOX, self.endings_per_tenant),
         };
         let name = tenant.as_str().to_owned();
-        let sandbox = (turn_use, name.clone(), Some(instance.as_str().to_owned()));
+        let sandbox = (turn_use, name.clone(), Some(place.to_owned()));
         let mut keys = vec![(sandbox, per_sandbox, SANDBOX_BUSY)];
         if !tenant.is_platform() {
             keys.push(((turn_use, name, None), per_tenant, TENANT_BUSY));
