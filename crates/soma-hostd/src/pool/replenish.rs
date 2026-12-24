@@ -13,9 +13,9 @@ use std::{
 };
 
 use crate::{
-    ConstructFault, Constructing, LedgerError, OverloadGate, Overloaded, Pool, Record, RecordKind,
-    ResourceBroker, ResourceFault, Slot, StateRace, Worker, WorkerHandle, WorkerId, WorkerLauncher,
-    pool::Prepared,
+    ConstructFault, Constructing, LedgerError, Occupancy, OverloadGate, Overloaded, Pool, Record,
+    RecordKind, ResourceBroker, ResourceFault, Slot, StateRace, Worker, WorkerHandle, WorkerId,
+    WorkerLauncher, pool::Prepared,
 };
 
 /// What bounded one replenishment pass.
@@ -86,20 +86,30 @@ impl fmt::Display for ConstructionFailure {
 impl std::error::Error for ConstructionFailure {}
 
 impl<L: WorkerLauncher, R: ResourceBroker> Pool<L, R> {
-    /// Constructs sequentially in the calling thread until the target is met.
+    /// Constructs sequentially in the calling thread until the target or the pool maximum is
+    /// met; Instances a restart retained count toward the maximum.
     ///
     /// # Errors
     ///
     /// Returns the first failure with the number of workers constructed before it.
     pub fn replenish_blocking(&self) -> Result<usize, ConstructionFailure> {
         let mut built = 0;
-        while self.occupancy().sterile + self.in_flight.load(Ordering::Acquire)
-            < self.limits().target
-        {
+        loop {
+            let occupancy = self.occupancy();
+            let in_flight = self.in_flight.load(Ordering::Acquire);
+            if occupancy.sterile + in_flight >= self.limits().target
+                || self.at_maximum(&occupancy, in_flight)
+            {
+                return Ok(built);
+            }
             self.construct_one()?;
             built += 1;
         }
-        Ok(built)
+    }
+
+    /// Whether the live workers and the constructions in flight fill the pool.
+    fn at_maximum(&self, occupancy: &Occupancy, in_flight: usize) -> bool {
+        occupancy.live() - occupancy.constructing + in_flight >= self.limits().max
     }
 
     /// Constructs exactly one sterile worker inside one concurrency slot.

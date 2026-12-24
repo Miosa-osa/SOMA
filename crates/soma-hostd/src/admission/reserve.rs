@@ -99,12 +99,22 @@ impl Admission {
     ///
     /// Returns the first refusing gate; nothing is committed on error.
     pub fn reserve(&self, shape: &ValidShape) -> Result<Reservation, CapacityRejection> {
+        self.commit(shape, &self.profile, |placed, _| placed)
+    }
+
+    /// Commits `shape` against the gates of `limits`; `settle` has the last word on its node.
+    pub(super) fn commit(
+        &self,
+        shape: &ValidShape,
+        limits: &HostProfile,
+        settle: impl FnOnce(Result<NodeId, NumaRejection>, &[NodeFree]) -> Result<NodeId, NumaRejection>,
+    ) -> Result<Reservation, CapacityRejection> {
         let demand = Demand::of(&self.certified, shape)?;
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut candidate = state.0.apply(&demand, &self.profile)?;
+        let mut candidate = state.0.apply(&demand, limits)?;
         let marginal = candidate
             .cpu_milli_units
             .saturating_sub(state.0.cpu_milli_units);
@@ -114,17 +124,15 @@ impl Admission {
             cpu_milli_units: marginal,
             memory_bytes: memory,
         };
-        let node = self
-            .placement
-            .place(node_demand, &free)
-            .map_err(|rejection| {
-                numa_rejection(
-                    rejection,
-                    &free,
-                    node_demand,
-                    Usage::node_capacity(&self.profile),
-                )
-            })?;
+        let placed = self.placement.place(node_demand, &free);
+        let node = settle(placed, &free).map_err(|rejection| {
+            numa_rejection(
+                rejection,
+                &free,
+                node_demand,
+                Usage::node_capacity(&self.profile),
+            )
+        })?;
         let index = demand.workload.index();
         if let Some(census) = candidate.node_vcpus.get_mut(node.0 as usize) {
             census[index] = census[index].saturating_add(demand.vcpus);

@@ -52,6 +52,13 @@ impl<L: WorkerLauncher, R: ResourceBroker> Pool<L, R> {
         self.capacity.admission.reserve(&self.capacity.shape)
     }
 
+    /// Counts an Instance that already runs, at the shape it was launched with.
+    pub(crate) fn restore_capacity(&self, shape: &ValidShape) -> Option<Reservation> {
+        let mut reservation = self.capacity.admission.restore(shape).ok();
+        self.capacity_launched(&mut reservation);
+        reservation
+    }
+
     /// Returns a reservation to the host admission.
     pub(crate) fn release_capacity(&self, reservation: Option<Reservation>) {
         if let Some(reservation) = reservation {

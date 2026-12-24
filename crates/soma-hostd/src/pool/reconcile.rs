@@ -6,7 +6,7 @@ use std::fmt;
 
 use crate::{
     LedgerError, Liveness, Phase, Pool, Record, RecordKind, ResourceBroker, ResourceLiveness,
-    Running, Slot, Worker, WorkerId, WorkerLauncher,
+    Running, Slot, ValidShape, Worker, WorkerId, WorkerLauncher,
     pool::{Owned, OwnedWorker, release::absent},
 };
 
@@ -14,11 +14,12 @@ use crate::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub enum ReconcileDisposition {
-    /// The process was alive or unknown and was terminated; resources were released.
+    /// The process was alive or unknown and served no Instance yet, so it was terminated;
+    /// resources were released.
     Terminated = 1,
     /// The process was gone; resources were released.
     Released = 2,
-    /// A running Instance was alive and is retained under this pool's ownership.
+    /// A running Instance was not proven gone and is retained under this pool's ownership.
     Retained = 3,
 }
 
@@ -50,7 +51,8 @@ pub struct ReconcileFinding {
     pub disposition: ReconcileDisposition,
     /// Whether teardown and release both reported completion.
     pub complete: bool,
-    /// Whether the committed capacity of a retained Instance was reserved again.
+    /// Whether a retained Instance is counted again at the shape it was launched with. One whose
+    /// shape the ledger does not hold is counted at this pool's shape and reported here as false.
     pub capacity_restored: bool,
 }
 
@@ -88,7 +90,21 @@ impl fmt::Display for ReconcileReport {
             formatter,
             "{} suspects: {terminated} terminated, {released} released, {retained} retained",
             self.suspects
-        )
+        )?;
+        let unknown = self
+            .findings
+            .iter()
+            .filter(|finding| {
+                finding.disposition == ReconcileDisposition::Retained && !finding.capacity_restored
+            })
+            .count();
+        if unknown > 0 {
+            write!(
+                formatter,
+                ", {unknown} of them of unknown size, so the host may admit more than fits"
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -107,6 +123,7 @@ impl<L: WorkerLauncher, R: ResourceBroker> Pool<L, R> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let entries = self.ledger().entries()?;
+        let boot = self.launcher().boot();
         let mut report = ReconcileReport::default();
         for entry in entries.values() {
             if !entry.phase.is_nonterminal() || self.find_slot(entry.worker).is_some() {
@@ -123,14 +140,28 @@ impl<L: WorkerLauncher, R: ResourceBroker> Pool<L, R> {
                 )
                 .detail(entry.phase.code()),
             )?;
-            let liveness = entry
-                .identity
-                .map(|identity| self.launcher().probe(identity));
+            // No process outlives its boot, so a start in another one proves the worker gone. A
+            // boot that either side could not name proves nothing.
+            let rebooted = matches!((entry.boot, boot), (Some(then), Some(now)) if then != now);
+            let liveness = entry.identity.map(|identity| {
+                if rebooted {
+                    Liveness::Gone
+                } else {
+                    self.launcher().probe(identity)
+                }
+            });
             let resources = self.broker().verify(&entry.resources);
-            let retain = entry.phase == Phase::Running && liveness == Some(Liveness::Alive);
+            // An Instance nothing proves dead keeps its owner and its capacity. Closing it here
+            // would free both for a second worker while its machine may still run.
+            let unproven = match liveness {
+                Some(Liveness::Alive | Liveness::Unknown) => true,
+                Some(Liveness::Gone) | None => false,
+            };
+            let retain = entry.phase == Phase::Running && unproven;
             let mut capacity_restored = false;
             let (disposition, complete) = if retain {
-                let (fitted, reserved) = self.retain(entry);
+                let launched = self.ledger().shape_of(entry.key)?;
+                let (fitted, reserved) = self.retain(entry, launched);
                 capacity_restored = reserved;
                 (ReconcileDisposition::Retained, fitted)
             } else {
@@ -179,16 +210,20 @@ impl<L: WorkerLauncher, R: ResourceBroker> Pool<L, R> {
 
     /// Adopts a running Instance without a handle.
     ///
-    /// Returns whether it fit the table and whether its committed capacity was reserved
-    /// again, so a restart rebuilds the host usage of every Instance it keeps.
-    fn retain(&self, entry: &crate::WorkerLedgerEntry) -> (bool, bool) {
+    /// Returns whether it was adopted and whether it is counted at `launched`, the shape it was
+    /// started with: this pool's own shape can be another one after a restart.
+    fn retain(
+        &self,
+        entry: &crate::WorkerLedgerEntry,
+        launched: Option<ValidShape>,
+    ) -> (bool, bool) {
         let slot = Slot::restore(
             entry.worker,
             entry.key,
             Phase::Running,
             entry.lease_generation,
         );
-        let Ok(slot) = self.add_slot(slot) else {
+        let Ok(slot) = self.adopt_slot(slot) else {
             return (false, false);
         };
         let Some(worker) = Worker::<Running>::attach(slot) else {
@@ -199,9 +234,9 @@ impl<L: WorkerLauncher, R: ResourceBroker> Pool<L, R> {
         else {
             return (false, false);
         };
-        let mut reservation = self.reserve_capacity().ok();
-        self.capacity_launched(&mut reservation);
-        let reserved = reservation.is_some();
+        let reservation =
+            self.restore_capacity(launched.as_ref().unwrap_or_else(|| self.capacity().shape()));
+        let reserved = launched.is_some() && reservation.is_some();
         self.owned
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

@@ -79,7 +79,8 @@ impl<L: WorkerLauncher, R: ResourceBroker> Pool<L, R> {
         .operation(entry.operation)
         .instance(entry.instance)
         .resources(entry.refs)
-        .identity(entry.identity);
+        .identity(entry.identity)
+        .boot(self.launcher().boot());
         entry.worker = OwnedWorker::Running(running);
         drop(owned);
         let recorded = self.record(&record);

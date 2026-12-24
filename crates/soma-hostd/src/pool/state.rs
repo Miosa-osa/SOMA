@@ -285,6 +285,8 @@ pub struct WorkerLedgerEntry {
     pub was_assigned: bool,
     /// The ledger sequence that assigned this worker to its Instance.
     pub assigned_sequence: Option<u64>,
+    /// The boot the Instance was started in, when its Running record names one.
+    pub boot: Option<crate::BootMark>,
     /// Whether a restart marked the entry suspect.
     pub suspect: bool,
     /// Number of records folded into the entry.

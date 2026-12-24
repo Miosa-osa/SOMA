@@ -18,7 +18,8 @@ use crate::volume::AttachRequest;
 ///
 /// # Errors
 ///
-/// Returns the refusal of [`require_released`].
+/// Returns `Busy` for a volume of another tenant, whichever Instance the request names, or the
+/// refusal of [`require_released`].
 pub(in crate::volume::store) fn current(
     existing: Option<&VolumeSidecar>,
     request: &AttachRequest,
@@ -27,30 +28,28 @@ pub(in crate::volume::store) fn current(
     let Some(existing) = existing else {
         return Ok(None);
     };
+    // Checked before anything else: the attach writes the request's tenant into the sidecar, so
+    // one that names the recorded Instance would otherwise take the volume from its tenant.
+    if existing.tenant != request.tenant {
+        return Err(VolumeError::Busy("the volume belongs to another Instance"));
+    }
     if existing.instance == request.instance || existing.state == VolumeState::Deleting {
         return Ok(Some(existing.clone()));
     }
-    require_released(existing, request, path)?;
+    require_released(path)?;
     Ok(Some(VolumeSidecar {
         instance: request.instance,
         ..existing.clone()
     }))
 }
 
-/// Proves the machine that owned `existing` no longer uses the file at `path`.
+/// Proves the machine that owned the volume no longer uses its file at `path`.
 ///
 /// # Errors
 ///
-/// Returns `Busy` while anything still holds the volume, or when it belongs to another tenant or
-/// the proof cannot be made; nothing is changed.
-fn require_released(
-    existing: &VolumeSidecar,
-    request: &AttachRequest,
-    path: &Path,
-) -> Result<(), VolumeError> {
-    if existing.tenant != request.tenant {
-        return Err(VolumeError::Busy("the volume belongs to another Instance"));
-    }
+/// Returns `Busy` while anything still holds the volume or when the proof cannot be made; nothing
+/// is changed.
+fn require_released(path: &Path) -> Result<(), VolumeError> {
     let in_use = VolumeError::Busy("the volume is still in use");
     let Ok(file) = fs::OpenOptions::new().read(true).write(true).open(path) else {
         // No file to hold proves nothing about the machine, so the binding stays where it is.

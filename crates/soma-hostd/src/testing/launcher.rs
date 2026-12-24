@@ -11,8 +11,9 @@ use std::{
 
 use super::table::{Process, ProcessTable};
 use crate::{
-    ConstructFault, DestroyOutcome, Liveness, PoolKey, Removal, StartFault, StepAck, TransferFault,
-    TransferFrame, TransferStep, WorkerHandle, WorkerId, WorkerIdentity, WorkerLauncher,
+    BootMark, ConstructFault, DestroyOutcome, Liveness, PoolKey, Removal, StartFault, StepAck,
+    TransferFault, TransferFrame, TransferStep, WorkerHandle, WorkerId, WorkerIdentity,
+    WorkerLauncher,
 };
 
 /// How a step fails.
@@ -55,6 +56,7 @@ pub struct InProcessLauncher {
     concurrent: AtomicUsize,
     peak: AtomicUsize,
     constructed: AtomicUsize,
+    boot: Option<BootMark>,
 }
 
 impl InProcessLauncher {
@@ -67,7 +69,15 @@ impl InProcessLauncher {
             concurrent: AtomicUsize::new(0),
             peak: AtomicUsize::new(0),
             constructed: AtomicUsize::new(0),
+            boot: BootMark::current(),
         }
+    }
+
+    /// The same launcher as if the host had booted as `boot`.
+    #[must_use]
+    pub const fn booted(mut self, boot: Option<BootMark>) -> Self {
+        self.boot = boot;
+        self
     }
 
     /// Replaces the fault plan for every later construction.
@@ -120,9 +130,6 @@ impl WorkerLauncher for InProcessLauncher {
             return Err(fault);
         }
         let pid = self.table.next.fetch_add(1, Ordering::AcqRel);
-        let mut token = [0; 16];
-        token[..8].copy_from_slice(&pid.to_be_bytes());
-        token[8..].copy_from_slice(&worker.as_bytes()[..8]);
         self.table.lock().insert(
             pid,
             Process {
@@ -136,42 +143,69 @@ impl WorkerLauncher for InProcessLauncher {
         self.constructed.fetch_add(1, Ordering::AcqRel);
         Ok(InProcessHandle {
             table: Arc::clone(&self.table),
-            identity: WorkerIdentity {
-                process: pid,
-                token,
-            },
+            identity: identity_of(pid, worker),
             plan,
             expected: TransferStep::Identity,
         })
     }
 
+    /// A worker an earlier process built is not in this table, and neither is the machine its
+    /// Instance may still run on, so nothing here can tell whether that Instance is alive.
     fn probe(&self, identity: WorkerIdentity) -> Liveness {
         match self.table.process(identity.process) {
-            Some(process) if process.alive => Liveness::Alive,
-            Some(_) => Liveness::Gone,
-            None => Liveness::Unknown,
+            Some(process) if identity == identity_of(identity.process, process.worker) => {
+                if process.alive {
+                    Liveness::Alive
+                } else {
+                    Liveness::Gone
+                }
+            }
+            _ => Liveness::Unknown,
         }
+    }
+
+    fn boot(&self) -> Option<BootMark> {
+        self.boot
     }
 
     fn terminate(&self, identity: WorkerIdentity) -> DestroyOutcome {
-        terminate(&self.table, identity.process)
+        terminate(&self.table, identity)
     }
 }
 
-fn terminate(table: &ProcessTable, pid: u64) -> DestroyOutcome {
+/// The identity of the simulated process `pid` built for `worker`.
+///
+/// Every table counts from the same number, so a number a restarted daemon finds in its ledger
+/// can be in use again; the token names the worker and tells the two apart.
+fn identity_of(pid: u64, worker: WorkerId) -> WorkerIdentity {
+    let mut token = [0; 16];
+    token[..8].copy_from_slice(&pid.to_be_bytes());
+    token[8..].copy_from_slice(&worker.as_bytes()[..8]);
+    WorkerIdentity {
+        process: pid,
+        token,
+    }
+}
+
+/// Ends exactly the simulated process `identity` names.
+///
+/// One that is not in the table was an entry in the memory of an earlier process and went with
+/// it, so there is nothing left to end.
+fn terminate(table: &ProcessTable, identity: WorkerIdentity) -> DestroyOutcome {
     let mut processes = table.lock();
-    let process = match processes.get_mut(&pid) {
-        Some(process) if process.alive => {
+    let process = match processes.get_mut(&identity.process) {
+        Some(process)
+            if process.alive && identity == identity_of(identity.process, process.worker) =>
+        {
             process.alive = false;
             Removal::Removed
         }
-        Some(_) => Removal::AlreadyAbsent,
-        None => Removal::Unknown,
+        _ => Removal::AlreadyAbsent,
     };
     DestroyOutcome {
         process,
         cgroup: process,
-        complete: process != Removal::Unknown,
+        complete: true,
     }
 }
 
@@ -209,7 +243,7 @@ impl WorkerHandle for InProcessHandle {
                 InjectedFault::Timeout => return Err(TransferFault::Timeout),
                 InjectedFault::PartialAck => return Err(TransferFault::PartialAck),
                 InjectedFault::Closed => {
-                    terminate(&self.table, self.identity.process);
+                    terminate(&self.table, self.identity);
                     return Err(TransferFault::Closed);
                 }
                 InjectedFault::Stall(duration) => thread::sleep(duration),
@@ -242,6 +276,6 @@ impl WorkerHandle for InProcessHandle {
     }
 
     fn destroy(self) -> DestroyOutcome {
-        terminate(&self.table, self.identity.process)
+        terminate(&self.table, self.identity)
     }
 }

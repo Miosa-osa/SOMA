@@ -19,7 +19,8 @@ const OWNER_FILE: &str = "owner.lock";
 /// listed, and reuses the sequences of the records the pass had already removed.
 const RETIRED_FILE: &str = "retired.workers";
 const WORKER_LEN: usize = 16;
-const UNPUBLISHED: &str = "tmp";
+/// The extension of a file that is not published yet; the next open removes it.
+pub(super) const UNPUBLISHED: &str = "tmp";
 
 /// Takes exclusive ownership of the directory without waiting for it.
 pub(super) fn own(root: &Path) -> Result<File, LedgerError> {
@@ -213,7 +214,7 @@ fn read(root: &Path, seq: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(super) fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = File::create(path)?;
     file.write_all(bytes)?;
     file.sync_all()

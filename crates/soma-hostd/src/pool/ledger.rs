@@ -14,6 +14,7 @@ mod files;
 mod fold;
 mod index;
 mod record;
+mod shapes;
 mod tombstones;
 
 use std::{
@@ -34,7 +35,8 @@ use index::Index;
 use tombstones::Tombstones;
 
 use crate::{
-    InstanceId, LeaseGeneration, OperationId, RequestFingerprint, WorkerId, WorkerLedgerEntry,
+    InstanceId, LeaseGeneration, OperationId, PoolKeyDigest, RequestFingerprint, ValidShape,
+    WorkerId, WorkerLedgerEntry,
 };
 
 /// How many closed, once-claimed workers keep their records.
@@ -234,6 +236,20 @@ impl Ledger {
     /// Returns [`LedgerError::Invariant`] once any record violated the state machine.
     pub(crate) fn has_nonterminal(&self) -> Result<bool, LedgerError> {
         self.index().has_nonterminal()
+    }
+
+    /// Records the shape behind `key` durably, before a worker of that key exists.
+    pub(crate) fn remember_shape(
+        &self,
+        key: PoolKeyDigest,
+        shape: &ValidShape,
+    ) -> Result<(), LedgerError> {
+        shapes::remember(&self.root, key, shape).map_err(|error| LedgerError::Open(error.kind()))
+    }
+
+    /// The shape behind `key`, or none when the build that served it recorded no shapes.
+    pub(crate) fn shape_of(&self, key: PoolKeyDigest) -> Result<Option<ValidShape>, LedgerError> {
+        shapes::of(&self.root, key).map_err(|error| LedgerError::Read(error.kind()))
     }
 
     /// Retires the workers that no longer answer anything, once enough have gathered.

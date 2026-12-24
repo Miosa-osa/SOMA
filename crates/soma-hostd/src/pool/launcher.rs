@@ -6,7 +6,7 @@
 
 use std::{fmt, time::Duration};
 
-use crate::{PoolKey, StepAck, TransferFault, TransferFrame, WorkerId};
+use crate::{BootMark, PoolKey, StepAck, TransferFault, TransferFrame, WorkerId};
 
 /// Kernel-side identity of one worker process: the pidfd-verified process number and a
 /// boot token such as the process start time or cgroup identity that defeats PID reuse.
@@ -55,7 +55,8 @@ pub enum Liveness {
     Alive,
     /// The process is gone.
     Gone,
-    /// The launcher cannot tell; reconciliation treats this as alive and terminates.
+    /// The launcher cannot tell; reconciliation treats this as alive, so it retains a running
+    /// Instance and terminates a worker in any other phase.
     Unknown,
 }
 
@@ -137,6 +138,14 @@ pub trait WorkerLauncher: Send + Sync + 'static {
 
     /// Probes a recorded identity after a restart.
     fn probe(&self, identity: WorkerIdentity) -> Liveness;
+
+    /// The boot of the host this launcher's workers run in, or none when it cannot be named.
+    ///
+    /// No worker outlives its boot, so a restart takes a Running record of another boot as gone
+    /// and does not probe it.
+    fn boot(&self) -> Option<BootMark> {
+        BootMark::current()
+    }
 
     /// Terminates a recorded identity after a restart when no handle exists.
     fn terminate(&self, identity: WorkerIdentity) -> DestroyOutcome;

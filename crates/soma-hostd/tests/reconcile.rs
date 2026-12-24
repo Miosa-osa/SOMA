@@ -8,7 +8,7 @@ use std::sync::{Arc, Barrier};
 
 use soma_hostd::{
     ConstructionFault, InstanceError, Launched, Liveness, Phase, ReconcileDisposition,
-    ReplenishLimit, ResourceLiveness, Runtime,
+    ReplenishLimit, ResourceLiveness, Runtime, testing::ProcessTable,
 };
 use support::{harness, instance, intent, limits, op, open};
 
@@ -228,4 +228,56 @@ fn an_instance_launched_through_the_runtime_survives_a_restart_and_stays_address
     assert!(receipt.complete);
     assert_eq!(table.alive(), 0, "the destroy reached the retained worker");
     assert_eq!(runtime.destroy(instance(1)), Ok(receipt));
+}
+
+/// A restarted daemon starts with an empty process table: the one its launcher had died with it,
+/// so every worker in its ledger is probed as unknown while the machine may still run.
+#[test]
+fn an_instance_a_fresh_launcher_cannot_probe_is_kept_and_never_given_a_second_worker() {
+    let first = harness(limits(1, 3));
+    for n in 1..=3 {
+        first.pool.replenish_blocking().expect("replenish");
+        assert!(matches!(
+            first.runtime.launch(&intent(n)).expect("launch"),
+            Launched::Live(_)
+        ));
+    }
+    let dir = first.dir;
+    drop(first.runtime);
+    drop(first.pool);
+
+    // The restarted pool is configured smaller than what it already owns, and must own it all.
+    let table = ProcessTable::new();
+    let second = open(dir.path(), &table, limits(1, 2));
+    let report = second.reconcile().expect("reconcile");
+    assert_eq!(report.counts(), (0, 0, 3), "{report}");
+    assert!(report.findings.iter().all(|finding| {
+        finding.liveness == Some(Liveness::Unknown) && finding.complete && finding.capacity_restored
+    }));
+    assert_eq!(
+        second
+            .replenish_blocking()
+            .expect("a full pool is no fault"),
+        0
+    );
+    let runtime = Runtime::new(Arc::clone(&second));
+    for n in 1..=3 {
+        let mut other = intent(n);
+        other.operation = op(10 + n);
+        assert!(matches!(
+            runtime.launch(&other),
+            Err(InstanceError::Occupied { holder, .. }) if holder == op(n)
+        ));
+    }
+
+    // Its owner ends each one; the fresh table reuses the process number a retained Instance is
+    // recorded under, and the destroy of that Instance must leave the new worker alone.
+    for n in [3, 2] {
+        assert!(runtime.destroy(instance(n)).expect("destroy").complete);
+    }
+    assert_eq!(second.replenish_blocking().expect("replenish"), 1);
+    assert_eq!(table.alive(), 1);
+    assert!(runtime.destroy(instance(1)).expect("destroy").complete);
+    assert_eq!(table.alive(), 1, "the new worker was not mistaken for it");
+    assert_eq!(runtime.live(), 0);
 }

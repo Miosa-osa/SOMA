@@ -5,8 +5,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    InstanceId, LeaseGeneration, OperationId, PoolKeyDigest, RequestFingerprint, ResourceRefs,
-    WorkerId, WorkerIdentity,
+    BootMark, InstanceId, LeaseGeneration, OperationId, PoolKeyDigest, RequestFingerprint,
+    ResourceRefs, WorkerId, WorkerIdentity,
 };
 
 const MAGIC: &[u8; 8] = b"SOMAHOST";
@@ -90,7 +90,8 @@ pub struct Record {
     pub operation: Option<OperationId>,
     /// The Instance, when known.
     pub instance: Option<InstanceId>,
-    /// The claim fingerprint, when known.
+    /// The claim fingerprint, when known; a Running record carries the mark of its boot here,
+    /// which earlier builds left empty and ignore.
     pub fingerprint: Option<RequestFingerprint>,
     /// Resource references.
     pub resources: ResourceRefs,
@@ -149,6 +150,13 @@ impl Record {
     #[must_use]
     pub const fn fingerprint(mut self, fingerprint: RequestFingerprint) -> Self {
         self.fingerprint = Some(fingerprint);
+        self
+    }
+
+    /// Sets the boot a Running record was written in; none when the boot could not be named.
+    #[must_use]
+    pub fn boot(mut self, boot: Option<BootMark>) -> Self {
+        self.fingerprint = boot.and_then(|mark| RequestFingerprint::new(*mark.as_bytes()).ok());
         self
     }
 

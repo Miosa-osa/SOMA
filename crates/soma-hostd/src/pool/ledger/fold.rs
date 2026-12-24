@@ -11,7 +11,8 @@ use std::collections::BTreeMap;
 
 use super::{LedgerError, Record, RecordKind};
 use crate::{
-    LeaseGeneration, Phase, ReconcileDisposition, TransferStep, WorkerId, WorkerLedgerEntry,
+    BootMark, LeaseGeneration, Phase, ReconcileDisposition, TransferStep, WorkerId,
+    WorkerLedgerEntry,
 };
 
 pub(super) fn fold(
@@ -73,7 +74,12 @@ pub(super) fn fold(
             entry.was_assigned = true;
             entry.assigned_sequence = Some(seq);
         }
-        RecordKind::Running => entry.phase = Phase::Running,
+        RecordKind::Running => {
+            entry.phase = Phase::Running;
+            entry.boot = record
+                .fingerprint
+                .map(|mark| BootMark::from_bytes(*mark.as_bytes()));
+        }
         RecordKind::Destroying => entry.phase = Phase::Destroying,
         RecordKind::Suspect => entry.suspect = true,
         RecordKind::Reconciled => {
@@ -132,6 +138,7 @@ fn fresh(record: &Record) -> WorkerLedgerEntry {
         last_step: None,
         was_assigned: false,
         assigned_sequence: None,
+        boot: None,
         suspect: false,
         records: 1,
     }

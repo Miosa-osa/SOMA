@@ -46,7 +46,7 @@ impl<L: WorkerLauncher, R: ResourceBroker> Pool<L, R> {
                 limited_by = Some(ReplenishLimit::Concurrency);
                 break;
             }
-            if occupancy.live() - occupancy.constructing + in_flight >= self.limits().max {
+            if self.at_maximum(&occupancy, in_flight) {
                 limited_by = Some(ReplenishLimit::PoolMaximum);
                 break;
             }

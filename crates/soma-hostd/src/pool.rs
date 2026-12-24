@@ -5,8 +5,10 @@
 //! replenishment threads; each submodule adds one policy or mechanism to it.
 
 pub mod backpressure;
+pub mod boot;
 pub mod capacity;
 pub mod claim;
+mod error;
 pub(crate) mod inspect;
 pub mod key;
 pub mod launcher;
@@ -21,7 +23,6 @@ pub mod transfer;
 
 use std::{
     collections::BTreeMap,
-    fmt,
     path::Path,
     sync::{
         Arc, Condvar, Mutex, RwLock,
@@ -35,33 +36,14 @@ use soma_guest::LaunchNetwork;
 
 use capacity::PoolAdmission;
 use claim::Registry;
+pub use error::PoolError;
 use ledger::now_nanos;
 
 use crate::{
-    Assigned, InstanceId, LeaseGeneration, Ledger, LedgerError, Limits, LimitsError, OperationId,
-    OverloadGate, Overloaded, Phase, PoolKey, PoolKeyDigest, Record, Reservation, ResourceBroker,
-    ResourceRefs, Running, Slot, Worker, WorkerHandle, WorkerId, WorkerIdentity, WorkerLauncher,
+    Assigned, InstanceId, LeaseGeneration, Ledger, LedgerError, Limits, OperationId, OverloadGate,
+    Overloaded, Phase, PoolKey, PoolKeyDigest, Record, Reservation, ResourceBroker, ResourceRefs,
+    Running, Slot, Worker, WorkerHandle, WorkerId, WorkerIdentity, WorkerLauncher,
 };
-
-/// Why a pool could not open.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PoolError {
-    /// The limits are invalid.
-    Limits(LimitsError),
-    /// The ledger is unusable.
-    Ledger(LedgerError),
-}
-
-impl fmt::Display for PoolError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Limits(error) => write!(formatter, "invalid limits: {error}"),
-            Self::Ledger(error) => write!(formatter, "ledger: {error}"),
-        }
-    }
-}
-
-impl std::error::Error for PoolError {}
 
 /// The prepared payloads of every sterile worker.
 type PreparedTable<L, R> =
@@ -75,14 +57,12 @@ pub(crate) struct Prepared<H, S> {
     pub(crate) identity: WorkerIdentity,
 }
 
-/// The typestate of an owned worker.
 pub(crate) enum OwnedWorker {
     Assigned(Worker<Assigned>),
     Running(Worker<Running>),
 }
 
 impl OwnedWorker {
-    /// The shared slot both typestates act on.
     pub(crate) const fn slot(&self) -> &Arc<Slot> {
         match self {
             Self::Assigned(worker) => worker.slot(),
@@ -168,6 +148,9 @@ impl<L: WorkerLauncher, R: ResourceBroker> Pool<L, R> {
     ) -> Result<Self, PoolError> {
         let limits = limits.validate().map_err(PoolError::Limits)?;
         let ledger = Ledger::open(ledger_root).map_err(PoolError::Ledger)?;
+        ledger
+            .remember_shape(key.digest(), capacity.shape())
+            .map_err(PoolError::Ledger)?;
         let suspects = ledger.has_nonterminal().map_err(PoolError::Ledger)?;
         let mut registry = Registry::default();
         registry.seed(
@@ -196,7 +179,7 @@ impl<L: WorkerLauncher, R: ResourceBroker> Pool<L, R> {
         })
     }
 
-    /// Returns the key.
+    /// The key.
     #[must_use]
     pub const fn key(&self) -> &PoolKey {
         &self.key
@@ -241,6 +224,15 @@ impl<L: WorkerLauncher, R: ResourceBroker> Pool<L, R> {
     /// Adds a slot in the given phase, compacting dead slots, refusing a worker the table
     /// already holds, and enforcing `max`.
     pub(crate) fn add_slot(&self, slot: Arc<Slot>) -> Result<Arc<Slot>, Overloaded> {
+        self.insert_slot(slot, self.limits.max)
+    }
+
+    /// Adds the slot of an Instance a restart keeps, over `max` too, or it would have no owner.
+    pub(crate) fn adopt_slot(&self, slot: Arc<Slot>) -> Result<Arc<Slot>, Overloaded> {
+        self.insert_slot(slot, usize::MAX)
+    }
+
+    fn insert_slot(&self, slot: Arc<Slot>, limit: usize) -> Result<Arc<Slot>, Overloaded> {
         let mut slots = self
             .slots
             .write()
@@ -253,11 +245,11 @@ impl<L: WorkerLauncher, R: ResourceBroker> Pool<L, R> {
                 limit: 1,
             });
         }
-        if slots.len() >= self.limits.max {
+        if slots.len() >= limit {
             return Err(Overloaded {
                 gate: OverloadGate::PoolMaximum,
                 current: slots.len(),
-                limit: self.limits.max,
+                limit,
             });
         }
         slots.push(Arc::clone(&slot));

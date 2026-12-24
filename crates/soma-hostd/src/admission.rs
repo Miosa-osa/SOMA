@@ -13,6 +13,7 @@ pub mod overhead;
 pub mod profile;
 pub mod rejection;
 pub mod reserve;
+mod restore;
 pub mod shape;
 pub mod usage;
 

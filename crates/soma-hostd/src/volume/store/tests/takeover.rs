@@ -52,12 +52,17 @@ fn a_volume_of_another_tenant_is_never_taken_over() {
     let (_work, volumes) = store();
     volumes.attach(&attach(1, 9, 1, 10)).expect("attaches");
     fs::File::create(volumes.file(volume(1))).expect("volume file");
-    let mut other = attach(1, 8, 2, 10);
-    other.tenant = "tenant-beta".to_owned();
-    assert_eq!(
-        volumes.attach(&other),
-        Err(VolumeError::Busy("the volume belongs to another Instance"))
-    );
+    let recorded = volumes.inspect(volume(1)).expect("exists");
+    // Naming the Instance the volume is recorded under proves nothing about the tenant.
+    for (named, operation) in [(8, 2), (9, 3)] {
+        let mut other = attach(1, named, operation, 10);
+        other.tenant = "tenant-beta".to_owned();
+        assert_eq!(
+            volumes.attach(&other),
+            Err(VolumeError::Busy("the volume belongs to another Instance"))
+        );
+        assert_eq!(volumes.inspect(volume(1)).expect("exists"), recorded);
+    }
 }
 
 /// SOMA#234: a start of a volume a live machine holds is refused as busy, not repaired.

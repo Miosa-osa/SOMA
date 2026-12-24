@@ -62,6 +62,7 @@ pub use pool::{
     backpressure::{
         Exhausted, ExhaustedBehavior, Limits, LimitsError, Occupancy, OverloadGate, Overloaded,
     },
+    boot::BootMark,
     capacity::PoolAdmission,
     claim::{Claim, ClaimClass, ClaimError, ClaimOutcome, Claimed},
     key::{CpuClass, MemoryShape, OverlayIdentity, PoolKey, PoolKeyDigest},
