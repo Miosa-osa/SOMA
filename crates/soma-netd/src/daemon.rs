@@ -109,13 +109,14 @@ type Slot = (BundleId, CleanupGeneration);
 #[derive(Default)]
 struct Maps {
     assigned: BTreeMap<Slot, Owned>,
-    /// The slot each Instance and Launch operation already holds, so a replayed claim finds
-    /// its own assignment instead of taking a second one.
+    /// The slot each Instance and Launch operation holds, so a replayed claim never takes another.
     operations: BTreeMap<(InstanceId, OperationId), Slot>,
     /// Claims being built, so two concurrent copies of one claim cannot take two bundles.
     pending: BTreeSet<(InstanceId, OperationId)>,
     /// Slots a request holds out of `assigned` while it does kernel work on them.
     busy: BTreeSet<Slot>,
+    /// Releases being served, by slot and the user that asked, until each has run to its end.
+    releasing: BTreeSet<(Slot, u32)>,
 }
 
 struct State {

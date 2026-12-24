@@ -49,7 +49,7 @@ impl DirectoryVolumes {
         if self.occupied(volume) {
             return Err(VolumeError::Busy("the volume path already holds data"));
         }
-        let fresh = !self.records.join(volume.hex()).exists();
+        let fresh = matches!(self.records.join(volume.hex()).try_exists(), Ok(false));
         let begun = self.transition(VolumeRecordKind::CreateBegin, volume);
         if begun.is_err() && fresh {
             self.forget(volume);

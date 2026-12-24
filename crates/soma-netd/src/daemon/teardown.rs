@@ -7,6 +7,10 @@
 //! A peer waits only so long for its answer, and one whose Launch failed asks once and keeps no
 //! name to ask again with. So a release that outlasts the patience of one of those waits is
 //! answered incomplete there and then, and goes on to tear the bundle down with nobody waiting.
+//! Its connection ends with that answer, because this thread reads no further request from it; a
+//! peer that asks again does so on a new one.
+//! Asked again while the first is still being carried out, a release is answered incomplete at once
+//! and leaves the work to the first, so repeats do not pile up behind a teardown that is stuck.
 //! A bundle only the ledger still names, as every live Machine is after a broker restart, is
 //! released from its durable record, and only to the peer that record names.
 //! A record that is already released is answered from the record alone: its kernel objects were
@@ -23,7 +27,7 @@
 
 use std::{
     cell::Cell,
-    os::fd::{AsFd, OwnedFd},
+    os::fd::{AsFd, AsRawFd, OwnedFd},
     time::Duration,
 };
 
@@ -53,7 +57,7 @@ struct Asker<'a> {
 
 impl Asker<'_> {
     /// Repeats `attempt`, which waits a bounded time, until it yields; the first one that does not
-    /// answers the peer that its release is not complete.
+    /// answers the peer that its release is not complete, and ends the connection.
     fn outlast<T>(&self, mut attempt: impl FnMut() -> Option<T>) -> T {
         loop {
             if let Some(outcome) = attempt() {
@@ -63,8 +67,13 @@ impl Asker<'_> {
                 let unfinished = Reply::Released { complete: false };
                 // A peer that cannot be answered now is given the outcome, and disconnected if it
                 // cannot be given that either.
-                self.answered
-                    .set(deliver(self.connection.as_fd(), &unfinished.encode()).is_ok());
+                if deliver(self.connection.as_fd(), &unfinished.encode()).is_ok() {
+                    self.answered.set(true);
+                    // The peer still reads the answer, and its next request fails at once instead
+                    // of waiting here unread.
+                    // SAFETY: `shutdown` takes no pointer argument, and the descriptor is open.
+                    unsafe { libc::shutdown(self.connection.as_raw_fd(), libc::SHUT_RDWR) };
+                }
             }
         }
     }
@@ -96,6 +105,9 @@ pub(super) fn release_within(
     let asker = Asker {
         connection,
         answered: Cell::new(false),
+    };
+    let Some(_serving) = state.releasing(slot, peer.uid()) else {
+        return Some(Reply::Released { complete: false });
     };
     state.traffic.wait_quiet(RELEASE_PATIENCE);
     // A peer that does not own the live assignment is refused inside `hold` and holds nothing,

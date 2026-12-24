@@ -32,14 +32,13 @@ impl DirectoryVolumes {
                 ));
             }
             Some(sidecar) => sidecar.state == VolumeState::Deleting,
-            None if self.destroy_interrupted(volume) => {
-                if !self.encrypted {
-                    return Err(VolumeError::Encryption(
-                        "the volume root is not on this host's encrypted data mount",
-                    ));
-                }
-                true
+            // Off its data mount the root shows no volume, so nothing here says that one is gone.
+            None if !self.encrypted => {
+                return Err(VolumeError::Encryption(
+                    "the volume root is not on this host's encrypted data mount",
+                ));
             }
+            None if self.destroy_interrupted(volume) => true,
             // Its data is there and its Instance is not known, so it can be neither erased for
             // this caller nor called gone.
             None if self.occupied(volume) => {

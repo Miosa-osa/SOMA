@@ -1,6 +1,10 @@
 //! A release asked once is carried out, however long the broker's other work keeps it waiting.
 
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::{
+    os::{fd::AsRawFd, unix::net::UnixStream},
+    sync::mpsc,
+    time::Duration,
+};
 
 use super::{BRIEFLY, Slot, State, record, slot_of, state};
 use crate::{
@@ -15,8 +19,11 @@ pub(super) fn asked(state: &State, peer: PeerIdentity, slot: Slot) -> Reply {
     release_within(state, &connection, peer, slot, BRIEFLY).expect("nothing was in its way")
 }
 
+/// Longer than anything here takes, so that what never comes fails a test instead of holding it.
+const NEVER: Duration = Duration::from_secs(20);
+
 /// The next reply on `client`, waited for until the broker's end closes.
-fn received(client: &OwnedFd) -> Option<Reply> {
+fn received(client: &UnixStream) -> Result<Option<Reply>, &'static str> {
     let mut frame = [0_u8; MAX_FRAME];
     // SAFETY: `frame` is a valid writable buffer of exactly the passed length.
     let read = unsafe {
@@ -27,29 +34,30 @@ fn received(client: &OwnedFd) -> Option<Reply> {
             0,
         )
     };
-    let read = usize::try_from(read).expect("received");
-    (read > 0).then(|| Reply::decode(&frame[..read]).expect("reply"))
+    let read = usize::try_from(read).map_err(|_| "neither an answer nor the end")?;
+    Ok((read > 0).then(|| Reply::decode(&frame[..read]).expect("reply")))
 }
 
-/// Asks for one release, checks that it is answered incomplete while it waits, calls `clear`, and
-/// returns once it ran to its end without a second answer.
+/// Asks for one release, checks that it is answered incomplete and its connection ended while it
+/// waits, calls `clear`, and returns once it ran to its end.
 fn outlasts(state: &State, peer: PeerIdentity, slot: Slot, clear: impl FnOnce()) {
     let (connection, client) = seqpacket_pair().expect("pair");
+    let client = UnixStream::from(client);
+    client.set_read_timeout(Some(NEVER)).expect("limit");
     std::thread::scope(|scope| {
         let serving = scope.spawn(move || {
-            // The connection closes with this request, so the reads below always end.
             let connection = connection;
             release_within(state, &connection, peer, slot, BRIEFLY)
         });
-        assert_eq!(
-            received(&client),
-            Some(Reply::Released { complete: false }),
-            "the peer is answered while it still waits"
-        );
+        let answers = [received(&client), received(&client)];
         clear();
+        assert_eq!(
+            answers,
+            [Ok(Some(Reply::Released { complete: false })), Ok(None)],
+            "the peer is answered once, and its next request would not go unread"
+        );
         assert_eq!(serving.join().expect("joined"), None);
     });
-    assert_eq!(received(&client), None, "one request has one answer");
 }
 
 #[test]
@@ -71,10 +79,24 @@ fn a_release_that_outlasts_its_patience_is_still_carried_out_with_nobody_asking_
             Err(IN_FLIGHT),
             "the release keeps the bundle and its place until a permit comes free"
         );
-        drop(turn);
+        let state = &state;
+        // Asked again meanwhile, on a new connection, it is answered and leaves nothing behind.
+        std::thread::scope(|scope| {
+            let (answer, repeated) = mpsc::channel();
+            scope.spawn(move || {
+                let (connection, _client) = seqpacket_pair().expect("pair");
+                let reply = release_within(state, &connection, owner, slot, BRIEFLY);
+                answer.send(reply).expect("waited for");
+            });
+            let repeated = repeated.recv_timeout(NEVER);
+            drop(turn);
+            assert_eq!(repeated, Ok(Some(Reply::Released { complete: false })));
+        });
     });
 
-    // Another request holds the bundle, and releases it.
+    // Another request holds the bundle, and releases it. A release another peer asked for, which
+    // may be refused, does not stand in for the owner's.
+    let _stranger = state.releasing(slot, owner.uid() + 1).expect("marked");
     assert!(matches!(state.hold(slot, owner.uid(), BRIEFLY), Ok(None)));
     outlasts(&state, owner, slot, || {
         // Already there where the teardown above could finish, which takes privilege.

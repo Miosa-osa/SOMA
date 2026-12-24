@@ -105,3 +105,24 @@ fn opening_takes_back_a_create_that_did_not_end() {
         assert_eq!(*calls.lock().expect("lock"), expected);
     }
 }
+
+/// A copied volume is published whole, so one whose origin cannot be looked up is not removed.
+#[cfg(unix)]
+#[test]
+fn opening_keeps_an_unfinished_volume_whose_origin_cannot_be_looked_up() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let volumes = with_repairs(&directory, Box::new(CleanRepair));
+    volumes.attach(&attach(1, 9, 1, 10)).expect("attaches");
+    let origin = volumes
+        .directory(volume(1))
+        .join(super::super::scan::ORIGIN);
+    std::os::unix::fs::symlink(&origin, &origin).expect("a link no lookup can follow");
+    drop(volumes);
+    let records = directory.path().join("records").join(volume(1).hex());
+    for sequence in 1..4 {
+        fs::remove_file(records.join(format!("{sequence:020}"))).expect("a later record");
+    }
+
+    let volumes = with_repairs(&directory, Box::new(CleanRepair));
+    assert!(volumes.inspect(volume(1)).is_ok(), "the copy was removed");
+}

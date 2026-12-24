@@ -64,11 +64,11 @@ fn read(directory: &Path, volume: VolumeId) -> Result<VolumeSidecar, String> {
 /// Its caller was never answered and no machine was given the volume, so nothing of a tenant is
 /// in it. Left there, its sidecar named a volume with no filesystem, which no attach could use
 /// and no owner was recorded for. A copied volume was published whole, and the repeat of its
-/// request finishes it.
+/// request finishes it. One whose origin could not be looked up may be such a copy, so it stays.
 pub(super) fn undo_unfinished_creates(root: &Path, records: &Path, keys: &dyn VolumeKeys) {
     for volume in reclaim::recorded(records) {
         if reclaim::only_began(&records.join(volume.hex()))
-            && !root.join(volume.hex()).join(ORIGIN).exists()
+            && matches!(root.join(volume.hex()).join(ORIGIN).try_exists(), Ok(false))
         {
             undo_create(root, records, keys, volume);
         }

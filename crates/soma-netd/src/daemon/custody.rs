@@ -35,7 +35,30 @@ pub(super) enum Earlier {
     Ours,
 }
 
+/// One release being served, until it is dropped.
+pub(super) struct Releasing<'a> {
+    state: &'a State,
+    asked: (Slot, u32),
+}
+
+impl Drop for Releasing<'_> {
+    fn drop(&mut self) {
+        self.state.maps().releasing.remove(&self.asked);
+    }
+}
+
 impl State {
+    /// Marks a release of `slot` by `peer` as being served, or answers `None` when one already is.
+    ///
+    /// The peer is part of the mark, because a release another peer asked for may yet be refused
+    /// and so stands in for nobody else's.
+    pub(super) fn releasing(&self, slot: Slot, peer: u32) -> Option<Releasing<'_>> {
+        let asked = (slot, peer);
+        // Only the request that made the mark is given the guard that ends it.
+        let marked = self.maps().releasing.insert(asked);
+        marked.then(|| Releasing { state: self, asked })
+    }
+
     /// Takes the assignment out of the live map, keeping its operation identity reserved.
     ///
     /// The identity stays reserved until the kernel objects are actually gone, so a replayed

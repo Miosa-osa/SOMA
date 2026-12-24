@@ -64,3 +64,30 @@ fn a_store_off_its_data_mount_creates_no_volume_root() {
     assert!(!root.exists(), "the store made a root off its data mount");
     assert!(volumes.attach(&attach(1, 1, 1, 10)).is_err());
 }
+
+/// The data of a volume is still on the disk that is not mounted, so its destroy is refused until
+/// the disk is back, and is carried out then.
+#[test]
+fn a_destroy_off_the_data_mount_is_refused_and_not_answered_as_done() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    with_repairs(&directory, Box::new(CleanRepair))
+        .attach(&attach(1, 9, 1, 10))
+        .expect("attaches");
+    let unmounted = DirectoryVolumes::open_uncertified(
+        &directory.path().join("unmounted"),
+        &directory.path().join("records"),
+        Box::new(CleanRepair),
+        false,
+    )
+    .expect("opens with no volumes");
+    assert!(matches!(
+        unmounted.destroy(volume(1), instance(9)),
+        Err(VolumeError::Encryption(_))
+    ));
+    drop(unmounted);
+
+    let volumes = with_repairs(&directory, Box::new(CleanRepair));
+    assert!(volumes.inspect(volume(1)).is_ok(), "nothing was erased");
+    volumes.destroy(volume(1), instance(9)).expect("destroys");
+    assert!(!volumes.directory(volume(1)).exists());
+}
