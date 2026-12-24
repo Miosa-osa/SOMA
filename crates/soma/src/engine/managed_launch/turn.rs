@@ -10,8 +10,9 @@
 //! A launch never waits behind a machine or another launch. A command may hold the turn for a
 //! day, and a create of an identity that is in use is answered at once, as it was before a
 //! launch took the turn. Over the record of an Instance that has ended, whoever holds the turn
-//! is only reading that record or replacing it, so there a launch waits [`ENDED_WAIT`] at most
-//! for the holder to let go, and was admitted before a launch took the turn at all.
+//! is reading that record, replacing it, or asking the host for a release that is still owed, so
+//! there a launch waits [`ENDED_WAIT`] at most for the holder to let go, and was admitted before
+//! a launch took the turn at all.
 
 use std::time::{Duration, Instant};
 

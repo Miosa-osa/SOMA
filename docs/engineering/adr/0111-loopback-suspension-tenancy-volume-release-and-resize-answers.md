@@ -38,6 +38,7 @@ Before, an attach or an import that failed did so even when the same tenant had 
 
 - The owner stays while another launch or attach of the same identity is at work in the service.
 - It stays while the host holds a sandbox of that identity or a volume of that tenant is bound to it, or while the host does not say.
+  A host whose volume root is not on its encrypted mount says that there is no volume, which [ADR 0053](0053-durable-data-volume.md) records as a limit.
   The question about the volume is one more request to `soma-hostd` for each such failure.
 - When two of them overlap and both fail, the tenant can stay on record as the owner of an identity nothing uses, and another tenant that names it is refused.
 

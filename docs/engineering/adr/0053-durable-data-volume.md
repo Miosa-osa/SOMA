@@ -41,6 +41,11 @@ A block device that exists in the Generation but was never mounted when the snap
      The refusal is sent whatever API version the request states, because the old answer was wrong.
      On the mounted root a volume with nothing at its path is gone, and its destroy is answered as done.
      That holds too for one whose directory something other than a destroy removed before the daemon started, and its key file then stays.
+     While the root is off the mount, a detach, a read and the question which volume an Instance has still answer that there is none.
+     A create or an attach that newly claimed the identity and then fails there therefore forgets the owner of the identity, although a volume on the unmounted disk may be bound to it.
+     The volume's own record still keeps another tenant from attaching it.
+     A stop asks the same question and fails when that is refused, so answering `VolumeEncryption` there would fail every stop on a host without the mount; a way for the host to say that it cannot tell is left for an owner to decide.
+     A daemon with `SOMA_HOSTD_ENCRYPTED_MOUNT` set does not start while its root is off that mount.
    - A volume whose create ended and whose first repair failed is known to the daemon from then on, so it can be attached again or destroyed without a restart.
    - A volume whose `volume.json` cannot be read, or names another volume, is kept and served to nobody, because nothing else on the host says whose it is.
      The daemon names it on its log when it opens the root, answers `VolumeBusy` to every attach of it, its own tenant's included, before it writes a record, a sidecar or a key, and answers a destroy with `Ledger` and not with success.

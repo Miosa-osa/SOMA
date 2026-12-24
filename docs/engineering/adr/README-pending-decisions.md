@@ -236,13 +236,16 @@ The one rule that covers all of them: before a process of a new build is started
 | The volume root of `soma-hostd` | A start takes back every create that did not end. An older daemon takes no lock on its pool ledger, so a create it is still working on is removed under it by the start of a new one. Two daemons of this build with different ledgers on one volume root do the same. | [ADR 0053](0053-durable-data-volume.md) |
 | The `soma-netd` state root | The ledger's retention and the recovered endpoints rest on one broker for one state root; an older broker reads no `.ports` file and prunes nothing. | [ADR 0083](0083-network-ledger-retention-and-port-records.md) |
 
-Three further effects of an upgrade or a rollback need no second process to go wrong.
+Four further effects of an upgrade or a rollback are not two processes misreading shared state.
 
 - `soma-hostd`: an Instance an older daemon launched has no Running record, and the first start of the new build tears its worker down as an interrupted Launch (ADR 0109, read from the code).
   Upgrade the daemon when it owns no Instance.
 - Runner lifetimes: an older runner neither reads nor writes the lifetime ledger, so after a rollback and a second upgrade the entries on disk are stale.
   Clear `lifetimes/` in the journal directory before starting the new build again ([ADR 0080](0080-runner-project-scope-and-lifetime-ledger.md)).
 - Guest agent and `soma-vmm` worker: a Generation keeps the agent it was built with and a running worker keeps its binary, so the rules of [ADR 0084](0084-guest-operation-replay-window.md), [ADR 0106](0106-a-command-ends-when-its-group-lets-go-of-its-output.md) and [ADR 0107](0107-jail-drops-supplementary-groups-and-worker-has-no-request-bound.md) reach a sandbox only when its Generation is rebuilt or its worker replaced.
+- Runner and machine hosts: a runner from before the stream limit waits for a slow reader without one, and a machine host of this build that keeps running gives such a caller up after two and a half minutes.
+  After a rollback of the runner alone, an HTTP client that holds one command stream for longer in total costs its owner the running sandbox.
+  End the machine hosts of this build before the older runner serves ([ADR 0049](0049-incremental-command-output.md)).
 
 The control plane order for the platform-only routes is a separate matter and is in ADR 0079 under "Deployment order".
 [ADR 0114](0114-mcp-backend-choice-and-a-stop-that-may-be-sent-again.md) records which sandboxes `soma` and `soma-mcp` no longer reach by default after an upgrade.
@@ -255,10 +258,12 @@ These were found while the records above were written and are not yet fixed.
 
 - After a host reboot that clears the state directory, a tenant's volume is answered `VolumeMissing` to it on every route but an attach until it attaches the volume again, so gate 2 of the persistence gate is expected to fail on such a host (ADRs 0053 and 0106).
 - A guest that mounts a file system one of its own processes serves (FUSE) over a path the guest agent reads or writes, such as `/etc` or `/run/soma`, can hold its own agent until the host's limits end the session or the machine (ADR 0106).
+- The timeout of a command can kill a daemon that an earlier command started in the same 10 ms tick, because the two start times read alike (ADR 0106).
 - After a runner restart, a fork of a sandbox created with another image than the runner's configured one must state `image`, because the durable record does not hold it (ADR 0093).
 - A repeated suspension whose Suspension is no longer held is answered a retryable `500` by the loopback API, although no repeat changes it (ADR 0108).
 - A tenant's repeat of a volume destroy whose answer was lost is answered `404 VolumeMissing`, and after a reboot the same answer may name a volume that still exists, because no durable record says what a tenant destroyed (ADR 0098).
 - The daemon compares the tenant of a volume attach only; a detach, a destroy and a start carry none (ADR 0053).
+- A `soma-hostd` whose volume root is not on its encrypted mount says that no volume belongs to an Instance, so a create or an attach that fails there can forget an owner that a volume on the unmounted disk relies on; keeping it needs an answer that says the host cannot tell (ADR 0053).
 - A volume whose sidecar cannot be read is kept on the host and refused for every tenant until an operator restores the sidecar and restarts `soma-hostd`; no request removes it (ADR 0053).
 - An interrupted volume create whose leftovers `soma-hostd` could not remove when it started keeps its id busy until the next start, and a destroy of it can blame the sidecar (ADR 0053).
 - The capacity of an Instance whose teardown was incomplete stays counted until `soma-hostd` restarts, and is no longer counted afterwards although something of the worker may be left (ADR 0109).
