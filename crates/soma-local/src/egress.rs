@@ -6,6 +6,12 @@
 
 use serde::{Deserialize, Serialize};
 
+/// The longest an open lasts on the process hosting the sandbox, whatever its caller does next.
+///
+/// That process denies the egress again by itself this long after it opened it. A caller that
+/// records a window of its own must not record a longer one: the host would have shut it first.
+pub const MAX_EGRESS_WINDOW: std::time::Duration = std::time::Duration::from_mins(15);
+
 /// What a caller wants the sandbox's egress to be.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct EgressSetRequest {

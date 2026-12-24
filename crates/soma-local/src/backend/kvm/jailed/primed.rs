@@ -11,7 +11,7 @@
 //!   `Request::Seal`, and returns a live [`Jailed`]; any failure drops `self` and reconciles the
 //!   jail immediately so nothing is leaked or reused.
 
-use std::{fs::File, time::Instant};
+use std::fs::File;
 
 use soma::BackendFailureKind;
 use soma_jail::{JailHandle, ProbeReport};
@@ -21,8 +21,8 @@ use soma_vmm::{
 };
 
 use super::{
-    ATTESTATION_CEILING, Anchors, Jailed, LAUNCH_CEILING, Launching, MIB, NetworkLaunch,
-    RECONCILE_CEILING, control, outcome, primed_build,
+    ATTESTATION_CEILING, Anchors, Jailed, LAUNCH_CEILING, Launching, MIB, NetworkLaunch, control,
+    outcome, primed_build,
 };
 use crate::backend::kvm::{
     boot::private_head_from, claim, identity::fresh16, prepared::PreparedGeneration,
@@ -260,14 +260,15 @@ impl PrimedJailed {
 }
 
 impl Drop for PrimedJailed {
-    /// A dropped unclaimed or failed-claim worker must never leave a jailed process, cgroup leaf,
-    /// or empty jail root behind.
+    /// A dropped unclaimed or failed-claim worker is torn down: its process, its cgroup leaf and
+    /// its empty jail root. A teardown that could not prove that keeps the leaf's name for the
+    /// machine host's record.
     fn drop(&mut self) {
         if let Some(control) = self.control.take() {
             let _ignored = control.tell(&Request::Shutdown(0));
         }
         if let Some(handle) = self.handle.take() {
-            let _ignored = handle.reconcile(Instant::now() + RECONCILE_CEILING);
+            super::release::reconcile_unasked(handle);
         }
     }
 }

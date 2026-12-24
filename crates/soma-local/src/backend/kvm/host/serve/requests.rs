@@ -100,13 +100,6 @@ pub(super) fn perform(backend: &mut KvmBackend, call: Call) -> Answer {
             Ok(outcome) => Answer::Resized(outcome),
             Err(failure) => Answer::ResizeRefused(failure),
         },
-        Call::SetEgress {
-            instance_id,
-            request,
-        } => match backend.set_egress_resident(&instance_id, request) {
-            Ok(outcome) => Answer::EgressSet(outcome),
-            Err(failure) => Answer::EgressRefused(failure),
-        },
         Call::Suspend {
             instance_id,
             staging,
@@ -115,7 +108,9 @@ pub(super) fn perform(backend: &mut KvmBackend, call: Call) -> Answer {
             Ok(false) => Answer::SuspendRefused,
             Err(kind) => Answer::Refused(kind.into()),
         },
+        // An egress change is answered by the loop too, in the turn of the host's window watch.
         Call::Cleanup { .. }
+        | Call::SetEgress { .. }
         | Call::Shutdown
         | Call::GuestEnded { .. }
         | Call::Tunnel { .. }
@@ -161,12 +156,30 @@ pub(super) fn release(
     }
 }
 
+/// Answers one streaming command on the caller's connection: its chunks, then its end.
+pub(super) fn stream(backend: &mut KvmBackend, stream: &mut UnixStream, call: Call) {
+    let Call::ExecuteStreaming {
+        instance_id,
+        program,
+        arguments,
+        timeout_ms,
+        max_output_bytes,
+        context,
+    } = call
+    else {
+        return;
+    };
+    let command = (program, arguments, timeout_ms, max_output_bytes);
+    let answer = stream_command(backend, stream, &instance_id, command, &context);
+    let _ignored = channel::write_line(stream, &answer);
+}
+
 /// Runs one streaming command, writing each chunk to the caller's connection as it arrives, and
 /// returns the one final answer.
 ///
 /// A caller that stops reading cannot abort the guest exchange half way, so the failed write is
 /// remembered, further chunks are dropped, and the command still ends and is recorded.
-pub(super) fn stream_command(
+fn stream_command(
     backend: &mut KvmBackend,
     stream: &mut UnixStream,
     instance_id: &InstanceId,

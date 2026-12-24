@@ -114,6 +114,9 @@ pub(crate) fn resize(
 
 /// Asks the host that holds `instance` to open or close its egress.
 ///
+/// A close does not wait for a command the host is running, and a window the caller never closes
+/// is shut by the host itself ([`super::window`]).
+///
 /// Anything that is not the host's own outcome is a failure the caller must read as "the egress
 /// may not be what I asked for", including a host that does not know the call.
 pub(crate) fn set_egress(
@@ -125,7 +128,13 @@ pub(crate) fn set_egress(
         instance_id: instance.clone(),
         request,
     };
-    match ask(directory, instance, &call, CONTROL_CEILING) {
+    // A close goes to the host's door, which answers while the host runs a command. A host with
+    // no door is one built before it, or one whose machine holds no window: its own socket then
+    // answers, behind whatever it is serving.
+    let closed = (!request.open)
+        .then(|| super::window::knock(directory, instance, &call, CONTROL_CEILING))
+        .flatten();
+    match closed.unwrap_or_else(|| ask(directory, instance, &call, CONTROL_CEILING)) {
         Ok(Answer::EgressSet(outcome)) => Ok(outcome),
         Ok(Answer::EgressRefused(failure)) => Err(failure),
         Err(HostFailure::Absent) => Err(crate::EgressSetFailure::NotFound),

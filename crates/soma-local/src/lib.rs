@@ -28,7 +28,7 @@ mod tunnel;
 mod test_support;
 
 pub use backend::{BackendProbe, BackendSelection, MachineHosting, machine_hosting, probe_backend};
-pub use egress::{EgressSetFailure, EgressSetOutcome, EgressSetRequest};
+pub use egress::{EgressSetFailure, EgressSetOutcome, EgressSetRequest, MAX_EGRESS_WINDOW};
 pub use prepared_catalog::{CatalogError, PreparedSummary, prepared_catalog};
 pub use prepared_publish::{
     PublishPreparedError, PublishPreparedOutcome, PublishPreparedRequest,

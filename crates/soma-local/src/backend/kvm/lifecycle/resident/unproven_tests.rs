@@ -17,7 +17,7 @@ use soma_jail::{ControlSocket, LedgerRecord};
 use crate::backend::kvm::{
     KvmBackend, Role,
     held::Held,
-    host::jail_record,
+    host::jail_record::{self, Asked},
     jailed::{Anchors, Jailed},
     lifecycle::{Force, Live},
     network::Egress,
@@ -189,7 +189,11 @@ fn a_destroy_that_finds_no_host_reclaims_the_jail_the_host_left_unproven() {
         assert!(residue.exists() && written.exists() && socket.exists());
     }
     // The next host of the same Instance is refused for the same reason, before it builds.
-    assert!(!jail_record::settled(&socket, facade.jail.as_ref()));
+    assert!(!jail_record::settled(
+        &socket,
+        facade.jail.as_ref(),
+        Asked::ToLaunch
+    ));
 
     fs::remove_file(&residue).expect("the jail root empties");
     let evidence = facade
@@ -215,12 +219,27 @@ fn a_record_that_is_not_whole_proves_nothing() {
     )
     .ok();
     let socket = sockets.path().join(format!("{INSTANCE}.sock"));
+    // The directory is used once first, as it is by every host that writes a record: what is
+    // unreadable after that was written in this boot.
+    assert!(jail_record::settled(
+        &socket,
+        anchors.as_ref(),
+        Asked::ToRelease
+    ));
     for damaged in ["soma-01", "", "../soma-0123\n"] {
         fs::write(socket.with_extension("jail"), damaged).expect("a damaged record");
-        assert!(!jail_record::settled(&socket, anchors.as_ref()));
+        assert!(!jail_record::settled(
+            &socket,
+            anchors.as_ref(),
+            Asked::ToRelease
+        ));
         assert!(socket.with_extension("jail").exists());
     }
     fs::write(socket.with_extension("jail"), "soma-0123\n").expect("a whole record");
-    assert!(jail_record::settled(&socket, anchors.as_ref()));
+    assert!(jail_record::settled(
+        &socket,
+        anchors.as_ref(),
+        Asked::ToRelease
+    ));
     assert!(!socket.with_extension("jail").exists());
 }

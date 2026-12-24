@@ -73,6 +73,13 @@ impl LocalRuntime {
 
     /// Opens or closes the egress of a hosted Machine that was launched windowed.
     ///
+    /// An open lasts until it is closed, and for at most fifteen minutes: the process hosting the
+    /// Machine denies the egress again by itself when that time has passed, whether or not this
+    /// caller, or any caller, is still there. A close is answered while the Machine runs a
+    /// command. An open is not: it waits for the command, and one whose caller stopped waiting is
+    /// not performed. A Machine hosted by a process started before this build has neither
+    /// property, and a close for it waits behind its command.
+    ///
     /// # Errors
     ///
     /// Returns [`crate::EgressSetFailure`]; anything other than an outcome means the egress may

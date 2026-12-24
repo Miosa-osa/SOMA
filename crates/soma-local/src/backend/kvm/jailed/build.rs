@@ -221,7 +221,7 @@ pub(super) fn spec(
     let share = launching.tuning.cpu_share(launching.vcpus, booted_vcpus);
     Ok(JailSpec {
         identity: WORKER_IDENTITY,
-        leaf: LeafName::new(&format!("soma-{}", instance.as_str()))
+        leaf: LeafName::new(&super::leaf_of(instance.as_str()))
             .map_err(|_| BackendFailureKind::WorkloadRejected)?,
         limits: CgroupLimits {
             memory_max_bytes: memory_mib

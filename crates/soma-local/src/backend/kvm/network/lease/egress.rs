@@ -44,17 +44,54 @@ impl Lease {
             }
             other => other,
         };
-        match answer {
-            Ok((
-                Reply::EgressSet {
-                    open, dns, changed, ..
-                },
-                None,
-            )) => Ok(EgressSetOutcome { open, dns, changed }),
-            Err(ClientError::Refused(code)) => Err(refusal(code)),
-            // A reply that is not the egress answer, or no answer at all.
-            Ok(_) | Err(_) => Err(EgressSetFailure::Unavailable),
-        }
+        answered(&answer)
+    }
+
+    /// Builds what denies this Instance's egress from a thread that does not hold the lease.
+    ///
+    /// The thread that holds the lease also runs the guest's commands, one at a time, so a deny
+    /// that had to wait for it would wait for the command. This asks the broker over a connection
+    /// of its own each time, as an activation off the launch path does, and names the same
+    /// bundle and generation, so it can deny nothing but this lease's egress and denies nothing
+    /// once the bundle is released.
+    pub(in crate::backend::kvm) fn denier(&self) -> crate::backend::kvm::egress::Deny {
+        let (socket, settled) = (self.socket.clone(), std::sync::Arc::clone(&self.settled));
+        let request = Request::SetEgress {
+            instance: self.instance,
+            bundle: self.bundle,
+            generation: self.generation,
+            egress: EgressClass::Denied,
+            dns: false,
+        };
+        Box::new(move || {
+            // The rules of a bundle that was never activated were never opened.
+            if matches!(
+                settled.wait(ACTIVATION_PATIENCE),
+                Activation::Running | Activation::Refused
+            ) {
+                return Err(EgressSetFailure::NotActive);
+            }
+            let connection =
+                BrokerClient::connect(&socket).map_err(|_| EgressSetFailure::Unavailable)?;
+            answered(&connection.call(&request))
+        })
+    }
+}
+
+/// Reads the broker's answer to an egress change.
+fn answered(
+    answer: &Result<(Reply, Option<std::os::fd::OwnedFd>), ClientError>,
+) -> Result<EgressSetOutcome, EgressSetFailure> {
+    match answer {
+        &Ok((
+            Reply::EgressSet {
+                open, dns, changed, ..
+            },
+            None,
+        )) => Ok(EgressSetOutcome { open, dns, changed }),
+        &Err(ClientError::Refused(code)) => Err(refusal(code)),
+        // A reply that is not the egress answer, or no answer at all.
+        Ok(_) | Err(_) => Err(EgressSetFailure::Unavailable),
     }
 }
 

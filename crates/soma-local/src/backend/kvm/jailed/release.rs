@@ -10,12 +10,15 @@
 use std::{path::PathBuf, time::Instant};
 
 use soma::{BackendFailureKind, CleanupMethod};
-use soma_jail::{JailLedger, LeafName, LedgerRecord};
+use soma_jail::{CgroupError, CgroupLeaf, JailLedger, LeafName, LedgerRecord};
 use soma_vmm::control::Request;
 use soma_vmm::{OperationId, Stop};
 
 use super::super::identity::fresh16;
 use super::{Anchors, Jailed, RECONCILE_CEILING, STOP_CEILING, outcome};
+
+/// How long the kernel is given to let go of an empty leaf that is being removed.
+const VACATE: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// A jail whose teardown was attempted and not proven.
 pub(super) struct Unproven {
@@ -43,13 +46,80 @@ impl Unproven {
     }
 }
 
+/// The leaves of jails torn down where nobody was asking, and not proven gone: a launch that
+/// failed, a prepared worker that was not claimed.
+///
+/// Such a teardown has no caller to answer, so what it left is kept for the one place that can
+/// write it down, the machine host's record beside its socket. Few are kept: the record holds
+/// few, and a process that leaves more has said so in its log.
+pub(in super::super) struct Left(std::sync::Mutex<Vec<String>>);
+
+/// What this process left.
+static LEFT: Left = Left::new();
+/// How many unproven leaves are remembered.
+const MAX_LEFT: usize = 3;
+
+impl Left {
+    pub(in super::super) const fn new() -> Self {
+        Self(std::sync::Mutex::new(Vec::new()))
+    }
+
+    /// Remembers `leaf` as the leaf of a jail whose teardown was not proven, unless it was.
+    pub(in super::super) fn leave(&self, leaf: String, released: bool) {
+        if released {
+            return;
+        }
+        eprintln!("soma: the teardown of jail {leaf} was not proven");
+        let mut left = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if left.len() < MAX_LEFT && !left.contains(&leaf) {
+            left.push(leaf);
+        }
+    }
+
+    /// Takes what [`Self::leave`] remembered, for whoever writes it down.
+    pub(in super::super) fn take(&self) -> Vec<String> {
+        std::mem::take(
+            &mut *self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+}
+
+/// The name of the leaf a launch that claims no prepared worker builds for `instance`.
+pub(in super::super) fn leaf_of(instance: &str) -> String {
+    format!("soma-{instance}")
+}
+
+/// Tears down a jail nobody is asking about, and remembers its leaf unless it is proven gone.
+pub(super) fn reconcile_unasked(handle: soma_jail::JailHandle) {
+    let leaf = handle.ledger().record().leaf;
+    let (disposition, _evidence) = handle.reconcile(Instant::now() + RECONCILE_CEILING);
+    leave(leaf, disposition.is_released());
+}
+
+/// Remembers `leaf` as the leaf of a jail this process could not prove gone, unless it did.
+pub(in super::super) fn leave(leaf: String, released: bool) {
+    LEFT.leave(leaf, released);
+}
+
+/// Takes the leaves [`leave`] remembered, for whoever writes them down.
+pub(in super::super) fn take_left() -> Vec<String> {
+    LEFT.take()
+}
+
 impl Anchors {
     /// Kills whatever the jail built under `leaf` still holds, removes its leaf and its root, and
     /// answers whether nothing is left.
     ///
     /// For a jail whose supervisor is gone: all that is known of it is the leaf's name, which
-    /// names its root too. A leaf a living supervisor still owns is left alone and answers
-    /// `false`.
+    /// names its root too. A leaf whose supervisor still holds the lock on it is left alone and
+    /// answers `false`. A supervisor built before that lock (ADR 0085) holds none, so its leaf
+    /// is not told from an abandoned one and its worker is killed.
     pub(in super::super) fn reclaimed(&self, leaf: &LeafName) -> bool {
         let record = LedgerRecord {
             leaf: leaf.as_str().to_owned(),
@@ -58,6 +128,32 @@ impl Anchors {
         };
         let deadline = Instant::now() + RECONCILE_CEILING;
         JailLedger::recover(&self.host.cgroup_root, &record, deadline).is_released()
+    }
+
+    /// Removes the leaf and the root of a jail under `leaf` that holds no process, and answers
+    /// whether nothing is left. Nothing is killed and no ownership is asked for.
+    ///
+    /// For a leaf whose supervisor cannot be told from a dead one, where the caller is about to
+    /// launch under the same name: a leaf that holds a process, or whose state cannot be read,
+    /// answers `false` and is not touched, and an empty one can only be removed, which the
+    /// kernel refuses for a leaf a process has entered since.
+    pub(in super::super) fn vacated(&self, leaf: &LeafName) -> bool {
+        let existing = match CgroupLeaf::open_existing(&self.host.cgroup_root, leaf.as_str()) {
+            Ok(existing) => Some(existing),
+            Err(CgroupError::Open(errno)) if errno == libc::ENOENT => None,
+            Err(_) => return false,
+        };
+        if existing
+            .as_ref()
+            .is_some_and(|existing| !matches!(existing.populated(), Ok(false)))
+        {
+            return false;
+        }
+        let root = std::fs::remove_dir(self.host.jail_root_parent.join(leaf.as_str()));
+        root.map_or_else(
+            |error| error.kind() == std::io::ErrorKind::NotFound,
+            |()| true,
+        ) && existing.is_none_or(|existing| existing.remove(Instant::now() + VACATE).is_ok())
     }
 }
 

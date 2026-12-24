@@ -3,7 +3,8 @@
 //! A sterile process waits without an Instance or machine, receives one complete launch
 //! capability, binds that Instance's socket, launches exactly one machine, and reports what that
 //! established on standard output.
-//! It then answers one request at a time until the machine is released.
+//! It then answers one request at a time until the machine is released. The one thing that does
+//! not wait its turn is the end of an egress window ([`window`]).
 //!
 //! It ends by releasing. Every path out of the serve loop passes through cleanup, so a client
 //! that vanished, a host that was told to shut down, and a listener that failed all leave the
@@ -13,6 +14,7 @@
 
 mod guest_end;
 mod idle;
+mod named;
 mod requests;
 
 use std::{
@@ -33,7 +35,7 @@ use crate::backend::kvm::{
 };
 
 use super::{
-    Launched, channel, jail_record,
+    Launched, channel, jail_record, window,
     wire::{Answer, Call, LaunchWire, Ready},
 };
 
@@ -61,14 +63,19 @@ pub(super) fn serve_machine(
     let joined = super::live_cgroup::join(&instance);
     // A jail an earlier host of this Instance could not prove gone may still hold its worker,
     // its memory and its volume lock, and the record of it is all that says so. It is reclaimed
-    // before this host builds anything, and a launch over one that will not go is refused.
-    if !jail_record::settled(socket, backend.jail.as_ref()) {
+    // before this host builds anything, and a launch over one that will not go is refused. So
+    // is a launch over a leaf of this Instance's name that no record names and that holds a
+    // process: that may be the machine of a host built before the record, and is not killed.
+    if !jail_record::settled(socket, backend.jail.as_ref(), jail_record::Asked::ToLaunch) {
         channel::unbind(socket, listener);
         return refuse(BackendFailureKind::ResourceConflict);
     }
     let mut launched = match launch(&mut backend, request, prepared) {
         Ok(launched) => launched,
         Err(kind) => {
+            // No machine, and so no release to come: a jail this launch could not prove gone is
+            // written down before the host leaves.
+            jail_record::note_left(socket);
             channel::unbind(socket, listener);
             return refuse(kind);
         }
@@ -150,8 +157,11 @@ fn answer_until_released(
         Arc::clone(&activity),
         started,
     );
+    named::watch(socket.to_path_buf(), listener.try_clone().ok());
     let mut worker_pid = backend.worker_pid(instance);
     guest_end::watch(socket.to_path_buf(), worker_pid);
+    // What shuts this machine's egress window without waiting for this loop.
+    let watch = window::Watch::start(socket, instance, backend.egress_denier(instance));
     for accepted in listener.incoming() {
         let Ok(mut stream) = accepted else {
             break;
@@ -167,6 +177,16 @@ fn answer_until_released(
             continue;
         }
         idle::stamp(&activity, started);
+        watch.settle(backend, instance);
+        if let Call::SetEgress {
+            instance_id,
+            request,
+        } = &call
+        {
+            let flip = || backend.set_egress_resident(instance_id, *request);
+            watch.answer(&mut stream, *request, flip);
+            continue;
+        }
         if let Call::GuestEnded { reboot } = call {
             if !reboot {
                 let _ignored = std::fs::write(guest_end::shutdown_marker(socket), b"");
@@ -174,10 +194,11 @@ fn answer_until_released(
             if guest_ended(backend, socket, (request, prepared), reboot) {
                 worker_pid = backend.worker_pid(instance);
                 guest_end::watch(socket.to_path_buf(), worker_pid);
+                watch.rebind(backend.egress_denier(instance));
                 idle::stamp(&activity, started);
                 continue;
             }
-            channel::unbind(socket, listener);
+            watch.retire(socket, listener);
             held::finish_released();
             return RELEASED;
         }
@@ -188,23 +209,8 @@ fn answer_until_released(
             idle::stamp(&activity, started);
             continue;
         }
-        if let Call::ExecuteStreaming {
-            instance_id,
-            program,
-            arguments,
-            timeout_ms,
-            max_output_bytes,
-            context,
-        } = call
-        {
-            let answer = requests::stream_command(
-                backend,
-                &mut stream,
-                &instance_id,
-                (program, arguments, timeout_ms, max_output_bytes),
-                &context,
-            );
-            let _ignored = channel::write_line(&mut stream, &answer);
+        if matches!(call, Call::ExecuteStreaming { .. }) {
+            requests::stream(backend, &mut stream, call);
             idle::stamp(&activity, started);
             continue;
         }
@@ -220,7 +226,7 @@ fn answer_until_released(
             if released {
                 // Release the address before the old host confirms EOF. The same Instance can
                 // bind immediately after this exchange, and only one host owns its pathname.
-                channel::unbind(socket, listener);
+                watch.retire(socket, listener);
                 // The caller waits for this connection to close. It closes here, once the guest
                 // can no longer run, rather than when the VM's memory has been returned.
                 drop(stream);
@@ -243,7 +249,7 @@ fn answer_until_released(
     // Nothing more is coming, so this host releases what it still holds rather than keeping a
     // machine alive that no process can reach.
     let _ignored = jail_record::release(backend, instance, Force::Immediately, socket);
-    channel::unbind(socket, listener);
+    watch.retire(socket, listener);
     held::finish_released();
     RELEASED
 }
@@ -251,8 +257,9 @@ fn answer_until_released(
 /// Releases the machine its guest ended, and answers whether a restart started it again.
 ///
 /// What the machine held on this host is released either way. A restart starts it again only
-/// over a release that was proven, and only as a machine whose jail is written down: otherwise
-/// this host leaves, and the record it leaves is what the jail is reclaimed from.
+/// over a release that proved every jail the record names gone, and only as a machine whose jail
+/// is written down: otherwise this host leaves, and the record it leaves is what the jails are
+/// reclaimed from.
 fn guest_ended(
     backend: &mut KvmBackend,
     socket: &Path,
@@ -261,7 +268,11 @@ fn guest_ended(
 ) -> bool {
     let instance = &request.instance_id;
     let released = jail_record::release(backend, instance, Force::Immediately, socket);
-    if !reboot || released.is_err() || guest_end::relaunch(backend, request, prepared).is_err() {
+    if !reboot || released.is_err() {
+        return false;
+    }
+    if guest_end::relaunch(backend, request, prepared).is_err() {
+        jail_record::note_left(socket);
         return false;
     }
     if jail_record::note(socket, backend, instance).is_ok() {

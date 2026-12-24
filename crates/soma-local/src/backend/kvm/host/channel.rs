@@ -111,6 +111,22 @@ pub(super) fn bind(socket: &Path) -> Result<UnixListener, ()> {
     })?
 }
 
+/// Whether `socket` still names the socket this process bound there; `None` when this process
+/// holds no socket bound there. Asked under the directory's lock ([`alone_in_directory`]), so
+/// the answer holds for what the caller does next.
+///
+/// `Some(false)` is a name that is gone or is another file's now, which only a process that
+/// unlinks without the lock does: one built before it. A name that could not be looked at is
+/// not that.
+pub(super) fn standing(socket: &Path) -> Option<bool> {
+    let bound = bound();
+    let (_, dev, ino) = bound.iter().find(|(path, ..)| path == socket)?;
+    Some(match fs::symlink_metadata(socket) {
+        Ok(now) => now.dev() == *dev && now.ino() == *ino,
+        Err(error) => error.kind() != ErrorKind::NotFound,
+    })
+}
+
 /// Removes the name of the socket this process bound and still holds, if the name is still it.
 ///
 /// A host removes its name when it stops serving. By then another host may hold the name, when

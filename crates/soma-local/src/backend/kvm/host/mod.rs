@@ -27,6 +27,7 @@ mod transport;
 mod tunnel;
 mod warm;
 mod warm_gate;
+mod window;
 mod wire;
 pub(crate) use control::{checkpoint, pause, resize, resume, set_egress, workspace};
 
@@ -100,9 +101,12 @@ pub(super) fn gone(
     jail: Option<&super::jailed::Anchors>,
 ) -> bool {
     let socket = channel::socket_path(directory, instance);
-    if !vacate(directory, instance, forced) || !jail_record::settled(&socket, jail) {
+    if !vacate(directory, instance, forced)
+        || !jail_record::settled(&socket, jail, jail_record::Asked::ToRelease)
+    {
         return false;
     }
+    channel::forget_abandoned(&window::door_path(&socket));
     channel::forget_abandoned(&socket);
     true
 }
@@ -209,7 +213,8 @@ pub(super) fn suspend(
 /// The host answers one caller at a time. A release sent while it serves a command waits behind
 /// that command, and this caller gives up after [`CONTROL_CEILING`]. So a destroy does not end a
 /// command that is running on a hosted machine: it fails, and succeeds when sent again once the
-/// command has ended. Ending it sooner needs a second way into the host, which is not built.
+/// command has ended. Ending it sooner needs a way into the host that does not wait for the
+/// command. The host has one, its door, and it takes an egress close and nothing else.
 pub(super) fn cleanup(
     directory: &Path,
     instance: &InstanceId,

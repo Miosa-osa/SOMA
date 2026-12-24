@@ -30,7 +30,36 @@ impl KvmBackend {
         live.network = effective_network(&live.egress, &policy(outcome));
         Ok(outcome)
     }
+
+    /// What denies the egress of the windowed machine this process holds, for a thread that does
+    /// not hold the machine. `None` for exactly the machines [`Self::set_egress_resident`]
+    /// refuses to change, so a machine whose egress can be opened always has one.
+    pub(super) fn egress_denier(&mut self, instance: &InstanceId) -> Option<Deny> {
+        let live = self.live_for(instance).filter(|live| live.windowed)?;
+        match &live.egress {
+            Egress::Leased(lease) => Some(lease.denier()),
+            Egress::Declined => None,
+        }
+    }
+
+    /// Makes the network this machine reports follow a deny that did not pass through
+    /// [`Self::set_egress_resident`]: the host's own, at the end of a window.
+    pub(super) fn egress_was_denied(&mut self, instance: &InstanceId) {
+        if let Some(live) = self.live_for(instance).filter(|live| live.windowed) {
+            live.network = effective_network(&live.egress, &policy(DENIED));
+        }
+    }
 }
+
+/// Asks the broker to deny one machine's egress, and answers what is then in force.
+pub(super) type Deny = Box<dyn FnMut() -> Result<EgressSetOutcome, EgressSetFailure> + Send>;
+
+/// What a deny that landed leaves in force.
+const DENIED: EgressSetOutcome = EgressSetOutcome {
+    open: false,
+    dns: false,
+    changed: true,
+};
 
 /// The policy the broker now enforces, in the portable vocabulary.
 fn policy(outcome: EgressSetOutcome) -> NetworkPolicy {

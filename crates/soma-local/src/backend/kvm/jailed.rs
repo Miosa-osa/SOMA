@@ -25,10 +25,7 @@ mod release;
 mod restore_inputs;
 mod workspace;
 
-use std::{
-    fs::File,
-    time::{Duration, Instant},
-};
+use std::{fs::File, time::Duration};
 
 use soma::{BackendFailureKind, InstanceId};
 use soma_guest::LaunchNetwork;
@@ -42,6 +39,9 @@ use soma_vmm::{
 
 pub(super) use anchors::Anchors;
 pub(super) use primed::PrimedJailed;
+#[cfg(test)]
+pub(super) use release::Left;
+pub(super) use release::{leaf_of, leave, take_left};
 
 use super::identity::{fresh16, instance_bytes};
 use super::network::Egress;
@@ -100,9 +100,10 @@ pub(super) struct NetworkLaunch<'a> {
 impl Jailed {
     /// Builds the jail, hands it the machine's descriptors, and returns once it is Ready.
     ///
-    /// Every failure leaves nothing behind: the jail is reconciled, which kills and reaps the
-    /// worker and removes its cgroup leaf and its empty root, and the private head goes with
-    /// the worker because nothing on the filesystem ever named it.
+    /// Every failure reconciles the jail, which kills and reaps the worker and removes its
+    /// cgroup leaf and its empty root, and the private head goes with the worker because nothing
+    /// on the filesystem ever named it. A reconciliation that could not prove that leaves the
+    /// leaf's name for the machine host's record ([`take_left`]).
     ///
     /// # Errors
     ///
@@ -231,10 +232,11 @@ impl Jailed {
 }
 
 impl Drop for Jailed {
-    /// A dropped handle must not leave a jailed machine running.
+    /// A dropped handle must not leave a jailed machine running, and a teardown that could not
+    /// prove the jail gone must not be forgotten: its leaf is kept for the host's record.
     fn drop(&mut self) {
         if let Some(handle) = self.handle.take() {
-            let _ignored = handle.reconcile(Instant::now() + RECONCILE_CEILING);
+            release::reconcile_unasked(handle);
         }
     }
 }
