@@ -5,9 +5,11 @@ mod support;
 
 use soma_template::{
     ExternalDependency, FilesystemOracle, InvalidReason, OracleError, Rejection, RejectionClass,
-    ResolvedImage, TemplateError, resolve,
+    ResolvedImage, TemplateError, TemplateLock, resolve,
 };
-use support::{EXAMPLE, assert_names, backend, ceiling, edit, parse, reject, resolver};
+use support::{
+    EXAMPLE, assert_names, backend, ceiling, edit, lock, minimal, parse, reject, resolver,
+};
 
 fn with_environment(name: &str, value: &str) -> String {
     edit(
@@ -168,6 +170,29 @@ fn invalid_resources_and_lifecycle_name_the_dimension() {
         "lifecycle.maximum_lifetime_seconds",
         InvalidReason::InvalidTimeout,
     );
+}
+
+/// The pair compiled and then failed every launch, because the guest agent writes the network's
+/// resolver and hosts files into a root it can only read. Without a network the lock compiled and
+/// could not be read back.
+#[test]
+fn no_writable_storage_is_for_a_sandbox_without_a_network() {
+    let without = |extra| {
+        edit(
+            &minimal(&[], extra),
+            "writable_storage_mib = 1024",
+            "writable_storage_mib = 0",
+        )
+    };
+    invalid(
+        &without(
+            "[network]\negress = \"allowlist\"\nallow_domains = [\"api.anthropic.com\"]\ningress = \"deny\"\n",
+        ),
+        "resources.writable_storage_mib",
+        InvalidReason::ZeroWithNetwork,
+    );
+    let isolated = lock(&without(""));
+    assert_eq!(TemplateLock::decode(&isolated.encode()), Ok(isolated));
 }
 
 #[test]

@@ -64,6 +64,15 @@ something, is resolved by every libc's own fallback before a file is consulted. 
 needs its own hostname to resolve is a workload that needs a network, which is the policy it was
 denied.
 
+The same read-only root rules the other pair out.
+A Generation with a network device and no writable storage would fail every launch at those two writes.
+The Template validator refuses it (`InvalidReason::ZeroWithNetwork`), and so does the Generation compiler.
+As first built both compiled it.
+A Generation of the pair that an earlier build compiled is not refused at launch and still fails there.
+It has to be compiled again, with writable storage or without a network.
+A lock that states no writable storage and no network can now be decoded again; the decoder refused it although the validator had admitted it.
+A build from before reads neither that lock nor any other differently.
+
 ## The residual, and why it is not patched here
 
 The device set and the launcher answer "does this Instance get egress" with two different

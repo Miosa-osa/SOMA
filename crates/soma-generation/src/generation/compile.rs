@@ -25,7 +25,7 @@ mod staging;
 #[cfg(test)]
 mod tests;
 
-use inputs::{MachineArtifacts, read_tree};
+use inputs::{MachineArtifacts, read_tree, require_template_matches};
 use staging::Staging;
 
 /// Typed state for the compiler phases that have no implementation yet.
@@ -249,31 +249,6 @@ fn require_x86_64_workload(workload: &WorkloadIdentity) -> Result<(), CompileErr
         || platform.architecture() != "amd64"
         || platform.variant().is_some()
         || workload.generation_id().is_some()
-    {
-        return Err(CompileError::new(
-            CompilePhase::ResolveInputs,
-            CompileErrorKind::Unsupported,
-        ));
-    }
-    Ok(())
-}
-
-fn require_template_matches(
-    template: &TemplateRevision,
-    workload: &WorkloadIdentity,
-    profile: &CompilerProfile,
-) -> Result<(), CompileError> {
-    if template.image().manifest_digest() != workload.manifest_digest()
-        || template.image().platform() != workload.platform()
-    {
-        return Err(CompileError::new(
-            CompilePhase::ResolveInputs,
-            CompileErrorKind::Integrity,
-        ));
-    }
-    let storage = template.writable_storage_bytes();
-    if template.profile_version() != profile.policy_version
-        || (storage != 0 && !profile.overlay_capacities.contains(&storage))
     {
         return Err(CompileError::new(
             CompilePhase::ResolveInputs,

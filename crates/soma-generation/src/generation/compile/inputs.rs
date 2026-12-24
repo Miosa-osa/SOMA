@@ -1,5 +1,7 @@
 use std::{fs::File, io::Read as _, path::Path};
 
+use soma::WorkloadIdentity;
+
 use crate::generation::{
     artifacts::Sha256Digest,
     error::{CompileError, CompileErrorKind, CompilePhase},
@@ -7,6 +9,7 @@ use crate::generation::{
     kernel::{VerifiedKernel, verify_kernel},
     kernel_config::{MAX_CONFIG_BYTES, VerifiedKernelConfig, verify_kernel_config_for},
     request::{CompileGeneration, CompilerProfile},
+    template::{NetworkPolicyClass, TemplateRevision},
 };
 use crate::{ImportPhase, normalize::TREE_MEDIA_TYPE, oci::Descriptor, store::Store};
 
@@ -117,4 +120,36 @@ pub(super) fn read_bounded(
         return Err(CompileError::new(phase, CompileErrorKind::LimitExceeded));
     }
     Ok(bytes)
+}
+
+/// Refuses a Template revision that is not of this workload and profile, or that no launch of could
+/// succeed.
+pub(super) fn require_template_matches(
+    template: &TemplateRevision,
+    workload: &WorkloadIdentity,
+    profile: &CompilerProfile,
+) -> Result<(), CompileError> {
+    if template.image().manifest_digest() != workload.manifest_digest()
+        || template.image().platform() != workload.platform()
+    {
+        return Err(CompileError::new(
+            CompilePhase::ResolveInputs,
+            CompileErrorKind::Integrity,
+        ));
+    }
+    let storage = template.writable_storage_bytes();
+    // The guest agent writes a network's resolver and hosts files, and without writable storage
+    // its root is read-only: every launch of the pair would fail.
+    let networked =
+        NetworkPolicyClass::of(template.network_policy()) != NetworkPolicyClass::Isolated;
+    if template.profile_version() != profile.policy_version
+        || (storage != 0 && !profile.overlay_capacities.contains(&storage))
+        || (storage == 0 && networked)
+    {
+        return Err(CompileError::new(
+            CompilePhase::ResolveInputs,
+            CompileErrorKind::Unsupported,
+        ));
+    }
+    Ok(())
 }

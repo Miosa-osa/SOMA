@@ -53,7 +53,12 @@ impl RejectionClass {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InvalidReason {
     Zero,
-    ExceedsMaximum { maximum: u64 },
+    /// No writable storage beside a network, whose resolver and hosts files the guest agent
+    /// writes on every launch.
+    ZeroWithNetwork,
+    ExceedsMaximum {
+        maximum: u64,
+    },
     Empty,
     NotAbsolutePath,
     NotNormalizedPath,

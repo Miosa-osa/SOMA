@@ -57,6 +57,11 @@ impl NetworkEnvelope {
         self.ingress
     }
 
+    /// Whether an Instance gets no network device: every other envelope is one.
+    pub(crate) const fn is_isolated(&self) -> bool {
+        matches!(self.egress, EgressEnvelope::Deny) && matches!(self.ingress, IngressIntent::Deny)
+    }
+
     /// Whether outbound traffic to `host` is inside the envelope.
     #[must_use]
     pub fn allows_domain(&self, host: &str) -> bool {

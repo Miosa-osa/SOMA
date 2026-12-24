@@ -168,8 +168,10 @@ Nothing checks that `working_directory` exists or that `user` exists in the imag
 |---|---|---|---|
 | `vcpus` | No | Nonzero, at most the Backend maximum, and at most 65,535 | `MachineShape::DEFAULT_VCPU_COUNT`, which is `1` |
 | `memory_mib` | No | Nonzero and at most the Backend maximum | `MachineShape::DEFAULT_MEMORY_MIB`, which is `1024` |
-| `writable_storage_mib` | No | Nonzero and at most the Backend maximum | `MachineShape::DEFAULT_STORAGE_MIB`, which is `10240` |
+| `writable_storage_mib` | No | At most the Backend maximum, and zero only without a network | `MachineShape::DEFAULT_STORAGE_MIB`, which is `10240` |
 
+`writable_storage_mib = 0` is a sandbox with no writable disk, whose root is read-only.
+It is refused in a Template whose `[network]` allows any egress or ingress, because the guest agent writes the resolver and hosts files of a sandbox with a network, and every launch would fail.
 The whole table may be omitted, and so may any field in it.
 The defaults are read from the `soma` crate's `MachineShape` constants, which are the same constants the `--vcpus`, `--memory-mib`, and `--storage-mib` flags default to, so a Template and a command line cannot mean two different things by an unstated shape.
 The default shape sits inside the Generation compiler's profile version 1 window, so a Template that states no shape at all still compiles; `crates/soma-generation/tests/template_boundary.rs` holds that to be true.

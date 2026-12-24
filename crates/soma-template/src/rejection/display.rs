@@ -8,6 +8,9 @@ impl fmt::Display for InvalidReason {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Zero => formatter.write_str("must not be zero"),
+            Self::ZeroWithNetwork => {
+                formatter.write_str("must not be zero in a sandbox with a network")
+            }
             Self::ExceedsMaximum { maximum } => write!(formatter, "exceeds maximum {maximum}"),
             Self::Empty => formatter.write_str("must not be empty"),
             Self::NotAbsolutePath => formatter.write_str("must be an absolute guest path"),

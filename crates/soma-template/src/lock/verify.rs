@@ -41,9 +41,11 @@ pub(super) fn command(command: &LockedCommand) -> Result<(), LockError> {
     }
 }
 
-/// Every dimension is nonzero and within the bound Backend limits.
+/// Every dimension is within the bound Backend limits, and nonzero, except that a sandbox without
+/// a network may have no writable storage.
 pub(super) fn resources(
     resources: &Resources,
+    network: &NetworkEnvelope,
     backend: &BackendCapabilities,
 ) -> Result<(), LockError> {
     let limits = backend.limits();
@@ -51,10 +53,10 @@ pub(super) fn resources(
     let max_vcpus = u64::from(limits.max_vcpus.min(u32::from(u16::MAX)));
     if within(u64::from(resources.vcpus), max_vcpus)
         && within(resources.memory_mib, limits.max_memory_mib)
-        && within(
+        && (within(
             resources.writable_storage_mib,
             limits.max_writable_storage_mib,
-        )
+        ) || (resources.writable_storage_mib == 0 && network.is_isolated()))
     {
         Ok(())
     } else {

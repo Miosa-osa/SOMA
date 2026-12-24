@@ -55,7 +55,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<TemplateLock, LockError> {
     reader.finish()?;
     verify::image(&image, &backend)?;
     verify::command(&command)?;
-    verify::resources(&resources, &backend)?;
+    verify::resources(&resources, &network, &backend)?;
     verify::lifecycle(&lifecycle, &backend)?;
     verify::environment(&environment)?;
     verify::secrets(&secrets, &network)?;

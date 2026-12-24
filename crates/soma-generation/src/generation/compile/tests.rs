@@ -8,13 +8,16 @@
 //! `ManifestParts::build`, the compiler's own field rules, under the persistence policy and then
 //! runs the verifier over what it produced.
 
-use soma::{MachineShape, OciDigest, OciImage, OciPlatform, WorkloadIdentity};
+use soma::{
+    Capabilities, MachineShape, NetworkPolicy, OciDigest, OciImage, OciPlatform, WorkloadIdentity,
+};
 
 use super::ManifestParts;
 use crate::{
     CompilerProfile, LifetimeLimits, StartupBehavior, TemplateImage, TemplateRevision,
     generation::{
         artifacts::{ArtifactDescriptor, ArtifactRole, Sha256Digest},
+        error::CompileErrorKind,
         manifest::{GenerationManifest, OverlayTemplate, RootBinding, TreeBinding},
         verify::machine::require_machine,
     },
@@ -173,4 +176,33 @@ fn a_fixed_memory_compile_satisfies_the_profile_it_was_built_under() {
     assert!(!revision.device_set().mem());
     assert_eq!(revision.device_set(), manifest.device_set());
     assert_eq!(verdict(&manifest, &profile), None);
+}
+
+/// The guest agent writes a network's resolver and hosts files into the root, which is read-only
+/// without writable storage, so the pair compiled and then failed every launch.
+#[test]
+fn a_network_without_writable_storage_is_refused_at_compile() {
+    let profile = CompilerProfile::from_policy_version(3).expect("policy 3 exists");
+    let (inside, workload) = inputs(&profile);
+    let isolated = Capabilities::isolated();
+    let networked = isolated
+        .clone()
+        .with_network_policy(NetworkPolicy::runtime_default());
+    let verdict = |capabilities| {
+        let shape = MachineShape::new(1, 1024, 0)
+            .expect("shape")
+            .with_capabilities(capabilities);
+        let revision = TemplateRevision::new(
+            inside.image().clone(),
+            shape,
+            StartupBehavior::readiness_only(),
+            LifetimeLimits::new(3600).expect("lifetime"),
+            profile.policy_version,
+        )
+        .expect("a revision the profile accepts");
+        super::require_template_matches(&revision, &workload, &profile)
+            .map_err(|refused| refused.kind())
+    };
+    assert_eq!(verdict(isolated), Ok(()));
+    assert_eq!(verdict(networked), Err(CompileErrorKind::Unsupported));
 }

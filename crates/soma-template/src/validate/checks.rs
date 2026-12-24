@@ -1,6 +1,6 @@
 //! Platform, resource, lifecycle, description, command, module-value, and executable checks.
 
-use super::{FilesystemOracle, backend::BackendCapabilities, secret, syntax};
+use super::{FilesystemOracle, NetworkEnvelope, backend::BackendCapabilities, secret, syntax};
 use crate::{
     compose::Composition,
     error::{ExternalDependency, TemplateError},
@@ -62,12 +62,28 @@ pub(super) fn resources(
         limits.max_memory_mib,
     )?;
     // Zero writable storage is a sandbox with no writable disk at all, which is a machine the
-    // backend can build, so it is accepted where zero vCPUs or zero memory are not.
+    // backend can build, so it is accepted where zero vCPUs or zero memory are not. With a network
+    // it is refused by `network_files`, once the envelope is known.
     bounded(
         "resources.writable_storage_mib",
         resources.writable_storage_mib,
         limits.max_writable_storage_mib,
     )
+}
+
+/// The guest agent writes the resolver and hosts files of a sandbox with a network, and a sandbox
+/// without writable storage has a read-only root, so no launch of the pair could succeed.
+pub(super) fn network_files(
+    template: &Template,
+    network: &NetworkEnvelope,
+) -> Result<(), Rejection> {
+    if template.resources().writable_storage_mib == 0 && !network.is_isolated() {
+        return Err(invalid(
+            "resources.writable_storage_mib".to_owned(),
+            InvalidReason::ZeroWithNetwork,
+        ));
+    }
+    Ok(())
 }
 
 fn dimension(field: &str, value: u64, maximum: u64) -> Result<(), Rejection> {
