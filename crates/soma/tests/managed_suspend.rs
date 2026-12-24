@@ -2,9 +2,11 @@
 //! Instance running and its record active; and completed by one that can, which ends the Instance
 //! with an exact, replayable `Suspended` receipt.
 
+#[path = "managed_suspend/owed.rs"]
+mod owed;
 mod support;
 
-use std::path::Path;
+use std::{collections::VecDeque, path::Path};
 
 use soma::{
     Backend, BackendFailure, BackendFailureKind, BackendKind, CleanupObservation, CleanupRequest,
@@ -22,6 +24,15 @@ use support::{Mode, TestBackend};
 struct Capturing {
     inner: TestBackend,
     fails: bool,
+    /// How the next cleanups end, before any that succeeds.
+    releases: VecDeque<Release>,
+}
+
+/// A cleanup that does not release the machine.
+enum Release {
+    Unconfirmed,
+    /// The process asking for it ends before it has an answer.
+    Dies,
 }
 
 impl Backend for Capturing {
@@ -67,7 +78,14 @@ impl Backend for Capturing {
         &mut self,
         request: CleanupRequest<'_>,
     ) -> Result<CleanupObservation, BackendFailure> {
-        self.inner.cleanup(request)
+        let observed = self.inner.cleanup(request);
+        match self.releases.pop_front() {
+            None => observed,
+            Some(Release::Unconfirmed) => {
+                Err(BackendFailure::new(BackendFailureKind::CleanupFailure, 75))
+            }
+            Some(Release::Dies) => panic!("the process asking for the release died"),
+        }
     }
     fn suspend(
         &mut self,
@@ -147,6 +165,7 @@ fn a_suspended_instance_ends_with_a_replayable_suspended_receipt() {
     let mut engine = Engine::new(Capturing {
         inner: backend,
         fails: false,
+        releases: VecDeque::new(),
     });
     let instance = launch(&mut engine);
 
@@ -188,6 +207,7 @@ fn an_instance_whose_suspension_failed_can_still_be_stopped() {
     let mut engine = Engine::new(Capturing {
         inner: backend,
         fails: true,
+        releases: VecDeque::new(),
     });
     let instance = launch(&mut engine);
 

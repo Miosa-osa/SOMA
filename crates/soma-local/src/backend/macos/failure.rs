@@ -1,7 +1,7 @@
 use soma::{BackendFailure, BackendFailureKind, EffectivePortPublication, OperationId};
 use soma_macos::{
-    BackendError, CommandFailureReason, ExecutionStatus, InstanceId, ProcessFailureKind,
-    PublishedPort,
+    BackendError, CommandFailureReason, ExecutionStatus, InstanceId, OwnershipFailure,
+    ProcessFailureKind, PublishedPort,
 };
 
 use super::{adapter::MacBackend, config::control_limits, network::verify_released};
@@ -80,6 +80,25 @@ pub(super) fn invalidation_cleanup_ports(error: &BackendError) -> Option<&[Publi
     }
 }
 
+/// Whether the runtime answered that it holds no container under the name it was asked for.
+pub(super) const fn proves_absent(error: &BackendError) -> bool {
+    match error {
+        BackendError::Command { failure } => matches!(
+            failure.reason(),
+            CommandFailureReason::Ownership(OwnershipFailure::MissingRecord)
+        ),
+        _ => false,
+    }
+}
+
+/// The failure of a command that could only be stopped by deleting its machine.
+///
+/// A status would say the machine lived to report it, and its record would stay active over a
+/// machine that is gone.
+pub(super) const fn stopped_with_its_machine(status: ExecutionStatus) -> BackendFailureKind {
+    command_failure_kind(CommandFailureReason::Status(status))
+}
+
 const fn backend_failure_kind(error: &BackendError) -> BackendFailureKind {
     match error {
         BackendError::UnsupportedHost | BackendError::UnsupportedVersion { .. } => {
@@ -109,5 +128,22 @@ const fn command_failure_kind(reason: CommandFailureReason) -> BackendFailureKin
         | CommandFailureReason::InvalidJson
         | CommandFailureReason::MissingVersionComponent
         | CommandFailureReason::RuntimeNotRunning => BackendFailureKind::IsolationFailure,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_stopped_with_its_machine_is_a_failure_that_names_why() {
+        assert_eq!(
+            stopped_with_its_machine(ExecutionStatus::TimedOut),
+            BackendFailureKind::Timeout
+        );
+        assert_eq!(
+            stopped_with_its_machine(ExecutionStatus::OutputLimitExceeded),
+            BackendFailureKind::OutputLimit
+        );
     }
 }

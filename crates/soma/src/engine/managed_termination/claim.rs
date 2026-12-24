@@ -24,8 +24,9 @@
 //! admitted over a marked record. A machine another stop or suspension is ending is claimed
 //! from it, so that one's failure cannot put the machine back. No record is no Instance, and
 //! the record of an Instance that has ended is decided as it would be under the turn, against
-//! its revision. Only a record that was claimed or marked, or that an operation this one may
-//! not finish is ending, is answered as still held.
+//! its revision, except that a suspension whose release is still owed is left as it is: asking
+//! for that release needs the turn. Only that record, one that was claimed or marked, or one that
+//! an operation this one may not finish is ending, is answered as still held.
 
 use std::time::Duration;
 
@@ -126,7 +127,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
     /// # Errors
     ///
     /// Returns the store's `Conflict` when the record was claimed or marked here or is still
-    /// being ended by another operation, [`ManagedStateError::MachineNotFound`] when there is
+    /// being ended by another operation, or is a suspension that owes its release, [`ManagedStateError::MachineNotFound`] when there is
     /// no record, and otherwise what the same termination answers an ended Instance under the
     /// turn.
     pub(super) fn end_without_the_turn(
@@ -163,7 +164,8 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                     let operation_id = operation_id.clone();
                     self.destroy_never_launched(operation_id, instance_id, revision, *intent, true)
                 }
-                // No ended record is admitted as a machine to release.
+                // Only a suspension that owes the host its release gets here, and asking for that
+                // needs the turn. Its record stays, and no command can start over it.
                 _ => return Err(HELD),
             };
             // Whoever holds the turn replaced the record first: it is read again.

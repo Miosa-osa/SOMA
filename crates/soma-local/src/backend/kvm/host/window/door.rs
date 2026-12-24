@@ -92,9 +92,6 @@ impl Drop for Door {
 }
 
 fn answer(stream: &mut UnixStream, instance: &InstanceId, shared: &Shared) {
-    if stream.set_write_timeout(Some(HEARING)).is_err() {
-        return;
-    }
     let Some(call) = channel::hear::<Call>(stream, HEARING, MAX_REQUEST_BYTES) else {
         return;
     };
@@ -114,7 +111,7 @@ fn answer(stream: &mut UnixStream, instance: &InstanceId, shared: &Shared) {
         }
         _ => Answer::Refused(BackendFailureKind::Unsupported.into()),
     };
-    let _ignored = channel::write_line(stream, &answer);
+    let _ignored = channel::answer_within(stream, &answer, HEARING);
 }
 
 /// Sends a close to the door of the host holding `instance`; `None` when no door answers there,

@@ -2,14 +2,13 @@
 
 use soma::{
     BackendFailureKind, CleanupDisposition, CleanupEvidence, EffectiveNetwork, InstanceId,
-    MachineState,
+    MachineState, NetworkCleanupEvidence,
 };
 use soma_guest::GuestCommand;
 
 use crate::backend::kvm::KvmBackend;
 
 use super::super::evidence::command_status;
-use super::super::network::Released;
 use super::{COMMAND_CEILING, Force, Ran, lookup};
 
 impl KvmBackend {
@@ -155,12 +154,7 @@ impl KvmBackend {
         // The lease is released whether or not the guest shut down cleanly. A machine that is
         // gone has no use for a namespace, a TAP, an address lease, or a port mapping, and
         // leaving them behind is the failure that compounds fastest across many sandboxes.
-        let network = match live.egress.release() {
-            Released::Complete => CleanupDisposition::Complete,
-            Released::NothingHeld => CleanupDisposition::NotOwned,
-            // The broker was asked and could not confirm, so this process must not claim it did.
-            Released::Incomplete => CleanupDisposition::Incomplete,
-        };
+        let network = self.give_back(instance, &mut live.egress);
         let method = match released {
             Ok(method) => method,
             Err(unproven) => {
@@ -214,18 +208,24 @@ impl KvmBackend {
 
     /// Ends what can be ended for an Instance this process holds no machine for.
     ///
-    /// Every disposition stays `NotOwned` because that is what happened: this process held no
-    /// machine, no memory, no head, and no guest authority. Only the Host Runtime's ownership of
-    /// the identity is ended, which is the one terminal act available here.
+    /// Every disposition but the network's stays `NotOwned` because that is what happened: this
+    /// process held no machine, no memory, no head, and no guest authority. Only the Host
+    /// Runtime's ownership of the identity is ended, and the network of a machine this process
+    /// has already released is asked for again.
     pub(in crate::backend::kvm) fn release_unowned(
         &mut self,
         instance: &InstanceId,
     ) -> Result<CleanupEvidence, BackendFailureKind> {
+        let network = self.settle_network(instance);
         // An ownership the Host could not prove ended is not a cleanup of anything.
         if !self.ownership.release(instance)? {
             return Err(BackendFailureKind::CleanupFailure);
         }
-        Ok(lookup::not_owned_evidence())
+        let evidence = lookup::not_owned_evidence();
+        Ok(match network {
+            CleanupDisposition::NotOwned => evidence,
+            asked => evidence.with_network(NetworkCleanupEvidence::uniform(asked)),
+        })
     }
 }
 

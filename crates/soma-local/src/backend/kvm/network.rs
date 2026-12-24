@@ -26,7 +26,7 @@ use soma_vmm::sandbox::PendingActivation;
 pub(super) use self::intent::{BrokerConfiguration, serves};
 pub(super) use self::lease::Lease;
 #[cfg(test)]
-pub(super) use self::lease::tests::egress_broker;
+pub(super) use self::lease::tests::{broker, egress_broker};
 use super::identity::LaunchIdentity;
 
 /// The network one Instance holds.
@@ -205,7 +205,7 @@ pub(super) enum Released {
     NothingHeld,
     /// The broker released everything and its live inspection found nothing owned.
     Complete,
-    /// The broker was asked but could not confirm; reconciliation owns what is left.
+    /// The broker was asked but could not confirm; it is asked again while this process lasts.
     Incomplete,
 }
 

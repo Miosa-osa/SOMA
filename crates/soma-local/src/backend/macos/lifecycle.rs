@@ -10,7 +10,7 @@ use super::{
     adapter::{MacBackend, MacPreparedWorkload},
     config::{STOP_GRACE_SECONDS, control_limits, mac_instance},
     evidence::{effective_network, inspection_state, launch_evidence},
-    failure::create_failure_proved_cleanup,
+    failure::{create_failure_proved_cleanup, proves_absent},
     network::{configured_publications, prepare, verify_active, verify_released},
 };
 
@@ -154,18 +154,21 @@ impl MacBackend {
         let started = self.clocks.elapsed_ns(operation);
         let key = request.instance_id().as_str();
         let method = if self.already_cleaned.remove(key) {
-            CleanupMethod::Forced
+            Some(CleanupMethod::Forced)
         } else {
             let instance = mac_instance(key)
                 .map_err(|_| self.failure(operation, BackendFailureKind::WorkloadRejected))?;
             self.release(operation, instance, request.reason())?
         };
-        let network = NetworkCleanupEvidence::uniform(CleanupDisposition::Complete)
-            .with_lease(CleanupDisposition::NotOwned)
-            .with_proxy_policy(CleanupDisposition::NotOwned);
-        let evidence = CleanupEvidence::complete_owned_machine()
-            .with_network(network)
-            .with_method(method);
+        let evidence = method.map_or_else(CleanupEvidence::not_owned, |method| {
+            CleanupEvidence::complete_owned_machine()
+                .with_network(
+                    NetworkCleanupEvidence::uniform(CleanupDisposition::Complete)
+                        .with_lease(CleanupDisposition::NotOwned)
+                        .with_proxy_policy(CleanupDisposition::NotOwned),
+                )
+                .with_method(method)
+        });
         Ok(CleanupObservation::new(
             operation.clone(),
             request.instance_id().clone(),
@@ -174,16 +177,20 @@ impl MacBackend {
         ))
     }
 
+    /// Deletes the container, or answers `None` when the runtime holds none under this name.
+    ///
+    /// A process that deleted it and died left a record that only a later one can settle.
     fn release(
         &mut self,
         operation: &soma::OperationId,
         instance: soma_macos::InstanceId,
         reason: CleanupReason,
-    ) -> Result<CleanupMethod, BackendFailure> {
-        let inspection = self
-            .backend
-            .inspect(instance.clone(), control_limits())
-            .map_err(|error| self.map_error(operation, &error))?;
+    ) -> Result<Option<CleanupMethod>, BackendFailure> {
+        let inspection = match self.backend.inspect(instance.clone(), control_limits()) {
+            Ok(inspection) => inspection,
+            Err(error) if proves_absent(&error) => return Ok(None),
+            Err(error) => return Err(self.map_error(operation, &error)),
+        };
         let publications =
             configured_publications(&inspection).map_err(|kind| self.failure(operation, kind))?;
         if reason == CleanupReason::GracefulStop {
@@ -198,16 +205,16 @@ impl MacBackend {
                 .delete(instance, control_limits())
                 .map_err(|error| self.map_error(operation, &error))?;
             verify_released(&publications).map_err(|kind| self.failure(operation, kind))?;
-            return Ok(if stopped {
+            return Ok(Some(if stopped {
                 CleanupMethod::Graceful
             } else {
                 CleanupMethod::GracefulThenForced
-            });
+            }));
         }
         self.backend
             .delete(instance, control_limits())
             .map_err(|error| self.map_error(operation, &error))?;
         verify_released(&publications).map_err(|kind| self.failure(operation, kind))?;
-        Ok(CleanupMethod::Forced)
+        Ok(Some(CleanupMethod::Forced))
     }
 }

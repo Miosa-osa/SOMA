@@ -135,11 +135,10 @@ impl ExecutionReceipt {
                             | CleanupMethod::NotApplicable
                     )
             }
-            // Read and released by the backend: any cleanup method, but complete.
+            // Read by the backend, whatever its release then came to: the evidence says that.
             TerminalStatus::Suspended => {
                 self.operation == OperationKind::Suspend
-                    && self.has(MilestoneKind::CleanupFinished)
-                    && self.cleanup.is_complete()
+                    && (self.has(MilestoneKind::CleanupFinished) || !self.cleanup.is_complete())
             }
             TerminalStatus::Destroyed => {
                 self.operation == OperationKind::Destroy

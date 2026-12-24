@@ -2,6 +2,7 @@ mod admission;
 mod claim;
 mod mode;
 mod never_launched;
+pub(super) mod owed;
 mod receipt;
 mod turn;
 
@@ -77,7 +78,9 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
     ///
     /// Returns [`ManagedFailure::Backend`] with [`BackendFailureKind::Unsupported`] when the
     /// Instance cannot be suspended, in which case it keeps running untouched, and otherwise the
-    /// typed state, store, or evidence-carrying failures a termination returns.
+    /// typed state, store, or evidence-carrying failures a termination returns. A machine that was
+    /// read is `Suspended` whatever its release then answered: the capture is all that is left of
+    /// it, and the receipt's cleanup evidence says what the host still owes.
     pub fn suspend_machine(
         &mut self,
         request: &SuspendMachineRequest,
@@ -114,6 +117,9 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             TerminationAdmission::AlreadyEnded(context) => {
                 return self.record_ended_destroy(operation_id, instance_id, mode, context);
             }
+            TerminationAdmission::Owed(stored) => {
+                return self.terminate_owed(operation_id, instance_id, mode, stored);
+            }
             TerminationAdmission::NeverLaunched {
                 revision,
                 intent,
@@ -134,10 +140,11 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         // after the guest acknowledged may have lost the machine, so it is cleaned up and the
         // receipt says Failed rather than Suspended.
         let mut suspend_failed = false;
+        let mut captured = false;
         if let (TerminationMode::Suspend, Some(staging)) = (mode, staging) {
             let request = SuspendRequest::new(&operation_id, instance_id, staging);
             match self.backend.suspend(request) {
-                Ok(SuspendObservation::Suspended) => {}
+                Ok(SuspendObservation::Suspended) => captured = true,
                 Ok(SuspendObservation::Refused) => {
                     self.back_to_active(instance_id, &admission);
                     return Err(ManagedFailure::Backend(BackendFailureKind::Unsupported));
@@ -151,7 +158,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             mode.cleanup_reason(),
             &mut milestones,
         );
-        let terminal = if cleanup.complete && !suspend_failed {
+        let terminal = if captured || (cleanup.complete && !suspend_failed) {
             mode.terminal_status()
         } else {
             TerminalStatus::Failed
@@ -166,7 +173,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             terminal,
             cleanup.evidence,
         );
-        if !cleanup.complete {
+        if !cleanup.complete && !captured {
             // #173: the machine is still owned, so the record goes back to active and a later destroy
             // retries it. Left terminating, every later request (a new operation id) answered 409 for good.
             self.back_to_active(instance_id, &admission);

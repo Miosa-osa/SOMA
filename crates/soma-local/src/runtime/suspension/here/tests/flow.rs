@@ -18,6 +18,7 @@ use crate::{
     suspension::{Mark, Suspensions, suspension_id},
 };
 
+mod incomplete;
 mod lost;
 #[allow(
     dead_code,
@@ -276,7 +277,6 @@ fn a_resume_claimed_after_its_machine_ran_does_not_free_the_suspension() {
         panic!("the claimed resume answers with its receipt");
     };
     assert_eq!(failure.kind(), RunFailureKind::LaunchClaimed);
-
     settle_interrupted(&mut engine, &suspensions);
     assert!(is_busy(&resume(
         &mut engine,

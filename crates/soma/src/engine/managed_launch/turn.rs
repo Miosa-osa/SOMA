@@ -36,7 +36,8 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
     /// operation holds the turn over.
     ///
     /// Nothing is written or released without the turn. A repeat of the launch that produced the
-    /// active machine is replayed, and so is the failure of the launch that just recorded it.
+    /// active machine is replayed, and so is the failure of the launch that just recorded it,
+    /// unless it is a resume.
     /// A launch still in flight under the same intent answers
     /// [`ManagedStateError::RecoveryRequired`], which a caller asks again after; rolling it back,
     /// as the repeat of a launch left by a dead process does, would release the machine a live
@@ -118,16 +119,19 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 ManagedFailure::State(ManagedStateError::RecoveryRequired)
             }
             // The launch that still holds the turn has recorded its failure and not answered yet.
+            // A resume waits instead: over its own failure it is launched again.
             DurablePhase::Terminal {
                 basis,
                 operation: OperationKind::Launch,
                 operation_id,
                 request_fingerprint,
                 receipt,
-            } if matches!(
-                basis.as_ref(),
-                TerminalBasis::Launch { intent: existing, .. } if existing.as_ref() == intent
-            ) && operation_id == &request.operation_id
+            } if request.resume.is_none()
+                && matches!(
+                    basis.as_ref(),
+                    TerminalBasis::Launch { intent: existing, .. } if existing.as_ref() == intent
+                )
+                && operation_id == &request.operation_id
                 && request_fingerprint == &intent.request_fingerprint =>
             {
                 ManagedFailure::ReplayUnavailable(ReplayEvidence::from_receipt(

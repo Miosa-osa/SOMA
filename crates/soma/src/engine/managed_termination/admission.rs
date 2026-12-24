@@ -7,7 +7,7 @@ use crate::engine::{
     },
 };
 
-use super::mode::TerminationMode;
+use super::{mode::TerminationMode, owed::owes_release, receipt::ensure_backend};
 
 pub(super) enum TerminationAdmission {
     Proceed(TerminationContext),
@@ -16,6 +16,9 @@ pub(super) enum TerminationAdmission {
     /// complete. The machine owes the host nothing, so the destroy records itself without asking
     /// the backend for anything.
     AlreadyEnded(TerminationContext),
+    /// A stop or a destroy of a suspended Instance whose release did not complete. The backend is
+    /// asked for it again, under the turn, before the record can answer anything.
+    Owed(VersionedMachine),
     /// A destroy of an Instance whose launch never finished: one left launching (the host restarted
     /// under it), or one whose launch failed. `cleaned` says the failed launch already released
     /// the host; a launch left launching is rolled back first (SOMA#220).
@@ -24,6 +27,19 @@ pub(super) enum TerminationAdmission {
         intent: Box<LaunchIntent>,
         cleaned: bool,
     },
+}
+
+impl TerminationAdmission {
+    fn replaying(
+        receipt: crate::ExecutionReceipt,
+        recorded: &crate::RequestFingerprint,
+    ) -> Result<Self, ManagedFailure> {
+        if receipt.request_fingerprint() == recorded {
+            Ok(Self::Replay(receipt))
+        } else {
+            Err(ManagedFailure::State(ManagedStateError::OperationConflict))
+        }
+    }
 }
 
 pub(super) struct TerminationContext {
@@ -46,6 +62,14 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         stored: VersionedMachine,
     ) -> Result<TerminationAdmission, ManagedFailure> {
         let revision = stored.revision;
+        // Before any arm that answers from the receipt: it says that the host is still owed. An
+        // identity that already ended the Instance is decided below, as it is for any other end.
+        if owes_release(&stored.machine.phase)
+            && matches!(mode, TerminationMode::Forced | TerminationMode::Graceful)
+            && !ended_under(&stored.machine.phase, operation_id)
+        {
+            return Ok(TerminationAdmission::Owed(stored));
+        }
         match stored.machine.phase {
             DurablePhase::Active { active } => {
                 self.begin_termination(revision, operation_id, instance_id, mode, active)
@@ -81,12 +105,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 receipt,
                 ..
             } if operation == mode.operation() && existing_operation == *operation_id => {
-                let expected = receipt.request_fingerprint();
-                if expected == &request_fingerprint {
-                    Ok(TerminationAdmission::Replay(*receipt))
-                } else {
-                    Err(ManagedFailure::State(ManagedStateError::OperationConflict))
-                }
+                TerminationAdmission::replaying(*receipt, &request_fingerprint)
             }
             phase @ DurablePhase::Terminal { .. } if ended_under(&phase, operation_id) => {
                 self.admit_reused_identity(revision, instance_id, mode, phase)
@@ -222,8 +241,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
 impl<B: Backend, S: StateStore> Engine<B, S> {
     /// Admits the destroy of an Instance whose end already cleaned it up.
     ///
-    /// Before this, a sandbox whose command took the machine down answered every destroy with
-    /// 409 for good, so a caller could never let go of it.
+    /// Before this, one whose command took the machine down answered every destroy with 409.
     fn admit_ended_destroy(
         &self,
         revision: crate::StateRevision,
@@ -270,17 +288,4 @@ fn durable_with_phase(instance_id: &crate::InstanceId, phase: DurablePhase) -> D
     let mut machine = DurableMachine::active(instance_id.clone(), launch);
     machine.phase = phase;
     machine
-}
-
-fn ensure_backend(
-    active: &ActiveMachine,
-    backend: crate::BackendKind,
-) -> Result<(), ManagedFailure> {
-    if active.backend() == backend {
-        Ok(())
-    } else {
-        Err(ManagedFailure::StateStore(
-            crate::StateStoreFailureKind::Corrupt,
-        ))
-    }
 }

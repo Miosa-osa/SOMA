@@ -46,7 +46,10 @@ fn launch_values_no_broker_could_have_leased_are_refused() {
 }
 
 /// Answers each connection's first request with the next reply, and counts the releases asked for.
-fn broker(socket: &std::path::Path, replies: Vec<Reply>) -> std::thread::JoinHandle<usize> {
+pub(in crate::backend::kvm) fn broker(
+    socket: &std::path::Path,
+    replies: Vec<Reply>,
+) -> std::thread::JoinHandle<usize> {
     use rustix::net::{
         AddressFamily, RecvFlags, SendFlags, SocketAddrUnix, SocketType, accept, bind, listen,
         recv, send, socket as open,
@@ -87,8 +90,7 @@ fn a_release_the_broker_did_not_confirm_is_asked_for_again() {
             Reply::Released { complete: true },
         ],
     );
-    let mut lease = Lease::for_test(&socket);
-    lease.released = false;
+    let mut lease = Lease::for_test(&socket).unreleased();
 
     assert_eq!(lease.release(), Released::Incomplete);
     assert_eq!(lease.release(), Released::Incomplete);
@@ -128,6 +130,12 @@ impl Lease {
             released: true,
             settled: std::sync::Arc::default(),
         }
+    }
+
+    /// The same lease, with its bundle still to give back.
+    pub(in crate::backend::kvm) fn unreleased(mut self) -> Self {
+        self.released = false;
+        self
     }
 }
 

@@ -31,6 +31,23 @@ const PRIVATE: u32 = 0o700;
 /// rather than as a state root that cannot address one.
 const MAX_SOCKET_PATH_BYTES: usize = 108;
 
+/// How long a caller the serve loop answers has to take one line of its answer, all of it.
+///
+/// The loop writes every answer itself, so a caller that stops reading and stays connected would
+/// otherwise hold it for good, and with it the release of the machine. It is longer than the two
+/// minutes for which the runner waits on its own reader before it drops output (ADR 0112), so a
+/// caller that is only waiting is not given up.
+const ANSWER_STALL: Duration = if cfg!(test) {
+    Duration::from_millis(200)
+} else {
+    Duration::from_secs(150)
+};
+
+/// The most bytes given to the kernel at once by a write that has a deadline.
+///
+/// A socket's send timeout starts again for each buffer the kernel fills, and this fits in one.
+const WRITE_STEP: usize = 16 * 1024;
+
 pub(super) fn socket_path(directory: &Path, instance: &InstanceId) -> PathBuf {
     directory.join(format!("{}.sock", instance.as_str()))
 }
@@ -194,6 +211,40 @@ pub(super) fn write_line(writer: &mut impl Write, value: &impl Serialize) -> Res
     bytes.push(b'\n');
     writer.write_all(&bytes).map_err(|_| ())?;
     writer.flush().map_err(|_| ())
+}
+
+/// Writes one line to a caller of the serve loop, all of it within [`ANSWER_STALL`].
+pub(super) fn answer(stream: &UnixStream, value: &impl Serialize) -> Result<(), ()> {
+    answer_within(stream, value, ANSWER_STALL)
+}
+
+/// Writes one line to a caller that has to take all of it `within`.
+///
+/// A write timeout alone bounds each wait, so a caller that reads a byte now and then would hold
+/// whoever answers it for as long as it liked. Here every write is given what is left.
+pub(super) fn answer_within(
+    stream: &UnixStream,
+    value: &impl Serialize,
+    within: Duration,
+) -> Result<(), ()> {
+    struct Until<'a>(&'a UnixStream, Instant);
+
+    impl Write for Until<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let left = self.1.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(ErrorKind::TimedOut.into());
+            }
+            self.0.set_write_timeout(Some(left))?;
+            self.0.write(&bytes[..bytes.len().min(WRITE_STEP)])
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    write_line(&mut Until(stream, Instant::now() + within), value)
 }
 
 /// Reads one bounded line, returning nothing when the peer is gone or the line is inadmissible.

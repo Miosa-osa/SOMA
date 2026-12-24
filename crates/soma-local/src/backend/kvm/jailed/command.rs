@@ -79,10 +79,24 @@ impl Jailed {
     ///
     /// A worker that predates the request refuses it with one `rejected` packet before sending
     /// any chunk, which is read as the command having been turned down.
+    ///
+    /// The time `sink` takes is the reader's and not the worker's, so it is not counted: a
+    /// reader that stalls past the command's own end still finds the answer that is waiting.
     pub(in crate::backend::kvm) fn execute_streaming(
         &mut self,
         command: &GuestCommand,
         sink: soma::OutputSink<'_>,
+    ) -> Result<Completed, BackendFailureKind> {
+        let within = Duration::from_millis(u64::from(command.timeout_millis())) + COMMAND_SLACK;
+        self.stream_within(command, sink, within)
+    }
+
+    /// Streams one command from a worker that may keep this process waiting for `within` in all.
+    pub(super) fn stream_within(
+        &mut self,
+        command: &GuestCommand,
+        sink: soma::OutputSink<'_>,
+        within: Duration,
     ) -> Result<Completed, BackendFailureKind> {
         if self.poisoned {
             return Err(BackendFailureKind::Unavailable);
@@ -90,9 +104,7 @@ impl Jailed {
         let operation =
             OperationId::new(fresh16()).map_err(|_| BackendFailureKind::WorkloadRejected)?;
         let request = self.execute_request(operation, command, true)?;
-        let end = Instant::now()
-            + Duration::from_millis(u64::from(command.timeout_millis()))
-            + COMMAND_SLACK;
+        let mut end = Instant::now() + within;
         self.control
             .tell(&request)
             .map_err(|kind| self.poison(kind))?;
@@ -117,7 +129,9 @@ impl Jailed {
                         OutputStream::Stdout => (soma::OutputChannel::Stdout, &mut stdout),
                         OutputStream::Stderr => (soma::OutputChannel::Stderr, &mut stderr),
                     };
+                    let handed = Instant::now();
                     sink(channel, &bytes);
+                    end += handed.elapsed();
                     retained.extend_from_slice(&bytes);
                 }
                 Ok(reply) => match outcome::executed(&reply) {

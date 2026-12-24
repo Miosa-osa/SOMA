@@ -14,6 +14,9 @@
 //! archive, are settled by the source bytes alone, and the entry records the digest of the
 //! manifest it was compiled from, so the two are compared. A source that is another one, or
 //! that cannot be read, answers nothing and the request is compiled as before.
+//!
+//! The guest kernel and the guest agent of the entry are not compared with the host's own: the
+//! reference stays claimed by the entry, so a compile with newer ones would end in a conflict.
 
 use std::path::Path;
 

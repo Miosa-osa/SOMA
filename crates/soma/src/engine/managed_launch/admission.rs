@@ -169,6 +169,9 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         let resumed_before = request.resume.is_some()
             && published(&stored.machine)
                 .is_some_and(|ran| ran.launch_receipt.operation_id() == &request.operation_id);
+        // Its own failure is not replayed to it either: only this resume, sent again, can settle
+        // a Suspension its failure left in doubt, and every other one waits for that (ADR 0105).
+        let failed_before = request.resume.is_some() && is_failure_of(&stored.machine, intent);
         match &stored.machine.phase {
             DurablePhase::Launching {
                 intent: existing,
@@ -192,10 +195,12 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 operation_id,
                 request_fingerprint,
                 receipt,
-            } if matches!(
-                basis.as_ref(),
-                TerminalBasis::Launch { intent: existing, .. } if existing.as_ref() == intent
-            ) && operation_id == &request.operation_id
+            } if !failed_before
+                && matches!(
+                    basis.as_ref(),
+                    TerminalBasis::Launch { intent: existing, .. } if existing.as_ref() == intent
+                )
+                && operation_id == &request.operation_id
                 && request_fingerprint == &intent.request_fingerprint =>
             {
                 Err(ManagedFailure::ReplayUnavailable(
@@ -222,11 +227,12 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             )),
             // A destroyed Instance, or a launch that failed, ended with its cleanup complete: the
             // record holds only the evidence an exact repeat replays, which the arm above still
-            // answers. A new operation takes the identity at once rather than after the retention
-            // sweep, and the swap is against the revision read, so a record that moved is kept.
+            // answers, except to a resume. A new operation takes the identity at once rather than
+            // after the retention sweep, and the swap is against the revision read, so a record
+            // that moved is kept.
             DurablePhase::Terminal { operation_id, .. }
                 if !resumed_before
-                    && operation_id != &request.operation_id
+                    && (failed_before || operation_id != &request.operation_id)
                     && self.owes_nothing(&stored.machine)? =>
             {
                 self.replace_pending(stored.revision, &pending, relaunched)
@@ -253,4 +259,17 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 }
             })
     }
+}
+
+/// Whether `record` is the end the launch `intent` names recorded of its own failure, with
+/// everything it held released.
+fn is_failure_of(record: &DurableMachine, intent: &LaunchIntent) -> bool {
+    matches!(
+        &record.phase,
+        DurablePhase::Terminal { basis, operation: OperationKind::Launch, receipt, .. }
+            if receipt.cleanup().is_complete() && matches!(
+                basis.as_ref(),
+                TerminalBasis::Launch { intent: existing, .. } if existing.as_ref() == intent
+            )
+    )
 }

@@ -21,10 +21,11 @@
 //! ([`COMMAND_CEILING`](crate::backend::kvm::lifecycle::COMMAND_CEILING)).
 //!
 //! The loop may instead be waiting for a caller that has stopped reading its answer, which
-//! killing the worker does not end. That wait ends by itself: a write no byte of which is taken
-//! for two and a half minutes fails, so one line holds the loop for at most five, since a line
-//! taken in part is tried once more. The machine is released only after that, and for one that
-//! is not in a jail the wait is added to the time its request may take.
+//! killing the worker does not end. That wait ends by itself: a caller that has not taken a whole
+//! line two and a half minutes after it was begun is given up, however much of it it took. The
+//! machine is released only after that, and for one that is not in a jail the wait is added to
+//! the time its request may take. A caller that takes each line of a streamed command just in
+//! time is waited for that long again for every line that was already on its way.
 
 use std::{
     net::Shutdown,

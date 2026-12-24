@@ -89,7 +89,16 @@ pub(super) enum Plan {
 }
 
 /// Decides, before anything is written, what `wanted_mb` total means.
-pub(super) fn plan(booted_mb: u64, ceiling_mb: u64, plugged_mb: u64, wanted_mb: u64) -> Plan {
+///
+/// Only a machine that holds the target and was asked for nothing else stays as it is. One the
+/// guest is still moving away from the target is asked for it again, or it would move on past an
+/// answer that said it was unchanged.
+pub(super) fn plan(
+    booted_mb: u64,
+    ceiling_mb: u64,
+    (plugged_mb, requested_mb): (u64, u64),
+    wanted_mb: u64,
+) -> Plan {
     if ceiling_mb <= booted_mb {
         return Plan::NoDevice;
     }
@@ -100,7 +109,7 @@ pub(super) fn plan(booted_mb: u64, ceiling_mb: u64, plugged_mb: u64, wanted_mb: 
         return Plan::Reject("above_ceiling");
     }
     let target = wanted_mb - booted_mb;
-    match target.cmp(&plugged_mb) {
+    match target.cmp(&plugged_mb).then(target.cmp(&requested_mb)) {
         std::cmp::Ordering::Equal => Plan::Same,
         std::cmp::Ordering::Greater => Plan::Grow { plugged_mb: target },
         std::cmp::Ordering::Less => Plan::Shrink { plugged_mb: target },
@@ -191,7 +200,8 @@ pub(super) fn resize(
     let say = |state, plugged: u64, reason: Option<&str>| {
         answer(state, booted_mb, ceiling_mb, plugged, wanted, reason)
     };
-    match plan(booted_mb, ceiling_mb, plugged_mb, wanted_mb) {
+    let requested_mb = start.requested_bytes / MIB;
+    match plan(booted_mb, ceiling_mb, (plugged_mb, requested_mb), wanted_mb) {
         Plan::NoDevice => say(
             DimensionState::Unsupported,
             0,
@@ -205,7 +215,7 @@ pub(super) fn resize(
             link,
             (booted_mb, ceiling_mb, wanted_mb, target),
             (timing, sleep),
-            (plugged_mb, plugged_mb.max(start.requested_bytes / MIB)),
+            (plugged_mb, plugged_mb.max(requested_mb)),
         ),
         Plan::Shrink { plugged_mb: target } => shrink(
             link,

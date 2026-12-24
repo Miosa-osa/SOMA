@@ -7,7 +7,7 @@ use super::{
     adapter::MacBackend,
     config::mac_instance,
     evidence::command_status,
-    failure::{error_proved_invalidation, invalidation_cleanup_ports},
+    failure::{error_proved_invalidation, invalidation_cleanup_ports, stopped_with_its_machine},
     network::{effective_publications, verify_released},
 };
 
@@ -59,6 +59,7 @@ impl MacBackend {
             }
             self.already_cleaned
                 .insert(request.instance_id().as_str().to_owned());
+            return Err(self.failure(operation, stopped_with_its_machine(execution.status())));
         }
         let status = command_status(execution.status());
         let output = ObservedOutput::new(

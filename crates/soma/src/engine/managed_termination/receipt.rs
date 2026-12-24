@@ -83,3 +83,17 @@ pub(super) fn store_operation_failure(
         None,
     ))
 }
+
+/// Refuses the record of a machine that another kind of backend launched.
+pub(super) fn ensure_backend(
+    active: &ActiveMachine,
+    backend: crate::BackendKind,
+) -> Result<(), ManagedFailure> {
+    if active.backend() == backend {
+        Ok(())
+    } else {
+        Err(ManagedFailure::StateStore(
+            crate::StateStoreFailureKind::Corrupt,
+        ))
+    }
+}

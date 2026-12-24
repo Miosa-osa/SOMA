@@ -258,7 +258,7 @@ impl Watch {
             Ok(outcome) => Answer::EgressSet(outcome),
             Err(failure) => Answer::EgressRefused(failure),
         };
-        let unheard = channel::write_line(stream, &answer).is_err();
+        let unheard = channel::answer(stream, &answer).is_err();
         if unheard && outcome.is_ok_and(|outcome| outcome.open) {
             let _owed = self.shared.deny(false);
         }

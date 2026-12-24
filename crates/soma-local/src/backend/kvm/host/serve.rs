@@ -8,13 +8,15 @@
 //!
 //! It ends by releasing. Every path out of the serve loop passes through cleanup, so a client
 //! that vanished, a host that was told to shut down, and a listener that failed all leave the
-//! same thing behind: no machine, no overlay head, no lease, and no socket. The one thing a host
-//! may leave is the record of a jail its release could not prove gone ([`jail_record`]), which is
+//! same thing behind: no machine, no overlay head, no lease, and no socket. A host whose lease the
+//! broker did not confirm released stays without a machine to ask again, for a bounded time
+//! ([`owed`]). The one thing a host may leave on disk is the record of a jail its release could not prove gone ([`jail_record`]), which is
 //! what the next release of the Instance, finding no host, reclaims the jail from.
 
 mod guest_end;
 mod idle;
 mod named;
+mod owed;
 mod requests;
 
 use std::{
@@ -29,7 +31,7 @@ use std::{
 use soma::BackendFailureKind;
 
 use crate::backend::kvm::{
-    KvmBackend, held,
+    KvmBackend,
     lifecycle::{Force, LaunchExtras},
     prepared,
 };
@@ -89,6 +91,11 @@ pub(super) fn serve_machine(
         recorded && channel::write_line(&mut io::stdout(), &Ready::Launched(launched)).is_ok();
     if !answered {
         let _ignored = jail_record::release(&mut backend, &instance, Force::Immediately, socket);
+        // Nobody is left to read an answer, so nobody waits for this process to end either.
+        if recorded && backend.owes_network() {
+            drop(restore_lease.take());
+            drop(owed::settle(listener, socket, &mut backend, &instance));
+        }
         channel::unbind(socket, listener);
         return if recorded {
             REFUSED
@@ -203,9 +210,7 @@ fn answer_until_released(
                 idle::stamp(&activity, started);
                 continue;
             }
-            watch.retire(socket, listener);
-            held::finish_released();
-            return RELEASED;
+            return owed::leave(listener, socket, (backend, instance), watch, None);
         }
         if let Call::Tunnel { instance_id, port } = &call {
             // The caller's connection becomes the tunnel, so it is handed over and the loop
@@ -227,16 +232,9 @@ fn answer_until_released(
             let force = requests::force_for(*forced);
             let answer = requests::release(backend, instance_id, force, socket);
             let released = matches!(answer, Answer::Cleaned { .. });
-            let _ignored = channel::write_line(&mut stream, &answer);
+            let _ignored = channel::answer(&stream, &answer);
             if released {
-                // Release the address before the old host confirms EOF. The same Instance can
-                // bind immediately after this exchange, and only one host owns its pathname.
-                watch.retire(socket, listener);
-                // The caller waits for this connection to close. It closes here, once the guest
-                // can no longer run, rather than when the VM's memory has been returned.
-                drop(stream);
-                held::finish_released();
-                return RELEASED;
+                return owed::leave(listener, socket, (backend, instance), watch, Some(stream));
             }
             continue;
         }
@@ -248,15 +246,13 @@ fn answer_until_released(
         {
             let _ignored = std::fs::write(guest_end::shutdown_marker(socket), b"");
         }
-        let _ignored = channel::write_line(&mut stream, &answer);
+        let _ignored = channel::answer(&stream, &answer);
         idle::stamp(&activity, started);
     }
     // Nothing more is coming, so this host releases what it still holds rather than keeping a
     // machine alive that no process can reach.
     let _ignored = jail_record::release(backend, instance, Force::Immediately, socket);
-    watch.retire(socket, listener);
-    held::finish_released();
-    RELEASED
+    owed::leave(listener, socket, (backend, instance), watch, None)
 }
 
 /// Releases the machine its guest ended, and answers whether a restart started it again.

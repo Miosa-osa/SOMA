@@ -28,7 +28,8 @@ impl<B, S: StateStore> Engine<B, S> {
     /// back the stopped record it was launched over, and is answered
     /// [`crate::RunFailureKind::LaunchClaimed`]. The same request sent again finishes any of
     /// these. A destroy another destroy is finishing, and a stop a destroy is finishing, also
-    /// answer that `Conflict`, with the record left to the destroy.
+    /// answer that `Conflict`, with the record left to the destroy. So does either over a
+    /// suspension whose release is still owed, with the record left as it is.
     ///
     /// Over no record it answers [`crate::ManagedStateError::MachineNotFound`], and over the
     /// record of an Instance that has ended what it answers with the turn, written against the

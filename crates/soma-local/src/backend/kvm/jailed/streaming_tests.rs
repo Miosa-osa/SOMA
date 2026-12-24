@@ -79,6 +79,37 @@ fn chunks_reach_the_sink_and_the_totals_match_the_final_reply() {
     assert!(!jailed.poisoned);
 }
 
+/// The clock ran on while the reader took its time, and the answer that had been waiting all
+/// along was then never read: the handle was poisoned and the machine lost.
+#[test]
+fn a_reader_that_stalls_past_the_deadline_still_gets_the_answer() {
+    let (supervisor, far) = ControlSocket::pair().expect("pair");
+    let mut jailed = Jailed::for_test(supervisor);
+    let worker = worker(
+        far,
+        vec![
+            chunk(OutputStream::Stdout, b"ab"),
+            chunk(OutputStream::Stdout, b"c"),
+            executed(3, 0),
+        ],
+    );
+    let within = std::time::Duration::from_secs(2);
+    let mut chunks = 0;
+    let completed = jailed.stream_within(
+        &command(),
+        &mut |_, _| {
+            chunks += 1;
+            if chunks == 1 {
+                thread::sleep(within);
+            }
+        },
+        within,
+    );
+    assert_eq!(completed.expect("completes").stdout, b"abc");
+    assert!(!jailed.poisoned);
+    let _ = worker.join();
+}
+
 #[test]
 fn counts_that_disagree_with_the_chunks_poison_the_handle() {
     let (supervisor, far) = ControlSocket::pair().expect("pair");

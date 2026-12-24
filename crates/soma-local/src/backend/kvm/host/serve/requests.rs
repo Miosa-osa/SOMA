@@ -1,6 +1,6 @@
 //! One call at a time: reading it, answering it, and the release that ends the host.
 
-use std::{net::Shutdown, os::unix::net::UnixStream, time::Duration};
+use std::{net::Shutdown, os::unix::net::UnixStream};
 
 use soma::{BackendFailureKind, InstanceId};
 use soma_guest::GuestCommand;
@@ -13,24 +13,8 @@ use super::super::{
 };
 use super::REQUEST_CEILING;
 
-/// How long the host waits for a caller that takes nothing more of its answer.
-///
-/// The loop writes every answer itself, so a caller that stops reading and stays connected would
-/// otherwise hold it for good, and with it the release of the machine. It is longer than the two
-/// minutes for which the runner waits on its own reader before it drops output (ADR 0112), so a
-/// caller that is only waiting is not given up.
-const ANSWER_STALL: Duration = if cfg!(test) {
-    Duration::from_millis(200)
-} else {
-    Duration::from_secs(150)
-};
-
-/// Hears the request of a caller that has connected, and bounds everything written back to it.
-///
-/// The bound is set here because every connection the loop answers passes through here. A tunnel
-/// takes it off again once the connection carries the guest's stream.
+/// Hears the request of a caller that has connected.
 pub(super) fn receive(stream: &UnixStream) -> Option<Call> {
-    stream.set_write_timeout(Some(ANSWER_STALL)).ok()?;
     channel::hear(stream, REQUEST_CEILING, MAX_LINE_BYTES)
 }
 
@@ -186,7 +170,7 @@ pub(super) fn stream(backend: &mut KvmBackend, stream: &mut UnixStream, call: Ca
     };
     let command = (program, arguments, timeout_ms, max_output_bytes);
     if let Some(answer) = stream_command(backend, stream, &instance_id, command, &context) {
-        let _ignored = channel::write_line(stream, &answer);
+        let _ignored = channel::answer(stream, &answer);
     }
 }
 
@@ -217,7 +201,7 @@ fn stream_command(
             channel: channel.into(),
             bytes: bytes.to_vec(),
         };
-        if channel::write_line(stream, &chunk).is_err() {
+        if channel::answer(stream, &chunk).is_err() {
             caller_gone = true;
             let _ignored = stream.shutdown(Shutdown::Both);
         }

@@ -50,7 +50,7 @@ impl Suspensions {
         self.root.join("plaintext.lock")
     }
 
-    pub(super) fn claim_path(&self, id: SuspensionId) -> PathBuf {
+    pub(crate) fn claim_path(&self, id: SuspensionId) -> PathBuf {
         self.root.join("claims").join(id.hex())
     }
 

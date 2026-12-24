@@ -193,12 +193,12 @@ fn resume<B: Backend, S: StateStore>(
         }
     };
     // The Instance runs, and its caller needs the answer whatever happens to the Suspension.
-    // One that could not be destroyed stays marked as spent, and the sweep tries again.
-    if let Err(error) = claim
-        .mark_ran()
-        .map_err(|error| error.to_string())
-        .and_then(|()| suspensions.destroy_claimed(claim))
-    {
+    // One that could not be destroyed stays marked as spent, and the sweep tries again. When that
+    // note could not be written this is the only attempt before another resume or its expiry.
+    if let Err(error) = claim.mark_ran() {
+        eprintln!("soma: a resumed suspension could not be marked as spent: {error}");
+    }
+    if let Err(error) = suspensions.destroy_claimed(claim) {
         eprintln!("soma: a resumed suspension could not be destroyed yet: {error}");
     }
     Ok(launch)

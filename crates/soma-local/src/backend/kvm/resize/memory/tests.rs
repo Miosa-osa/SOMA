@@ -4,16 +4,19 @@ use super::*;
 
 #[test]
 fn a_total_between_boot_and_ceiling_is_a_grow_or_a_shrink_of_the_plugged_part() {
-    assert_eq!(plan(512, 2048, 0, 1024), Plan::Grow { plugged_mb: 512 });
     assert_eq!(
-        plan(512, 2048, 1024, 1024),
+        plan(512, 2048, (0, 0), 1024),
+        Plan::Grow { plugged_mb: 512 }
+    );
+    assert_eq!(
+        plan(512, 2048, (1024, 1024), 1024),
         Plan::Shrink { plugged_mb: 512 }
     );
-    assert_eq!(plan(512, 2048, 512, 1024), Plan::Same);
-    assert_eq!(plan(512, 2048, 0, 512), Plan::Same);
-    assert_eq!(plan(512, 2048, 0, 511), Plan::Reject("below_booted"));
-    assert_eq!(plan(512, 2048, 0, 2049), Plan::Reject("above_ceiling"));
-    assert_eq!(plan(512, 512, 0, 1024), Plan::NoDevice);
+    assert_eq!(plan(512, 2048, (512, 512), 1024), Plan::Same);
+    assert_eq!(plan(512, 2048, (0, 0), 512), Plan::Same);
+    assert_eq!(plan(512, 2048, (0, 0), 511), Plan::Reject("below_booted"));
+    assert_eq!(plan(512, 2048, (0, 0), 2049), Plan::Reject("above_ceiling"));
+    assert_eq!(plan(512, 512, (0, 0), 1024), Plan::NoDevice);
 }
 
 /// A device whose guest plugs `step` bytes per read until it reaches what was asked.
@@ -237,22 +240,6 @@ fn a_refused_plug_puts_the_limit_back_to_what_covered_the_machine_before() {
 }
 
 #[test]
-fn a_refused_plug_keeps_the_limit_above_an_earlier_grow_the_guest_has_not_finished() {
-    // The device was asked for 512 MiB and the guest has plugged 128 MiB of it so far.
-    let mut fake = Fake::new(1024, 128);
-    fake.requested = 512 * MIB;
-    fake.step = 0;
-    let mut link = RequestFails(&mut fake, BUSY);
-    let answer = resize(&mut link, 512, 1536, &FAST, &mut |_| {});
-    assert_eq!(answer.state, DimensionState::Failed);
-    assert_eq!(
-        fake.max_writes.last(),
-        Some(&((512 + 512) * MIB + HOST_OVERHEAD_BYTES)),
-        "the guest may still plug what it was asked for before"
-    );
-}
-
-#[test]
 fn a_request_whose_answer_was_lost_leaves_the_limit_raised() {
     // No usable answer came back, so the device may hold the new size and the guest may be
     // plugging toward it: the limit must not come back down under those pages.
@@ -294,3 +281,6 @@ fn a_limit_that_cannot_be_raised_stops_the_grow_before_any_memory_is_asked_for()
     assert_eq!(answer.reason.as_deref(), Some("cgroup_write_failed"));
     assert!(!fake.order.contains(&"request"));
 }
+
+#[path = "tests/unsettled.rs"]
+mod unsettled;

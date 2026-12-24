@@ -84,7 +84,7 @@ fn read_exact_line(stream: &mut UnixStream) -> Option<Vec<u8>> {
 /// reaped as idle.
 pub(super) fn serve(
     backend: &mut KvmBackend,
-    mut caller: UnixStream,
+    caller: UnixStream,
     target: (&InstanceId, u16),
     activity: &Arc<AtomicU64>,
     started: Instant,
@@ -103,7 +103,7 @@ pub(super) fn serve(
         }
         Err(failure) => (Answer::TunnelRefused(failure), None),
     };
-    if channel::write_line(&mut caller, &answer).is_err() {
+    if channel::answer(&caller, &answer).is_err() {
         return;
     }
     if let Some(guest) = guest {

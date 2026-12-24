@@ -111,7 +111,11 @@ impl CleanupResult {
 }
 
 fn cleanup_method_matches(reason: CleanupReason, evidence: &CleanupEvidence) -> bool {
-    if evidence.all_not_owned() {
+    // A machine that ended earlier was not ended by this cleanup, which may still have released
+    // something else it left, so it names no method.
+    if evidence.machine() == crate::CleanupDisposition::NotOwned
+        && evidence.method() == CleanupMethod::NotApplicable
+    {
         return true;
     }
     matches!(

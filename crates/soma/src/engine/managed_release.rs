@@ -1,9 +1,11 @@
 //! Releasing the durable records of Instances that ended (ADR 0055).
 //!
 //! A terminal record is written only after the machine's cleanup completed, so it owes the host
-//! nothing. What it still holds is the evidence a repeated operation replays, and that evidence
-//! is bounded by a retention rule the caller applies, because only the caller knows how long a
-//! repeated request can still arrive. This module supplies the two halves such a rule needs: a
+//! nothing, except that of a suspension whose release did not complete. The backend is asked for
+//! that release again before such a record is judged, and it is kept until the backend confirms.
+//! What a record that owes nothing still holds is the evidence a repeated operation replays, and
+//! that evidence is bounded by a retention rule the caller applies, because only the caller knows
+//! how long a repeated request can still arrive. This module supplies the two halves such a rule needs: a
 //! census of which records are terminal, and the release of one of them.
 //!
 //! A release removes a record only when it is terminal at the revision that was read, so a live
@@ -16,6 +18,7 @@ use super::{
     machine_state::{DurableMachine, DurablePhase, TerminalBasis},
     managed_list::is_unreadable_record,
     managed_state::store_failure,
+    managed_termination::owed::owes_release,
 };
 
 /// What a release census found in the durable store.
@@ -97,6 +100,10 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
     /// After a release the identity reads as absent: an inspect, stop, or destroy answers
     /// `MachineNotFound`, and a repeated operation no longer replays its receipt.
     ///
+    /// The record of a suspension that still owes the host its release is not released before the
+    /// backend, asked again here, confirms it. This waits for that answer, and for nothing else: a
+    /// record another operation holds is kept.
+    ///
     /// # Errors
     ///
     /// Returns a typed durable-store failure. `Conflict` means the record changed between the
@@ -105,7 +112,14 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         &mut self,
         instance_id: &InstanceId,
     ) -> Result<MachineRelease, ManagedFailure> {
-        let Some(stored) = self.load_machine(instance_id)? else {
+        let mut stored = self.load_machine(instance_id)?;
+        if stored
+            .as_ref()
+            .is_some_and(|stored| owes_release(&stored.machine.phase))
+        {
+            stored = self.settle_owed_release(instance_id)?;
+        }
+        let Some(stored) = stored else {
             return Ok(MachineRelease::Absent);
         };
         if !self.owes_nothing(&stored.machine)? {
@@ -123,6 +137,9 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         &mut self,
         machine: &DurableMachine,
     ) -> Result<bool, ManagedFailure> {
+        if owes_release(&machine.phase) {
+            return Ok(false);
+        }
         let DurablePhase::Terminal {
             operation, basis, ..
         } = &machine.phase

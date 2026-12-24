@@ -1,6 +1,6 @@
 //! A caller that stays connected and reads nothing.
 
-use std::{ffi::OsStr, io::Read as _, sync::mpsc, thread};
+use std::{ffi::OsStr, io::Read as _, sync::mpsc, thread, time::Duration};
 
 use soma_jail::ControlSocket;
 use soma_vmm::control::{MAX_REQUEST_BYTES, OutputStream, Reply};
@@ -61,4 +61,23 @@ fn a_streaming_caller_that_never_reads_does_not_hold_the_loop() {
             .all(|line| matches!(serde_json::from_slice(line), Ok(Answer::Chunk { .. }))),
         "output that was cut short must not be followed by a final answer"
     );
+}
+
+/// Every byte taken started the limit again, so a caller that read a little now and then held
+/// the loop for as long as it liked.
+#[test]
+fn a_caller_that_takes_a_line_too_slowly_is_given_up() {
+    let (mut caller, accepted) = UnixStream::pair().expect("connection");
+    // Read to its end at this pace, the line takes well over half a minute.
+    let answer = Answer::Chunk {
+        channel: soma::OutputChannel::Stdout.into(),
+        bytes: vec![b'x'; 2 << 20],
+    };
+    thread::spawn(move || {
+        let mut some = [0_u8; 4096];
+        while caller.read(&mut some).is_ok_and(|read| read > 0) {
+            thread::sleep(Duration::from_millis(20));
+        }
+    });
+    assert_eq!(channel::answer(&accepted, &answer), Err(()));
 }
