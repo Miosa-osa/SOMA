@@ -1,6 +1,7 @@
 //! Safe `.tar` and `.tar.gz` bundle archive extraction into private staging.
 
 use std::{
+    cell::RefCell,
     collections::BTreeSet,
     io,
     path::{Component, Path, PathBuf},
@@ -11,7 +12,7 @@ use tar::Archive;
 
 use self::{
     metered::{Meter, MeteredReader},
-    sparse_map::ReadBackSlots,
+    sparse_map::SparseReader,
 };
 
 mod metered;
@@ -49,21 +50,21 @@ pub(super) fn extract_bundle_archive_safely(
 /// Every entry counts toward the entry bound before its path is retained, including directories
 /// and skipped files. The tar reader holds long names, extended headers, and sparse maps in
 /// memory, so the bytes it may take between two entry bodies are bounded as well. That bound
-/// alone still admits a sparse map of several hundred thousand slots, which is cheap to step
-/// over and far too slow to read back, so [`sparse_map`] bounds the maps of the entries that are.
+/// admits a sparse map of several hundred thousand slots, which the tar reader would take time in
+/// their square to read back, so [`sparse_map`] reads a sparse entry back itself, in one pass.
 fn extract_tar_entries(
     reader: impl io::Read,
     destination: &Path,
 ) -> Result<(), PreparedPublishError> {
     let meter = Meter::new();
+    let stream = RefCell::new(reader);
     let mut archive = Archive::new(MeteredReader {
-        inner: reader,
+        inner: &stream,
         meter: &meter,
     });
     let mut seen = BTreeSet::new();
     let mut count = 0_usize;
     let mut budget = BundleBudget::default();
-    let mut read_back = ReadBackSlots::default();
     let mut skipped_bytes = 0_u64;
     // Stored bytes of a skipped entry, which the reader steps over on its way to the next header.
     let mut stepped_over = 0_u64;
@@ -118,20 +119,24 @@ fn extract_tar_entries(
             classify_bundle_path(&rel)?
         };
         if let Some(kind) = kind {
-            if let Some(sparse) = &sparse {
-                read_back.charge(sparse)?;
-            }
             meter.expect_body(stored_size);
             let size = FileSize {
                 logical: size,
                 stored: stored_size,
             };
-            write_verified_bundle_file(destination, &rel, kind, &mut entry, size, &mut budget)?;
+            let mut body: Box<dyn io::Read + '_> = match sparse {
+                Some(sparse) => Box::new(SparseReader::new(sparse, &stream, &meter)),
+                None => Box::new(&mut entry),
+            };
+            write_verified_bundle_file(destination, &rel, kind, &mut body, size, &mut budget)?;
             // The hole charge rests on `stored_size`, so it is checked against what was read.
             if !meter.exhausted() {
                 return Err(verify_err(
                     "bundle archive entry stores fewer bytes than it declares",
                 ));
+            }
+            if entry_type.is_gnu_sparse() {
+                meter.answer_taken(stored_size);
             }
             continue;
         }

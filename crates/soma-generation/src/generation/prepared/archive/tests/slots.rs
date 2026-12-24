@@ -1,15 +1,15 @@
-//! Sparse maps that continue into extension blocks, as the bundle archive reader bounds them.
+//! Sparse maps that continue into extension blocks, as the bundle archive reader reads them back.
 
 use std::{fs, io::Cursor};
 
 use tar::{EntryType, GnuExtSparseHeader, Header};
 
 use super::{blob_name, number};
-use crate::generation::prepared::archive::{
-    extract_bundle_archive_safely, sparse_map::MAX_READ_BACK_SLOTS,
-};
+use crate::generation::prepared::archive::extract_bundle_archive_safely;
 
 const BLOCK: u64 = 512;
+/// Data runs of the fragmented image below: a 5 GiB image with every second 64 KiB empty.
+const RUNS: usize = 40_000;
 
 /// The headers of one GNU sparse entry: its own header and as many extension blocks as `map`
 /// needs behind the four slots the header holds.
@@ -82,74 +82,86 @@ fn extract(archive: Vec<u8>) -> (tempfile::TempDir, Result<(), String>) {
 }
 
 #[test]
-fn a_map_of_slots_without_bytes_is_refused_before_the_entry_is_read_back() {
-    // The shape a review used to hold a core for minutes, there with 342,304 slots: one block of
-    // data and then slot after slot of no bytes at the same offset, which cost the archive 24
-    // bytes each. Read back, the entry would only be refused for its name afterwards.
-    let mut map = vec![(0, BLOCK)];
-    map.resize(40_000, (BLOCK, 0));
-    let hex = "0".repeat(64);
-    let mut archive = mapped_header(&format!("store/v1/blobs/sha256/{hex}"), &map, BLOCK);
-    archive.extend_from_slice(&[0x5a; 512]);
-    archive.resize(archive.len() + 1024, 0);
-    let (stage, result) = extract(archive);
-    let detail = result.expect_err("refused");
-    assert!(detail.contains("slot of no bytes"), "{detail}");
-    assert!(!stage.path().join("store").exists());
-
-    // The same on a path that is stepped over: the rule does not depend on the entry being read.
-    let mut archive = mapped_header("snapshot/memory", &map[..30], BLOCK);
-    archive.extend_from_slice(&[0x5a; 512]);
-    archive.resize(archive.len() + 1024, 0);
-    let detail = extract(archive).1.expect_err("refused");
-    assert!(detail.contains("slot of no bytes"), "{detail}");
-}
-
-#[test]
-fn a_read_back_entry_may_map_only_so_many_pieces() {
-    // A map that fills its extension blocks to the bound is read back as the file it describes.
-    let (hex, mut archive) = striped_blob(MAX_READ_BACK_SLOTS, 0x5a);
-    archive.resize(archive.len() + 1024, 0);
-    let (stage, result) = extract(archive);
-    result.expect("a map at the bound");
-    let staged = fs::read(stage.path().join("store/v1/blobs/sha256").join(hex)).expect("staged");
-    assert_eq!(staged, striped(MAX_READ_BACK_SLOTS, 0x5a).content);
-
-    // One slot more is refused from the headers, with nothing staged.
-    let (_, mut archive) = striped_blob(MAX_READ_BACK_SLOTS + 1, 0x5a);
-    archive.resize(archive.len() + 1024, 0);
-    let (stage, result) = extract(archive);
-    let detail = result.expect_err("refused");
-    assert!(detail.contains("sparse entry maps more pieces"), "{detail}");
-    assert!(!stage.path().join("store").exists());
-}
-
-#[test]
-fn read_back_entries_share_one_bound_on_their_maps() {
-    // Sixteen entries at the entry bound use the whole archive bound; each is well formed and
-    // staged, and the next entry is refused although alone it would be accepted.
-    let mut archive = Vec::new();
-    for fill in 1..=16 {
-        archive.extend(striped_blob(MAX_READ_BACK_SLOTS, fill).1);
+fn a_fragmented_memory_image_is_accepted_with_its_store_blob() {
+    // What GNU tar writes for a certified bundle: the image under `snapshot/`, which is stepped
+    // over, and the same image as a blob, which is read back, here twice with an entry behind.
+    let image = striped(RUNS, 0x5a);
+    let mut archive = mapped_header("snapshot/memory", &image.map, image.content.len() as u64);
+    archive.extend_from_slice(&image.stored);
+    let mut names = Vec::new();
+    for fill in [0x5a, 0x77] {
+        let (hex, entry) = striped_blob(RUNS, fill);
+        archive.extend(entry);
+        names.push((hex, fill));
     }
-    let (last, entry) = striped_blob(5, 0x77);
-    archive.extend(entry);
-    archive.resize(archive.len() + 1024, 0);
+    // A blob whose stored bytes do not end on a block: the reader steps over the padding.
+    let odd = [vec![0_u8; 512], vec![0x33; 700]].concat();
+    let odd_name = blob_name(&odd);
+    archive.extend(mapped_header(
+        &format!("store/v1/blobs/sha256/{odd_name}"),
+        &[(BLOCK, 700)],
+        odd.len() as u64,
+    ));
+    archive.extend_from_slice(&odd[512..]);
+    archive.resize(archive.len().next_multiple_of(512), 0);
+    append_id(&mut archive);
+
     let (stage, result) = extract(archive);
-    let detail = result.expect_err("refused");
-    assert!(
-        detail.contains("sparse entries map more pieces"),
-        "{detail}"
-    );
+    result.expect("a fragmented image");
     let blobs = stage.path().join("store/v1/blobs/sha256");
-    assert_eq!(fs::read_dir(&blobs).expect("staged blobs").count(), 16);
-    assert!(!blobs.join(last).exists());
+    for (hex, fill) in names {
+        let staged = fs::read(blobs.join(hex)).expect("staged");
+        assert!(staged == striped(RUNS, fill).content, "fill {fill}");
+    }
+    assert_eq!(fs::read(blobs.join(odd_name)).expect("staged"), odd);
+    // The entry behind the blobs is found where its header really starts.
+    let id = fs::read(stage.path().join("generation.id")).expect("the next entry");
+    assert_eq!(id, b"next");
 }
 
 #[test]
-fn a_stepped_over_entry_may_map_more_pieces_than_one_that_is_read_back() {
-    // A memory image under `snapshot/` is fragmented and never read back, so its map is bounded
-    // only by the bytes it takes. A long name in front of it moves where its map starts.
+fn a_map_of_slots_without_bytes_costs_no_more_than_its_length() {
+    // The shape a review used to hold a core for minutes: one block of data and then slot after
+    // slot of no bytes at the same offset, which cost the archive 24 bytes each.
+    let mut map = vec![(0, BLOCK)];
+    map.resize(340_000, (BLOCK, 0));
+    let archive = |hex: &str| {
+        let mut archive = mapped_header(&format!("store/v1/blobs/sha256/{hex}"), &map, BLOCK);
+        archive.extend_from_slice(&[0x5a; 512]);
+        archive.resize(archive.len() + 1024, 0);
+        archive
+    };
+    extract(archive(&blob_name(&[0x5a; 512])))
+        .1
+        .expect("the file its map describes");
+    let detail = extract(archive(&"0".repeat(64)))
+        .1
+        .expect_err("mislabelled");
+    assert!(detail.contains("digest"), "{detail}");
+}
+
+#[test]
+fn a_read_back_entry_cut_short_is_refused() {
+    let (_, mut archive) = striped_blob(40, 0x5a);
+    archive.truncate(archive.len() - 700);
+    let detail = extract(archive).1.expect_err("cut short");
+    assert!(detail.contains("read failed"), "{detail}");
+}
+
+/// Ends the archive with a small entry whose place depends on everything in front of it.
+fn append_id(archive: &mut Vec<u8>) {
+    let mut header = Header::new_gnu();
+    header.set_size(4);
+    header.set_mode(0o600);
+    let mut builder = tar::Builder::new(archive);
+    builder
+        .append_data(&mut header, "generation.id", &b"next"[..])
+        .expect("entry");
+    builder.finish().expect("archive");
+}
+
+#[test]
+fn a_long_name_in_front_of_a_sparse_entry_moves_where_its_map_starts() {
     let name = format!("snapshot/{}", "m".repeat(300));
     let mut long_name = Header::new_gnu();
     long_name.set_entry_type(EntryType::GNULongName);
@@ -159,22 +171,14 @@ fn a_stepped_over_entry_may_map_more_pieces_than_one_that_is_read_back() {
     let mut archive = long_name.as_bytes().to_vec();
     archive.extend_from_slice(name.as_bytes());
     archive.resize(1024, 0);
-    let file = striped(4 * MAX_READ_BACK_SLOTS, 0x5a);
+    let file = striped(8_192, 0x5a);
     archive.extend(mapped_header(
         "snapshot/memory",
         &file.map,
         file.content.len() as u64,
     ));
     archive.extend_from_slice(&file.stored);
-    let mut header = Header::new_gnu();
-    header.set_size(4);
-    header.set_mode(0o600);
-    let mut builder = tar::Builder::new(&mut archive);
-    builder
-        .append_data(&mut header, "generation.id", &b"next"[..])
-        .expect("entry");
-    builder.finish().expect("archive");
-    drop(builder);
+    append_id(&mut archive);
 
     let (stage, result) = extract(archive);
     result.expect("accepted");

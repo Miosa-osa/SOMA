@@ -48,8 +48,12 @@ fn held() -> Vec<i32> {
 
 /// Reaps every child that has exited and is not held, without blocking, and returns the count.
 ///
-/// Callers are init, on the thread that waits on the agent's own children, and every child
-/// still awaited is held (see [`crate::pid1`]).
+/// Callers are init, on either of its two threads that reap (see [`crate::pid1`]): the one that
+/// runs commands and waits on them, and the power thread once the guest has asked to end the
+/// machine. What was held when the call began is left alone. A child the first thread starts
+/// while the power thread is in here can be collected from under it, which costs that command
+/// its exit status on a machine that is already being ended.
+///
 /// With nothing held this is the plain wait for any child. Otherwise each exited child is
 /// looked at before it is collected, and once the kernel offers a held one, which it would
 /// then offer forever, the rest are found in the process table instead.
@@ -73,9 +77,10 @@ pub fn reap_others() -> usize {
 
 /// Reaps the rows that are exited children of this process and not held; returns the count.
 ///
-/// Each is collected by its own number, so no other child is touched. A row is only a zombie
-/// child of this process until this process reaps it, and nothing else here does meanwhile,
-/// so the number still names the row.
+/// Each is collected by its own number, which names the row until this process reaps it. Where
+/// the other reaping thread got there first the wait finds no child and collects nothing, unless
+/// the number has already gone to a new child that has exited too: that one is then collected,
+/// under the same terms as in [`reap_others`].
 pub fn reap_listed(rows: &[Process]) -> usize {
     let held = held();
     let own = i32::try_from(std::process::id()).unwrap_or(0);
@@ -104,8 +109,8 @@ fn peek() -> libc::pid_t {
 fn collect(selector: libc::pid_t) -> bool {
     let mut status = 0;
     // SAFETY: `waitpid` writes one integer into the valid local and never blocks with
-    // `WNOHANG`; the selector is one child of this process or, as init with nothing held,
-    // any of them.
+    // `WNOHANG`; it collects only children of this process and fails without effect when the
+    // selector names none.
     unsafe { libc::waitpid(selector, &raw mut status, libc::WNOHANG) > 0 }
 }
 

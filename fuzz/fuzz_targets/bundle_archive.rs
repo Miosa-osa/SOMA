@@ -4,7 +4,7 @@
 //!
 //! No input is a certified Generation, so every publish must be refused, and
 //! refused quickly: the run that drives this target gives one input a few
-//! seconds, which a sparse map the reader is slow to read back overruns.
+//! seconds, which a sparse map read back in the square of its slots overruns.
 //!
 //! Random bytes rarely carry a valid header checksum, so each input is
 //! published as given and again laid out as one GNU sparse entry whose map

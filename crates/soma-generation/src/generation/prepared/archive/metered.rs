@@ -20,6 +20,8 @@ pub(super) struct Meter {
     /// Stream position of the first byte in `kept`; nothing is kept while it is `u64::MAX`.
     keep_from: Cell<u64>,
     kept: RefCell<Vec<u8>>,
+    /// Body bytes taken past the tar reader, which it has yet to step over.
+    taken: Cell<u64>,
 }
 
 impl Meter {
@@ -29,6 +31,7 @@ impl Meter {
             position: Cell::new(0),
             keep_from: Cell::new(u64::MAX),
             kept: RefCell::new(Vec::new()),
+            taken: Cell::new(0),
         }
     }
 
@@ -48,6 +51,14 @@ impl Meter {
     pub(super) fn expect_body(&self, stored: u64) {
         self.allowance.set(stored);
         self.keep_from.set(u64::MAX);
+    }
+
+    /// Notes that a [`BodyReader`] took the `stored` bytes of the entry the tar reader stands at.
+    ///
+    /// The tar reader still means to step over them, so that many bytes it asks for next are
+    /// answered without touching the stream or the allowance.
+    pub(super) fn answer_taken(&self, stored: u64) {
+        self.taken.set(stored);
     }
 
     /// Whether the archive took every byte it was last allowed.
@@ -84,13 +95,42 @@ impl Meter {
     }
 }
 
+/// The stream as the tar reader sees it.
+///
 /// Fails once the archive has taken every byte its current allowance grants.
 pub(super) struct MeteredReader<'a, R> {
-    pub(super) inner: R,
+    pub(super) inner: &'a RefCell<R>,
     pub(super) meter: &'a Meter,
 }
 
 impl<R: io::Read> io::Read for MeteredReader<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let taken = self.meter.taken.get();
+        if taken == 0 {
+            return BodyReader {
+                inner: self.inner,
+                meter: self.meter,
+            }
+            .read(buffer);
+        }
+        let length = usize::try_from(taken)
+            .unwrap_or(usize::MAX)
+            .min(buffer.len());
+        buffer[..length].fill(0);
+        self.meter
+            .taken
+            .set(taken.saturating_sub(u64::try_from(length).unwrap_or(u64::MAX)));
+        Ok(length)
+    }
+}
+
+/// The stream itself, for an entry body that is read past the tar reader under the same meter.
+pub(super) struct BodyReader<'a, R> {
+    pub(super) inner: &'a RefCell<R>,
+    pub(super) meter: &'a Meter,
+}
+
+impl<R: io::Read> io::Read for BodyReader<'_, R> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         if buffer.is_empty() {
             return Ok(0);
@@ -102,7 +142,7 @@ impl<R: io::Read> io::Read for MeteredReader<'_, R> {
         let length = usize::try_from(allowed)
             .unwrap_or(usize::MAX)
             .min(buffer.len());
-        let count = self.inner.read(&mut buffer[..length])?;
+        let count = self.inner.borrow_mut().read(&mut buffer[..length])?;
         self.meter.took(&buffer[..count]);
         Ok(count)
     }
