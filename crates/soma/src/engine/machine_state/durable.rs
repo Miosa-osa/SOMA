@@ -43,6 +43,7 @@ impl DurableMachine {
             phase: DurablePhase::Launching {
                 intent: Box::new(intent),
                 prior_stop: None,
+                ending: false,
             },
         }
     }
@@ -58,6 +59,7 @@ impl DurableMachine {
             phase: DurablePhase::Launching {
                 intent: Box::new(intent),
                 prior_stop: Some(Box::new(stopped)),
+                ending: false,
             },
         }
     }
@@ -179,7 +181,9 @@ impl DurableMachine {
 
     fn validate(&self) -> Result<(), StateStoreFailure> {
         match &self.phase {
-            DurablePhase::Launching { intent, prior_stop } => {
+            DurablePhase::Launching {
+                intent, prior_stop, ..
+            } => {
                 if let Some(stopped) = prior_stop
                     && (stopped.instance_id != self.instance_id
                         || !stopped.permits_checkpoint_restore(intent))

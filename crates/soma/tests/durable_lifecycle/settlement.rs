@@ -13,13 +13,13 @@ use crate::{
     support::{Mode, TestBackend},
 };
 
-fn request(digit: char) -> LaunchMachineRequest {
+pub(super) fn request(digit: char) -> LaunchMachineRequest {
     launch_request(operation(digit), instance())
         .with_name(MachineName::parse("tenant-a").expect("owner"))
 }
 
 /// Launches the Instance as operation 1 and stops it as operation 2.
-fn stopped<S: StateStore + Clone>(store: &S) {
+pub(super) fn stopped<S: StateStore + Clone>(store: &S) {
     let (backend, _) = TestBackend::new(Mode::Happy);
     let mut engine = Engine::with_state_store(backend, store.clone());
     engine.launch_machine(request('1')).expect("launch");

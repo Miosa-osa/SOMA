@@ -9,6 +9,7 @@ use super::{
     WorkloadEvidence, append_failure, append_launch, append_milestone, launch_receipt,
     operation_failure, store_operation_failure, validate_launch,
 };
+use crate::engine::managed_state::is_store_conflict;
 
 impl<B: Backend, S: StateStore> Engine<B, S> {
     #[allow(
@@ -223,7 +224,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 };
                 return Err(self.fail_launch(
                     request,
-                    intent,
+                    &intent,
                     revision,
                     prior_stop,
                     recovery_checkpoint,
@@ -238,7 +239,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         let Some(launch) = launch else {
             return Err(self.fail_launch(
                 request,
-                intent,
+                &intent,
                 revision,
                 prior_stop,
                 recovery_checkpoint,
@@ -249,6 +250,8 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 relaunched,
             ));
         };
+        // What a launch that cannot publish its machine rolls it back with.
+        let unpublished = (fingerprint.clone(), workload.clone(), milestones.clone());
         append_launch(&mut milestones, launch.times);
         let receipt = launch_receipt(
             request,
@@ -261,7 +264,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             TerminalStatus::Ready,
         );
         let mut active = DurableMachine::active(request.instance_id.clone(), receipt.clone());
-        if let (Some(previous), DurablePhase::Active { active }) = (prior_stop, &mut active.phase)
+        if let (Some(previous), DurablePhase::Active { active }) = (&prior_stop, &mut active.phase)
             && let Some(previous_active) = previous.stopped_source(&intent)
         {
             active
@@ -269,7 +272,25 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 .clone_from(&previous_active.completed_executions);
         }
         if let Err(failure) = self.replace_machine(revision, &active) {
-            return Err(store_operation_failure(&failure, receipt));
+            if !is_store_conflict(&failure) {
+                return Err(store_operation_failure(&failure, receipt));
+            }
+            // This launch holds the turn, so the record moved under it only by the mark of a
+            // termination that stopped waiting for it. The machine is not published over the
+            // mark: it is released here and the launch records its own end at the mark.
+            let (fingerprint, workload, milestones) = unpublished;
+            return Err(self.fail_launch(
+                request,
+                &intent,
+                revision,
+                prior_stop,
+                recovery_checkpoint,
+                fingerprint,
+                workload,
+                milestones,
+                RunFailureKind::LaunchClaimed,
+                relaunched,
+            ));
         }
         Ok(MachineLaunch { receipt })
     }

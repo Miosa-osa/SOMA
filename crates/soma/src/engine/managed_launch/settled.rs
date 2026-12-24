@@ -17,6 +17,13 @@ pub enum LaunchSettlement {
     /// The launch itself ended in failure with its cleanup complete, and holds nothing on the
     /// host. It is the launch's own recorded end that says so, never the absence of a machine,
     /// and only of a launch that was not admitted over an earlier attempt of itself.
+    ///
+    /// What never ran is a machine a caller was answered with: none was published, and no
+    /// command, filesystem call or terminal call reached one. It does not say that no guest
+    /// executed. The record keeps neither the failure nor how far the backend had come, so a
+    /// launch the backend refused before it built anything, one whose guest booted and then
+    /// failed its readiness, and one the backend answered and the engine then refused all
+    /// settle here once their cleanup is complete.
     NeverRan,
     /// The record cannot say. The launch is in flight, or was left unfinished, or was destroyed
     /// before it finished, or failed and has not released what it took, or failed when it was
@@ -57,7 +64,8 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
     ///
     /// A record says a machine ran only of the launch that its machine's launch receipt names,
     /// and says a launch never ran only of the launch whose intent it holds and whose own failure
-    /// ended it. A record left launching, or destroyed while launching, answers
+    /// ended it; see [`LaunchSettlement::NeverRan`] for how little that says of the guest. A
+    /// record left launching, or destroyed while launching, answers
     /// [`LaunchSettlement::Unsettled`] whatever the backend says of its host now: the backend may
     /// have built and run the machine before the record could say so. The same launch sent again
     /// over such a record rolls that machine back, so when the repeat fails its record is marked

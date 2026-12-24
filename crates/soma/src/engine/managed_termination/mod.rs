@@ -14,7 +14,7 @@ use crate::{
 
 use super::{
     DestroyMachineRequest, Engine, MachineDestroy, MachineStop, MachineSuspend, ManagedFailure,
-    RunFailureKind, StopMachineRequest, SuspendMachineRequest,
+    ManagedStateError, RunFailureKind, StopMachineRequest, SuspendMachineRequest,
     machine_state::{DurableMachine, DurablePhase},
     managed_receipt::operation_failure,
 };
@@ -98,14 +98,17 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         (mode, ends_commands): (TerminationMode, bool),
         staging: Option<&Path>,
     ) -> Result<crate::ExecutionReceipt, ManagedFailure> {
-        if ends_commands {
-            self.claim_without_the_turn(&operation_id, instance_id, mode)?;
-        }
         // Held to the end, like a command holds it. A live command, launch or termination finishes
         // before this one reads the record, so a record found mid-operation was left by a dead
-        // process.
-        let _turn = self.termination_turn(instance_id)?;
-        let admission = match self.admit_termination(&operation_id, instance_id, mode)? {
+        // process. One that ends commands claims the record first, and again while it waits.
+        let Some(_turn) = self.termination_turn(&operation_id, instance_id, mode, ends_commands)?
+        else {
+            return self.end_without_the_turn(&operation_id, instance_id, mode);
+        };
+        let stored = self
+            .load_machine(instance_id)?
+            .ok_or(ManagedFailure::State(ManagedStateError::MachineNotFound))?;
+        let admission = match self.admit_termination(&operation_id, instance_id, mode, stored)? {
             TerminationAdmission::Proceed(admission) => admission,
             TerminationAdmission::Replay(receipt) => return Ok(receipt),
             TerminationAdmission::AlreadyEnded(context) => {

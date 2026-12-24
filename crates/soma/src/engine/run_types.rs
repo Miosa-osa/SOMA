@@ -31,6 +31,12 @@ pub enum RunFailureKind {
     StateStore {
         kind: crate::StateStoreFailureKind,
     },
+    /// A destroy, or a stop that ends commands, claimed the Instance while this launch was
+    /// building its machine, so the machine was released instead of published.
+    ///
+    /// The launch is over and the identical request sent again is answered with this failure's
+    /// receipt, not with a machine. A new launch operation is admitted once the claim is settled.
+    LaunchClaimed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -6,7 +6,7 @@ use soma::{
 };
 
 use crate::{
-    fixtures::{execute_request, instance, launch_request, operation},
+    fixtures::{command_ended, execute_request, instance, launch_request, operation},
     support::{Mode, TestBackend},
 };
 
@@ -130,7 +130,7 @@ fn a_destroy_does_not_wait_for_a_command_that_never_returns() {
 
     // The command only returns, as it does on a real host, once its machine has been released.
     let released = gate.clone();
-    let machine_gone = calls.clone();
+    let (machine_gone, recorded) = (calls.clone(), store.clone());
     let host = thread::spawn(move || {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while std::time::Instant::now() < deadline {
@@ -138,6 +138,7 @@ fn a_destroy_does_not_wait_for_a_command_that_never_returns() {
                 .lock()
                 .expect("call log poisoned")
                 .contains(&"cleanup")
+                && command_ended(&recorded)
             {
                 released.release();
                 return true;

@@ -1,11 +1,9 @@
-//! What a destroy, and a repeat of the same create, do to a launch that is still in flight, and
-//! what a destroy does to a record a launch left behind.
-
-use std::{thread, time::Duration};
+//! What a destroy does to a record a launch left behind. What it does to a launch that is still
+//! in flight is in `destroy_behind_launch`.
 
 use soma::{
-    DestroyMachineRequest, Engine, InstanceId, MachineLaunch, ManagedFailure, ManagedStateError,
-    MemoryStateStore, StateStoreFailureKind, StopMachineRequest, TerminalStatus,
+    DestroyMachineRequest, Engine, ManagedFailure, MemoryStateStore, StateStoreFailureKind,
+    StopMachineRequest, TerminalStatus,
 };
 
 use crate::{
@@ -13,70 +11,9 @@ use crate::{
     support::{Mode, TestBackend},
 };
 
-fn spawn_launch(
-    backend: &TestBackend,
-    store: &MemoryStateStore,
-    instance: &InstanceId,
-) -> thread::JoinHandle<Result<MachineLaunch, ManagedFailure>> {
-    let (backend, store, instance) = (backend.clone(), store.clone(), instance.clone());
-    thread::spawn(move || {
-        Engine::with_state_store(backend, store)
-            .launch_machine(launch_request(operation('1'), instance))
-    })
-}
-
-fn cleanups(calls: &std::sync::Mutex<Vec<&'static str>>) -> usize {
+pub(super) fn cleanups(calls: &std::sync::Mutex<Vec<&'static str>>) -> usize {
     let calls = calls.lock().expect("call log poisoned");
     calls.iter().filter(|call| **call == "cleanup").count()
-}
-
-/// A destroy that arrived while the backend was still building the machine rolled back nothing,
-/// recorded the Instance as destroyed, and left the machine the backend then built running under
-/// no record. The launch holds the Instance turn, so the destroy waits for it and then releases
-/// the machine that was built.
-#[test]
-fn a_destroy_during_a_launch_waits_for_it_and_releases_the_machine_it_built() {
-    let (backend, calls) = TestBackend::new(Mode::Happy);
-    let (launching, gate) = backend.clone().with_launch_gate();
-    let store = MemoryStateStore::new();
-    let instance = instance();
-    let launcher = spawn_launch(&launching, &store, &instance);
-    gate.wait_until_started();
-
-    let mut engine = Engine::with_state_store(backend.clone(), store.clone());
-    engine.bound_termination_wait(Duration::from_millis(50));
-    let early =
-        engine.destroy_machine(DestroyMachineRequest::new(operation('2'), instance.clone()));
-    assert_eq!(
-        early.expect_err("the launch still holds the Instance"),
-        ManagedFailure::StateStore(StateStoreFailureKind::Conflict)
-    );
-    // The same create sent again does not roll back the machine a live launch is building.
-    let repeat = Engine::with_state_store(backend, store)
-        .launch_machine(launch_request(operation('1'), instance.clone()));
-    assert_eq!(
-        repeat.expect_err("the launch is in flight"),
-        ManagedFailure::State(ManagedStateError::RecoveryRequired)
-    );
-    assert_eq!(cleanups(&calls), 0, "nothing is released under a launch");
-
-    gate.release();
-    launcher
-        .join()
-        .expect("launcher joins")
-        .expect("the launch publishes its machine");
-    let destroyed = engine
-        .destroy_machine(DestroyMachineRequest::new(operation('2'), instance))
-        .expect("destroy");
-    assert_eq!(
-        destroyed.receipt().terminal_status(),
-        &TerminalStatus::Destroyed
-    );
-    assert_eq!(
-        cleanups(&calls),
-        1,
-        "the machine the launch built is released"
-    );
 }
 
 /// Another backend owns nothing of a launch it was never sent, and its answer read as a finished

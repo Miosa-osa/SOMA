@@ -1,9 +1,15 @@
 mod support;
 
+#[path = "durable_lifecycle/claimed_launch.rs"]
+mod claimed_launch;
+#[path = "durable_lifecycle/claimed_record.rs"]
+mod claimed_record;
 #[path = "durable_lifecycle/concurrency.rs"]
 mod concurrency;
 #[path = "durable_lifecycle/crash.rs"]
 mod crash;
+#[path = "durable_lifecycle/destroy_behind_launch.rs"]
+mod destroy_behind_launch;
 #[path = "durable_lifecycle/ending.rs"]
 mod ending;
 #[path = "durable_lifecycle/fixtures.rs"]

@@ -4,10 +4,10 @@ use crate::{
 };
 
 use crate::engine::{
-    Engine, FailurePhase, LaunchMachineRequest, ManagedFailure, RunFailureKind,
+    Engine, FailurePhase, LaunchMachineRequest, ManagedFailure, ManagedStateError, RunFailureKind,
     machine_state::{DurableMachine, DurablePhase, LaunchIntent, TerminalBasis},
     managed_receipt::{ManagedLaunch, operation_failure},
-    managed_state::store_failure,
+    managed_state::{is_store_conflict, store_failure},
 };
 
 use super::receipt::{launch_receipt, store_operation_failure};
@@ -49,7 +49,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
     pub(super) fn fail_launch(
         &mut self,
         request: &LaunchMachineRequest,
-        intent: LaunchIntent,
+        intent: &LaunchIntent,
         revision: crate::StateRevision,
         prior_stop: Option<Box<DurableMachine>>,
         checkpoint: Option<&crate::OperationId>,
@@ -76,26 +76,23 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             cleanup.evidence,
             TerminalStatus::Failed,
         );
-        if cleanup.complete && prior_stop.is_none() && built_nothing(kind) {
-            // Nothing was built and nothing is left, so no record is kept for the refusal: the
-            // same operation is admitted again, with the requirement or without it (ADR 0102).
-            // A launch admitted over an earlier attempt of itself keeps its record launching
-            // instead: released, the record would read as a launch that never began, and the
-            // attempt this one rolled back may have run. The same operation is still admitted
-            // again, and it or a destroy moves the record on (ADR 0105).
-            if !relaunched && let Err(failure) = self.state.release(&request.instance_id, revision)
-            {
-                return store_operation_failure(&store_failure(failure), receipt);
-            }
-        } else if cleanup.complete && self.reconcile_checkpoint_launch(&intent, request, checkpoint)
+        // `None` releases the record: nothing was built and nothing is left, so none is kept for
+        // the refusal and the same operation is admitted again, with the requirement or without
+        // it (ADR 0102). A launch admitted over an earlier attempt of itself keeps its record
+        // launching instead: released, the record would read as a launch that never began, and
+        // the attempt this one rolled back may have run. The same operation is still admitted
+        // again, and it or a destroy moves the record on (ADR 0105).
+        let end = if cleanup.complete && prior_stop.is_none() && built_nothing(kind) {
+            (!relaunched).then_some(None)
+        } else if cleanup.complete && self.reconcile_checkpoint_launch(intent, request, checkpoint)
         {
-            let terminal = prior_stop.map_or_else(
+            Some(Some(prior_stop.map_or_else(
                 || {
                     let mut terminal =
                         DurableMachine::launching(request.instance_id.clone(), intent.clone());
                     terminal.phase = DurablePhase::Terminal {
                         basis: Box::new(TerminalBasis::Launch {
-                            intent: Box::new(intent),
+                            intent: Box::new(intent.clone()),
                             relaunched,
                         }),
                         operation: OperationKind::Launch,
@@ -106,11 +103,84 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                     terminal
                 },
                 |stopped| *stopped,
-            );
-            if let Err(failure) = self.replace_machine(revision, &terminal) {
+            )))
+        } else {
+            // What was built is still owned, or its storage is not reconciled: the record stays
+            // launching for the same launch or a destroy to finish.
+            None
+        };
+        if let Some(end) = end {
+            let mut written = self.end_launch(&request.instance_id, revision, end.as_ref());
+            // A termination that stopped waiting for this launch marked the record under it.
+            // The launch still holds the turn, so it ends its own record at the mark's revision.
+            if written.as_ref().is_err_and(is_store_conflict)
+                && let Some(marked) = self.claimed_revision(&request.instance_id, intent)
+            {
+                written = self.end_launch(&request.instance_id, marked, end.as_ref());
+            }
+            if let Err(failure) = written {
                 return store_operation_failure(&failure, receipt);
             }
         }
         ManagedFailure::operation(operation_failure(kind, receipt, None))
+    }
+
+    /// Writes the end of a failed launch over its record: the record that replaces it, or its
+    /// release when there is none.
+    fn end_launch(
+        &mut self,
+        instance_id: &crate::InstanceId,
+        revision: crate::StateRevision,
+        end: Option<&DurableMachine>,
+    ) -> Result<(), ManagedFailure> {
+        match end {
+            Some(record) => self.replace_machine(revision, record).map(|_| ()),
+            None => self
+                .state
+                .release(instance_id, revision)
+                .map_err(store_failure),
+        }
+    }
+
+    /// The revision of the record of this launch once a termination has marked it as ending,
+    /// or `None` when the record is anything else.
+    fn claimed_revision(
+        &mut self,
+        instance_id: &crate::InstanceId,
+        intent: &LaunchIntent,
+    ) -> Option<crate::StateRevision> {
+        let stored = self.load_machine(instance_id).ok()??;
+        match &stored.machine.phase {
+            DurablePhase::Launching {
+                intent: existing,
+                ending: true,
+                ..
+            } if existing.as_ref() == intent => Some(stored.revision),
+            _ => None,
+        }
+    }
+
+    /// Releases what a machine whose host is gone left behind, before a launch reuses its
+    /// identity. Only the backend's own liveness answer leads here, so a machine it reports live
+    /// keeps its record, and a cleanup that cannot finish keeps it too.
+    pub(super) fn release_lost_machine(
+        &mut self,
+        launch: &crate::OperationId,
+        instance_id: &crate::InstanceId,
+        milestones: &mut Vec<Milestone>,
+    ) -> Result<(), ManagedFailure> {
+        let cleanup = self.perform_cleanup(
+            launch,
+            instance_id,
+            CleanupReason::ForcedDestroy,
+            milestones,
+        );
+        if cleanup.complete {
+            Ok(())
+        } else {
+            Err(ManagedFailure::State(
+                ManagedStateError::MachineAlreadyExists,
+            ))
+        }
     }
 }

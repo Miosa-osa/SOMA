@@ -5,6 +5,9 @@
 //! left launching is rolled back exactly as a retry of that launch would roll it back; one that
 //! failed already released the host. Either way the record becomes a destroy, so the same request
 //! replays and a new create may take the identity.
+//!
+//! A stop ends no launch, with one exception: a start over a stopped record that a termination
+//! claimed while it was in flight, which can never publish.
 
 use crate::{
     Backend, CleanupEvidence, CleanupReason, Milestone, MilestoneKind, Observation,
@@ -12,12 +15,14 @@ use crate::{
 };
 
 use crate::engine::{
-    Engine, ManagedFailure, RunFailureKind,
+    Engine, ManagedFailure, ManagedStateError, RunFailureKind,
     machine_state::{DurableMachine, DurablePhase, LaunchIntent, TerminalBasis},
     managed_receipt::{ManagedLaunch, ManagedReceipt, managed_receipt, operation_failure},
 };
 
-use super::{mode::TerminationMode, receipt::store_operation_failure};
+use super::{
+    admission::TerminationAdmission, mode::TerminationMode, receipt::store_operation_failure,
+};
 
 impl<B: Backend, S: StateStore> Engine<B, S> {
     pub(super) fn destroy_never_launched(
@@ -103,5 +108,65 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             return Err(store_operation_failure(&failure, receipt));
         }
         Ok(receipt)
+    }
+
+    /// Admits a termination that holds the turn over a record left launching.
+    ///
+    /// A destroy rolls the launch back and records itself. A stop does so only for a launch
+    /// over a stopped record that a termination had claimed: that launch can never publish,
+    /// and whoever ran it is gone. Any other request waits for the same launch to be sent
+    /// again, or for a destroy.
+    pub(super) fn admit_unfinished_launch(
+        &mut self,
+        instance_id: &crate::InstanceId,
+        mode: TerminationMode,
+        revision: crate::StateRevision,
+        launching: DurablePhase,
+    ) -> Result<TerminationAdmission, ManagedFailure> {
+        let unfinished = ManagedFailure::State(ManagedStateError::RecoveryRequired);
+        let (intent, stopped) = match (mode, launching) {
+            (TerminationMode::Forced, DurablePhase::Launching { intent, .. }) => {
+                return Ok(TerminationAdmission::NeverLaunched {
+                    revision,
+                    intent,
+                    cleaned: false,
+                });
+            }
+            (
+                TerminationMode::Graceful,
+                DurablePhase::Launching {
+                    intent,
+                    prior_stop: Some(stopped),
+                    ending: true,
+                },
+            ) => (intent, stopped),
+            _ => return Err(unfinished),
+        };
+        if intent.backend != self.backend.kind() {
+            return Err(ManagedFailure::StateStore(
+                crate::StateStoreFailureKind::Corrupt,
+            ));
+        }
+        let cleanup = self.perform_cleanup(
+            &intent.operation_id,
+            instance_id,
+            CleanupReason::Rollback,
+            &mut vec![Milestone::new(MilestoneKind::Accepted, 0)],
+        );
+        if !cleanup.complete {
+            return Err(unfinished);
+        }
+        // The record stays as it is. Only the launch that staged a checkpoint restore can
+        // reconcile its storage, under the lease a stop does not hold, so the same start sent
+        // again puts the stopped record back. The machine it was launched over was stopped and
+        // nothing of the launch runs, which is what the earlier stop answers.
+        match stopped.phase {
+            DurablePhase::Terminal {
+                operation: OperationKind::Stop,
+                receipt,
+                ..
+            } => Ok(TerminationAdmission::Replay(*receipt)),
+            _ => Err(ManagedFailure::State(ManagedStateError::MachineStopped)),
+        }
     }
 }

@@ -34,6 +34,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             DurablePhase::Launching {
                 intent,
                 prior_stop: Some(_),
+                ..
             } => Some(intent.requested_shape.clone()),
             DurablePhase::Active { active }
             | DurablePhase::Executing { active, .. }

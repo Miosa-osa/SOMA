@@ -2,7 +2,9 @@ use crate::{Backend, StateStore};
 
 use crate::engine::{
     Engine, ManagedFailure, ManagedStateError,
-    machine_state::{ActiveMachine, DurableMachine, DurablePhase, LaunchIntent, TerminalBasis},
+    machine_state::{
+        ActiveMachine, DurableMachine, DurablePhase, LaunchIntent, TerminalBasis, VersionedMachine,
+    },
 };
 
 use super::mode::TerminationMode;
@@ -31,15 +33,18 @@ pub(super) struct TerminationContext {
 }
 
 impl<B: Backend, S: StateStore> Engine<B, S> {
+    /// Decides a termination from the record `stored`.
+    ///
+    /// A record that says an operation is under way is read as left by a dead process, so the
+    /// caller holds the Instance turn for those. The record of an Instance that has ended, and
+    /// an imported recovery, are decided from the record alone and written against its revision.
     pub(super) fn admit_termination(
         &mut self,
         operation_id: &crate::OperationId,
         instance_id: &crate::InstanceId,
         mode: TerminationMode,
+        stored: VersionedMachine,
     ) -> Result<TerminationAdmission, ManagedFailure> {
-        let stored = self
-            .load_machine(instance_id)?
-            .ok_or(ManagedFailure::State(ManagedStateError::MachineNotFound))?;
         let revision = stored.revision;
         match stored.machine.phase {
             DurablePhase::Active { active } => {
@@ -122,7 +127,9 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 operation_id,
                 request_fingerprint,
             )),
-            DurablePhase::Launching { intent, .. } => never_launched(mode, revision, intent),
+            launching @ DurablePhase::Launching { .. } => {
+                self.admit_unfinished_launch(instance_id, mode, revision, launching)
+            }
             // An Instance a command already took down (or another end with its cleanup complete)
             // is destroyed, or stopped, without asking the backend for anything (SOMA#220).
             DurablePhase::Terminal { basis, receipt, .. }
@@ -253,23 +260,6 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
 /// Whether `phase` is the end of the Instance recorded under `operation_id`.
 fn ended_under(phase: &DurablePhase, operation_id: &crate::OperationId) -> bool {
     matches!(phase, DurablePhase::Terminal { operation_id: existing, .. } if existing == operation_id)
-}
-
-/// A destroy of a launch left launching rolls it back; any other request waits for recovery.
-fn never_launched(
-    mode: TerminationMode,
-    revision: crate::StateRevision,
-    intent: Box<LaunchIntent>,
-) -> Result<TerminationAdmission, ManagedFailure> {
-    if matches!(mode, TerminationMode::Forced) {
-        Ok(TerminationAdmission::NeverLaunched {
-            revision,
-            intent,
-            cleaned: false,
-        })
-    } else {
-        Err(ManagedFailure::State(ManagedStateError::RecoveryRequired))
-    }
 }
 
 fn durable_with_phase(instance_id: &crate::InstanceId, phase: DurablePhase) -> DurableMachine {

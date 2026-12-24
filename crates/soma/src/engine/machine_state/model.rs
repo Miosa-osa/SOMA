@@ -21,6 +21,13 @@ pub(in crate::engine) enum DurablePhase {
         intent: Box<LaunchIntent>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prior_stop: Option<Box<DurableMachine>>,
+        /// A destroy, or a stop that ends commands, that stopped waiting for the Instance turn
+        /// claimed this launch. The launch that wrote the record cannot publish its machine
+        /// over the claim and ends the record itself, and no launch is admitted over it. Left
+        /// behind, it is moved on by a destroy, or by a stop and the same start sent again.
+        /// Older builds refuse the member, so it is written only when true (ADR 0105).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ending: bool,
     },
     Active {
         active: Box<ActiveMachine>,

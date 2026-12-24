@@ -83,6 +83,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             DurablePhase::Launching {
                 intent: existing,
                 prior_stop: Some(stopped),
+                ending,
             } if existing.as_ref() == intent => {
                 // Admission runs with the exclusive restore lease. No earlier request or
                 // half-started host can still begin a launch on this Instance.
@@ -96,6 +97,12 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                     || !self.reconcile_checkpoint_launch(intent, request, checkpoint)
                 {
                     return Err(ManagedFailure::State(ManagedStateError::RecoveryRequired));
+                }
+                if *ending {
+                    // A termination claimed this launch and whoever ran it is gone. Its storage
+                    // is reconciled now, so the stopped record goes back and nothing is launched.
+                    self.replace_machine(stored.revision, stopped)?;
+                    return Err(ManagedFailure::State(ManagedStateError::OperationConflict));
                 }
                 *milestones = vec![
                     Milestone::new(MilestoneKind::Accepted, 0),
@@ -161,6 +168,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             DurablePhase::Launching {
                 intent: existing,
                 prior_stop: None,
+                ending: false,
             } if existing.as_ref() == intent => {
                 let cleanup = self.perform_cleanup(
                     &existing.operation_id,
@@ -249,30 +257,6 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 self.replace_pending(stored.revision, &pending, relaunched)
             }
             _ => Err(ManagedFailure::State(ManagedStateError::OperationConflict)),
-        }
-    }
-
-    /// Releases what a machine whose host is gone left behind, before a launch reuses its
-    /// identity. Only the backend's own liveness answer leads here, so a machine it reports live
-    /// keeps its record, and a cleanup that cannot finish keeps it too.
-    fn release_lost_machine(
-        &mut self,
-        launch: &crate::OperationId,
-        instance_id: &crate::InstanceId,
-        milestones: &mut Vec<Milestone>,
-    ) -> Result<(), ManagedFailure> {
-        let cleanup = self.perform_cleanup(
-            launch,
-            instance_id,
-            CleanupReason::ForcedDestroy,
-            milestones,
-        );
-        if cleanup.complete {
-            Ok(())
-        } else {
-            Err(ManagedFailure::State(
-                ManagedStateError::MachineAlreadyExists,
-            ))
         }
     }
 
