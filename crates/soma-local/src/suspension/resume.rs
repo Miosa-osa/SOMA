@@ -44,6 +44,7 @@ impl Suspensions {
             }
             (None, None) => return Err(SuspensionFailure::NoImage),
         };
+        self.check_disk()?;
         let name = format!("{}-{}", id.hex(), request.operation_id.as_str());
         let plaintext = Plaintext::create(&self.gate(), self.root.join("open").join(name))
             .map_err(|error| SuspensionFailure::Store(error.to_string()))?;

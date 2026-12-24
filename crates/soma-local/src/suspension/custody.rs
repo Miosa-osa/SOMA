@@ -216,15 +216,26 @@ impl Drop for Plaintext {
     }
 }
 
-/// Removes every plaintext directory in `parent` that no living process holds.
+/// Removes every plaintext directory in `parent` that no living process holds. One that cannot be
+/// removed is named on the log and does not keep the others.
 pub(super) fn remove_abandoned(gate: &Path, parent: &Path) -> std::io::Result<()> {
     let _gate = hold_gate(gate)?;
     for path in entries(parent)? {
-        if File::open(&path).is_ok_and(|lease| lease.try_lock().is_ok()) {
-            remove_tree(&path)?;
+        if File::open(&path).is_ok_and(|lease| lease.try_lock().is_ok())
+            && let Err(error) = remove_tree(&path)
+        {
+            report(&path, &error);
         }
     }
     Ok(())
+}
+
+/// Names on the log what a sweep could not remove.
+pub(super) fn report(path: &Path, error: &dyn std::fmt::Display) {
+    eprintln!(
+        "soma: suspension sweep of {}: {error}; it stays until a later one",
+        path.display()
+    );
 }
 
 /// The entries of `directory`, and none for a directory that does not exist.
@@ -250,7 +261,7 @@ pub(super) fn sync_directory(directory: &Path) -> std::io::Result<()> {
     File::open(directory)?.sync_all()
 }
 
-fn remove_tree(path: &Path) -> std::io::Result<()> {
+pub(super) fn remove_tree(path: &Path) -> std::io::Result<()> {
     match fs::remove_dir_all(path) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),

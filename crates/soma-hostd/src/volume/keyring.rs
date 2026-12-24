@@ -103,6 +103,8 @@ pub trait VolumeKeys {
 /// under the durable record root.
 pub struct HostKeyring {
     master: PathBuf,
+    /// Where this host kept its key before, for the keys sealed then. Nothing is sealed under one.
+    earlier: Vec<PathBuf>,
     records: PathBuf,
 }
 
@@ -122,8 +124,16 @@ impl HostKeyring {
     pub fn at(master: impl Into<PathBuf>, records: &Path) -> Self {
         Self {
             master: master.into(),
+            earlier: Vec::new(),
             records: records.to_path_buf(),
         }
+    }
+
+    /// Opens also what was sealed under the keys at `earlier`, none of which is ever created.
+    #[must_use]
+    pub fn reading_also(mut self, earlier: Vec<PathBuf>) -> Self {
+        self.earlier = earlier;
+        self
     }
 
     /// The file one volume's sealed key is recorded in.
@@ -167,6 +177,24 @@ fn dek_id(sealed: &[u8]) -> [u8; 16] {
     let mut id = [0_u8; 16];
     id.copy_from_slice(&digest[..16]);
     id
+}
+
+/// Opens one data key under the master key at `master`.
+///
+/// That key is never created here: a new one opens nothing, and would stand where the missing one
+/// belongs.
+fn unseal_under(master: &Path, key: &SealedKey) -> Result<[u8; KEY_LEN], KeyError> {
+    let master = master::read(master)?;
+    let cipher = ChaCha20Poly1305::new((&master).into());
+    let opened = cipher
+        .decrypt(Nonce::from_slice(&key.nonce), key.sealed.as_slice())
+        .map_err(|_| KeyError::Seal)?;
+    if opened.len() != KEY_LEN {
+        return Err(KeyError::Seal);
+    }
+    let mut dek = [0_u8; KEY_LEN];
+    dek.copy_from_slice(&opened);
+    Ok(dek)
 }
 
 impl VolumeKeys for HostKeyring {
@@ -238,19 +266,13 @@ impl VolumeKeys for HostKeyring {
     }
 
     fn unseal(&self, key: &SealedKey) -> Result<[u8; KEY_LEN], KeyError> {
-        // Never created here: a new key opens nothing, and would stand where the missing one
-        // belongs.
-        let master = master::read(&self.master)?;
-        let cipher = ChaCha20Poly1305::new((&master).into());
-        let opened = cipher
-            .decrypt(Nonce::from_slice(&key.nonce), key.sealed.as_slice())
-            .map_err(|_| KeyError::Seal)?;
-        if opened.len() != KEY_LEN {
-            return Err(KeyError::Seal);
-        }
-        let mut dek = [0_u8; KEY_LEN];
-        dek.copy_from_slice(&opened);
-        Ok(dek)
+        // The seal is authenticated, so only the key it was made under opens it.
+        unseal_under(&self.master, key).or_else(|error| {
+            self.earlier
+                .iter()
+                .find_map(|master| unseal_under(master, key).ok())
+                .ok_or(error)
+        })
     }
 
     fn destroy(&self, volume: VolumeId) -> Result<(), KeyError> {

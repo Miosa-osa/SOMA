@@ -31,9 +31,11 @@ pub(super) struct Stage {
 impl Stage {
     /// Creates a stage of its own in `root`, after removing the ones nobody holds any more.
     pub(super) fn create(root: &Path) -> Result<Self, CheckpointFailure> {
-        // A stage is created, and an abandoned one is removed, under the root's own lock, so none
+        // The room they take may be what this capture needs.
+        remove_abandoned(root).map_err(|_| CheckpointFailure::Storage)?;
+        // A stage is created, and an abandoned one is found, under the root's own lock, so none
         // is seen between its creation and its lock.
-        let _gate = remove_abandoned(root).map_err(|_| CheckpointFailure::Storage)?;
+        let _gate = hold_root(root).map_err(|_| CheckpointFailure::Storage)?;
         let suffix = u128::from_be_bytes(super::super::identity::fresh16());
         let path = root.join(format!("{PREFIX}{suffix:032x}"));
         DirBuilder::new()
@@ -81,10 +83,11 @@ impl Drop for Stage {
 
 /// Removes what captures that were killed left on this host's checkpoint root, if it has one.
 ///
-/// Nothing waits on this, so a failure is named on the log and the next capture tries again.
+/// A runtime that opens waits while this removes what it found itself, and for no other process's
+/// removal. A failure is named on the log and the next capture tries again.
 pub(crate) fn sweep_captures() {
     let swept = match configured_root() {
-        Ok(root) => remove_abandoned(&root).map(drop),
+        Ok(root) => remove_abandoned(&root),
         Err(_) => return,
     };
     if let Err(error) = swept {
@@ -92,23 +95,56 @@ pub(crate) fn sweep_captures() {
     }
 }
 
-/// Removes every capture stage in `root` that nobody holds, and returns the lock on `root` under
-/// which it did. One that cannot be removed is named on the log and does not stop a capture.
-fn remove_abandoned(root: &Path) -> std::io::Result<File> {
-    let gate = File::open(root)?;
-    gate.lock()?;
+/// Removes every capture stage in `root` that nobody holds. One that cannot be removed is named on
+/// the log and does not stop a capture.
+fn remove_abandoned(root: &Path) -> std::io::Result<()> {
+    // Freeing a large member takes long, so it is done with the lock on the root let go.
+    for abandoned in retire_abandoned(root)? {
+        if let Err(error) = remove(&abandoned.path) {
+            stays(&error);
+        }
+    }
+    Ok(())
+}
+
+/// Takes the name of every stage nobody holds away, and holds each until the value is dropped, so
+/// that no other process removes it as well.
+fn retire_abandoned(root: &Path) -> std::io::Result<Vec<Retired>> {
+    let _gate = hold_root(root)?;
+    let mut retired = Vec::new();
     for entry in fs::read_dir(root)? {
         let entry = entry?;
         if !entry.file_name().to_str().is_some_and(is_capture) {
             continue;
         }
         let path = entry.path();
-        if let Some(_abandoned) = hold(&path)
-            && let Err(error) = retire(&path)
-        {
-            eprintln!("soma: an interrupted checkpoint capture stays on disk: {error}");
+        let Some(lock) = hold(&path) else {
+            continue;
+        };
+        match retire(&path) {
+            Ok(path) => retired.push(Retired { path, _lock: lock }),
+            // It was published by a host of an earlier build.
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => stays(&error),
         }
     }
+    Ok(retired)
+}
+
+/// An abandoned stage under the name it is removed by.
+struct Retired {
+    path: PathBuf,
+    _lock: File,
+}
+
+fn stays(error: &std::io::Error) {
+    eprintln!("soma: an interrupted checkpoint capture stays on disk: {error}");
+}
+
+/// Takes the lock on `root`, which every process waits for that captures or opens there.
+fn hold_root(root: &Path) -> std::io::Result<File> {
+    let gate = File::open(root)?;
+    gate.lock()?;
     Ok(gate)
 }
 
@@ -132,23 +168,20 @@ fn hold(path: &Path) -> Option<File> {
     Some(directory)
 }
 
-/// Takes an abandoned stage's name away and then removes it.
+/// Takes an abandoned stage's name away, and answers the one it is removed by.
 ///
 /// A machine host of an earlier build holds no lock and may still be capturing into it. It
 /// publishes by renaming this name, whatever is in the directory, so its publication either comes
 /// first and is left whole, or finds nothing to rename and fails.
-fn retire(stage: &Path) -> std::io::Result<()> {
+fn retire(stage: &Path) -> std::io::Result<PathBuf> {
     let name = stage.file_name().and_then(|name| name.to_str());
     let suffix = name.and_then(|name| name.strip_prefix(PREFIX));
     let Some(suffix) = suffix.filter(|suffix| !suffix.starts_with(REMOVING)) else {
-        return remove(stage);
+        return Ok(stage.to_path_buf());
     };
     let retired = stage.with_file_name(format!("{PREFIX}{REMOVING}{suffix}"));
-    match fs::rename(stage, &retired) {
-        Ok(()) => remove(&retired),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
-    }
+    fs::rename(stage, &retired)?;
+    Ok(retired)
 }
 
 /// Removes every name a capture writes and then the stage, which a publication renamed away.
@@ -201,12 +234,37 @@ mod tests {
         // Holds the removal up after the receipt is gone, as freeing a large member does.
         fs::create_dir(stage.join(MEMORY)).expect("in the way");
 
-        drop(remove_abandoned(root.path()).expect("swept"));
+        remove_abandoned(root.path()).expect("swept");
         rename_new(&stage, &root.path().join("instance.operation")).expect_err("nothing there");
 
         let retired = root.path().join(format!("{PREFIX}{REMOVING}{:032x}", 1));
         fs::remove_dir(retired.join(MEMORY)).expect("out of the way");
-        drop(remove_abandoned(root.path()).expect("swept again"));
+        remove_abandoned(root.path()).expect("swept again");
         assert!(!retired.exists());
+    }
+
+    /// Every capture of the host, and every runtime that opened, waited for the files to go.
+    #[test]
+    fn a_removal_holds_up_no_other_capture() {
+        let root = tempfile::tempdir().expect("root");
+        let stage = root.path().join(format!("{PREFIX}{:032x}", 1));
+        fs::create_dir(&stage).expect("stage");
+        fs::write(stage.join(MEMORY), b"guest memory").expect("memory");
+
+        // Where a removal is from here until its last file has gone.
+        let removing = retire_abandoned(root.path()).expect("found");
+        assert!(!stage.exists());
+        let gate = File::open(root.path()).expect("root");
+        gate.try_lock().expect("nobody holds the root");
+        drop(gate);
+        let _next = Stage::create(root.path()).expect("the next capture");
+
+        let [retired] = removing.as_slice() else {
+            panic!("one was abandoned");
+        };
+        assert!(retired.path.join(MEMORY).exists(), "it has an owner");
+        drop(removing);
+        remove_abandoned(root.path()).expect("swept");
+        assert_eq!(fs::read_dir(root.path()).expect("listed").count(), 1);
     }
 }

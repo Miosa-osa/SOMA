@@ -190,3 +190,80 @@ fn sealing_an_identity_again_leaves_the_first_suspension_and_its_key() {
     assert!(f.staged.join("memory.raw").exists());
     f.store.open(sealed.id, 1_500, &f.resumed).expect("open");
 }
+
+/// A host that keeps its key elsewhere now still opens what it sealed before.
+#[test]
+fn a_suspension_opens_under_the_key_it_was_sealed_with() {
+    let f = fixture();
+    stage(&f.staged, true);
+    let before = f.store.seal(&f.staged, header(1)).expect("seal");
+    let old = f.root.with_file_name("master.key");
+    let new = f.root.with_file_name("moved.key");
+    let moved = Store::new(&f.root, &new);
+    assert!(matches!(
+        moved.open(before.id, 1_500, &f.resumed),
+        Err(StoreError::Key(_))
+    ));
+    assert!(!new.exists(), "opening makes no key");
+
+    let moved = moved.reading_also(vec![old.clone()]);
+    stage(&f.staged, true);
+    let after = moved.seal(&f.staged, header(2)).expect("seal");
+    moved.open(before.id, 1_500, &f.resumed).expect("before");
+    fs::remove_file(old).expect("gone");
+    moved.open(after.id, 1_500, &f.resumed).expect("after");
+}
+
+/// The key's name is taken away while the first member is read, which a named pipe holds up, so
+/// the sync that follows the last member finds nothing to sync.
+#[cfg(unix)]
+#[test]
+fn a_seal_whose_names_were_not_synced_is_not_answered_and_can_be_settled() {
+    let f = fixture();
+    stage(&f.staged, true);
+    let memory = f.staged.join("memory.raw");
+    fs::remove_file(&memory).expect("removed");
+    let made = std::process::Command::new("mkfifo").arg(&memory).status();
+    assert!(made.expect("mkfifo").success());
+    let id = header(1).id;
+    let (keys, away) = (f.root.join("records").join("keys"), f.root.join("away"));
+
+    let sealed = std::thread::scope(|scope| {
+        let sealing = scope.spawn(|| f.store.seal(&f.staged, header(1)));
+        let mut writer = fs::OpenOptions::new()
+            .write(true)
+            .open(&memory)
+            .expect("the seal reads it");
+        fs::rename(&keys, &away).expect("moved");
+        std::io::Write::write_all(&mut writer, b"memory").expect("written");
+        drop(writer);
+        sealing.join().expect("sealed")
+    });
+
+    assert!(matches!(sealed, Err(StoreError::Io(_))));
+    assert!(f.staged.join("state.somasnap").exists());
+    assert!(f.store.sync_names(id).is_err());
+    fs::rename(&away, &keys).expect("back");
+    f.store.sync_names(id).expect("settled");
+    f.store.open(id, 1_500, &f.resumed).expect("open");
+}
+
+/// Answered before its unlinks were durable, a destroyed Suspension came back with its key after a
+/// crash of the host. Its header stays until they are, because the tenant's repeat is admitted by
+/// it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_destruction_that_could_not_be_synced_is_not_answered() {
+    let f = fixture();
+    stage(&f.staged, true);
+    let sealed = f.store.seal(&f.staged, header(9)).expect("seal");
+    let key = f.root.join("records").join("keys").join(sealed.id.hex());
+    fs::remove_dir_all(&key).expect("removed");
+    // A directory of a file system that cannot sync one stands where the key's was.
+    std::os::unix::fs::symlink("/proc/self", &key).expect("linked");
+    assert!(matches!(f.store.destroy(sealed.id), Err(StoreError::Io(_))));
+    assert_eq!(f.store.header(sealed.id).expect("still named"), sealed);
+    fs::remove_file(&key).expect("unlinked");
+    f.store.destroy(sealed.id).expect("settled");
+    assert!(!f.root.join(sealed.id.hex()).exists());
+}

@@ -38,20 +38,6 @@ pub(in crate::backend::kvm) fn generation_holds()
     Ok(holds)
 }
 
-/// The checkpoints `instance` has published, with the state digest each was published under.
-///
-/// A destroyed Instance can never be restored or forked again, so its checkpoints are discarded
-/// with it rather than left on the encrypted root for nothing to ever reclaim.
-pub(crate) fn published_checkpoints(
-    instance: &InstanceId,
-) -> Result<Vec<(OperationId, GenerationId)>, CheckpointFailure> {
-    match configured_root() {
-        Ok(root) => published_in(&root, instance),
-        Err(CheckpointFailure::Unsupported) => Ok(Vec::new()),
-        Err(failure) => Err(failure),
-    }
-}
-
 /// The receipt of every checkpoint `instance` has published, as each was written at capture.
 ///
 /// A receipt that names another Instance or checkpoint than the directory holding it is a
@@ -83,6 +69,7 @@ fn has_published_in(root: &Path, instance: &InstanceId) -> Result<bool, Checkpoi
     published_in(root, instance).map(|published| !published.is_empty())
 }
 
+/// The checkpoints `instance` has published, with the state digest each was published under.
 fn published_in(
     root: &Path,
     instance: &InstanceId,

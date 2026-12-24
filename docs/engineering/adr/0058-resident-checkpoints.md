@@ -90,7 +90,10 @@ Files still being staged do not hold a terminal record or a Generation.
 
 A capture is written into `.staging-` and 32 hexadecimal digits under the checkpoint root, and holds the sandbox's memory in the clear.
 The capture holds an exclusive advisory lock on that directory until it ends, which the kernel releases when its process dies.
-The next capture on the host, and every runtime that opens there, removes the ones nobody holds; creating one and removing one are both done under a lock on the checkpoint root.
+The next capture on the host, and every runtime that opens there, removes the ones nobody holds.
+Creating one, and renaming an abandoned one, are both done under a lock on the checkpoint root.
+The files are removed after that lock is let go, with the stage itself still held, so no other capture and no runtime that opens waits for them; the process that found the stage does.
+As first built they were removed under the lock, and every capture and every opening runtime of the host waited until large files had been freed.
 As first built only the capture itself removed its directory, so one that was killed left it there for good.
 A stage of an import has another name and the age limit of [ADR 0077](0077-checkpoint-transfer-on-the-host-listener.md).
 A machine host started by an earlier build holds no such lock, so a process of this build can remove the capture it is making.

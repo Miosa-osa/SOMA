@@ -252,9 +252,10 @@ Where this cut differs from the decision and the gates below, stated so nobody r
   Both were `Store`, so the service could not tell a sandbox that runs on from one that has ended; it still answers both `500 suspension_store_failed`.
 - Only an expiry, a member that does not verify or is not there, a resume that ran or an explicit discard destroys a Suspension.
   Every other failure to open one, such as a full disk under the plaintext or a Host key that cannot be read, leaves it to be resumed again.
-  That includes one whose header does not decode or whose own sealed key is lost, which no resume can open: it is kept and every resume fails.
-  One without its key goes at its expiry or when its owner discards it.
+  That includes one whose header does not decode or whose own sealed key is damaged, which no resume can open: it is kept and every resume fails.
+  One whose key is damaged goes at its expiry or when its owner discards it.
   One whose header does not decode names neither, so only the platform can discard it.
+  One whose key file is not there is what an interrupted destruction left, and the next sweep removes it.
   As first built a member file that was not there was answered as a Suspension that is not held, while it was kept with its key.
   As first built, any failed read or write of a member destroyed the Suspension and its key, so a resume on a full disk lost it.
 - A path the store cannot look up is never read as a Suspension that is gone.
@@ -279,13 +280,44 @@ Where this cut differs from the decision and the gates below, stated so nobody r
   The room is not reserved, so a disk that other writers fill meanwhile still loses the sandbox.
 - The processor profile is read with the Host key, and a Host that cannot read it refuses.
   As first built a failed read was sealed as the profile of no processor, and the Suspension could never be resumed; during a resume it was answered as another Host.
-- A Suspension is published with its header in it, so a directory without one is what an interrupted destruction left, and the sweep finishes it.
+- A Suspension is published with its header in it and its key recorded, so one without either is what an interrupted destruction left, and the sweep finishes it.
   As first built such a directory stayed with its key, its owner was told that it was gone, and it kept every Generation of the Host from being pruned.
 - A discard of an identity that is still being sealed is refused as in use; before, it removed the key of the Suspension being made.
 - A mark that could not be made durable is taken back, so the resume it was written for can be followed by any other.
   As first built it stayed readable, and every other resume was answered as in use.
 - When every member was sealed and only the sync of the names failed, the suspension is still `Unsealed`, but the Suspension is kept, and the same suspension sent again syncs the names and is answered.
 - Destroying a Suspension removes the directory of its key as well; the empty ones an earlier build left stay.
+- The Host key lies outside the store.
+  It is `suspensions.key` in the state root, beside the store, unless `SOMA_SUSPENSION_KEY_FILE` names another absolute path outside the store; a path that is relative, holds a `..` or leads into the store refuses every suspension, and the sandbox runs on.
+  Links are followed, and directories that do not exist yet are judged by the nearest one above them that does.
+  The variable is read by every process that opens the state root, so the service and the command line need the same value.
+  As first built the key was `master.key` in the store itself, which broke the rule above: a copy of the store held the sealed members, the sealed keys and the key that opens them.
+  A copy of the whole state root still holds all three unless the variable names a path outside it.
+- What was sealed under an earlier key is still opened with it: a resume tries the key in use, then `suspensions.key` when the variable names another file, then `master.key` in the store.
+  Nothing is sealed under an earlier key, and none is moved or removed, so an older build finds its own after a rollback.
+  A `master.key` in the store opens nothing any more once every Suspension that was sealed before the upgrade is gone, which is after 30 days at most; an operator who will not roll back can remove it then.
+  Whoever changes the variable from one file to another carries the key file along, because the one named before is not looked for.
+- After a rollback an older build reads only `master.key`, and makes it when there is none.
+  A Suspension this build sealed is kept there and every resume of it answers `500 suspension_store_failed`; its owner can discard it, and it goes at its expiry.
+  It can be resumed again once this build is back, so resume or discard such Suspensions before a rollback, or stay on this build until they have expired.
+- Whether the disk under the store is encrypted is not checked unless the Host says that it has to be.
+  Such a Host sets `SOMA_SUSPENSION_ENCRYPTED_MOUNT` to the name of its device mapping, and a suspension or a resume whose store is not on `/dev/mapper/<name>` is then refused with nothing changed.
+  The check compares that name and not the type of the mapping, as the rule for volumes in [ADR 0053](0053-durable-data-volume.md) does, and it does not look at where the key file is.
+  Without the variable nothing is checked and nothing is said, whatever `SOMA_HOSTD_ENCRYPTED_MOUNT` names, so a Host that suspends today still does.
+  On such a Host whose state root is on a plain disk, the guest's memory, its private head and its machine state are written there in the clear while a suspension is staged and while a resume is opened, and their blocks may remain readable after they are unlinked.
+  The sealed members and their destruction then rest on the key alone.
+  Whether the store is on a file system a reboot erases is not checked either: there a Suspension is lost with the reboot, and so is its key unless the variable names another disk.
+- A destruction removes the key first, syncs that, and only then removes the members, and it is answered after that; before, a crash of the Host could bring back a Suspension, with its key, whose destruction had been answered.
+  When the key's removal fails or cannot be synced, the header is still there, so the same `DELETE` is admitted for its tenant and settles it.
+  When only the members' removal fails, nothing opens what is left; a repeat may then answer that no such Suspension is held, and the sweep removes the rest.
+  Whether the members' unlink is on the disk is not checked: members a crash brings back have no key, and the first sweep after it removes them.
+- An entry the sweep cannot remove is named on the log and tried again at the next sweep, and the sweep goes on to the others.
+  As first built the first failure ended its step, so expired members, keys and abandoned plaintext listed after it stayed on every pass.
+- The sweep and a resume believe the Host's wall clock.
+  A Host that starts with its clock far ahead destroys Suspensions that have not expired, in the first sweep, as soon as a runtime opens.
+  Nothing on the Host says that a clock is right, and one that is never synchronised must still expire, so this is not guarded in the code.
+  A Host whose clock can be wrong at boot starts the service only once it is synchronised, for example after `time-sync.target` with a unit enabled that waits for it.
+- `the_host_key_lies_outside_the_store_and_one_that_lay_inside_still_opens_its_own`, `only_a_host_that_requires_an_encrypted_disk_refuses_another`, `a_key_file_inside_the_store_is_refused_before_a_machine_is_ended`, `an_entry_that_cannot_be_removed_keeps_no_other_from_going`, `a_sweep_finishes_a_destruction_that_got_as_far_as_the_key` and `a_destruction_that_could_not_be_synced_is_not_answered` cover these rules over ordinary directories; none was run on a KVM host or on an encrypted disk.
 - `a_full_disk_during_a_resume_keeps_the_suspension` writes the plaintext to `/dev/full`, `a_head_is_counted_by_what_it_holds_and_not_by_its_size` measures a sparse 10 GiB file, and `a_machine_the_disk_has_no_room_for_is_refused_and_runs_on` has a test backend report the shortage; none of these rules was run on a KVM host.
 - Expiry is checked when a Suspension is opened and by a sweep that is no durable operation; there is no store ceiling at admission beyond the check of free room, and nothing is reserved; the one-hour gap run and the secret-redelivery gate have not been run.
 

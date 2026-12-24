@@ -1,12 +1,15 @@
-//! The suspension store (ADR 0034): sealed Suspensions on the host's encrypted data mount, each
-//! under a per-Suspension data key that is itself sealed under the host key.
+//! The suspension store (ADR 0034): sealed Suspensions, each under a per-Suspension data key that
+//! is itself sealed under the host key.
+//!
+//! The host key belongs outside the store, so that a copy of the store does not hold what opens it.
+//! Nothing here checks where either lies: the caller chooses both.
 //!
 //! A suspension stages its three plaintext members (`memory.raw`, `overlay.raw`,
 //! `state.somasnap`, the snapshot codec's names) in a directory of its own; [`Store::seal`] seals
 //! them into `<root>/<id>/`, writes the header last, and removes the plaintext. [`Store::open`]
 //! decrypts a Suspension back into a staging directory for a resume, verifying every member
-//! against the header, and refuses one that has expired. [`Store::destroy`] removes the members
-//! and destroys the data key, which is what a destruction means here: the key is gone.
+//! against the header, and refuses one that has expired. [`Store::destroy`] destroys the data
+//! key, which is what a destruction means here, and then removes the members.
 //!
 //! The data keys use the volume keyring's sealing, under a records directory of the store's own,
 //! so a Suspension's key and a volume's key never share a name.
@@ -15,33 +18,18 @@ use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 
-use super::seal::{DataKey, SealError, open_member, seal_member};
-use super::{Header, HeaderError, MEMBERS, Member, MemberRecord};
+use super::seal::{DataKey, seal_member};
+use super::{Header, HeaderError, MEMBERS, Member};
 use crate::VolumeId;
 use crate::ids::SuspensionId;
 use crate::volume::keyring::{HostKeyring, VolumeKeys as _};
 
 mod error;
+mod member;
 pub use error::StoreError;
+use member::{open_one, sealed_name, staged_name};
 
 const HEADER_FILE: &str = "header";
-
-/// The plaintext file a member is staged as, which is the snapshot codec's own name for it.
-const fn staged_name(member: Member) -> &'static str {
-    match member {
-        Member::Memory => "memory.raw",
-        Member::Overlay => "overlay.raw",
-        Member::State => "state.somasnap",
-    }
-}
-
-const fn sealed_name(member: Member) -> &'static str {
-    match member {
-        Member::Memory => "memory.sealed",
-        Member::Overlay => "overlay.sealed",
-        Member::State => "state.sealed",
-    }
-}
 
 /// One host's suspension store.
 pub struct Store {
@@ -61,6 +49,13 @@ impl Store {
         let root = root.into();
         let keys = HostKeyring::at(master, &root.join("records"));
         Self { root, keys }
+    }
+
+    /// Opens also the Suspensions sealed while the host key was at one of `earlier`.
+    #[must_use]
+    pub fn reading_also(mut self, earlier: Vec<PathBuf>) -> Self {
+        self.keys = self.keys.reading_also(earlier);
+        self
     }
 
     fn directory(&self, id: SuspensionId) -> PathBuf {
@@ -162,14 +157,19 @@ impl Store {
     ///
     /// Returns the first directory that could not be synced; the Suspension is left as it is.
     pub fn sync_names(&self, id: SuspensionId) -> Result<(), StoreError> {
+        self.naming(id)?
+            .iter()
+            .try_for_each(|it| sync_directory(it))
+    }
+
+    /// The directories that hold the names of a Suspension and of its key, innermost first.
+    fn naming(&self, id: SuspensionId) -> Result<Vec<PathBuf>, StoreError> {
         let key = self.keys.sealed_path(key_name(id)?);
-        for directory in key.ancestors().skip(1) {
-            sync_directory(directory)?;
-            if directory == self.root {
-                break;
-            }
-        }
-        Ok(())
+        let within = key.ancestors().skip(1);
+        Ok(within
+            .take_while(|directory| directory.starts_with(&self.root))
+            .map(Path::to_path_buf)
+            .collect())
     }
 
     /// Reads a Suspension's header.
@@ -223,58 +223,44 @@ impl Store {
         Ok(header)
     }
 
-    /// Removes a Suspension and destroys its data key. Destroying one already gone succeeds.
+    /// Whether the data key of a Suspension is here. One without it is what an interrupted
+    /// destruction left, because a Suspension is published only once its key is recorded.
     ///
     /// # Errors
     ///
-    /// Returns the failure to remove the members or the key.
+    /// Returns the failure to look, which says nothing of the key.
+    pub fn has_key(&self, id: SuspensionId) -> Result<bool, StoreError> {
+        Ok(self.keys.sealed_path(key_name(id)?).try_exists()?)
+    }
+
+    /// Destroys a Suspension's data key, durably, and then removes its members. Destroying one
+    /// already gone succeeds.
+    ///
+    /// The members go last, so until the key can no longer come back after a crash the header
+    /// still names the tenant, whose repeat is admitted by it and settles the destruction.
+    ///
+    /// # Errors
+    ///
+    /// Returns the failure to remove the key or to sync that it is gone, with the members left as
+    /// they are, or the failure to remove the members, which nothing opens any more.
     pub fn destroy(&self, id: SuspensionId) -> Result<(), StoreError> {
+        self.keys.destroy(key_name(id)?).map_err(StoreError::Key)?;
+        for directory in self.naming(id)? {
+            match sync_directory(&directory) {
+                // The key's own directory went with it, and a store that sealed nothing has none.
+                Err(StoreError::Io(error)) if error.kind() == ErrorKind::NotFound => {}
+                synced => synced?,
+            }
+        }
         match fs::remove_dir_all(self.directory(id)) {
             Ok(()) => {}
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(StoreError::Io(error)),
         }
-        self.keys.destroy(key_name(id)?).map_err(StoreError::Key)
+        // Members a crash brings back have no key, and the next sweep removes them.
+        let _ignored = sync_directory(&self.root);
+        Ok(())
     }
-}
-
-/// Decrypts one member into `target`, or only verifies it when it is the empty overlay of a
-/// Generation with no writable storage, which has nothing to stage.
-fn open_one(
-    key: &DataKey,
-    header: &Header,
-    (member, record): (Member, &MemberRecord),
-    directory: &Path,
-    target: &Path,
-) -> Result<(), StoreError> {
-    let sealed = File::open(directory.join(sealed_name(member))).map_err(|error| {
-        // A Suspension is published with every member, so one that is not there was lost since.
-        if error.kind() == ErrorKind::NotFound {
-            StoreError::Seal(SealError::Truncated)
-        } else {
-            StoreError::Io(error)
-        }
-    })?;
-    let mut sealed = BufReader::new(sealed);
-    if member == Member::Overlay && record.bytes == 0 {
-        return Ok(open_member(
-            key,
-            header.id,
-            member,
-            record,
-            &mut sealed,
-            &mut std::io::Cursor::new(Vec::new()),
-        )?);
-    }
-    let mut out = BufWriter::new(File::create(target.join(staged_name(member)))?);
-    open_member(key, header.id, member, record, &mut sealed, &mut out)?;
-    let file = out
-        .into_inner()
-        .map_err(|error| StoreError::Io(error.into_error()))?;
-    // A trailing run of zeros was skipped over, so the length is what makes it read back.
-    file.set_len(record.bytes)?;
-    file.sync_all()?;
-    Ok(())
 }
 
 /// A directory is synced where it can be opened as a file; Windows refuses that, and no Suspension

@@ -15,7 +15,7 @@ use std::{
 use soma_hostd::{SuspensionId, suspension::store::StoreError};
 
 use super::{
-    custody::{Claim, Mark, entries, remove_abandoned},
+    custody::{Claim, Mark, entries, remove_abandoned, remove_tree, report},
     store::{Suspensions, now_unix, parse_id},
 };
 
@@ -51,7 +51,8 @@ pub(crate) fn begin(state_root: &Path) {
 impl Suspensions {
     /// Removes abandoned plaintext, interrupted seals, spent and expired Suspensions.
     ///
-    /// Nothing waits on this, so a step that fails is named on the log and tried again next time.
+    /// One that cannot be removed is named on the log and tried again next time, and keeps nothing
+    /// after it from going.
     pub(crate) fn sweep(&self) {
         if !self.root.exists() {
             return;
@@ -90,12 +91,16 @@ impl Suspensions {
             if !matches!(here, (Ok(false), Ok(false))) {
                 continue;
             }
-            match std::fs::remove_dir_all(self.root.join(format!("{}.partial", id.hex()))) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
-                _ => {}
+            let partial = self.root.join(format!("{}.partial", id.hex()));
+            let removed = remove_tree(&partial)
+                .map_err(|error| error.to_string())
+                .and_then(|()| {
+                    let _ignored = std::fs::remove_file(self.kept_path(id).with_extension("tmp"));
+                    self.remove(id)
+                });
+            if let Err(error) = removed {
+                report(&partial, &error);
             }
-            let _ignored = std::fs::remove_file(self.kept_path(id).with_extension("tmp"));
-            self.remove(id).map_err(std::io::Error::other)?;
         }
         Ok(())
     }
@@ -118,8 +123,16 @@ impl Suspensions {
             let Ok(mut claim) = self.claim(id) else {
                 continue;
             };
-            if self.has_ended(id, claim.mark()?.as_ref()) {
-                self.destroy_claimed(claim).map_err(std::io::Error::other)?;
+            let ended = claim.mark().map_err(|error| error.to_string());
+            let removed = ended.and_then(|mark| {
+                if self.has_ended(id, mark.as_ref()) {
+                    self.destroy_claimed(claim)
+                } else {
+                    Ok(())
+                }
+            });
+            if let Err(error) = removed {
+                report(&self.root.join(id.hex()), &error);
             }
         }
         Ok(())
@@ -128,13 +141,17 @@ impl Suspensions {
     /// Whether nothing may be resumed from `id` any more. A damaged header is left for the
     /// platform to discard, and what cannot be looked up now is judged at the next sweep.
     ///
-    /// A Suspension gets its name with its header in it, so one that is here without a header is
-    /// what an interrupted destruction left, with its key.
+    /// A Suspension gets its name with its header in it and its key recorded, so one that is here
+    /// without either is what an interrupted destruction left.
     fn has_ended(&self, id: SuspensionId, mark: Option<&Mark>) -> bool {
         if mark.is_some_and(|mark| mark.ran) || matches!(self.holds(id), Ok(false)) {
             return true;
         }
-        match self.store().header(id) {
+        let store = self.store();
+        if matches!(store.has_key(id), Ok(false)) {
+            return true;
+        }
+        match store.header(id) {
             Ok(header) => header.expired_at(now_unix()),
             Err(StoreError::Missing) => true,
             Err(_) => false,

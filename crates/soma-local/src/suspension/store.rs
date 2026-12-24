@@ -8,13 +8,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use soma::{BackendFailureKind, ExecutionReceipt, MachineShape, ManagedFailure, WorkloadEvidence};
-use soma_hostd::suspension::store::{Store, StoreError};
+use soma_hostd::suspension::store::StoreError;
 use soma_hostd::suspension::{Header, MAX_RETENTION_SECS, MemberRecord, Shape};
 use soma_hostd::{GenerationId, HostProfileDigest, SuspensionId};
 
 use super::{
     SuspendRequest, Suspended, SuspensionFailure,
     custody::{Claim, Plaintext, sync_directory, write_durably},
+    host_key::Stated,
 };
 
 /// What the runtime keeps beside a sealed Suspension, which the header does not carry.
@@ -28,19 +29,11 @@ pub(super) struct Kept {
 /// The suspension store of one state root.
 pub(crate) struct Suspensions {
     pub(super) root: PathBuf,
+    pub(super) default_key: PathBuf,
+    pub(super) stated: Stated,
 }
 
 impl Suspensions {
-    pub(crate) fn at(state_root: &Path) -> Self {
-        Self {
-            root: state_root.join(crate::file_store::SUSPENSION_DIRECTORY),
-        }
-    }
-
-    pub(super) fn store(&self) -> Store {
-        Store::new(&self.root, self.root.join("master.key"))
-    }
-
     pub(super) fn kept_path(&self, id: SuspensionId) -> PathBuf {
         self.root.join("kept").join(format!("{}.json", id.hex()))
     }
@@ -213,7 +206,7 @@ impl Suspensions {
         Ok(())
     }
 
-    /// Removes the members, the key and then the sidecar, by which a sweep finds an unfinished
+    /// Removes the key, the members and then the sidecar, by which a sweep finds an unfinished
     /// removal.
     pub(super) fn remove(&self, id: SuspensionId) -> Result<(), String> {
         self.store().destroy(id).map_err(|error| describe(&error))?;

@@ -35,6 +35,8 @@ A block device that exists in the Generation but was never mounted when the snap
      A daemon of an older build takes no lock on its ledger, and two daemons with different ledgers exclude nothing, so one that is still creating a volume loses that create to the start of another on the same volume root: stop the running daemon first.
      A volume copied from a checkpoint is published whole and is finished by the repeat of its request instead.
      One whose origin cannot be looked up may be such a copy, so it is kept.
+     A copy that was never published is removed at the next start by the lease in its directory, which goes last.
+     As first built the lease could go before the disk, and a removal cut short in between left the copy for good; one that an earlier build left so is still not removed, because nothing in it says what it is.
    - A destroy that did not end is finished at the same time.
    - A daemon whose volume root is not on the encrypted data mount answers a destroy of a volume it does not know with `VolumeEncryption`, because the volume may be on the disk that is not mounted.
      Earlier builds answered it as done, and the service then forgot the owner of a volume that was still there.

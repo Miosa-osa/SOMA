@@ -18,6 +18,8 @@ mod custody;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod holds;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod host_key;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod profile;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod ready;
@@ -96,8 +98,9 @@ pub enum SuspensionFailure {
     NoImage,
     /// The read started and failed: the Instance has ended, and its receipt says Failed.
     Lost(Box<ExecutionReceipt>),
-    /// The Instance was suspended and has ended, but the store refused the members. They are gone,
-    /// unless only their name could not be synced: the same suspension sent again is then answered.
+    /// The Instance was suspended and has ended, but the store refused the members, or the state
+    /// store refused to record the end. The members are gone, unless only their name could not be
+    /// synced: the same suspension sent again is then answered.
     Unsealed(String),
     /// The suspension store could not be read or written, or has no room for another Suspension.
     Store(String),

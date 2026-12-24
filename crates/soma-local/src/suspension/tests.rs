@@ -1,5 +1,8 @@
 //! What a Suspension's holders may do at the same time, and what is left once they are gone.
 
+mod host_key;
+mod sweep;
+
 use std::{fs, path::Path};
 
 use soma::{BackendFailureKind, InstanceId, MachineShape, ManagedFailure, OciImage, OperationId};
