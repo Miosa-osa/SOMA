@@ -29,7 +29,10 @@ use self::{
     filesystem::{ensure_directory, existing_directory},
     layout::{LOCK_DIRECTORY, shard_lock_path},
     lock::open_lock,
-    revision::{commit_revision, prune_superseded, read_record, remove_revisions, scan_revisions},
+    revision::{
+        commit_revision, first_revision, prune_superseded, read_record, remove_revisions,
+        scan_revisions,
+    },
 };
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use lock::restore_lease;
@@ -97,15 +100,14 @@ impl StateStore for FileStateStore {
             if !scan_revisions(directory)?.is_empty() {
                 return Err(conflict());
             }
-            if let Err(failure) =
-                commit_revision(directory, StateRevision::INITIAL, &record, &self.sync)
-            {
+            let first = first_revision();
+            if let Err(failure) = commit_revision(directory, first, &record, &self.sync) {
                 // A create that wrote nothing leaves nothing: a directory with no record in it
                 // would be listed as an Instance for good (SOMA#127).
                 remove_empty_directory(directory);
                 return Err(failure);
             }
-            Ok(StateRevision::INITIAL)
+            Ok(first)
         })
     }
 

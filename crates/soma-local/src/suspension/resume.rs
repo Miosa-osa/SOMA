@@ -3,7 +3,7 @@
 use std::fs;
 
 use soma::{LaunchMachineRequest, MachineShape, OciImage};
-use soma_hostd::suspension::store::StoreError;
+use soma_hostd::{SuspensionId, suspension::store::StoreError};
 
 use super::{
     RESUME_GENERATION_FILE, ResumeRequest, SuspensionFailure,
@@ -66,6 +66,7 @@ impl Suspensions {
             return Err(failure);
         }
         Ok(Opened {
+            id,
             plaintext,
             image,
             shape: kept.shape,
@@ -75,6 +76,7 @@ impl Suspensions {
 
 /// A Suspension decrypted for one resume.
 pub(crate) struct Opened {
+    id: SuspensionId,
     /// The members, removed with this value if the launch did not remove them already.
     plaintext: Plaintext,
     image: OciImage,
@@ -90,7 +92,7 @@ impl Opened {
             self.image.clone(),
             self.shape.clone(),
         )
-        .with_resume(self.plaintext.path().to_path_buf())
+        .with_resume(self.id.hex(), self.plaintext.path().to_path_buf())
         .with_keep_alive(request.keep_alive)
     }
 }

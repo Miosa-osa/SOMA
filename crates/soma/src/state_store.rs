@@ -79,6 +79,7 @@ impl fmt::Debug for StateRecord {
 pub struct StateRevision(u64);
 
 impl StateRevision {
+    /// The lowest revision. A store starts a key here only while it has released none.
     pub const INITIAL: Self = Self(1);
 
     /// Creates a nonzero store revision.
@@ -135,6 +136,10 @@ impl StoredState {
 /// processes sharing the store. The opaque record must be returned byte-for-byte.
 pub trait StateStore: Send {
     /// Creates the first revision when the Instance ID is absent.
+    ///
+    /// The revision is one no earlier, released record of the Instance ID had. The engine writes
+    /// against revisions it read without the Instance turn, so a revision used twice would let a
+    /// write that read the released record land on the new one.
     ///
     /// # Errors
     ///

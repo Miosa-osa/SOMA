@@ -8,14 +8,18 @@ use soma::{MAX_STATE_RECORD_BYTES, StateRevision, StateStore, StateStoreFailureK
 use super::{FileStateStore, INSTANCE, TempRoot, instance, record};
 use crate::file_store::layout::revision_path;
 
+fn after(revision: StateRevision) -> StateRevision {
+    StateRevision::new(revision.get() + 1).expect("next revision")
+}
+
 #[test]
 fn corrupt_highest_revision_fails_closed_without_falling_back() {
     let root = TempRoot::new("corruption");
     let mut store = FileStateStore::open(root.path()).expect("open state store");
-    store
+    let first = store
         .create(&instance(), record(b"known-good"))
         .expect("create state");
-    let corrupt_revision = StateRevision::new(2).expect("revision two");
+    let corrupt_revision = after(first);
     fs::write(
         revision_path(root.path(), &instance(), corrupt_revision),
         Vec::<u8>::new(),
@@ -33,42 +37,31 @@ fn corrupt_highest_revision_fails_closed_without_falling_back() {
 fn compare_exchange_never_overwrites_corrupt_current_state() {
     let root = TempRoot::new("corrupt-cas");
     let mut store = FileStateStore::open(root.path()).expect("open state store");
-    store
+    let first = store
         .create(&instance(), record(b"known-good"))
         .expect("create state");
     fs::write(
-        revision_path(root.path(), &instance(), StateRevision::INITIAL),
+        revision_path(root.path(), &instance(), first),
         Vec::<u8>::new(),
     )
     .expect("corrupt current revision");
 
     let error = store
-        .compare_exchange(
-            &instance(),
-            StateRevision::INITIAL,
-            record(b"must not replace corruption"),
-        )
+        .compare_exchange(&instance(), first, record(b"must not replace corruption"))
         .expect_err("corruption cannot be advanced past");
 
     assert_eq!(error.kind(), StateStoreFailureKind::Corrupt);
-    assert!(
-        !revision_path(
-            root.path(),
-            &instance(),
-            StateRevision::new(2).expect("revision two")
-        )
-        .exists()
-    );
+    assert!(!revision_path(root.path(), &instance(), after(first)).exists());
 }
 
 #[test]
 fn oversized_highest_revision_is_corrupt_without_unbounded_read() {
     let root = TempRoot::new("oversized");
     let mut store = FileStateStore::open(root.path()).expect("open state store");
-    store
+    let first = store
         .create(&instance(), record(b"known-good"))
         .expect("create state");
-    let oversized = StateRevision::new(2).expect("revision two");
+    let oversized = after(first);
     let mut file = File::create(revision_path(root.path(), &instance(), oversized))
         .expect("create oversized revision");
     file.write_all(&vec![b'x'; MAX_STATE_RECORD_BYTES + 1])
@@ -108,10 +101,10 @@ fn a_valid_interrupted_temp_write_is_removed_before_loading_committed_state() {
 fn publication_recovers_when_crash_leaves_the_committed_temp_link() {
     let root = TempRoot::new("interrupted-publication");
     let mut store = FileStateStore::open(root.path()).expect("open state store");
-    store
+    let first = store
         .create(&instance(), record(b"committed"))
         .expect("create state");
-    let revision = revision_path(root.path(), &instance(), StateRevision::INITIAL);
+    let revision = revision_path(root.path(), &instance(), first);
     let temp = root
         .path()
         .join(INSTANCE)

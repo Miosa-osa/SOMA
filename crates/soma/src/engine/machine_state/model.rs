@@ -64,6 +64,8 @@ pub(in crate::engine) enum TerminalBasis {
         /// The launch that ended here was admitted over a record that already told of the same
         /// launch operation without saying it never ran: an attempt left launching, a machine
         /// it had run, or a destroy of either. Its failure says nothing of that earlier attempt.
+        /// It is also set when this launch's own backend answered with a machine that was then
+        /// not published. Either way the record does not say that no guest ran.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         relaunched: bool,
     },

@@ -13,6 +13,7 @@
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
     io::{Read as _, Seek as _, SeekFrom, Write as _},
+    os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
 };
 
@@ -82,13 +83,24 @@ impl Claim {
             .truncate(false)
             .open(&path)
             .map_err(refused)?;
+        let held = || {
+            SuspensionFailure::Managed(ManagedFailure::Backend(
+                BackendFailureKind::ResourceConflict,
+            ))
+        };
         match file.try_lock() {
+            // A holder that destroyed the Suspension removed this name before it let go, so a
+            // lock on what it had opened keeps nobody else out.
+            Ok(()) if file.metadata().map_err(refused)?.nlink() == 0 => Err(held()),
             Ok(()) => Ok(Self { id, path, file }),
-            Err(TryLockError::WouldBlock) => Err(SuspensionFailure::Managed(
-                ManagedFailure::Backend(BackendFailureKind::ResourceConflict),
-            )),
+            Err(TryLockError::WouldBlock) => Err(held()),
             Err(TryLockError::Error(error)) => Err(refused(error)),
         }
+    }
+
+    /// The Suspension this caller holds.
+    pub(crate) const fn id(&self) -> SuspensionId {
+        self.id
     }
 
     /// The resume an earlier holder was launching, when it never said how that ended.
@@ -165,8 +177,13 @@ pub(crate) struct Plaintext {
 
 impl Plaintext {
     /// Creates `path` empty and holds it, under the store's `gate` so no sweep sees it unheld.
+    ///
+    /// Answers `WouldBlock`, with nothing removed, while a living holder uses `path`.
     pub(super) fn create(gate: &Path, path: PathBuf) -> std::io::Result<Self> {
         let _gate = hold_gate(gate)?;
+        if let Ok(existing) = File::open(&path) {
+            existing.try_lock()?;
+        }
         remove_tree(&path)?;
         create_private(&path)?;
         let lease = File::open(&path)?;

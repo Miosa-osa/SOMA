@@ -5,6 +5,8 @@ use soma::{InstanceId, LaunchSettlement, OperationId};
 use super::{Launched, settled};
 use crate::suspension::Mark;
 
+mod flow;
+
 fn mark() -> Mark {
     Mark {
         operation_id: OperationId::new("a".repeat(32)).expect("operation"),

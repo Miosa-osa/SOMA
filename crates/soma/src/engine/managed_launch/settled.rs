@@ -4,7 +4,9 @@
 use crate::{Backend, InstanceId, OperationId, OperationKind, StateStore};
 
 use super::{Engine, ManagedFailure};
-use crate::engine::machine_state::{ActiveMachine, DurableMachine, DurablePhase, TerminalBasis};
+use crate::engine::machine_state::{
+    ActiveMachine, DurableMachine, DurablePhase, LaunchIntent, TerminalBasis,
+};
 
 /// What became of one launch of an Instance, as the Instance's durable record tells it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -20,12 +22,13 @@ pub enum LaunchSettlement {
     ///
     /// What never ran is a machine a caller was answered with: none was published, and no
     /// command, filesystem call or terminal call reached one. It does not say that no guest
-    /// executed. The record keeps neither the failure nor how far the backend had come, so a
-    /// launch the backend refused before it built anything, one whose guest booted and then
-    /// failed its readiness, and one the backend answered and the engine then refused all
-    /// settle here once their cleanup is complete.
+    /// executed. The record keeps neither the failure nor how far a backend that failed had
+    /// come, so a launch the backend refused before it built anything and one whose guest booted
+    /// and then failed its readiness both settle here once their cleanup is complete. One the
+    /// backend answered with a machine never does, whatever kept the machine from being published.
     NeverRan,
-    /// The record cannot say. The launch is in flight, or was left unfinished, or was destroyed
+    /// The record cannot say. The launch is in flight, or was left unfinished, or built a machine
+    /// that was released instead of published, or was destroyed
     /// before it finished, or failed and has not released what it took, or failed when it was
     /// sent again over an attempt whose outcome was never recorded, or the record is of another
     /// launch of the same Instance and keeps nothing of this one.
@@ -59,6 +62,66 @@ pub(super) fn leaves_launch_unknown(record: &DurableMachine, launch: &OperationI
     }
 }
 
+/// The machine `record` says was published to a caller, whatever became of it since.
+pub(super) fn published(record: &DurableMachine) -> Option<&ActiveMachine> {
+    match &record.phase {
+        DurablePhase::Active { active }
+        | DurablePhase::Executing { active, .. }
+        | DurablePhase::Terminating { active, .. } => Some(active),
+        DurablePhase::Terminal { basis, .. } => match basis.as_ref() {
+            TerminalBasis::Active { active } => Some(active),
+            TerminalBasis::Launch { .. } => None,
+        },
+        DurablePhase::Launching { prior_stop, .. } => prior_stop.as_deref().and_then(published),
+        DurablePhase::Recovery { .. } => None,
+    }
+}
+
+/// The one launch a settlement is asked for.
+struct Asked<'a> {
+    instance: &'a InstanceId,
+    launch: &'a OperationId,
+    /// The Suspension it resumed, when the caller needs the record to name it.
+    suspension: Option<&'a str>,
+}
+
+impl Asked<'_> {
+    fn is_active(&self, active: &ActiveMachine) -> bool {
+        let receipt = &active.launch_receipt;
+        receipt.operation_id() == self.launch
+            && self.suspension.is_none_or(|suspension| {
+                active.workload().is_some_and(|workload| {
+                    crate::fingerprint::names_resume(
+                        receipt.request_fingerprint(),
+                        (
+                            workload,
+                            self.instance,
+                            active.machine_name(),
+                            active.shape(),
+                        ),
+                        suspension,
+                    )
+                })
+            })
+    }
+
+    fn is_intent(&self, intent: &LaunchIntent) -> bool {
+        &intent.operation_id == self.launch
+            && self.suspension.is_none_or(|suspension| {
+                crate::fingerprint::names_resume(
+                    &intent.request_fingerprint,
+                    (
+                        &intent.workload,
+                        self.instance,
+                        intent.machine_name.as_ref(),
+                        &intent.requested_shape,
+                    ),
+                    suspension,
+                )
+            })
+    }
+}
+
 impl<B: Backend, S: StateStore> Engine<B, S> {
     /// Reads what became of the launch `launch` of `instance` from the Instance's durable record.
     ///
@@ -87,11 +150,42 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         instance: &InstanceId,
         launch: &OperationId,
     ) -> Result<LaunchSettlement, ManagedFailure> {
-        let Some(stored) = self.load_machine(instance)? else {
+        self.settlement(&Asked {
+            instance,
+            launch,
+            suspension: None,
+        })
+    }
+
+    /// Reads what became of the launch `launch` of `instance` that resumed `suspension_id`.
+    ///
+    /// It answers as [`Self::launch_settlement`] does, and [`LaunchSettlement::Unsettled`] too for
+    /// a record of that operation that does not name the Suspension: an operation identity used
+    /// again for another one, or for a plain launch, says nothing of this one. A build from before
+    /// a resume was recorded with its Suspension left records that name none.
+    ///
+    /// # Errors
+    ///
+    /// Returns the durable-store failure if the record cannot be read.
+    pub fn resume_settlement(
+        &mut self,
+        instance: &InstanceId,
+        launch: &OperationId,
+        suspension_id: &str,
+    ) -> Result<LaunchSettlement, ManagedFailure> {
+        self.settlement(&Asked {
+            instance,
+            launch,
+            suspension: Some(suspension_id),
+        })
+    }
+
+    fn settlement(&mut self, asked: &Asked<'_>) -> Result<LaunchSettlement, ManagedFailure> {
+        let Some(stored) = self.load_machine(asked.instance)? else {
             return Ok(LaunchSettlement::NoRecord);
         };
         let ran = |active: &ActiveMachine| {
-            if active.launch_receipt.operation_id() == launch {
+            if asked.is_active(active) {
                 LaunchSettlement::Ran
             } else {
                 LaunchSettlement::Unsettled
@@ -131,11 +225,12 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 // Only the launch's own failure says it never ran. A destroy over a record left
                 // launching rolled back whatever was there, which may have been a machine that
                 // ran, and is recorded from the same intent. So did the admission of a launch
-                // sent again over an attempt of itself, which marks the failure it then records.
+                // sent again over an attempt of itself, which marks the failure it then records, and so did a
+                // launch whose own backend had answered with a machine.
                 TerminalBasis::Launch { intent, relaunched }
                     if !*relaunched
                         && *operation == OperationKind::Launch
-                        && &intent.operation_id == launch
+                        && asked.is_intent(intent)
                         && receipt.cleanup().is_complete() =>
                 {
                     LaunchSettlement::NeverRan

@@ -4,6 +4,7 @@ use std::{
     io::{self, Read as _, Write as _},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use soma::{MAX_STATE_RECORD_BYTES, StateRecord, StateRevision, StateStoreFailure};
@@ -21,6 +22,23 @@ use super::{
 
 const MAX_DIRECTORY_ENTRIES: usize = 1_024;
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+
+/// The revision a new record starts at: the nanoseconds since the epoch.
+///
+/// A release removes every trace of a record, so a count from one would give the next record of
+/// the same Instance revisions the released one had, and a write that read the released record
+/// would land on the new one. A replacement advances by one and takes longer than a nanosecond,
+/// so a later record starts above every earlier one unless the clock was set back. Only equality
+/// is ever compared between two records, so a clock set back has to land on the same nanosecond
+/// to matter. A clock before the epoch falls back to the lowest revision.
+pub(super) fn first_revision() -> StateRevision {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|since| u64::try_from(since.as_nanos()).ok())
+        .and_then(|value| StateRevision::new(value).ok())
+        .unwrap_or(StateRevision::INITIAL)
+}
 
 pub(super) fn scan_revisions(
     directory: &Path,

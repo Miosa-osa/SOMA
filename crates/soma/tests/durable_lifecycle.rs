@@ -4,6 +4,8 @@ mod support;
 mod claimed_launch;
 #[path = "durable_lifecycle/claimed_record.rs"]
 mod claimed_record;
+#[path = "durable_lifecycle/claimed_repeat.rs"]
+mod claimed_repeat;
 #[path = "durable_lifecycle/concurrency.rs"]
 mod concurrency;
 #[path = "durable_lifecycle/crash.rs"]

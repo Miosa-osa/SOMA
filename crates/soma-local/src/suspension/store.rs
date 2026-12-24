@@ -1,7 +1,6 @@
 //! The host's Suspension store, on the KVM host: sealing and destroying (ADR 0034).
 
 use std::fs;
-use std::io::Read as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -65,12 +64,43 @@ impl Suspensions {
         Claim::take(id, self.claim_path(id))
     }
 
-    /// Creates the staging directory for a new Suspension.
-    pub(crate) fn stage(&self) -> std::io::Result<(SuspensionId, Plaintext)> {
-        let id = SuspensionId::new(random16()?)
-            .map_err(|_| std::io::Error::other("zero suspension id"))?;
+    /// Whether `id` was used already and something of it is still here: a sealed Suspension, or
+    /// the claim of one that was resumed or destroyed.
+    pub(crate) fn uses(&self, id: SuspensionId) -> bool {
+        self.holds(id) || self.claim_path(id).exists()
+    }
+
+    /// Creates the staging directory of the Suspension `id`, which holds the identity for this
+    /// caller. Answers `WouldBlock` while another caller is suspending under it.
+    pub(crate) fn stage(&self, id: SuspensionId) -> std::io::Result<Plaintext> {
         let staging = self.root.join("staging").join(id.hex());
-        Ok((id, Plaintext::create(&self.gate(), staging)?))
+        Plaintext::create(&self.gate(), staging)
+    }
+
+    /// Answers a suspension whose caller lost the first answer, from the header it was sealed
+    /// under.
+    pub(crate) fn sealed(
+        &self,
+        id: SuspensionId,
+        request: &SuspendRequest,
+        receipt: &ExecutionReceipt,
+        now_unix: u64,
+    ) -> Result<Suspended, SuspensionFailure> {
+        let header = self.store().header(id).map_err(|error| {
+            SuspensionFailure::Store(match error {
+                // Its seal failed or was cut short, or it was resumed, destroyed or swept since.
+                StoreError::Missing => "the suspension is no longer held here".to_owned(),
+                other => describe(&other),
+            })
+        })?;
+        if header.tenant != request.tenant {
+            return Err(SuspensionFailure::Unknown);
+        }
+        // The sweep has not come by yet, but nothing can be resumed from it any more.
+        if header.expired_at(now_unix) {
+            return Err(SuspensionFailure::Expired);
+        }
+        Ok(answer(&header, receipt))
     }
 
     /// Seals the members staged for `id` from what the suspended Instance's receipt states.
@@ -125,12 +155,7 @@ impl Suspensions {
             let _ignored = fs::remove_file(&kept_path);
             store_failure(&describe(&error))
         })?;
-        Ok(Suspended {
-            suspension_id: id.hex(),
-            expires_unix: sealed.expires_unix,
-            sealed_bytes: sealed.members.iter().map(|member| member.bytes).sum(),
-            receipt: receipt.clone(),
-        })
+        Ok(answer(&sealed, receipt))
     }
 
     /// Reads the header a Suspension was sealed under, which names its tenant.
@@ -157,7 +182,7 @@ impl Suspensions {
     /// Destroys the Suspension this caller holds, and the claim on it last.
     pub(crate) fn destroy_claimed(&self, claim: Claim) -> Result<(), String> {
         self.remove(claim.id)?;
-        // Its identity is never used again, so nobody needs this name to agree on a holder.
+        // A caller that opened this name before it went sees that once it gets the lock.
         let _ignored = fs::remove_file(&claim.path);
         drop(claim);
         Ok(())
@@ -169,6 +194,35 @@ impl Suspensions {
         self.store().destroy(id).map_err(|error| describe(&error))?;
         let _ignored = fs::remove_file(self.kept_path(id));
         Ok(())
+    }
+}
+
+/// The identity of the Suspension one operation makes of one Instance.
+///
+/// Derived rather than drawn, so the same suspension sent again names the Suspension the first
+/// attempt sealed. It is no secret: whoever names one is checked against the tenant it was
+/// sealed for.
+pub(crate) fn suspension_id(request: &SuspendRequest) -> SuspensionId {
+    let mut hash = Sha256::new();
+    hash.update(b"soma.suspension.identity.v1\0");
+    // Both are of one fixed length, so no two pairs hash alike.
+    hash.update(request.instance_id.as_str().as_bytes());
+    hash.update(request.operation_id.as_str().as_bytes());
+    let digest: [u8; 32] = hash.finalize().into();
+    let mut id = [0; 16];
+    id.copy_from_slice(&digest[..16]);
+    // Zero is no identity, so the one digest in 2^128 that begins with it takes another.
+    SuspensionId::new(id)
+        .or_else(|_| SuspensionId::new([1; 16]))
+        .unwrap_or_else(|_| unreachable!("a nonzero identity is valid"))
+}
+
+fn answer(header: &Header, receipt: &ExecutionReceipt) -> Suspended {
+    Suspended {
+        suspension_id: header.id.hex(),
+        expires_unix: header.expires_unix,
+        sealed_bytes: header.members.iter().map(|member| member.bytes).sum(),
+        receipt: receipt.clone(),
     }
 }
 
@@ -216,13 +270,7 @@ pub(super) fn host_profile() -> HostProfileDigest {
     HostProfileDigest::new(digest).unwrap_or_else(|_| unreachable!("sha256 digest is nonzero"))
 }
 
-fn random16() -> std::io::Result<[u8; 16]> {
-    let mut bytes = [0_u8; 16];
-    fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    Ok(bytes)
-}
-
-pub(super) fn now_unix() -> u64 {
+pub(crate) fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs())

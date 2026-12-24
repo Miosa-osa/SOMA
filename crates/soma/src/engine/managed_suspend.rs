@@ -2,7 +2,35 @@
 
 use std::path::PathBuf;
 
-use crate::{ExecutionReceipt, InstanceId, OperationId};
+use crate::{Backend, ExecutionReceipt, InstanceId, OperationId, OperationKind, StateStore};
+
+use super::{Engine, ManagedFailure, machine_state::DurablePhase};
+
+impl<B: Backend, S: StateStore> Engine<B, S> {
+    /// The receipt of the suspension `operation` that ended `instance`, or `None` while the record
+    /// is of anything else. A caller that lost the answer tells by it that the machine was
+    /// already read, so nothing is staged for it a second time.
+    ///
+    /// # Errors
+    ///
+    /// Returns the durable-store failure if the record cannot be read.
+    pub fn suspension_receipt(
+        &mut self,
+        instance: &InstanceId,
+        operation: &OperationId,
+    ) -> Result<Option<ExecutionReceipt>, ManagedFailure> {
+        let stored = self.load_machine(instance)?;
+        Ok(match stored.map(|stored| stored.machine.phase) {
+            Some(DurablePhase::Terminal {
+                operation: OperationKind::Suspend,
+                operation_id,
+                receipt,
+                ..
+            }) if &operation_id == operation => Some(*receipt),
+            _ => None,
+        })
+    }
+}
 
 /// Suspend one exact Instance, staging its members in `staging` for the Suspension store.
 #[derive(Clone, Debug, PartialEq, Eq)]

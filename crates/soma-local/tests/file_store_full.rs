@@ -14,7 +14,7 @@ use std::{
     process::Command,
 };
 
-use soma::{InstanceId, StateRecord, StateRevision, StateStore, StateStoreFailureKind};
+use soma::{InstanceId, StateRecord, StateStore, StateStoreFailureKind};
 use soma_local::FileStateStore;
 
 const CHILD_ROOT: &str = "SOMA_LOCAL_FULL_STORE_ROOT";
@@ -59,8 +59,9 @@ fn child_on_a_full_store() {
         .create(&id(REFUSED), record(&[b'x'; 5_400]))
         .expect_err("no byte can be written");
     assert_eq!(create.kind(), StateStoreFailureKind::Unavailable);
+    let kept = store.load(&id(KEPT)).expect("load").expect("the record");
     store
-        .release(&id(KEPT), StateRevision::INITIAL)
+        .release(&id(KEPT), kept.revision())
         .expect("a release writes nothing, so a full store can still free a record");
     // Standard output is a pipe, which the file size limit does not reach.
     println!("outcome: create unavailable, release ok");

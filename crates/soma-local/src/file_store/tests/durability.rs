@@ -20,8 +20,7 @@ fn state_survives_store_restart_byte_for_byte() {
         .load(&instance())
         .expect("load state")
         .expect("state exists");
-    assert_eq!(revision, StateRevision::INITIAL);
-    assert_eq!(stored.revision(), StateRevision::INITIAL);
+    assert_eq!(stored.revision(), revision);
     assert_eq!(stored.record().as_bytes(), br#"{"state":"active"}"#);
 }
 
@@ -54,23 +53,19 @@ fn absent_load_and_compare_exchange_do_not_create_instance_directories() {
 fn compare_exchange_is_atomic_and_prunes_superseded_revisions() {
     let root = TempRoot::new("compare-exchange");
     let mut store = FileStateStore::open(root.path()).expect("open state store");
-    store
+    let first = store
         .create(&instance(), record(b"revision one"))
         .expect("create state");
 
     let revision = store
-        .compare_exchange(&instance(), StateRevision::INITIAL, record(b"revision two"))
+        .compare_exchange(&instance(), first, record(b"revision two"))
         .expect("replace state");
 
-    assert_eq!(revision.get(), 2);
-    assert!(!revision_path(root.path(), &instance(), StateRevision::INITIAL).exists());
+    assert_eq!(revision.get(), first.get() + 1);
+    assert!(!revision_path(root.path(), &instance(), first).exists());
     assert!(revision_path(root.path(), &instance(), revision).exists());
     let conflict = store
-        .compare_exchange(
-            &instance(),
-            StateRevision::INITIAL,
-            record(b"stale replacement"),
-        )
+        .compare_exchange(&instance(), first, record(b"stale replacement"))
         .expect_err("stale revision conflicts");
     assert_eq!(conflict.kind(), StateStoreFailureKind::Conflict);
 }
@@ -79,12 +74,12 @@ fn compare_exchange_is_atomic_and_prunes_superseded_revisions() {
 fn revision_overflow_is_a_capacity_failure_without_mutation() {
     let root = TempRoot::new("revision-overflow");
     let mut store = FileStateStore::open(root.path()).expect("open state store");
-    store
+    let first = store
         .create(&instance(), record(b"last possible revision"))
         .expect("create state");
     let maximum = StateRevision::new(u64::MAX).expect("maximum revision");
     fs::rename(
-        revision_path(root.path(), &instance(), StateRevision::INITIAL),
+        revision_path(root.path(), &instance(), first),
         revision_path(root.path(), &instance(), maximum),
     )
     .expect("inject maximum revision");

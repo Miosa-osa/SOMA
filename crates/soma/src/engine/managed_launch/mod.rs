@@ -2,9 +2,11 @@ mod admission;
 mod failure;
 mod fork;
 mod managed;
+mod named;
 mod receipt;
 mod recorded;
 mod recovery;
+mod repeat;
 mod settled;
 mod turn;
 

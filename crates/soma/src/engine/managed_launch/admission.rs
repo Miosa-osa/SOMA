@@ -3,14 +3,13 @@ use crate::{
 };
 
 use crate::engine::{
-    Engine, LaunchMachineRequest, ManagedFailure, ManagedStateError, RunFailureKind,
+    Engine, LaunchMachineRequest, ManagedFailure, ManagedStateError,
     machine_state::{DurableMachine, DurablePhase, LaunchIntent, TerminalBasis},
     managed::ReplayEvidence,
-    managed_receipt::{ManagedLaunch, operation_failure},
     managed_state::is_store_conflict,
 };
 
-use super::{receipt::launch_receipt, settled::leaves_launch_unknown};
+use super::settled::{leaves_launch_unknown, published};
 
 pub(super) enum LaunchAdmission {
     /// The launch goes on against the record at this revision, over the stopped record it
@@ -164,45 +163,19 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         // Whatever this launch replaces or rolls back below may be a machine an earlier attempt
         // of the same operation ran, so its own failure must not read as "never ran".
         let relaunched = leaves_launch_unknown(&stored.machine, &request.operation_id);
+        // One Suspension runs once. A resume whose own operation already produced a machine is
+        // replayed below when it is the request that was recorded, and never launched again
+        // otherwise, whether that machine is lost, ended or still there.
+        let resumed_before = request.resume.is_some()
+            && published(&stored.machine)
+                .is_some_and(|ran| ran.launch_receipt.operation_id() == &request.operation_id);
         match &stored.machine.phase {
             DurablePhase::Launching {
                 intent: existing,
                 prior_stop: None,
                 ending: false,
             } if existing.as_ref() == intent => {
-                let cleanup = self.perform_cleanup(
-                    &existing.operation_id,
-                    &request.instance_id,
-                    CleanupReason::Rollback,
-                    milestones,
-                );
-                if !cleanup.complete {
-                    let receipt = launch_receipt(
-                        request,
-                        intent.request_fingerprint.clone(),
-                        crate::WorkloadEvidence::Resolved {
-                            identity: intent.workload.clone(),
-                        },
-                        intent.backend,
-                        ManagedLaunch::NotReached,
-                        milestones.clone(),
-                        cleanup.evidence,
-                        crate::TerminalStatus::Failed,
-                    );
-                    return Err(ManagedFailure::operation(operation_failure(
-                        cleanup
-                            .failure_kind
-                            .unwrap_or(RunFailureKind::CleanupIncomplete),
-                        receipt,
-                        None,
-                    )));
-                }
-                let revision = self.replace_machine(stored.revision, &pending)?;
-                *milestones = vec![
-                    Milestone::new(MilestoneKind::Accepted, 0),
-                    Milestone::new(MilestoneKind::WorkloadResolved, resolved_at),
-                ];
-                Ok(LaunchAdmission::Proceed(revision, None, relaunched))
+                self.admit_repeat(request, intent, stored.revision, relaunched, milestones)
             }
             DurablePhase::Active { active }
                 if active.launch_receipt.operation_id() == &request.operation_id
@@ -232,7 +205,8 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             // The machine this record names is gone (its worker crashed or was killed), so a
             // create of the same identity releases what is left and boots it again (SOMA#220).
             DurablePhase::Active { active }
-                if active.backend() == self.backend.kind()
+                if !resumed_before
+                    && active.backend() == self.backend.kind()
                     && self.backend.liveness(&request.instance_id) == SandboxLiveness::Absent =>
             {
                 let launch = active.launch_receipt.operation_id().clone();
@@ -251,7 +225,8 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             // answers. A new operation takes the identity at once rather than after the retention
             // sweep, and the swap is against the revision read, so a record that moved is kept.
             DurablePhase::Terminal { operation_id, .. }
-                if operation_id != &request.operation_id
+                if !resumed_before
+                    && operation_id != &request.operation_id
                     && self.owes_nothing(&stored.machine)? =>
             {
                 self.replace_pending(stored.revision, &pending, relaunched)

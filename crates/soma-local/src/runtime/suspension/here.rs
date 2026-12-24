@@ -1,11 +1,18 @@
 //! The suspension lifecycle on the KVM host, where the store is.
 
-use soma::{LaunchSettlement, MachineLaunch, ManagedFailure, TerminalStatus};
+use std::io::ErrorKind;
+
+use soma::{
+    Backend, Engine, FailurePhase, LaunchSettlement, MachineLaunch, ManagedFailure,
+    ManagedStateError, RunFailureKind, StateStore, StateStoreFailureKind, TerminalStatus,
+    WorkloadEvidence,
+};
+use soma_hostd::SuspensionId;
 
 use super::super::LocalRuntime;
 use crate::{
     ResumeRequest, SuspendRequest, Suspended, SuspensionFailure,
-    suspension::{Mark, Suspensions, begin_sweeping, engine_request},
+    suspension::{Mark, Suspensions, begin_sweeping, engine_request, now_unix, suspension_id},
 };
 
 /// What became of a launch whose resume died before it could say.
@@ -21,16 +28,7 @@ enum Launched {
 /// Settles what a crash left in the suspension store, and keeps it swept from here on.
 pub(in crate::runtime) fn recover(runtime: &mut LocalRuntime) {
     let suspensions = Suspensions::at(&runtime.state_root);
-    for (mut claim, mark) in suspensions.interrupted() {
-        let settled = match runtime.launched(&mark) {
-            Launched::No => claim.clear().map_err(|error| error.to_string()),
-            Launched::Yes => suspensions.destroy_claimed(claim),
-            Launched::Unsettled => continue,
-        };
-        if let Err(error) = settled {
-            eprintln!("soma: an interrupted resume could not be settled: {error}");
-        }
-    }
+    settle_interrupted(&mut runtime.engine, &suspensions);
     begin_sweeping(&runtime.state_root);
 }
 
@@ -40,117 +38,183 @@ impl LocalRuntime {
         &mut self,
         request: &SuspendRequest,
     ) -> Result<Suspended, SuspensionFailure> {
-        let started = std::time::Instant::now();
-        let suspensions = Suspensions::at(&self.state_root);
-        let (id, staging) = suspensions
-            .stage()
-            .map_err(|error| SuspensionFailure::Store(error.to_string()))?;
-        let suspended = self
-            .engine
-            .suspend_machine(&engine_request(request, staging.path()))?;
-        // A read that started and failed ends the Instance with a Failed receipt: the machine is
-        // gone and there is nothing to seal.
-        if suspended.receipt().terminal_status() != &TerminalStatus::Suspended {
-            return Err(SuspensionFailure::Lost(Box::new(
-                suspended.receipt().clone(),
-            )));
-        }
-        let read = started.elapsed();
-        let sealed = suspensions.seal(id, &staging, request, suspended.receipt());
-        eprintln!(
-            "soma: suspension of {} read in {} ms, sealed in {} ms",
-            request.instance_id.as_str(),
-            read.as_millis(),
-            started.elapsed().saturating_sub(read).as_millis()
-        );
-        sealed
+        suspend(
+            &mut self.engine,
+            &Suspensions::at(&self.state_root),
+            request,
+        )
     }
 
     /// Resumes a Suspension as a new managed Machine, then destroys the Suspension.
-    ///
-    /// One Suspension resumes once: a second Instance from the same members would share a private
-    /// head's history and every secret the first one held. The claim keeps every other caller out
-    /// for the whole of it, and the mark keeps a later one out if this process does not finish.
     pub(super) fn resume_here(
         &mut self,
         request: &ResumeRequest,
     ) -> Result<MachineLaunch, SuspensionFailure> {
-        let store = |error: std::io::Error| SuspensionFailure::Store(error.to_string());
-        let suspensions = Suspensions::at(&self.state_root);
-        let mut claim = suspensions.claim_for(request)?;
-        let earlier = claim.mark().map_err(store)?;
-        // The same resume asked for again takes up its own launch, which the engine replays or
-        // finishes. Any other first needs to know that no Instance came of the earlier one.
-        let repeated = earlier.as_ref().is_some_and(|mark| mark.is_for(request));
-        // Whether nothing can have run from this Suspension before the launch below.
-        let mut first = true;
-        if let Some(mark) = earlier {
-            let takes_up = repeated && !mark.ran;
-            match self.launched(&mark) {
-                Launched::No => {}
-                Launched::Yes if takes_up => first = false,
-                Launched::Unsettled if takes_up => {
-                    // Written before the repeat can leave a record of its own: that record will
-                    // tell of the repeat, and must never be read as telling of the attempt
-                    // before it.
-                    if !mark.unsure {
-                        claim.mark_unsure().map_err(store)?;
-                    }
-                    first = false;
-                }
-                Launched::Yes => {
-                    suspensions
-                        .destroy_claimed(claim)
-                        .map_err(SuspensionFailure::Store)?;
-                    return Err(SuspensionFailure::Unknown);
-                }
-                Launched::Unsettled => return Err(busy()),
-            }
-        }
-        let opened = suspensions.open(&claim, request)?;
-        // A repeated resume keeps the mark it has: rewriting it could lose it to a crash while the
-        // earlier attempt's Instance runs.
-        if !repeated {
-            claim.write(&Mark::of(request)).map_err(store)?;
-        }
-        let launch = match self.engine.launch_machine(opened.launch(request)) {
-            Ok(launch) => launch,
-            Err(failure) => {
-                // Only the failure of a launch nothing came before says the Suspension is whole.
-                // After an attempt of unknown end, only a machine settles the resume.
-                if first && left_nothing(&failure) {
-                    claim.clear().map_err(store)?;
-                }
-                return Err(failure.into());
-            }
-        };
-        // The Instance runs, and its caller needs the answer whatever happens to the Suspension.
-        // One that could not be destroyed stays marked as spent, and the sweep tries again.
-        if let Err(error) = claim
-            .mark_ran()
-            .map_err(|error| error.to_string())
-            .and_then(|()| suspensions.destroy_claimed(claim))
-        {
-            eprintln!("soma: a resumed suspension could not be destroyed yet: {error}");
-        }
-        Ok(launch)
+        resume(
+            &mut self.engine,
+            &Suspensions::at(&self.state_root),
+            request,
+        )
     }
 
     /// Destroys a Suspension without resuming it.
     pub(super) fn destroy_here(&self, suspension_id: &str) -> Result<(), SuspensionFailure> {
         Suspensions::at(&self.state_root).destroy(suspension_id)
     }
+}
 
-    /// Reads from the Instance's own record whether the marked launch produced it.
-    fn launched(&mut self, mark: &Mark) -> Launched {
-        if mark.ran {
-            return Launched::Yes;
+fn store(error: impl std::fmt::Display) -> SuspensionFailure {
+    SuspensionFailure::Store(error.to_string())
+}
+
+fn settle_interrupted<B: Backend, S: StateStore>(
+    engine: &mut Engine<B, S>,
+    suspensions: &Suspensions,
+) {
+    for (mut claim, mark) in suspensions.interrupted() {
+        let settled = match launched(engine, claim.id(), &mark) {
+            Launched::No => claim.clear().map_err(|error| error.to_string()),
+            Launched::Yes => suspensions.destroy_claimed(claim),
+            Launched::Unsettled => continue,
+        };
+        if let Err(error) = settled {
+            eprintln!("soma: an interrupted resume could not be settled: {error}");
         }
-        let record = self
-            .engine
-            .launch_settlement(&mark.instance_id, &mark.operation_id);
-        settled(mark, record.ok())
     }
+}
+
+/// Suspends an Instance, or answers the suspension that already did under the same operation.
+///
+/// The Suspension's identity follows from the request, so a caller that lost the answer sends the
+/// request again and is told what the first attempt sealed.
+fn suspend<B: Backend, S: StateStore>(
+    engine: &mut Engine<B, S>,
+    suspensions: &Suspensions,
+    request: &SuspendRequest,
+) -> Result<Suspended, SuspensionFailure> {
+    let started = std::time::Instant::now();
+    let id = suspension_id(request);
+    // Held to the end, so an attempt still under way is neither disturbed nor read as over.
+    let staging = suspensions.stage(id).map_err(|error| {
+        if error.kind() == ErrorKind::WouldBlock {
+            SuspensionFailure::Managed(ManagedFailure::StateStore(StateStoreFailureKind::Conflict))
+        } else {
+            store(error)
+        }
+    })?;
+    if let Some(receipt) = engine.suspension_receipt(&request.instance_id, &request.operation_id)? {
+        ended_suspended(&receipt)?;
+        return suspensions.sealed(id, request, &receipt, now_unix());
+    }
+    // The Instance was launched again and the operation used again, while the Suspension the pair
+    // named before is still here. Nothing is read: its members would have nowhere to go.
+    if suspensions.uses(id) {
+        return Err(ManagedFailure::State(ManagedStateError::OperationConflict).into());
+    }
+    let suspended = engine.suspend_machine(&engine_request(request, staging.path()))?;
+    ended_suspended(suspended.receipt())?;
+    let read = started.elapsed();
+    let sealed = suspensions.seal(id, &staging, request, suspended.receipt());
+    eprintln!(
+        "soma: suspension of {} read in {} ms, sealed in {} ms",
+        request.instance_id.as_str(),
+        read.as_millis(),
+        started.elapsed().saturating_sub(read).as_millis()
+    );
+    sealed
+}
+
+/// A read that started and failed ends the Instance with a Failed receipt: the machine is gone and
+/// there is nothing to seal.
+fn ended_suspended(receipt: &soma::ExecutionReceipt) -> Result<(), SuspensionFailure> {
+    if receipt.terminal_status() == &TerminalStatus::Suspended {
+        Ok(())
+    } else {
+        Err(SuspensionFailure::Lost(Box::new(receipt.clone())))
+    }
+}
+
+/// Resumes a Suspension as a new managed Machine, then destroys the Suspension.
+///
+/// One Suspension resumes once: a second Instance from the same members would share a private
+/// head's history and every secret the first one held. The claim keeps every other caller out
+/// for the whole of it, and the mark keeps a later one out if this process does not finish.
+fn resume<B: Backend, S: StateStore>(
+    engine: &mut Engine<B, S>,
+    suspensions: &Suspensions,
+    request: &ResumeRequest,
+) -> Result<MachineLaunch, SuspensionFailure> {
+    let mut claim = suspensions.claim_for(request)?;
+    let earlier = claim.mark().map_err(store)?;
+    // The same resume asked for again takes up its own launch, which the engine replays or
+    // finishes, or refuses once it produced a machine this request does not exactly repeat. Any
+    // other first needs to know that no Instance came of the earlier one.
+    let repeated = earlier.as_ref().is_some_and(|mark| mark.is_for(request));
+    // Whether nothing can have run from this Suspension before the launch below.
+    let mut first = true;
+    if let Some(mark) = earlier {
+        let takes_up = repeated && !mark.ran;
+        match launched(engine, claim.id(), &mark) {
+            Launched::No => {}
+            Launched::Yes if takes_up => first = false,
+            Launched::Unsettled if takes_up => {
+                // Written before the repeat can leave a record of its own: that record will
+                // tell of the repeat, and must never be read as telling of the attempt
+                // before it.
+                if !mark.unsure {
+                    claim.mark_unsure().map_err(store)?;
+                }
+                first = false;
+            }
+            Launched::Yes => {
+                suspensions
+                    .destroy_claimed(claim)
+                    .map_err(SuspensionFailure::Store)?;
+                return Err(SuspensionFailure::Unknown);
+            }
+            Launched::Unsettled => return Err(busy()),
+        }
+    }
+    let opened = suspensions.open(&claim, request)?;
+    // A repeated resume keeps the mark it has: rewriting it could lose it to a crash while the
+    // earlier attempt's Instance runs.
+    if !repeated {
+        claim.write(&Mark::of(request)).map_err(store)?;
+    }
+    let launch = match engine.launch_machine(opened.launch(request)) {
+        Ok(launch) => launch,
+        Err(failure) => {
+            // Only the failure of a launch nothing came before says the Suspension is whole.
+            // After an attempt of unknown end, only a machine settles the resume.
+            if first && left_nothing(&failure) {
+                claim.clear().map_err(store)?;
+            }
+            return Err(failure.into());
+        }
+    };
+    // The Instance runs, and its caller needs the answer whatever happens to the Suspension.
+    // One that could not be destroyed stays marked as spent, and the sweep tries again.
+    if let Err(error) = claim
+        .mark_ran()
+        .map_err(|error| error.to_string())
+        .and_then(|()| suspensions.destroy_claimed(claim))
+    {
+        eprintln!("soma: a resumed suspension could not be destroyed yet: {error}");
+    }
+    Ok(launch)
+}
+
+/// Reads from the Instance's own record whether the marked launch produced it from `id`.
+fn launched<B: Backend, S: StateStore>(
+    engine: &mut Engine<B, S>,
+    id: SuspensionId,
+    mark: &Mark,
+) -> Launched {
+    if mark.ran {
+        return Launched::Yes;
+    }
+    let record = engine.resume_settlement(&mark.instance_id, &mark.operation_id, &id.hex());
+    settled(mark, record.ok())
 }
 
 /// What a mark and its Instance's record, when one could be read, say of the marked launch.
@@ -182,15 +246,41 @@ fn settled(mark: &Mark, record: Option<LaunchSettlement>) -> Launched {
 
 /// Whether the failure of a launch that nothing came before left no Instance behind it.
 ///
-/// A launch that began and failed says so with a failed receipt whose cleanup is complete. Any
-/// other failure refused the launch before it was admitted.
+/// A launch the backend was asked for and refused says so with a failed receipt whose cleanup is
+/// complete. One the backend answered with a machine ran a guest from the Suspension's memory,
+/// whatever then kept the machine from being published, so it never says so. Any other failure
+/// refused the launch before the backend was asked for a machine.
 fn left_nothing(failure: &ManagedFailure) -> bool {
     match failure {
         ManagedFailure::Operation(failure) => {
             let receipt = failure.receipt();
-            receipt.terminal_status() == &TerminalStatus::Failed && receipt.cleanup().is_complete()
+            matches!(receipt.workload(), WorkloadEvidence::Unresolved { .. })
+                || (receipt.terminal_status() == &TerminalStatus::Failed
+                    && receipt.cleanup().is_complete()
+                    && refused_by_the_backend(failure.kind()))
         }
-        _ => true,
+        ManagedFailure::State(_)
+        | ManagedFailure::StateStore(_)
+        | ManagedFailure::ReplayUnavailable(_)
+        | ManagedFailure::Backend(_) => true,
+    }
+}
+
+/// Whether a failed launch is one the backend itself failed. A store failure is not: it takes the
+/// place of whatever failed the launch.
+const fn refused_by_the_backend(kind: RunFailureKind) -> bool {
+    match kind {
+        RunFailureKind::Backend { phase, .. } => {
+            matches!(phase, FailurePhase::Resolution | FailurePhase::Launch)
+        }
+        RunFailureKind::LaunchClaimed
+        | RunFailureKind::ObservationMismatch
+        | RunFailureKind::StateStore { .. }
+        | RunFailureKind::CleanupIncomplete
+        | RunFailureKind::TimedOut
+        | RunFailureKind::OutputLimitExceeded
+        | RunFailureKind::Interrupted
+        | RunFailureKind::SpawnFailed { .. } => false,
     }
 }
 

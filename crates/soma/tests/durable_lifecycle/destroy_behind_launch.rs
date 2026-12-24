@@ -9,8 +9,9 @@ use std::{
 };
 
 use soma::{
-    DestroyMachineRequest, Engine, MachineLaunch, ManagedFailure, ManagedStateError,
-    MemoryStateStore, RunFailureKind, StateStore, StateStoreFailureKind, TerminalStatus,
+    DestroyMachineRequest, Engine, LaunchSettlement, MachineLaunch, ManagedFailure,
+    ManagedStateError, MemoryStateStore, RunFailureKind, StateStore, StateStoreFailureKind,
+    TerminalStatus,
 };
 
 use crate::{
@@ -73,6 +74,11 @@ fn a_destroy_that_gives_up_behind_a_launch_keeps_the_launch_from_publishing() {
     assert_eq!(unpublished.kind(), RunFailureKind::LaunchClaimed);
     assert!(unpublished.receipt().cleanup().is_complete());
     assert_eq!(cleanups(&calls), 1, "the launch releases what it built");
+    // The backend had answered with a machine, so its guest ran whatever became of the launch.
+    assert_eq!(
+        engine.launch_settlement(&instance(), &operation('1')),
+        Ok(LaunchSettlement::Unsettled)
+    );
 
     // The launch ended its own record, so nothing is left launching for a caller to wait on:
     // the same create is answered with the failure's receipt, every time it is sent.

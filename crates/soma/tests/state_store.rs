@@ -71,9 +71,16 @@ fn release_removes_only_the_revision_it_names_and_frees_the_key() {
         .release(&key, StateRevision::INITIAL)
         .expect_err("an absent key conflicts");
     assert_eq!(absent.kind(), StateStoreFailureKind::Conflict);
+
+    // A write made against the released record must not land on the one created after it.
+    let again = store.create(&key, record.clone()).expect("create again");
+    let late = store
+        .compare_exchange(&key, StateRevision::INITIAL, record)
+        .expect_err("the released record's revision is not used again");
+    assert_eq!(late.kind(), StateStoreFailureKind::Conflict);
     assert_eq!(
-        store.create(&key, record).expect("create again"),
-        StateRevision::INITIAL
+        store.load(&key).expect("load").expect("record").revision(),
+        again
     );
 }
 

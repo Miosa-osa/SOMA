@@ -23,13 +23,20 @@ pub struct LaunchMachineRequest {
     pub(super) machine_name: Option<MachineName>,
     pub(super) volume: Option<VolumeAttachment>,
     pub(super) windowed: bool,
-    pub(super) resume: Option<std::path::PathBuf>,
+    pub(super) resume: Option<ResumeSource>,
     pub(super) ephemeral_writeback: bool,
     pub(super) huge_pages: bool,
     pub(super) dedicated_cpu: bool,
     pub(super) eco_cpu: bool,
     pub(super) keep_alive: bool,
     pub(super) require_prepared: bool,
+}
+
+/// The Suspension a launch resumes: which one it is, and where its members were decrypted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ResumeSource {
+    pub(super) suspension_id: String,
+    pub(super) directory: std::path::PathBuf,
 }
 
 /// The durable volume one Instance's machine binds, as the host resolved it.
@@ -90,21 +97,31 @@ impl LaunchMachineRequest {
         &self.instance_id
     }
 
-    /// This request resuming the Suspension decrypted into `directory` (ADR 0034).
+    /// This request resuming the Suspension `suspension_id`, decrypted into `directory` (ADR 0034).
     ///
     /// The machine is restored from that directory's members instead of from its Generation's
     /// snapshot; the Generation still names the artifacts, the shape and the contract, and a
-    /// backend that cannot restore one refuses the launch.
+    /// backend that cannot restore one refuses the launch. The identity is part of what the
+    /// launch is recorded as, so a repeat that names another Suspension is another request.
     #[must_use]
-    pub fn with_resume(mut self, directory: impl Into<std::path::PathBuf>) -> Self {
-        self.resume = Some(directory.into());
+    pub fn with_resume(
+        mut self,
+        suspension_id: impl Into<String>,
+        directory: impl Into<std::path::PathBuf>,
+    ) -> Self {
+        self.resume = Some(ResumeSource {
+            suspension_id: suspension_id.into(),
+            directory: directory.into(),
+        });
         self
     }
 
     /// The decrypted Suspension this launch resumes, when it resumes one.
     #[must_use]
     pub fn resume(&self) -> Option<&std::path::Path> {
-        self.resume.as_deref()
+        self.resume
+            .as_ref()
+            .map(|resume| resume.directory.as_path())
     }
 
     /// This request with a network whose egress can be opened and closed after launch.

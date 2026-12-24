@@ -11,21 +11,21 @@ use soma::{InstanceId, StateRevision, StateStore, StateStoreFailureKind};
 use super::{FileStateStore, INSTANCE, TempRoot, instance, record};
 use crate::file_store::layout::{LOCK_DIRECTORY, revision_path};
 
-fn revision(value: u64) -> StateRevision {
-    StateRevision::new(value).expect("revision")
-}
-
-/// The record the store holds after a create and two replacements, at revision 3.
+/// The record the store holds after a create and two replacements.
 fn terminal_record(store: &mut FileStateStore, instance_id: &InstanceId) -> StateRevision {
-    store
+    let launching = store
         .create(instance_id, record(b"launching"))
         .expect("create");
-    store
-        .compare_exchange(instance_id, StateRevision::INITIAL, record(b"active"))
+    let active = store
+        .compare_exchange(instance_id, launching, record(b"active"))
         .expect("activate");
     store
-        .compare_exchange(instance_id, revision(2), record(b"terminal"))
+        .compare_exchange(instance_id, active, record(b"terminal"))
         .expect("terminate")
+}
+
+fn before(current: StateRevision) -> StateRevision {
+    StateRevision::new(current.get() - 1).expect("revision")
 }
 
 #[test]
@@ -39,11 +39,22 @@ fn a_release_removes_every_revision_and_the_instance_directory() {
     assert!(!root.path().join(INSTANCE).exists());
     assert!(store.load(&instance()).expect("load").is_none());
     assert!(store.list().expect("list").is_empty());
+    let again = store
+        .create(&instance(), record(b"again"))
+        .expect("a released identity may be created again");
+    // A write made against the released record, by a caller that read it without the turn, must
+    // not land on the record created after it. A count from one used every revision twice.
+    let late = store
+        .compare_exchange(&instance(), before(before(current)), record(b"stale"))
+        .expect_err("the revision was the released record's");
+    assert_eq!(late.kind(), StateStoreFailureKind::Conflict);
     assert_eq!(
         store
-            .create(&instance(), record(b"again"))
-            .expect("a released identity may be created again"),
-        StateRevision::INITIAL
+            .load(&instance())
+            .expect("load")
+            .expect("kept")
+            .revision(),
+        again
     );
 }
 
@@ -54,7 +65,7 @@ fn a_release_of_a_revision_that_is_not_current_or_of_nothing_conflicts_and_keeps
     let current = terminal_record(&mut store, &instance());
 
     let stale = store
-        .release(&instance(), revision(2))
+        .release(&instance(), before(current))
         .expect_err("a stale revision is not released");
     assert_eq!(stale.kind(), StateStoreFailureKind::Conflict);
     let kept = store.load(&instance()).expect("load").expect("kept");
@@ -76,7 +87,7 @@ fn a_release_removes_a_superseded_revision_a_crash_left_behind() {
     let current = terminal_record(&mut store, &instance());
     // A crash between a replacement and its prune leaves the older revision beside the new one.
     fs::write(
-        revision_path(root.path(), &instance(), revision(2)),
+        revision_path(root.path(), &instance(), before(current)),
         b"active",
     )
     .expect("inject the revision a prune would have removed");
@@ -90,14 +101,14 @@ fn a_release_removes_a_superseded_revision_a_crash_left_behind() {
 fn a_release_never_removes_a_record_the_store_cannot_read() {
     let root = TempRoot::new("release-corrupt");
     let mut store = FileStateStore::open(root.path()).expect("open state store");
-    store
+    let first = store
         .create(&instance(), record(b"terminal"))
         .expect("create");
-    let path = revision_path(root.path(), &instance(), StateRevision::INITIAL);
+    let path = revision_path(root.path(), &instance(), first);
     fs::write(&path, b"").expect("truncate the current revision");
 
     let error = store
-        .release(&instance(), StateRevision::INITIAL)
+        .release(&instance(), first)
         .expect_err("an unreadable record is not released");
 
     assert_eq!(error.kind(), StateStoreFailureKind::Corrupt);
@@ -194,9 +205,9 @@ fn cycle_root() -> (TempRoot, u32) {
 /// One sandbox's writes, sized like host-04's records (a terminal one was 5.4 KB).
 fn cycle_once(store: &mut FileStateStore, id: &InstanceId) -> StateRevision {
     let sized = |bytes: usize| record(&vec![b'x'; bytes]);
-    store.create(id, sized(2_000)).expect("launching");
+    let launching = store.create(id, sized(2_000)).expect("launching");
     let active = store
-        .compare_exchange(id, StateRevision::INITIAL, sized(4_000))
+        .compare_exchange(id, launching, sized(4_000))
         .expect("active");
     let terminating = store
         .compare_exchange(id, active, sized(4_500))

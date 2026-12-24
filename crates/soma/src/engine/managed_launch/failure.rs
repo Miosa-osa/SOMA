@@ -42,6 +42,10 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         })
     }
 
+    /// Rolls a failed launch back and records its end.
+    ///
+    /// `relaunched` says the launch, or an attempt of it this one was admitted over, may have run
+    /// a guest, so the record it leaves must not settle it as one that never ran.
     #[allow(
         clippy::too_many_arguments,
         reason = "failed launch preserves its complete transaction context"
@@ -81,9 +85,17 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         // it (ADR 0102). A launch admitted over an earlier attempt of itself keeps its record
         // launching instead: released, the record would read as a launch that never began, and
         // the attempt this one rolled back may have run. The same operation is still admitted
-        // again, and it or a destroy moves the record on (ADR 0105).
-        let end = if cleanup.complete && prior_stop.is_none() && built_nothing(kind) {
-            (!relaunched).then_some(None)
+        // again, and it or a destroy moves the record on (ADR 0105). Once a termination marked
+        // it nothing is admitted over it, so there it ends as any other failed launch does.
+        let unbuilt = cleanup.complete && prior_stop.is_none() && built_nothing(kind);
+        let end = if unbuilt && !relaunched {
+            Some(None)
+        } else if unbuilt
+            && self
+                .claimed_revision(&request.instance_id, intent)
+                .is_none()
+        {
+            None
         } else if cleanup.complete && self.reconcile_checkpoint_launch(intent, request, checkpoint)
         {
             Some(Some(prior_stop.map_or_else(

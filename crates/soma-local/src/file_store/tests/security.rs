@@ -1,6 +1,6 @@
 use std::fs;
 
-use soma::{StateRevision, StateStore, StateStoreFailureKind};
+use soma::{StateStore, StateStoreFailureKind};
 
 use super::{FileStateStore, INSTANCE, TempRoot, instance, record};
 use crate::file_store::layout::{instance_lock_path, revision_path};
@@ -29,10 +29,10 @@ fn symlinked_root_instance_and_revision_paths_are_rejected() {
     assert_eq!(instance_error.kind(), StateStoreFailureKind::Corrupt);
     fs::remove_file(real_root.join(INSTANCE)).expect("remove instance link");
 
-    store
+    let first = store
         .create(&instance(), record(b"committed"))
         .expect("create state");
-    let revision = revision_path(&real_root, &instance(), StateRevision::INITIAL);
+    let revision = revision_path(&real_root, &instance(), first);
     let external_revision = base.path().join("external-revision");
     fs::write(&external_revision, b"replacement").expect("create external revision");
     fs::remove_file(&revision).expect("remove real revision");
@@ -48,10 +48,10 @@ fn symlinked_root_instance_and_revision_paths_are_rejected() {
 fn multiply_linked_revision_documents_fail_closed() {
     let root = TempRoot::new("hardlinked-revision");
     let mut store = FileStateStore::open(root.path()).expect("open state store");
-    store
+    let first = store
         .create(&instance(), record(b"committed"))
         .expect("create state");
-    let revision = revision_path(root.path(), &instance(), StateRevision::INITIAL);
+    let revision = revision_path(root.path(), &instance(), first);
     fs::hard_link(&revision, root.path().join("external-link")).expect("create external hard link");
 
     let error = store
@@ -68,7 +68,7 @@ fn state_directories_and_documents_are_owner_only() {
 
     let root = TempRoot::new("permissions");
     let mut store = FileStateStore::open(root.path()).expect("open state store");
-    store
+    let first = store
         .create(&instance(), record(b"private"))
         .expect("create state");
 
@@ -88,14 +88,10 @@ fn state_directories_and_documents_are_owner_only() {
         .expect("lock metadata")
         .permissions()
         .mode();
-    let revision_mode = fs::metadata(revision_path(
-        root.path(),
-        &instance(),
-        StateRevision::INITIAL,
-    ))
-    .expect("revision metadata")
-    .permissions()
-    .mode();
+    let revision_mode = fs::metadata(revision_path(root.path(), &instance(), first))
+        .expect("revision metadata")
+        .permissions()
+        .mode();
     assert_eq!(root_mode & 0o777, 0o700);
     assert_eq!(shard_directory_mode & 0o777, 0o700);
     assert_eq!(shard_file_mode & 0o777, 0o600);

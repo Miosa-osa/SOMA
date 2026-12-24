@@ -11,8 +11,15 @@ use crate::{
 /// A clone-shareable, process-local state store for tests and ephemeral development only.
 #[derive(Clone, Default)]
 pub struct MemoryStateStore {
-    records: Arc<Mutex<BTreeMap<InstanceId, StoredState>>>,
+    records: Arc<Mutex<Records>>,
     turns: Arc<Turns>,
+}
+
+#[derive(Default)]
+struct Records {
+    held: BTreeMap<InstanceId, StoredState>,
+    /// The highest revision any released record had, which a new record starts above.
+    released: Option<StateRevision>,
 }
 
 /// The Instances someone holds the turn for, and the signal that one was given back.
@@ -54,21 +61,24 @@ impl StateStore for MemoryStateStore {
         record: StateRecord,
     ) -> Result<StateRevision, StateStoreFailure> {
         let mut records = self.records.lock().map_err(|_| unavailable())?;
-        if records.contains_key(instance_id) {
+        if records.held.contains_key(instance_id) {
             return Err(conflict());
         }
-        records.insert(
-            instance_id.clone(),
-            StoredState::new(StateRevision::INITIAL, record),
-        );
-        Ok(StateRevision::INITIAL)
+        let first = match records.released {
+            Some(released) => released.next()?,
+            None => StateRevision::INITIAL,
+        };
+        records
+            .held
+            .insert(instance_id.clone(), StoredState::new(first, record));
+        Ok(first)
     }
 
     fn load(&mut self, instance_id: &InstanceId) -> Result<Option<StoredState>, StateStoreFailure> {
         self.records
             .lock()
             .map_err(|_| unavailable())
-            .map(|records| records.get(instance_id).cloned())
+            .map(|records| records.held.get(instance_id).cloned())
     }
 
     fn compare_exchange(
@@ -78,7 +88,7 @@ impl StateStore for MemoryStateStore {
         replacement: StateRecord,
     ) -> Result<StateRevision, StateStoreFailure> {
         let mut records = self.records.lock().map_err(|_| unavailable())?;
-        let current = records.get_mut(instance_id).ok_or_else(conflict)?;
+        let current = records.held.get_mut(instance_id).ok_or_else(conflict)?;
         if current.revision() != expected {
             return Err(conflict());
         }
@@ -93,9 +103,10 @@ impl StateStore for MemoryStateStore {
         expected: StateRevision,
     ) -> Result<(), StateStoreFailure> {
         let mut records = self.records.lock().map_err(|_| unavailable())?;
-        match records.get(instance_id) {
+        match records.held.get(instance_id) {
             Some(current) if current.revision() == expected => {
-                records.remove(instance_id);
+                records.held.remove(instance_id);
+                records.released = records.released.max(Some(expected));
                 Ok(())
             }
             _ => Err(conflict()),
@@ -106,7 +117,7 @@ impl StateStore for MemoryStateStore {
         self.records
             .lock()
             .map_err(|_| unavailable())
-            .map(|records| records.keys().cloned().collect())
+            .map(|records| records.held.keys().cloned().collect())
     }
 
     fn turn(&self, instance_id: &InstanceId) -> Result<InstanceTurn, StateStoreFailure> {

@@ -7,9 +7,13 @@ use super::{
     LaunchIntent, LaunchMachineRequest, LockedLaunch, MachineLaunch, ManagedFailure, ManagedLaunch,
     ManagedStateError, Milestone, MilestoneKind, RunFailureKind, StateStore, TerminalStatus,
     WorkloadEvidence, append_failure, append_launch, append_milestone, launch_receipt,
-    operation_failure, store_operation_failure, validate_launch,
+    named::LaunchFingerprints, operation_failure, store_operation_failure, validate_launch,
 };
 use crate::engine::managed_state::is_store_conflict;
+
+/// What a launch whose backend answered with a machine records of itself when it then fails: the
+/// guest had started, so the failure must not settle as a launch that never ran.
+const MAY_HAVE_RUN: bool = true;
 
 impl<B: Backend, S: StateStore> Engine<B, S> {
     #[allow(
@@ -65,46 +69,11 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         {
             return Err(ManagedFailure::State(ManagedStateError::OperationConflict));
         }
-        let fingerprint = crate::fingerprint::launch(
-            &workload,
-            &request.instance_id,
-            request.machine_name.as_ref(),
-            &request.shape,
-            request.windowed,
-            request.eco_cpu,
-        );
-        let unbound_fingerprint = fingerprint;
-        let fingerprint = match &locked {
-            Some(LockedLaunch::Checkpoint {
-                checkpoint,
-                fork_source: Some(source),
-                ..
-            }) => {
-                self.validate_fork_source(source, request, &workload)?;
-                crate::fingerprint::fork(&unbound_fingerprint, checkpoint, source)
-            }
-            Some(LockedLaunch::Checkpoint {
-                checkpoint,
-                fork_source: None,
-                ..
-            }) => crate::fingerprint::restore(&unbound_fingerprint, checkpoint),
-            Some(LockedLaunch::Workspace(_)) => {
-                let volume = request
-                    .volume
-                    .as_ref()
-                    .ok_or(ManagedFailure::State(ManagedStateError::OperationConflict))?;
-                crate::fingerprint::workspace(&unbound_fingerprint, &volume.id)
-            }
-            None => unbound_fingerprint.clone(),
-        };
-        // What a stopped machine was allocated as does not say whether it was kept alive, so the
-        // start of one is matched against the launch before the option joins it.
-        let allocation = fingerprint;
-        let fingerprint = if request.keep_alive {
-            crate::fingerprint::kept_alive(&allocation)
-        } else {
-            allocation.clone()
-        };
+        let LaunchFingerprints {
+            unbound,
+            allocation,
+            request: fingerprint,
+        } = self.launch_fingerprints(request, &workload, locked.as_ref())?;
         let intent = LaunchIntent {
             operation_id: request.operation_id.clone(),
             machine_name: request.machine_name.clone(),
@@ -139,7 +108,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                     Some(LockedLaunch::Workspace(_)) => self.admit_workspace_start(
                         request,
                         &intent,
-                        [&allocation, &unbound_fingerprint],
+                        [&allocation, &unbound],
                         resolved_at,
                         &mut milestones,
                     )?,
@@ -175,7 +144,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         // declares one refuses to run without it.
         .with_volume(request.volume.as_ref())
         .with_windowed(request.windowed)
-        .with_resume(request.resume.as_deref())
+        .with_resume(request.resume())
         .with_ephemeral_writeback(request.ephemeral_writeback)
         .with_huge_pages(request.huge_pages)
         .with_dedicated_cpu(request.dedicated_cpu)
@@ -247,7 +216,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 workload,
                 milestones,
                 RunFailureKind::ObservationMismatch,
-                relaunched,
+                MAY_HAVE_RUN,
             ));
         };
         // What a launch that cannot publish its machine rolls it back with.
@@ -289,7 +258,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 workload,
                 milestones,
                 RunFailureKind::LaunchClaimed,
-                relaunched,
+                MAY_HAVE_RUN,
             ));
         }
         Ok(MachineLaunch { receipt })
