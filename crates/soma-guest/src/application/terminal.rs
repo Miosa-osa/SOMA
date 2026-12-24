@@ -21,6 +21,15 @@ pub enum TerminalStatus {
     AgentFailed(i32),
 }
 
+impl TerminalStatus {
+    /// The [`Self::AgentFailed`] code of a command the agent refused before starting a process.
+    ///
+    /// The agent keeps serving. What it refused is a property of the command in this guest: an
+    /// account the guest does not have, or a program, argument, environment or directory outside
+    /// the agent's own bounds. Agents built before the constant was shared send the same number.
+    pub const AGENT_REFUSED_INVOCATION: i32 = 2;
+}
+
 /// A terminal status bound to the exact authenticated output byte counts.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TerminalReport {

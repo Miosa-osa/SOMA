@@ -127,7 +127,10 @@ pub(super) fn executed(
 /// other failure is read from a session whose next reply cannot be attributed to anything, and
 /// that one poisons.
 pub(super) const fn is_refusal(kind: BackendFailureKind) -> bool {
-    matches!(kind, BackendFailureKind::WorkloadRejected)
+    matches!(
+        kind,
+        BackendFailureKind::WorkloadRejected | BackendFailureKind::GuestAgentOutdated
+    )
 }
 
 /// Admits only one window of output.
@@ -177,6 +180,9 @@ const fn refusal(kind: FailureKind) -> BackendFailureKind {
         | FailureKind::InvalidLifecycle
         | FailureKind::InstanceMismatch => BackendFailureKind::ResourceConflict,
         FailureKind::CheckpointIncompatible => BackendFailureKind::CheckpointIncompatible,
+        // The worker's machine started nothing for this command and serves on.
+        FailureKind::CommandRefused => BackendFailureKind::WorkloadRejected,
+        FailureKind::GuestAgentOutdated => BackendFailureKind::GuestAgentOutdated,
         // The artifacts this host presented as prepared did not produce a machine.
         FailureKind::GenerationVerificationFailed | FailureKind::RestoreFailed => {
             BackendFailureKind::Unavailable

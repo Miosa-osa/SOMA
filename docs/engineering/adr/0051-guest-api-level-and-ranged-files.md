@@ -59,6 +59,10 @@ These are deliberate, and a caller that exceeds one gets a named refusal, never 
   So the new bound is guest API level 3, gated like the level 2 file operations: a command with an argument over 4096 bytes first learns the guest's level, once per session and only for such commands.
   A guest below level 3 is refused with nothing sent and the sandbox kept: the runner answers `422 GUEST_AGENT_OUTDATED`, not retryable, with `sandbox_alive`, the field and the 4096-byte limit, and says the Generation must be captured again with a newer agent.
   A larger argument therefore works only on a Generation captured with a level 3 agent.
+  Until a review found it by reading, that answer was given only for a machine the host process holds itself.
+  In a jail the worker took the refusal for a failed exchange and ended the machine, so the caller read a retryable outage and lost the sandbox.
+  The worker now names the refusal to its supervisor (`GuestAgentOutdated` in `soma_vmm::FailureKind`), keeps the machine, and both roads give the same answer.
+  The loopback listener answers `422 guest_agent_outdated`, a code it already had.
 - The loopback `commands` route answers `413 command_too_large`, not retryable, and the message states both limits.
   The public runner already answered `413 RUNNER_COMMAND_TOO_LARGE` with the field and the limit.
   Before this change the loopback route answered a generic 400, and the control plane turned that into a retryable agent outage.

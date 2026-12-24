@@ -1,4 +1,4 @@
-use crate::{FailureKind, InstanceId, Machine};
+use crate::{FailureKind, InstanceId, Machine, Recovery};
 
 use super::{
     fixtures::{execute, launch, stop},
@@ -79,6 +79,26 @@ fn failed_resume_stays_reclaimable_and_is_not_replayed_as_success() {
         FailureKind::InvalidLifecycle
     );
     machine.stop(stop([0x43; 16])).unwrap();
+}
+
+/// A command that certainly started nothing is told apart from one nobody can vouch for.
+#[test]
+fn a_refused_command_keeps_the_machine_serving() {
+    for (stage, kind) in [
+        (TestStage::CommandRefused, FailureKind::CommandRefused),
+        (TestStage::AgentOutdated, FailureKind::GuestAgentOutdated),
+    ] {
+        let mut machine = Machine::with_platform(DeterministicPlatform::failing_at(stage));
+        machine.launch(launch()).unwrap();
+        for operation in [0x48, 0x49] {
+            let refused = machine.execute(execute([operation; 16])).unwrap_err();
+            assert_eq!(refused.kind(), kind);
+            assert_eq!(refused.recovery(), Recovery::DoNotRetry);
+            assert!(!machine.is_lost());
+        }
+        machine.pause(launch().instance_id()).unwrap();
+        machine.stop(stop([0x47; 16])).unwrap();
+    }
 }
 
 /// A worker ends with a machine that is lost, so a refusal and a launch that failed are not that.

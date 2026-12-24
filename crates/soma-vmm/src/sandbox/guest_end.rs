@@ -66,6 +66,12 @@ pub(super) fn ended(end: GuestEnd) {
     if EXIT_ON_GUEST_END.load(Ordering::Acquire) {
         std::process::exit(status(end));
     }
+    observed(end);
+}
+
+/// Called instead when an operation met the end and its caller is still to be answered: a worker
+/// exits with [`peek_observed`]'s status once it has answered.
+pub(super) fn observed(end: GuestEnd) {
     OBSERVED.store(u8::try_from(status(end)).unwrap_or(0), Ordering::Release);
 }
 

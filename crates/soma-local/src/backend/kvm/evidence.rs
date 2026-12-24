@@ -156,7 +156,8 @@ pub(super) fn command_parts(request: &ExecutionRequest<'_>) -> Option<CommandPar
 /// the invocation is refused rather than a process described. Reporting it as an exit code would
 /// call a command that never ran one that ran and finished, and reporting nothing at all leaves
 /// the engine unable to tell a refusal from a lost machine. `AgentFailed` is the agent itself
-/// failing, which no status describes, so it becomes a guest failure.
+/// failing, which no status describes, so it becomes a guest failure. An invocation the agent
+/// refused is not that and does not come here: the session reports it as a refusal.
 pub(super) const fn command_status(status: TerminalStatus) -> Option<CommandStatus> {
     match status {
         TerminalStatus::Exited(code) => Some(CommandStatus::Exited { code }),

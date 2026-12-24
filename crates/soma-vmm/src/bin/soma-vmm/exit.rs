@@ -20,12 +20,15 @@ pub const UNCONTAINED: i32 = 4;
 /// This is a distinct status rather than a clean one, because losing a supervisor is not the
 /// ordered end of a lifecycle and must not be recorded as one.
 pub const SUPERVISOR_GONE: i32 = 7;
-/// The guest shut the machine down from inside. The sandbox chooses it and exits with it, as
+/// The guest shut the machine down from inside. The sandbox exits with it, or the session does
+/// once it has answered the operation that met the end, as
 /// `soma_vmm::sandbox::guest_end::GUEST_POWER_OFF_STATUS`.
 pub const GUEST_POWER_OFF: i32 = 8;
 /// The guest restarted the machine from inside, as `GUEST_REBOOT_STATUS`.
 pub const GUEST_REBOOT: i32 = 9;
-/// An operation on the machine failed and ended it, so this worker holds nothing any more.
+/// An operation on the machine failed and ended it, so this worker holds nothing any more. A guest
+/// that resets its machine because the operation broke its session ends here too: nobody inside
+/// asked for that restart.
 pub const MACHINE_LOST: i32 = 10;
 /// The build target is not one this worker runs on.
 pub const UNSUPPORTED: i32 = 6;

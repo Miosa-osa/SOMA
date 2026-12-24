@@ -160,6 +160,33 @@ fn a_worker_that_predates_the_request_refuses_it_and_the_handle_stays_usable() {
 }
 
 #[test]
+fn a_command_the_worker_refused_reads_as_the_refusal_and_keeps_the_handle() {
+    for (named, read) in [
+        ("CommandRefused", BackendFailureKind::WorkloadRejected),
+        ("GuestAgentOutdated", BackendFailureKind::GuestAgentOutdated),
+    ] {
+        for streaming in [false, true] {
+            let (supervisor, far) = ControlSocket::pair().expect("pair");
+            let mut jailed = Jailed::for_test(supervisor);
+            let _worker = worker(
+                far,
+                vec![format!(
+                    "failure kind={named} phase=Execute recovery=DoNotRetry \
+                     cleanup=NotRequired milestones=none"
+                )],
+            );
+            let outcome = if streaming {
+                jailed.execute_streaming(&command(), &mut |_, _| panic!("no chunk"))
+            } else {
+                jailed.execute(&command())
+            };
+            assert_eq!(outcome.err(), Some(read), "{named} {streaming}");
+            assert!(!jailed.poisoned, "{named} {streaming}");
+        }
+    }
+}
+
+#[test]
 fn a_worker_that_goes_silent_poisons_the_handle() {
     let (supervisor, far) = ControlSocket::pair().expect("pair");
     let mut jailed = Jailed::for_test(supervisor);

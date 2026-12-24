@@ -1,13 +1,31 @@
-use crate::{ExitStatus, Recovery};
+use crate::{ExitStatus, FailureKind, Recovery};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct PlatformFailure {
     recovery: Recovery,
+    refusal: Option<FailureKind>,
 }
 
 impl PlatformFailure {
     pub(crate) const fn new(recovery: Recovery) -> Self {
-        Self { recovery }
+        Self {
+            recovery,
+            refusal: None,
+        }
+    }
+
+    /// A command that certainly started no process on a machine that serves on, by the kind its
+    /// caller reads. Every other failure is an outcome nobody can vouch for.
+    #[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
+    pub(crate) const fn command_refused(kind: FailureKind) -> Self {
+        Self {
+            recovery: Recovery::DoNotRetry,
+            refusal: Some(kind),
+        }
+    }
+
+    pub(crate) const fn refusal(self) -> Option<FailureKind> {
+        self.refusal
     }
 
     pub(crate) const fn recovery(self) -> Recovery {

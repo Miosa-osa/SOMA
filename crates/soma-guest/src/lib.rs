@@ -113,3 +113,12 @@ pub use application::{WorkspaceAction, WorkspaceOutcome};
 /// through the keyboard-controller reset, and prints this line first for a shutdown: the host
 /// reads it on the console at the reset and treats the end as a power-off, not a restart.
 pub const POWER_OFF_LINE: &str = "soma-guest-agent: power off";
+
+/// The console lines a guest agent prints when a restart is asked for inside its guest.
+///
+/// The agent also resets the machine when its session with the host breaks, and prints neither
+/// then, which is how the host tells the two resets apart after an operation failed.
+pub const RESTART_REQUEST_LINES: [&str; 2] = [
+    "soma-guest-agent: guest requested Restart",
+    "soma-guest-agent: guest requested CtrlAltDel",
+];

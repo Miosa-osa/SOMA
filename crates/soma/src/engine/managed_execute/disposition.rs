@@ -9,18 +9,19 @@
 //! The line runs between outcomes somebody observed and outcomes nobody did. The guest agent
 //! answers one command at a time over the authenticated session, and it kills and reaps each
 //! command's whole process group before it reports the command's status, so a status from the
-//! agent is proof that the agent is alive and holds nothing of that command. A refusal means the
-//! command never reached the machine at all. Neither leaves work behind. Everything else - a
+//! agent is proof that the agent is alive and holds nothing of that command. A refusal means no
+//! process was started for the command, by the runtime or by the agent. Neither leaves work behind. Everything else - a
 //! dead session, a wedged agent, evidence that did not survive validation - leaves a machine
 //! whose state is unknown, and an unknown machine is released.
 
 /// What one failed execute operation leaves behind.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum CommandDisposition {
-    /// The backend would not carry the command as far as the machine.
+    /// The command was refused before anything ran it.
     ///
-    /// The command violated a bound the runtime applies before it runs anything, so nothing was
-    /// created and nothing was started. The machine was never addressed.
+    /// Either the runtime applied a bound of its own and never addressed the machine, or the
+    /// guest agent answered that it would not start the command, as for a user the guest does not
+    /// have. Nothing was started, and whoever refused is still there.
     RefusedBeforeRun,
     /// The guest agent could not start the program, so no process ever existed.
     ///

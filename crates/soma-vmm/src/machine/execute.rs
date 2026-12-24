@@ -76,9 +76,13 @@ impl Machine {
         let outcome = match self.platform.execute_streaming(request, guest, sink) {
             Ok(outcome) => outcome,
             Err(failure) => {
-                self.lose();
+                // Only a command that certainly started nothing leaves the machine serving.
+                let refusal = failure.refusal();
+                if refusal.is_none() {
+                    self.lose();
+                }
                 return Err(Failure::new(
-                    FailureKind::ExecuteFailed,
+                    refusal.unwrap_or(FailureKind::ExecuteFailed),
                     FailurePhase::Execute,
                     failure.recovery(),
                     Milestones::default(),

@@ -66,6 +66,10 @@ Response fields and error codes are held to the rule above by each route's integ
 These rules belong to the public runner under `/api/v1` and to its feed and journal with the control plane, so they are versioned by the runner protocol and not by `soma-api-version`.
 A runner that enforces them names protocol 2 in the `soma-runner-protocol` header (ADRs 0088 and 0089).
 
+A feed line that does not name its event, because it is not JSON, is not UTF-8 or runs past 64 KiB, may have been a revoke, so the runner asks for a full snapshot and answers every create, restore and fork `503 feed_stale` until it has ended, at most once a minute for such lines.
+A line of that sort that arrives while a full snapshot is awaited or under way does so only if that snapshot has not opened within a minute, or has not ended within five ([ADR 0112](../../engineering/adr/0112-runner-streams-journal-feed-and-intake-bounds.md)).
+The line was skipped before, or only ended the connection, and the refusal and its code are the ones the runner already gave for a revoke it could not read.
+
 A `key_upsert` feed event may carry `scopes`, a list of scope strings.
 An absent or null `scopes` leaves the key unrestricted unless the runner's configuration sets `require_key_scopes` to `true`, in which case the key is refused on every route.
 That holds only for a key the feed has never stated scopes for: once it has, an upsert that leaves `scopes` out keeps the last scopes stated, so an omission does not widen a key the runner still remembers.
@@ -394,10 +398,11 @@ No record holds the field, so it covers only the machine the request starts.
 A restore, a fork or a resume that leaves it out returns the machine to the 30 minute idle ceiling, whatever its create asked for, so a caller that keeps a sandbox alive states the field on each of them.
 A sandbox with a volume that is stopped and started again by a create is kept only when that create states the field, and it may state it whether or not the first create did.
 A guest that reboots is started again by the same machine host and stays kept, on a new root disk of its Generation.
+A machine that resets because an exchange with its guest failed is not a guest that reboots: it is not started again and reads `stopped` with the reason `machine_lost`.
 A sandbox that was restored, forked or resumed is not started again, because its saved disk would be missing: its host releases the machine, and the sandbox reads `stopped` with the reason `machine_lost` ([ADR 0090](../../engineering/adr/0090-keep-alive-required-preparation-and-prewarm-revision.md)).
 A sandbox that is started again has the volume it has at that moment, not the one its create named.
 If the volume was detached while the sandbox ran, or the host's volume store does not confirm that the sandbox has it attached, the machine is not started again and the sandbox reads `stopped` with the reason `machine_lost` ([ADR 0098](../../engineering/adr/0098-volume-destroy-names-its-instance-and-launch-ownership-switch.md)).
-The store is given up to 120 seconds in all to confirm it and to check and open the volume.
+The store is given up to 120 seconds in all to confirm it and to check and open the volume, and is asked again within that time while it answers that the volume is busy.
 A check of another volume on the host does not count against that; before, one that took longer than 10 seconds could lose the machine.
 The sandbox answers no other request until the restart is over, and a request that waited 120 seconds for it is refused and may be sent again.
 The volume keeps its data.
@@ -486,6 +491,8 @@ None of this was observed on a KVM host.
 The identity of a sandbox stays with its tenant for as long as the service has a record of the sandbox, which is about ten minutes after it was destroyed or its launch failed, and for as long as a volume of that tenant is bound to it.
 Until then it is refused to every other tenant.
 An identity that a request could not give back at once is given back by a sweep that runs every minute, or by a later one when the host daemon does not answer or the host has very many sandboxes ([ADR 0055](../../engineering/adr/0055-release-terminal-machine-records.md)).
+An identity that a request is still working on is not given back, also when that request went to another service on the same state root.
+That holds between services of this build only: stop an older service before this one starts on its state root.
 `POST /v1/volumes/destroy` erases the volume's data, so its `instance_id` must be the instance the volume is bound to.
 A request that names any other instance answers `409 VolumeInstanceMismatch`, is not retryable, and changes nothing.
 It is distinct from `409 VolumeBusy`, which is a volume a machine still holds.
@@ -494,7 +501,7 @@ A tenant is not: its first accepted destroy ends its ownership of the volume, so
 A tenant can read that answer as the destroy having happened only while the host has not rebooted, because a reboot can lose the record of the owner of a volume that still exists.
 After a reboot, attach the volume again before destroying it.
 While the host's volume root is not on its encrypted data mount, a destroy of a volume the host does not find is answered `409 VolumeEncryption`, because the volume may be on the disk that is not mounted.
-A destroy and an attach of one volume that arrive at one service together are served one after the other.
+A destroy and an attach of one volume that arrive together are served one after the other, at one service or at two services on one state root.
 The check is made by `soma-hostd`; [ADR 0098](../../engineering/adr/0098-volume-destroy-names-its-instance-and-launch-ownership-switch.md) records it.
 Before that change the route deleted the volume whatever instance the request named.
 
@@ -509,6 +516,9 @@ A volume belongs to the tenant whose attach the host accepted, and that tenant a
 An attach by another tenant answers `409 VolumeBusy`.
 An attach, a detach, a destroy or a read of a volume waits while that volume is checked, and not while another one is ([ADR 0053](../../engineering/adr/0053-durable-data-volume.md)).
 An attach that creates a volume also waits while the host creates another one, so that each is admitted on the free space the one before it left.
+An attach and a destroy of one volume are also served one at a time, whichever service on the host receives them, so a repeat waits for the request before it.
+Each of those waits ends after 60 seconds with `409 VolumeBusy`, whatever API version the request states; nothing was changed then, and the same request can be sent again.
+A host whose volume root lacks the room to copy the disk of a checkpoint and keep its reserve refuses the restore, the fork or the import before it copies, with the answer it gives when the copy itself fails.
 After a restart of the host daemon during a check, the volume can answer `409 VolumeBusy` until that check has ended.
 An attach of a volume that a running machine holds answers `409 VolumeBusy` as well, also for the sandbox that owns it; before, that answered `409 VolumeFsckFailed`.
 One that names a sandbox of another tenant is answered `404 machine_not_found` before the volume is looked at.
@@ -564,6 +574,7 @@ That is a known limit and waits for a decision, which ADR 0115 and the pending d
 
 From 1.18 `GET /v1/capacity` carries `volume_store`, what `soma-hostd` says about taking a new durable volume ([ADR 0100](../../engineering/adr/0100-host-facts-are-read-from-the-running-service.md)).
 It is an object of `encrypted`, `available_mib`, `reserve_mib` and `accepts_new_volumes`.
+`available_mib` leaves out what the restores, forks and imports under way may yet write to the root.
 `accepts_new_volumes` is true when the volume root is on the host's encrypted data mount and is not below its reserve, which is what an attach that creates a volume checks.
 `available_mib` is `null` when the daemon could not measure the root, and the daemon does not refuse a create for that.
 `volume_store` is `null` when `SOMA_HOSTD_SOCKET` is not set, when the daemon cannot be reached, when it does not answer within one second, and when it was built before it could answer, so a caller reads `null` as not known.
@@ -659,6 +670,13 @@ The bound is one count over both listeners, because the public runner forwards i
 `413 output_limit` and `504 guest_timeout` on `POST /v1/sandboxes/{instance}/commands` mean the command ran until the guest stopped it.
 The `result` of either refusal is the report a completed command returns, with `execution` reading `output_limit_exceeded` or `timed_out` and `stdout` and `stderr` holding what the command had written.
 Every other refusal of the route has a null `result`.
+`400 workload_rejected` on that route means that the command was refused before a process started, by the host or by the guest, and that the sandbox was kept.
+A `user` the guest does not have is the common cause, and sending the same command again does not help.
+The public runner answers `400 WORKLOAD_REJECTED` with `details.sandbox_alive`, on `exec` and as the closing `error` event of `exec/stream`.
+Before, a refusal by the guest was answered as a lost machine, `502 backend_failure` or `502 AGENT_UNAVAILABLE`, both retryable, and the sandbox was released.
+`422 guest_agent_outdated` (`GUEST_AGENT_OUTDATED` from the runner) keeps the sandbox too, in a jail as well as outside one: the guest's agent cannot carry an argument over 4096 bytes and was sent nothing ([ADR 0051](../../engineering/adr/0051-guest-api-level-and-ranged-files.md)).
+All of these codes existed before and are sent whatever API version a request states: a caller that knows none of the change reads a refusal it already handles, for a sandbox that is still there.
+The answer rests on the guest's own word, so it is no proof against a hostile workload that nothing ran ([ADR 0090](../../engineering/adr/0090-keep-alive-required-preparation-and-prewarm-revision.md)).
 `502 guest_interrupted` means the process that ran the command died and the sandbox was released, so it is not retryable; before, it said it was.
 `POST /v1/sandboxes/{instance}/stop` answers the same code as retryable, because the identical stop sent again records the sandbox as stopped ([ADR 0114](../../engineering/adr/0114-mcp-backend-choice-and-a-stop-that-may-be-sent-again.md)).
 

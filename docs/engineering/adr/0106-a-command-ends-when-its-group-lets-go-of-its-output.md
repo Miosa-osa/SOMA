@@ -78,7 +78,11 @@ A pass now visits the members in the order `/proc` lists them and not by ascendi
 
 - The agent opens the survivor list, `/etc/passwd`, `/etc/hosts`, the warm list and each file it warms without waiting, and takes only a regular file (`crates/soma-guest-agent/src/contained_read.rs`).
   Before, a FIFO at one of those paths held the agent, which serves every request on one thread.
-- A command that names a user is refused when `/etc/passwd` is not a regular file or is over 4 MiB.
+- A command that names a user is refused when `/etc/passwd` is not a regular file or is over 4 MiB, exactly as when the file has no such user.
+  The agent decides that before it starts a process, reports it as agent failure 2 (`TerminalStatus::AGENT_REFUSED_INVOCATION`) and serves on, so the sandbox is kept and the caller reads a refusal that is not retryable: `400 workload_rejected`, or `400 WORKLOAD_REJECTED` with `sandbox_alive` from the public runner.
+  The same holds for a program, argument, environment or working directory outside the agent's own bounds.
+  Before, the host read that report as a broken agent and released the sandbox, so a misspelt user name cost the caller its machine; a review found that by reading.
+  An agent failure for a process group the agent could not identify, or for an ending it could not name, still ends the sandbox, because something ran.
 - An `/etc/hosts` that is not a regular file or is over 4 MiB is left as it is, and the boot tuning line reports it.
   One that is not UTF-8 keeps its content when the `localhost` line is added at boot; before, that line replaced it.
 - A warm list that is not a regular file or is over 1 MiB is ignored, and the conventional paths are warmed.
@@ -152,6 +156,7 @@ The guest agent is built into each Generation.
 A Generation published before this change keeps the old agent and its rules, whatever the host runs, until it is rebuilt.
 A host therefore serves both behaviors at once while old Generations are in use, and a caller cannot tell from the answer which agent ran the command.
 Rolling the host back changes nothing for a Generation that already carries this agent.
+The number of the refused invocation is the one the agent already sent, so a host of this build keeps the sandbox with an older agent too, and an older host releases it whatever the agent.
 
 ## Evidence
 

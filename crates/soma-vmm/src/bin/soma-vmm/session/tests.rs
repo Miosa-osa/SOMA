@@ -40,3 +40,21 @@ fn a_session_outlives_the_receipt_window_and_ends_only_when_told() {
         .expect("shutdown");
     assert_eq!(served.join().expect("served"), 41);
 }
+
+/// The host starts a rebooted guest again and marks a shut down one by this status alone.
+#[test]
+fn a_worker_whose_operation_met_the_guests_own_end_exits_as_the_guest_ended_it() {
+    use soma_kvm::x86_64::GuestEnd;
+
+    use crate::exit;
+
+    assert_eq!(super::lost_status(None), exit::MACHINE_LOST);
+    assert_eq!(
+        super::lost_status(Some(GuestEnd::Reboot)),
+        exit::GUEST_REBOOT
+    );
+    assert_eq!(
+        super::lost_status(Some(GuestEnd::PowerOff)),
+        exit::GUEST_POWER_OFF
+    );
+}

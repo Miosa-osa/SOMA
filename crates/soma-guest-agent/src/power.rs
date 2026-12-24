@@ -66,6 +66,12 @@ impl Request {
             _ => None,
         }
     }
+
+    /// What the console is told of the request; the host reads a restart's
+    /// ([`soma_guest::RESTART_REQUEST_LINES`]).
+    fn announcement(self) -> String {
+        format!("guest requested {self:?}")
+    }
 }
 
 /// Installs the handlers and returns the read end the requests arrive on.
@@ -144,7 +150,7 @@ pub fn watch() {
 
 /// Ends the machine for a request from inside the guest.
 fn end(request: Request) -> ! {
-    console::report(&format!("guest requested {request:?}"));
+    console::report(&request.announcement());
     // SAFETY: `kill(-1, …)` from init signals every process except init itself.
     unsafe { libc::kill(-1, libc::SIGTERM) };
     let deadline = Instant::now() + GRACE;
@@ -249,6 +255,20 @@ mod tests {
             Some(Request::CtrlAltDel)
         );
         assert_eq!(Request::from_signal(libc::SIGHUP), None);
+    }
+
+    #[test]
+    fn only_a_restart_prints_a_line_the_host_reads_as_one() {
+        let lines = [
+            Request::Restart,
+            Request::CtrlAltDel,
+            Request::PowerOff,
+            Request::Halt,
+        ]
+        .map(|request| console::bounded_line(&request.announcement()));
+        let read = |line: &String| soma_guest::RESTART_REQUEST_LINES.contains(&line.trim_end());
+        assert!(lines[..2].iter().all(read));
+        assert!(!lines[2..].iter().any(read));
     }
 
     /// The test process is not init, so the request is read and never acted on.

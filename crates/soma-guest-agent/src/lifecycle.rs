@@ -35,7 +35,6 @@ pub const TERMINAL_BUDGET: Duration = Duration::from_secs(5);
 /// not the work behind it; a removal of a large tree takes as long as it takes.
 pub const OUTCOME_BUDGET: Duration = Duration::from_secs(5);
 
-const AGENT_FAILED_INVOCATION: i32 = 2;
 const AGENT_FAILED_PROCESS_GROUP: i32 = 3;
 
 type SendChunk<I> = fn(GuestControl<I>, Vec<u8>, Instant) -> Result<GuestControl<I>, ControlError>;
@@ -88,7 +87,10 @@ fn run_command<I: ControlIo>(
     let status = match completion {
         Ok(completion) => completion.status,
         Err(ExecutorFault::Sink) => return Err(Fault::Control),
-        Err(ExecutorFault::Invocation(_)) => TerminalStatus::AgentFailed(AGENT_FAILED_INVOCATION),
+        // Decided before the spawn, so the host may take it for a command that never started.
+        Err(ExecutorFault::Invocation(_)) => {
+            TerminalStatus::AgentFailed(TerminalStatus::AGENT_REFUSED_INVOCATION)
+        }
         Err(ExecutorFault::ProcessGroup) => TerminalStatus::AgentFailed(AGENT_FAILED_PROCESS_GROUP),
     };
     let control = timings::measure(Step::TerminalReport, || control.terminal(status, deadline))

@@ -11,7 +11,7 @@
 
 use std::time::Duration;
 
-use soma_guest::GuestCommand;
+use soma_guest::{GuestCommand, TerminalStatus};
 
 use super::memory::{MemoryError, MemoryLevel};
 use super::session::{BOOT_DEADLINE, FILE_CEILING, PTY_CEILING, Request, Response};
@@ -64,6 +64,9 @@ impl Session {
     ///
     /// Returns the terminal session failure when the guest is gone, the exchange times out, the
     /// reply is invalid, or an earlier uncertain operation already poisoned this session.
+    /// [`SessionError::GuestAgentOutdated`], [`SessionError::CommandRefused`] and
+    /// [`SessionError::GuestPaused`] are refusals of a command that started nothing, and leave the
+    /// session usable.
     pub fn execute(
         &mut self,
         command: GuestCommand,
@@ -77,7 +80,7 @@ impl Session {
             .send(Request::Execute(command))
             .map_err(|_| self.poison(SessionError::Gone))?;
         match self.await_response(deadline) {
-            Ok(Response::Executed(completed)) => Ok(*completed),
+            Ok(Response::Executed(completed)) => unless_refused(*completed, false),
             // Refused before anything was sent, so the answer is certain and the session stays.
             Ok(Response::ExecuteRefused) => Err(SessionError::GuestAgentOutdated),
             Ok(Response::GuestPaused) => Err(SessionError::GuestPaused),
@@ -112,11 +115,15 @@ impl Session {
             .send(Request::ExecuteStreaming(command))
             .map_err(|_| self.poison(SessionError::Gone))?;
         let end = std::time::Instant::now() + deadline;
+        let mut printed = false;
         loop {
             let remaining = end.saturating_duration_since(std::time::Instant::now());
             match self.await_response(remaining) {
-                Ok(Response::Output(source, bytes)) => on_output(source, &bytes),
-                Ok(Response::Executed(completed)) => return Ok(*completed),
+                Ok(Response::Output(source, bytes)) => {
+                    printed = true;
+                    on_output(source, &bytes);
+                }
+                Ok(Response::Executed(completed)) => return unless_refused(*completed, printed),
                 Ok(Response::ExecuteRefused) => return Err(SessionError::GuestAgentOutdated),
                 Ok(Response::GuestPaused) => return Err(SessionError::GuestPaused),
                 Ok(Response::Failed(error)) | Err(error) => return Err(self.poison(error)),
@@ -226,6 +233,26 @@ impl Session {
             Ok(Response::Failed(error)) | Err(error) => Err(self.poison(error)),
             Ok(_) => Err(self.poison(SessionError::Execute)),
         }
+    }
+}
+
+/// Reads the agent's refusal of an invocation as [`SessionError::CommandRefused`].
+///
+/// The guest is hostile and may send that after starting something. What it gains is what a
+/// workload has anyway: a process of its own in its own guest, as a detached one is, and a caller
+/// told about its own command by its own guest. The terminal report ended the exchange, so no
+/// later answer can be taken for this one. A refusal that follows output contradicts itself and is
+/// left as an agent failure, which ends the sandbox.
+fn unless_refused(completed: Completed, printed: bool) -> Result<Completed, SessionError> {
+    let refused = completed.status
+        == TerminalStatus::AgentFailed(TerminalStatus::AGENT_REFUSED_INVOCATION)
+        && !printed
+        && completed.stdout.is_empty()
+        && completed.stderr.is_empty();
+    if refused {
+        Err(SessionError::CommandRefused)
+    } else {
+        Ok(completed)
     }
 }
 

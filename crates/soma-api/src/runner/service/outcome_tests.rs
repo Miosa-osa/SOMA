@@ -21,6 +21,14 @@ fn every_outcome_the_sandbox_survived_names_its_code_and_says_the_sandbox_is_ali
             400,
             "EXEC_SPAWN_FAILED",
         ),
+        (
+            RunFailureKind::Backend {
+                phase: soma::FailurePhase::Command,
+                kind: BackendFailureKind::WorkloadRejected,
+            },
+            400,
+            "WORKLOAD_REJECTED",
+        ),
     ] {
         let error = run_failure_error(kind);
         assert_eq!((error.status, error.code), (status, code), "{kind:?}");

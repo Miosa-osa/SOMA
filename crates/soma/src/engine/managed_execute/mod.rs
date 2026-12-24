@@ -163,8 +163,8 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
 
     /// What one backend failure leaves behind.
     ///
-    /// A workload the runtime refuses is a request it would not carry to the machine at all, so
-    /// the machine was never addressed. Every other backend failure is either one the machine was
+    /// A workload that was refused started no process: the runtime would not carry it to the
+    /// machine, or the guest agent answered that it would not start it. Every other backend failure is either one the machine was
     /// in the middle of or one whose state nobody observed, and an unknown machine is released.
     ///
     /// `Unsupported` says two things, and the backend says which. A backend that cannot deliver a

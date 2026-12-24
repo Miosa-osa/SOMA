@@ -161,7 +161,7 @@ impl Platform for KvmPlatform {
                     bytes,
                 );
             })
-            .map_err(|error| PlatformFailure::new(faults::execute_recovery(error)))?;
+            .map_err(faults::execute_failure)?;
         let status = faults::exit_status(completed.status)
             .ok_or_else(|| PlatformFailure::new(Recovery::ReplaceMachine))?;
         Ok(PlatformExecution::completed(

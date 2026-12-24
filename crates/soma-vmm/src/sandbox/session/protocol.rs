@@ -164,6 +164,11 @@ pub enum SessionError {
     /// This refusal does not end the session: nothing reached the guest,
     /// so nothing about the session is uncertain.
     GuestAgentOutdated,
+    /// The guest's agent refused a command before it started a process, as for an account the
+    /// guest does not have.
+    ///
+    /// The agent answered and serves on, so this does not end the session either.
+    CommandRefused,
     /// The worker could not confirm a complete pause and ended the session.
     Pause,
     /// The worker could not confirm resume and ended the session.

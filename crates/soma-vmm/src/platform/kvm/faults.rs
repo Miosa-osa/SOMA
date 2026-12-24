@@ -7,9 +7,9 @@
 
 use soma_guest::TerminalStatus;
 
-use crate::platform::{ReadinessFailure, ReadinessProgress, ReadinessStep};
+use crate::platform::{PlatformFailure, ReadinessFailure, ReadinessProgress, ReadinessStep};
 use crate::sandbox::SessionError;
-use crate::{ExitStatus, Recovery};
+use crate::{ExitStatus, FailureKind, Recovery};
 
 /// What a caller should do about a machine that could not be restored.
 pub(super) const fn restore_recovery(error: SessionError) -> Recovery {
@@ -24,7 +24,21 @@ pub(super) const fn restore_recovery(error: SessionError) -> Recovery {
     }
 }
 
-/// What a caller should do about a command that produced no certain answer.
+/// What one command that produced no result leaves: a refusal the machine survives when it
+/// certainly started nothing, and otherwise a failure that ends the machine.
+pub(super) const fn execute_failure(error: SessionError) -> PlatformFailure {
+    match error {
+        SessionError::GuestAgentOutdated => {
+            PlatformFailure::command_refused(FailureKind::GuestAgentOutdated)
+        }
+        SessionError::CommandRefused => {
+            PlatformFailure::command_refused(FailureKind::CommandRefused)
+        }
+        _ => PlatformFailure::new(execute_recovery(error)),
+    }
+}
+
+/// What a caller should do about an operation that produced no certain answer.
 pub(super) const fn execute_recovery(error: SessionError) -> Recovery {
     match error {
         // Every one of these ends the session, and the sandbox thread releases the machine on
@@ -37,8 +51,11 @@ pub(super) const fn execute_recovery(error: SessionError) -> Recovery {
         | SessionError::Workspace
         | SessionError::Pause
         | SessionError::Resume => Recovery::ReplaceMachine,
-        // Nothing was sent and the session stands, but this guest refuses the same command again.
-        SessionError::GuestAgentOutdated | SessionError::GuestPaused => Recovery::DoNotRetry,
+        // Refused by a session that stands. The machine refuses every operation of a paused guest
+        // before it reaches the session, so that one is not met here.
+        SessionError::GuestAgentOutdated
+        | SessionError::CommandRefused
+        | SessionError::GuestPaused => Recovery::DoNotRetry,
         _ => Recovery::RepairHost,
     }
 }
@@ -69,6 +86,7 @@ pub(super) fn readiness(error: SessionError) -> ReadinessFailure {
         SessionError::Ready
         | SessionError::Execute
         | SessionError::GuestAgentOutdated
+        | SessionError::CommandRefused
         | SessionError::Pause
         | SessionError::Resume
         | SessionError::GuestPaused
@@ -93,8 +111,10 @@ pub(super) fn readiness(error: SessionError) -> ReadinessFailure {
 ///
 /// A command the guest could not start produced no process, so it has no exit code, but the
 /// agent that answered is alive and had nothing to run. That is a refusal with a name, and it
-/// travels as one. A command the agent itself could not carry out says the agent is not
-/// trustworthy, which no status describes, so it returns nothing and becomes a typed failure.
+/// travels as one. An invocation the agent refused never reaches here: the session reads it as
+/// [`SessionError::CommandRefused`]. Any other failure of the agent itself, a process group it
+/// could not identify or a refusal that followed output, says the agent is not trustworthy, which
+/// no status describes, so it returns nothing and becomes a typed failure.
 pub(super) const fn exit_status(status: TerminalStatus) -> Option<ExitStatus> {
     match status {
         TerminalStatus::Exited(code) => Some(ExitStatus::Code(code)),
@@ -116,20 +136,44 @@ pub(super) fn left_on_its_own<E>(exit: &Result<soma_kvm::x86_64::GuestExit, E>) 
 }
 
 /// The device's own answer, inside the platform's account of whether the session survived.
-pub(super) type MemoryAnswer = Result<
-    Result<crate::sandbox::MemoryLevel, crate::sandbox::MemoryError>,
-    super::PlatformFailure,
->;
+pub(super) type MemoryAnswer =
+    Result<Result<crate::sandbox::MemoryLevel, crate::sandbox::MemoryError>, PlatformFailure>;
 
 /// One exchange with the running machine's memory device.
 pub(super) fn memory(
     session: Option<&mut crate::sandbox::Session>,
     requested: Option<u64>,
 ) -> MemoryAnswer {
-    let session = session.ok_or_else(|| super::PlatformFailure::new(Recovery::RepairHost))?;
+    let session = session.ok_or_else(|| PlatformFailure::new(Recovery::RepairHost))?;
     match requested {
         Some(bytes) => session.set_requested_memory(bytes),
         None => session.memory(),
     }
-    .map_err(|error| super::PlatformFailure::new(execute_recovery(error)))
+    .map_err(|error| PlatformFailure::new(execute_recovery(error)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_session_that_stands_after_a_refusal_keeps_the_machine() {
+        for (error, refusal) in [
+            (
+                SessionError::GuestAgentOutdated,
+                Some(FailureKind::GuestAgentOutdated),
+            ),
+            (
+                SessionError::CommandRefused,
+                Some(FailureKind::CommandRefused),
+            ),
+            (SessionError::Execute, None),
+            (SessionError::Gone, None),
+            (SessionError::Poisoned, None),
+        ] {
+            assert_eq!(execute_failure(error).refusal(), refusal, "{error:?}");
+        }
+        let refused = TerminalStatus::AgentFailed(TerminalStatus::AGENT_REFUSED_INVOCATION);
+        assert_eq!(exit_status(refused), None, "never a status of its own");
+    }
 }

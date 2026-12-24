@@ -1,5 +1,5 @@
 use crate::{
-    Execute, ExitStatus, Generation, Launch, Recovery, Stop,
+    Execute, ExitStatus, FailureKind, Generation, Launch, Recovery, Stop,
     platform::{
         ClaimResources, Platform, PlatformExecution, PlatformFailure, PlatformStop,
         ReadinessFailure, ReadinessProgress, ReadinessStep, ReadyAuthenticatedGuest,
@@ -87,6 +87,8 @@ pub(crate) enum TestStage {
     OutOfOrderRestoreEvidence,
     OversizedOutput,
     UserExecute,
+    CommandRefused,
+    AgentOutdated,
     Pause,
     Resume,
     Stop,
@@ -204,6 +206,16 @@ impl Platform for DeterministicPlatform {
         _guest: &mut ReadyAuthenticatedGuest,
     ) -> Result<PlatformExecution, PlatformFailure> {
         self.complete(TestStage::UserExecute)?;
+        if self.fail_at == Some(TestStage::CommandRefused) {
+            return Err(PlatformFailure::command_refused(
+                FailureKind::CommandRefused,
+            ));
+        }
+        if self.fail_at == Some(TestStage::AgentOutdated) {
+            return Err(PlatformFailure::command_refused(
+                FailureKind::GuestAgentOutdated,
+            ));
+        }
         if self.fail_at == Some(TestStage::OversizedOutput) {
             return Ok(PlatformExecution::for_test(
                 ExitStatus::Code(0),

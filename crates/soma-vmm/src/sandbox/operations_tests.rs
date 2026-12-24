@@ -10,6 +10,8 @@ use soma_guest::{GuestCommand, OutputSource, TerminalStatus};
 use super::session::{Completed, Request, Response};
 use super::{Session, SessionError, SuspendTarget, Suspension};
 
+mod refusals;
+
 fn command() -> GuestCommand {
     GuestCommand::new(b"/bin/true".to_vec(), Vec::new(), 1_000, 1 << 20).expect("command")
 }

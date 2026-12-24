@@ -25,14 +25,43 @@ use super::{files, pty};
 /// Reports how the loop ended so only a guest that left on its own is given time to leave.
 pub(super) fn serve_commands(
     machine: &SandboxMachine,
-    mut repaired: RepairedHostControl<HostIo<'_>>,
+    repaired: RepairedHostControl<HostIo<'_>>,
     requests: &Receiver<Request>,
     responses: &Sender<Response>,
     head_reads: &[HeadSpan],
     suspendable: bool,
 ) -> Result<Ending, SessionError> {
     send_ready(responses, head_reads)?;
+    match serve_ready(
+        machine,
+        repaired,
+        requests,
+        responses,
+        head_reads,
+        suspendable,
+    ) {
+        Ok(Served::Ended(ending)) => Ok(ending),
+        Ok(Served::Asked(repaired)) => end_session(machine, *repaired),
+        Err(error) => Ok(Ending::Failed(error)),
+    }
+}
 
+/// Why the command loop stopped without a failure.
+enum Served<'a> {
+    Ended(Ending),
+    /// The owner asked for the end or is gone, and the session is still to be ended.
+    Asked(Box<RepairedHostControl<HostIo<'a>>>),
+}
+
+/// The command loop itself. An error is an operation of a Ready machine that failed.
+fn serve_ready<'a>(
+    machine: &SandboxMachine,
+    mut repaired: RepairedHostControl<HostIo<'a>>,
+    requests: &Receiver<Request>,
+    responses: &Sender<Response>,
+    head_reads: &[HeadSpan],
+    suspendable: bool,
+) -> Result<Served<'a>, SessionError> {
     // The guest's API level, probed lazily and kept for the session; a command the guest cannot
     // decode is answered `ExecuteRefused` with nothing sent.
     let mut guest_api: Option<GuestApi> = None;
@@ -40,9 +69,10 @@ pub(super) fn serve_commands(
 
     // A closed channel is an ordinary end: the owner dropped the session, as a shutdown would.
     loop {
-        let request = match wait::next(machine, requests) {
+        let request = match wait::next(|| machine.guest_end(), requests) {
             Next::Request(request) => request,
-            Next::GuestEnded(end) => return Ok(Ending::GuestEnded(end)),
+            Next::TooLate(end) => return Ok(Served::Ended(Ending::GuestLeft(end))),
+            Next::GuestEnded(end) => return Ok(Served::Ended(Ending::GuestEnded(end))),
             Next::Closed => break,
         };
         if wait::refused_while_paused(machine.is_paused(), &request) {
@@ -128,17 +158,17 @@ pub(super) fn serve_commands(
                         continue;
                     }
                     Step::Acknowledged(admission) => {
-                        return Ok(Ending::Suspended(target, admission));
+                        return Ok(Served::Ended(Ending::Suspended(target, admission)));
                     }
                 }
             }
             // The guest is not told. The session is abandoned with the machine, which the
             // caller finishes without waiting for a guest that was never asked to leave.
-            Request::Abort => return Ok(Ending::Aborted),
+            Request::Abort => return Ok(Served::Ended(Ending::Aborted)),
         };
         responses.send(response).map_err(|_| SessionError::Gone)?;
     }
-    end_session(machine, repaired)
+    Ok(Served::Asked(Box::new(repaired)))
 }
 
 fn send_ready(responses: &Sender<Response>, head_reads: &[HeadSpan]) -> Result<(), SessionError> {
@@ -160,8 +190,8 @@ fn end_session(
     machine: &SandboxMachine,
     repaired: RepairedHostControl<HostIo<'_>>,
 ) -> Result<Ending, SessionError> {
-    if machine.is_paused() {
-        return Ok(Ending::ReleasedWhilePaused);
+    if machine.is_paused() || machine.guest_end().is_some() {
+        return Ok(Ending::ReleasedUnasked);
     }
     let operation = OperationId::new(fresh16()).map_err(|_| SessionError::Execute)?;
     repaired

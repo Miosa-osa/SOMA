@@ -48,7 +48,7 @@ pub fn serve(control: &Channel, manifest: &DescriptorManifest) -> i32 {
     let mut attested = soma_kvm::snapshot::RestoreAttestations::default();
     loop {
         if machine.is_lost() {
-            return exit::MACHINE_LOST;
+            return lost_status(soma_vmm::sandbox::guest_end::peek_observed());
         }
         let (count, descriptors) = match control.receive(&mut buffer) {
             Ok((0, _)) => return exit::SUPERVISOR_GONE,
@@ -122,6 +122,15 @@ pub fn serve(control: &Channel, manifest: &DescriptorManifest) -> i32 {
         if let Some(status) = perform(&mut machine, control, manifest, request) {
             return status;
         }
+    }
+}
+
+/// The exit status of a worker whose machine an operation ended: the guest's own end, when that is
+/// what the operation met.
+const fn lost_status(guest: Option<soma_kvm::x86_64::GuestEnd>) -> i32 {
+    match guest {
+        Some(end) => soma_vmm::sandbox::guest_end::status(end),
+        None => exit::MACHINE_LOST,
     }
 }
 

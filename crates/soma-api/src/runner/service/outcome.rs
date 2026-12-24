@@ -5,7 +5,10 @@
 //! arm is information it can never recover. The rule the table encodes is that only a machine
 //! which is genuinely gone is an agent outage.
 
-use soma::{BackendFailureKind, ManagedFailure, ManagedStateError, RunFailureKind, TerminalStatus};
+use soma::{
+    BackendFailureKind, FailurePhase, ManagedFailure, ManagedStateError, RunFailureKind,
+    TerminalStatus,
+};
 
 use crate::runner::public_wire::PlatformError;
 
@@ -83,6 +86,17 @@ pub(super) fn run_failure_error(kind: RunFailureKind) -> PlatformError {
             "EXEC_SPAWN_FAILED",
             "the program could not be started, so no process ran; the sandbox is still running",
             serde_json::json!({"errno": errno}),
+        ),
+        // The machine refused the one command, or the runtime did for it; the engine kept both.
+        RunFailureKind::Backend {
+            phase: FailurePhase::Command,
+            kind: BackendFailureKind::WorkloadRejected,
+        } => alive(
+            400,
+            "WORKLOAD_REJECTED",
+            "the command was refused before a process started; check the user, program, arguments, \
+             environment and working directory it names; the sandbox is still running",
+            serde_json::json!(null),
         ),
         RunFailureKind::Backend { kind, .. } => backend_failure_error(kind),
         _ => PlatformError::agent_unavailable(),

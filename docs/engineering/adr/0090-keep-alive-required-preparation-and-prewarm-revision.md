@@ -45,9 +45,41 @@ It then closes the connection without an answer, which the caller reads as an un
 A host whose network lease the broker did not confirm released keeps its name and stays to ask again (ADR 0096), so there the caller is told of a failure and not yet of a lost machine.
 
 A jailed worker ends with its machine.
-A command, file, terminal, pause, resume, memory, workspace or checkpoint exchange that fails inside the worker ends the guest there, because its outcome is not certain.
+A command, file, terminal, pause, resume, memory, workspace or checkpoint exchange whose outcome is not certain ends the guest there.
 The worker answers that failure and then exits with status 10, so the watcher ends its host and the sandbox reads as lost.
 Status 10 names no end of the guest, so the machine is not started again.
+
+A command that certainly started no process is refused instead, and the machine stays Ready.
+There are three such refusals: the worker cannot build a guest command from the request, the guest's agent is too old for an argument and was sent nothing ([ADR 0051](0051-guest-api-level-and-ranged-files.md)), or the agent answered that it would not start the command ([ADR 0106](0106-a-command-ends-when-its-group-lets-go-of-its-output.md)).
+As first built the worker ended the machine for all three.
+Every other failure of a command ends it: an exchange that broke off or timed out, a reply that is not the command's, an agent that failed after its spawn, and a refusal that follows output, which contradicts itself.
+The other exchanges need no such rule, because what a guest or a device refuses there is an answer and not a failure:
+
+- A file operation the guest cannot be sent, or that the guest refuses, is answered as refused; only a broken exchange fails.
+- A terminal call is checked against the protocol's bounds before a worker is asked, and the guest's refusal is an answer; only a broken exchange fails.
+- A memory request fails only when the worker's own machine thread gives no answer, since the device's refusal is an answer.
+- A workspace change fails when the exchange broke, when the machine could not be paused or resumed for it, or when a refused change could not be rolled back; a refusal that was rolled back is an answer.
+- A pause or a resume fails only when it could not be confirmed.
+- A checkpoint the worker refuses leaves the machine, and only one after which the source cannot be shown to run ends it.
+
+The refusal of a command is the guest's own word, and a hostile guest can send it after it started something.
+It gains nothing outside its sandbox: a process left behind is what any detached process already is, the exchange has ended so no later answer is taken for this one, and the caller who is told that nothing ran is told so about its own command by its own guest.
+A caller that does not trust its workload must not take the answer as proof.
+
+A guest that ends its machine under an operation is told apart from a lost machine.
+The worker sends no request to a guest that has already ended the machine.
+It answers the failure and exits with status 8 or 9, so a reboot is started again in place as below and a shutdown reads as one.
+It exits the same way after a checkpoint whose pause met the guest's end.
+An operation that failed is different, because an agent whose session broke resets its own machine, and that reset looks like a restart.
+After such a failure the worker exits with status 8 only when the agent printed its power-off line, and with status 9 only when the machine reset and the agent had said on the console that a restart was asked for inside the guest.
+Every other reset after a failure is a lost machine, status 10, and is not started again.
+That includes the reset of an agent that says neither, of a guest kernel that crashed, of a program that called `reboot` itself instead of asking the agent, and of a shutdown cut short before its line.
+A guest can print the line without a restart, which gains it a restart of its own machine that it can have by asking.
+A reset with no operation in progress is taken for a restart whatever caused it, as before.
+As first built it exited with status 10 in both cases, and the end was noticed only when no request arrived in the 250 ms between two looks.
+The operation itself still fails, and a failed command makes the engine release the sandbox, so a command that reboots its own guest ends that sandbox and not only its machine.
+A request to stop or destroy a guest that has already ended is answered without asking the guest.
+
 As first built the worker process stayed after its machine was gone, so a host that looked at the process took a dead machine for a running one.
 A worker whose launch failed never held a serving machine and is still ended by its host.
 The host may now leave just before the release that a failed command asks for is answered, so a caller whose release gets no answer looks again, and completes it as it does when it finds no host.
@@ -125,6 +157,8 @@ What the guest does when that ceiling passes was not established for this decisi
 Removing it needs a guest protocol decision and a KVM run.
 
 None of this was exercised on a KVM host.
+`a_refused_command_keeps_the_machine_serving` in `crates/soma-vmm/src/tests/pause.rs`, `only_an_invocation_the_agent_refused_outright_is_a_refused_command` in `crates/soma-vmm/src/sandbox/operations_tests/refusals.rs` and `a_command_the_worker_refused_reads_as_the_refusal_and_keeps_the_handle` in `crates/soma-local/src/backend/kvm/jailed/streaming_tests.rs` hold the refusals, over a test platform, a scripted session and a scripted worker.
+`a_request_to_a_guest_that_ended_is_not_sent_to_it`, `only_a_restart_asked_for_inside_the_guest_is_its_own_end_after_a_failure` and `a_worker_whose_operation_met_the_guests_own_end_exits_as_the_guest_ended_it` in `crates/soma-vmm`, with `only_a_restart_prints_a_line_the_host_reads_as_one` in `crates/soma-guest-agent`, hold the pieces of the guest's own end; no test here drives a guest that reboots under a request.
 The tests cover the request path, the pool claim, the idle decision, the wire frame, the revision and the refusal mapping, on a host without `/dev/kvm`.
 `a_host_ends_with_its_dead_worker` and `a_host_asked_to_stay_ends_with_its_dead_worker_too` in `crates/soma-local/src/backend/kvm/host/serve/worker_tests.rs` drive the serve loop and its watcher over a child process that lives and is then killed.
 `only_a_machine_that_was_given_no_saved_disk_is_started_again` in the same file holds which machines a guest restart ends.

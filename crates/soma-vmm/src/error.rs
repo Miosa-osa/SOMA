@@ -17,6 +17,11 @@ pub enum FailureKind {
     ReadinessProbeFailed,
     InstanceMismatch,
     ExecuteFailed,
+    /// The command was refused before a process started, and the machine is still Ready.
+    CommandRefused,
+    /// The command was refused with nothing sent, because the guest's agent cannot decode an
+    /// argument it carries; the machine is still Ready.
+    GuestAgentOutdated,
     StopFailed,
     PauseFailed,
     ResumeFailed,
@@ -40,6 +45,8 @@ impl FailureKind {
             Self::ReadinessProbeFailed => "ReadinessProbeFailed",
             Self::InstanceMismatch => "InstanceMismatch",
             Self::ExecuteFailed => "ExecuteFailed",
+            Self::CommandRefused => "CommandRefused",
+            Self::GuestAgentOutdated => "GuestAgentOutdated",
             Self::StopFailed => "StopFailed",
             Self::PauseFailed => "PauseFailed",
             Self::ResumeFailed => "ResumeFailed",
@@ -49,7 +56,7 @@ impl FailureKind {
     /// The kind one wire name is, or `None` for a name this contract does not define.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
-        const ALL: [FailureKind; 16] = [
+        const ALL: [FailureKind; 18] = [
             FailureKind::OperationConflict,
             FailureKind::OperationCapacityExceeded,
             FailureKind::InvalidLifecycle,
@@ -63,6 +70,8 @@ impl FailureKind {
             FailureKind::ReadinessProbeFailed,
             FailureKind::InstanceMismatch,
             FailureKind::ExecuteFailed,
+            FailureKind::CommandRefused,
+            FailureKind::GuestAgentOutdated,
             FailureKind::StopFailed,
             FailureKind::PauseFailed,
             FailureKind::ResumeFailed,
