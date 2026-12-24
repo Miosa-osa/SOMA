@@ -99,3 +99,56 @@ fn assert_gzip_digests_agree(dir: &Path, tar: &[u8]) {
     assert_eq!(read.manifest, manifest);
     assert_eq!(read.archive, Sha256Digest::of(&bytes).to_oci());
 }
+
+/// Both digests of a compressed archive come from one open file. Read by path twice, a path
+/// replaced between the reads yields the archive digest of one file with the manifest of another.
+#[cfg(unix)]
+#[test]
+fn a_replaced_archive_path_never_mixes_the_digests_of_two_files() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let gzip = |content: &[u8]| {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::none());
+        std::io::Write::write_all(&mut encoder, &support::tar_layer(content)).expect("compress");
+        encoder.finish().expect("finish gzip")
+    };
+    let path = dir.path().join("rootfs.tar.gz");
+    let mut settled = Vec::new();
+    for content in [vec![b'a'; 1 << 18], vec![b'b'; 1 << 18]] {
+        fs::write(&path, gzip(&content)).expect("write");
+        settled.push(rootfs_tar_digests(&path).expect("hash the archive"));
+    }
+
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let bytes = [gzip(&vec![b'a'; 1 << 18]), gzip(&vec![b'b'; 1 << 18])];
+            let next = dir.path().join("next");
+            for turn in 0.. {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                fs::write(&next, &bytes[turn % 2]).expect("write");
+                fs::rename(&next, &path).expect("replace");
+            }
+        });
+        let reads: Vec<_> = (0..100).map(|_| rootfs_tar_digests(&path)).collect();
+        stop.store(true, Ordering::Relaxed);
+        for read in reads {
+            let read = read.expect("hash the archive");
+            assert!(settled.contains(&read), "digests of two different files");
+        }
+    });
+
+    // A link at the path is refused by the open itself, with nothing read through it.
+    let link = dir.path().join("link.tar.gz");
+    std::os::unix::fs::symlink(&path, &link).expect("link");
+    let error = rootfs_tar_digests(&link).expect_err("a link is refused");
+    assert_eq!(error.kind(), PreparedPublishErrorKind::VerificationFailed);
+    assert!(
+        error.detail().contains("symbolic link"),
+        "{}",
+        error.detail()
+    );
+}

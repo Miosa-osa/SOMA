@@ -83,11 +83,7 @@ fn extract_tar_entries(
         // A sparse entry reads back as the whole file, and its size is that file's size.
         let size = entry.size();
         let stored_size = if entry_type.is_gnu_sparse() {
-            entry
-                .header()
-                .entry_size()
-                .map_err(|_| verify_err("bundle archive entry is corrupt"))?
-                .min(size)
+            stored_bytes_of_sparse(&mut entry)?
         } else {
             size
         };
@@ -119,6 +115,12 @@ fn extract_tar_entries(
                 stored: stored_size,
             };
             write_verified_bundle_file(destination, &rel, kind, &mut entry, size, &mut budget)?;
+            // The hole charge rests on `stored_size`, so it is checked against what was read.
+            if allowance.get() != 0 {
+                return Err(verify_err(
+                    "bundle archive entry stores fewer bytes than it declares",
+                ));
+            }
             continue;
         }
         // A skipped entry is never read back, so a sparse one is not expanded and its holes
@@ -129,6 +131,31 @@ fn extract_tar_entries(
             .ok_or_else(|| verify_err("bundle archive skips more than the maximum total size"))?;
         stepped_over = stored_size;
     }
+}
+
+/// The bytes the archive stores for a sparse entry, which are the bytes the reader steps over.
+///
+/// The reader takes that count from a PAX `size` record when the entry has one and from the
+/// header field otherwise, and refuses an entry whose data blocks do not add up to it. A sparse
+/// entry with extended headers is refused here, so the header field is the count the reader
+/// used: a record saying less would widen the next metadata allowance by bytes that are never
+/// stepped over, and leave the entry's holes uncharged.
+fn stored_bytes_of_sparse(
+    entry: &mut tar::Entry<'_, impl io::Read>,
+) -> Result<u64, PreparedPublishError> {
+    let extended = entry
+        .pax_extensions()
+        .map_err(|_| verify_err("bundle archive entry is corrupt"))?
+        .is_some();
+    if extended {
+        return Err(verify_err(
+            "bundle archive sparse entry carries extended headers",
+        ));
+    }
+    entry
+        .header()
+        .entry_size()
+        .map_err(|_| verify_err("bundle archive entry is corrupt"))
 }
 
 /// Fails once the archive has taken every byte its current allowance grants.

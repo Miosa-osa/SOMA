@@ -263,13 +263,13 @@ pub fn serve(
     // and reap it, and would unlink the first one's control socket.
     let _only_broker = InstanceLock::acquire(state_root(&state.broker)?)?;
     let plan = startup::plan_reap(&state.broker);
-    startup::restore_bases(&state.broker);
+    let unrestored = startup::restore_bases(&state.broker);
     *state.recovered() = startup::rebind(&state.broker);
     let listener = ControlListener::bind(socket, authority)?;
     let live = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         scope.spawn(|| startup::reap(&state.broker, plan));
-        scope.spawn(|| startup::prune_loop(&state));
+        scope.spawn(|| startup::prune_loop(&state, unrestored));
         for _ in 0..PREPARE_WORKERS {
             scope.spawn(|| pool::prepare_worker(&state));
         }

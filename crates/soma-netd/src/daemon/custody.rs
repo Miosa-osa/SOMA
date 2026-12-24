@@ -4,12 +4,26 @@
 //! do their kernel work outside the lock. While one of them holds it the slot is busy, and a
 //! release waits for that instead of concluding that only the ledger names the bundle, tearing
 //! it down underneath the other request and recycling its lease a second time.
+//!
+//! Background work on a bundle a previous process assigned takes the slot the same way, but
+//! never waits for it: a slot a request is working on is left for a later pass.
 
 use std::time::{Duration, Instant};
 
-use crate::Error;
+use crate::{AssignmentRecord, Error};
 
 use super::{Owned, Slot, State};
+
+/// What became of an attempt to take the slot of a bundle for background work.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Earlier {
+    /// The slot is taken and busy until [`State::settle`].
+    Held,
+    /// A request is working on the slot, or is claiming under the record's identity.
+    Busy,
+    /// This process assigned the bundle; it is not a previous process's.
+    Ours,
+}
 
 impl State {
     /// Takes the assignment out of the live map, keeping its operation identity reserved.
@@ -57,6 +71,25 @@ impl State {
         }
         maps.busy.insert(slot);
         Ok(maps.assigned.remove(&slot))
+    }
+
+    /// Takes the slot of `record` for background work, if a previous process assigned it and
+    /// no request is working on it now. It never waits.
+    ///
+    /// A claim still being built has no slot yet, so it is known by its identity alone. Such a
+    /// record is answered busy, not ours: once the claim is owned its slot is known, and a
+    /// previous process's record under the same identity is then told apart from it.
+    pub(super) fn hold_earlier(&self, record: &AssignmentRecord) -> Earlier {
+        let slot = (record.bundle, record.generation);
+        let identity = (record.instance, record.operation);
+        let mut maps = self.maps();
+        if maps.assigned.contains_key(&slot) || maps.operations.get(&identity) == Some(&slot) {
+            Earlier::Ours
+        } else if maps.pending.contains(&identity) || !maps.busy.insert(slot) {
+            Earlier::Busy
+        } else {
+            Earlier::Held
+        }
     }
 
     /// Ends the work on a slot that was not given back with [`State::own`].

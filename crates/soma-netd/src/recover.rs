@@ -9,22 +9,31 @@
 //! were never meant to lose it.
 //!
 //! If the base cannot be rendered back, forwarding is switched off in that namespace instead. The
-//! table is never deleted: a deleted table filters nothing, and forwarding is on.
+//! table is never deleted: a deleted table filters nothing, and forwarding is on. A bundle for
+//! which both fail keeps whatever window it had, and so does every bundle when the ledger cannot
+//! be read; the daemon tries those again every few seconds for as long as it serves.
 //!
 //! Published ports are recovered the same way. The translation of a published port stays in the
 //! kernel, but the socket that reserved its host endpoint belonged to the previous process. The
 //! host port each publication resolved is recorded beside the assignment, so a start binds every
 //! endpoint again before it serves a claim, and the restored base admits the same mappings.
 //!
-//! An endpoint that could not be bound because no socket could be had, as when the process is
-//! out of descriptors, is different from one another process holds: the port is free, so a later
-//! claim could reserve it and install a second translation behind the first. Such an assignment
-//! is reported as starved, and the daemon takes no publishing claim until it is bound or
-//! released.
+//! An endpoint that could not be bound again has a live translation and no owner, and it is
+//! bound again as soon as it can be. If no socket could be had, as when the process is out of
+//! descriptors, the assignment is starved, and the daemon takes no publishing claim until it is
+//! bound or released. If the port was refused, something else holds it for now, and the
+//! assignment is contested: whatever holds the port can let go of it at any time, so a claim
+//! is refused the one reservation that would be that endpoint, which the ledger answers from
+//! the ports it recorded, whoever holds the socket. An assignment written before ports were
+//! recorded is answered for at each port a publication of it named, and is bound again when
+//! they all named one; an automatic port of such an assignment is not known, and an assignment
+//! with one is only reported.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use soma::PortPublication;
+
+pub(crate) mod unrestored;
 
 use crate::{
     AssignmentRecord, Broker, BundleId, BundleNames, CleanupGeneration, Error, Ledger,
@@ -59,15 +68,35 @@ pub fn restore_base_rulesets(broker: &Broker) -> Result<RestoreReport, Error> {
             // the entry as drifted.
             continue;
         }
-        if restore_one(broker, &record).is_ok() {
-            report.restored.push(short);
-        } else if cut_forwarding(broker, &record).is_ok() {
-            report.forwarding_off.push(short);
-        } else {
-            report.failed.push(short);
+        match close(broker, &record) {
+            Closed::Restored => report.restored.push(short),
+            Closed::ForwardingOff => report.forwarding_off.push(short),
+            Closed::Failed => report.failed.push(short),
         }
     }
     Ok(report)
+}
+
+/// What became of one bundle whose base was to be put back.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Closed {
+    /// Its base ruleset is rendered again and its tracked flows are flushed.
+    Restored,
+    /// The base could not be rendered, so forwarding is off in its namespace.
+    ForwardingOff,
+    /// Neither worked: whatever window it had is still open.
+    Failed,
+}
+
+/// Puts one bundle back to its base, or failing that cuts its forwarding.
+pub(crate) fn close(broker: &Broker, record: &AssignmentRecord) -> Closed {
+    if restore_one(broker, record).is_ok() {
+        Closed::Restored
+    } else if cut_forwarding(broker, record).is_ok() {
+        Closed::ForwardingOff
+    } else {
+        Closed::Failed
+    }
 }
 
 fn restore_one(broker: &Broker, record: &AssignmentRecord) -> Result<(), Error> {
@@ -80,7 +109,7 @@ fn restore_one(broker: &Broker, record: &AssignmentRecord) -> Result<(), Error> 
         .ok_or(Error::InvalidState("lease index"))?;
     // A record whose resolved ports are unknown renders without them: the base still denies
     // egress, which is what this restore is for.
-    let published = resolved_ports(broker.ledger(), record)
+    let published = (broker.ledger().resolved_ports(record))
         .and_then(|ports| {
             let publications = record.intent.publications().iter().zip(ports);
             publications
@@ -109,30 +138,6 @@ fn cut_forwarding(broker: &Broker, record: &AssignmentRecord) -> Result<(), Erro
         .within(|| sysctl::set_forwarding(false))
 }
 
-/// The host port each publication of `record` holds, in publication order.
-///
-/// A record written before resolved ports were recorded is still answered when every
-/// publication named its port; one with an automatic port cannot be.
-fn resolved_ports(ledger: &Ledger, record: &AssignmentRecord) -> Result<Vec<u16>, Error> {
-    let publications = record.intent.publications();
-    if let Some(ports) = ledger.ports(record.bundle, record.generation)? {
-        return if ports.len() == publications.len() {
-            Ok(ports)
-        } else {
-            Err(Error::LedgerCorrupt)
-        };
-    }
-    publications
-        .iter()
-        .map(|publication| {
-            let requested = publication.host_port().requested();
-            requested
-                .map(u16::from)
-                .ok_or(Error::InvalidState("published port not recorded"))
-        })
-        .collect()
-}
-
 /// The host endpoints a start took back, by the slot that owns them.
 #[derive(Debug, Default)]
 pub(crate) struct Rebound {
@@ -143,6 +148,8 @@ pub(crate) struct Rebound {
     /// The assignments among `failed` whose endpoint is not known to be held by anyone: the
     /// kernel gave no socket to bind it with, so the port is free and has no owner.
     pub(crate) starved: BTreeSet<(BundleId, CleanupGeneration)>,
+    /// The assignments among `failed` whose port was refused: something else holds it now.
+    pub(crate) contested: BTreeSet<(BundleId, CleanupGeneration)>,
 }
 
 /// How one host endpoint is bound: the publication and the port it resolved.
@@ -172,6 +179,8 @@ pub(crate) fn rebind_publications(ledger: &Ledger, reserve: Reserve<'_>) -> Resu
             Err(error) => {
                 if left_unowned(&error) {
                     rebound.starved.insert(slot);
+                } else if error == Error::PortUnavailable {
+                    rebound.contested.insert(slot);
                 }
                 rebound.failed.push(record.bundle.short_hex());
             }
@@ -186,7 +195,7 @@ pub(crate) fn rebind_one(
     record: &AssignmentRecord,
     reserve: Reserve<'_>,
 ) -> Result<Vec<PortReservation>, Error> {
-    let ports = resolved_ports(ledger, record)?;
+    let ports = ledger.resolved_ports(record)?;
     let endpoints = record.intent.publications().iter().zip(ports);
     endpoints
         .map(|(publication, port)| reserve(publication, port))
@@ -196,12 +205,24 @@ pub(crate) fn rebind_one(
 impl Broker {
     /// Reserves the host endpoint of every publication and records the ports it resolved, so a
     /// later process can own the same endpoints again.
+    ///
+    /// A reservation that could be bound is still refused when another unreleased assignment
+    /// holds the same port for the same protocol on an address that meets this one: this
+    /// process would hold that endpoint if it could, so the port was free only because
+    /// whatever kept it from the start has let go, and the translation behind it delivers to
+    /// that assignment's guest.
     pub(crate) fn reserve_recorded(
         &self,
         slot: (BundleId, CleanupGeneration),
         intent: &crate::NetworkIntent,
     ) -> Result<Vec<PortReservation>, Error> {
         let reservations = ingress::reserve(intent.publications())?;
+        for reservation in &reservations {
+            let (publication, port) = (reservation.publication(), reservation.host_port());
+            if self.ledger().translates(slot, publication, port)? {
+                return Err(Error::PortUnavailable);
+            }
+        }
         if !reservations.is_empty() {
             let ports: Vec<u16> = reservations
                 .iter()

@@ -3,7 +3,9 @@
 //! A previous process leaves three things the kernel keeps: a prepared pool no ledger record
 //! owns, the ruleset of any bundle whose egress window it had opened, and the translations of
 //! published ports whose host endpoints it had reserved. All are settled here, and a failure to
-//! settle any is reported and never stops the broker from serving.
+//! settle any is reported and never stops the broker from serving. What a failure leaves unsafe
+//! is refused or tried again instead: no bundle is given addresses until the ledger's live
+//! leases are reserved, and a window that could not be closed is tried again while it serves.
 //! The ledger's released records are also pruned here, at start and then for as long as the
 //! broker serves.
 
@@ -14,10 +16,13 @@ use crate::{
     namespace::NetNamespace,
     nft,
     reconcile::{MAX_REAP_PER_START, ReapPlan, reap_plan},
-    recover::{rebind_publications, restore_base_rulesets},
+    recover::{close, rebind_publications, unrestored::Unrestored},
 };
 
 use super::{State, endpoints::Endpoints};
+
+pub(super) mod bases;
+pub(super) use bases::{restore_again, restore_bases};
 
 /// How long a released record is kept, so a peer that lost its reply can still replay the
 /// release and be answered from it.
@@ -28,6 +33,8 @@ use super::{State, endpoints::Endpoints};
 const RELEASE_RETENTION: Duration = Duration::from_secs(3600);
 /// How often released records past their retention are removed.
 const PRUNE_INTERVAL: Duration = Duration::from_secs(300);
+/// How often a bundle the start could not put back to its base is tried again.
+const RESTORE_RETRY: Duration = Duration::from_secs(5);
 /// Descriptors a broker at its lease limit needs: a TAP and a namespace for each of 16,384
 /// bundles, their reservations, and its connections.
 const DESCRIPTORS_WANTED: libc::rlim_t = 65_536;
@@ -43,7 +50,11 @@ pub(super) fn plan_reap(broker: &Broker) -> ReapPlan {
     // out again before it builds its first bundle (SOMA#238).
     match broker.reserve_assigned() {
         Ok(reserved) => eprintln!("soma-netd: start reserved {reserved} assigned bundle(s)"),
-        Err(error) => eprintln!("soma-netd: start could not reserve assigned bundles: {error}"),
+        // Nothing was reserved, so the broker builds no bundle and takes no claim until a
+        // later read of the ledger succeeds; each bundle it is asked for reads it again.
+        Err(error) => eprintln!(
+            "soma-netd: WARN: start could not reserve assigned bundles: {error}; no bundle is prepared until the ledger can be read"
+        ),
     }
     match reap_plan(broker) {
         Ok(plan) => plan,
@@ -51,25 +62,6 @@ pub(super) fn plan_reap(broker: &Broker) -> ReapPlan {
             eprintln!("soma-netd: start could not plan a reap of unassigned bundles: {error}");
             ReapPlan::default()
         }
-    }
-}
-
-/// Puts every bundle claimed with no egress back to its base ruleset.
-///
-/// A window that was open when the previous broker ended has no timer and no record now, and the
-/// kernel kept its ruleset. Every bundle claimed with no egress is put back to that base before
-/// the first request is served, so a restart can only close, never leave open.
-pub(super) fn restore_bases(broker: &Broker) {
-    match restore_base_rulesets(broker) {
-        Ok(report) => eprintln!(
-            "soma-netd: start restored {} denied bundle(s) to their base; forwarding switched off for [{}]; could not restore [{}]",
-            report.restored.len(),
-            report.forwarding_off.join(","),
-            report.failed.join(",")
-        ),
-        Err(error) => eprintln!(
-            "soma-netd: WARN: start could not read the ledger to restore denied bundles: {error}"
-        ),
     }
 }
 
@@ -99,18 +91,20 @@ pub(super) fn reap(broker: &Broker, plan: ReapPlan) {
 
 /// Binds again the host endpoint of every published port a previous process left translating.
 ///
-/// Without this the endpoint has no owner, and a later claim could reserve the same port and
-/// install a second translation behind the first. An endpoint another process holds cannot be
-/// taken by a later claim either, so it is only reported. One that could not be bound for want
-/// of a socket is free, so publishing claims are refused until it is bound or released; if the
-/// ledger cannot be read at all, the broker does not know what is published and refuses them
-/// the same way until it can.
+/// Without this the endpoint has no owner. One that could not be bound for want of a socket is
+/// free, so publishing claims are refused until it is bound or released; if the ledger cannot
+/// be read at all, the broker does not know what is published and refuses them the same way
+/// until it can. One whose port something else holds is tried again before every publishing
+/// claim and on every prune pass, and until it is bound a claim is refused that port where it
+/// reserves it. An assignment written before ports were recorded is compared at each port
+/// its publications named and bound when they all named one; an automatic port of such an
+/// assignment cannot be compared, and an assignment with one is only reported.
 pub(super) fn rebind(broker: &Broker) -> Endpoints {
     match rebind_publications(broker.ledger(), &ingress::reserve_at) {
         Ok(rebound) => {
             if !rebound.failed.is_empty() {
                 eprintln!(
-                    "soma-netd: WARN: start could not reserve the published host ports of [{}]; their translations stay in the kernel without an owner until those bundles are released",
+                    "soma-netd: WARN: start could not reserve the published host ports of [{}]; their translations stay in the kernel without an owner until they can be bound or those bundles are released",
                     rebound.failed.join(",")
                 );
             }
@@ -177,17 +171,34 @@ pub(super) fn raise_descriptor_limit() {
 ///
 /// Each pass first gives up the recovered host endpoints of bundles that are released or
 /// already pruned, so a release answered incomplete and never replayed does not keep its port
-/// bound for the life of the process.
-pub(super) fn prune_loop(state: &State) {
+/// bound for the life of the process, and binds again the endpoints that have no owner.
+/// Between passes, the bundles a start could not put back to their base are tried again, each
+/// while its slot is held.
+pub(super) fn prune_loop(state: &State, mut unrestored: Unrestored) {
     loop {
-        state.recovered().settle(state.broker.ledger());
+        state
+            .recovered()
+            .settle(state.broker.ledger(), &state.reserve);
         match prune(&state.broker) {
             Ok(0) => {}
             Ok(removed) => eprintln!("soma-netd: pruned {removed} released ledger record(s)"),
             Err(error) => eprintln!("soma-netd: WARN: the ledger could not be pruned: {error}"),
         }
-        if !state.pause(PRUNE_INTERVAL) {
-            return;
+        // A bundle the start left open is not left so for a whole prune interval.
+        let mut waited = Duration::ZERO;
+        while waited < PRUNE_INTERVAL {
+            let step = if unrestored.is_empty() {
+                PRUNE_INTERVAL.saturating_sub(waited)
+            } else {
+                RESTORE_RETRY
+            };
+            if !state.pause(step) {
+                return;
+            }
+            waited += step;
+            if !unrestored.is_empty() {
+                restore_again(state, &mut unrestored, &close);
+            }
         }
     }
 }
@@ -220,42 +231,4 @@ fn still_named(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A record pruned while a translation of its bundle survives could never be released
-    /// again: the replay would find no record and a table it does not own.
-    #[test]
-    fn a_released_record_is_kept_while_any_object_of_its_bundle_remains() {
-        let names = BundleNames::new("0a0b0c0d");
-        let only = |name: &str| BTreeSet::from([name.to_owned()]);
-        let none = BTreeSet::new();
-        assert!(!still_named("0a0b0c0d", &none, &none, &none));
-        assert!(still_named("0a0b0c0d", &only("0a0b0c0d"), &none, &none));
-        assert!(still_named(
-            "0a0b0c0d",
-            &none,
-            &only(&names.host_veth),
-            &none
-        ));
-        assert!(still_named(
-            "0a0b0c0d",
-            &none,
-            &none,
-            &only(&names.host_table)
-        ));
-        assert!(still_named(
-            "0a0b0c0d",
-            &none,
-            &none,
-            &only(&names.publication_table)
-        ));
-        let other = BundleNames::new("deadbeef");
-        assert!(!still_named(
-            "0a0b0c0d",
-            &only("deadbeef"),
-            &only(&other.host_veth),
-            &BTreeSet::from([other.host_table, other.publication_table])
-        ));
-    }
-}
+mod tests;

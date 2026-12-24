@@ -21,22 +21,48 @@ fn sparse_archive(hex: &str, data_offset: u64, size: u64) -> Vec<u8> {
 }
 
 fn sparse_archive_at(path: &str, data_offset: u64, size: u64) -> Vec<u8> {
-    let mut header = Header::new_gnu();
-    header.set_entry_type(EntryType::GNUSparse);
-    header.set_path(path).expect("path");
-    header.set_size(512);
-    header.set_mode(0o600);
-    let gnu = header.as_gnu_mut().expect("gnu header");
-    number(&mut gnu.sparse[0].offset, data_offset);
-    number(&mut gnu.sparse[0].numbytes, 512);
-    number(&mut gnu.sparse[1].offset, size);
-    number(&mut gnu.sparse[1].numbytes, 0);
-    number(&mut gnu.realsize, size);
-    header.set_cksum();
-    let mut archive = header.as_bytes().to_vec();
+    let mut archive = sparse_header(path, 512, &[(data_offset, 512), (size, 0)], size);
     archive.extend_from_slice(&DATA);
     archive.resize(archive.len() + 1024, 0);
     archive
+}
+
+/// One GNU sparse header: the stored size its size field states, its map and its file size.
+fn sparse_header(path: &str, stored: u64, map: &[(u64, u64)], size: u64) -> Vec<u8> {
+    let mut header = Header::new_gnu();
+    header.set_entry_type(EntryType::GNUSparse);
+    header.set_path(path).expect("path");
+    header.set_size(stored);
+    header.set_mode(0o600);
+    let gnu = header.as_gnu_mut().expect("gnu header");
+    for (block, (offset, length)) in gnu.sparse.iter_mut().zip(map) {
+        number(&mut block.offset, *offset);
+        number(&mut block.numbytes, *length);
+    }
+    number(&mut gnu.realsize, size);
+    header.set_cksum();
+    header.as_bytes().to_vec()
+}
+
+/// A PAX extended header saying the entry behind it stores nothing.
+fn pax_size_zero() -> Vec<u8> {
+    let mut builder = tar::Builder::new(Vec::new());
+    builder
+        .append_pax_extensions([("size", &b"0"[..])])
+        .expect("extended header");
+    builder.get_ref().clone()
+}
+
+/// An empty entry whose name alone is larger than the metadata one entry may bring.
+fn long_named_entry() -> Vec<u8> {
+    let mut builder = tar::Builder::new(Vec::new());
+    let mut header = Header::new_gnu();
+    header.set_size(0);
+    let name = format!("snapshot/{}", "n".repeat(9 * 1024 * 1024));
+    builder
+        .append_data(&mut header, name, std::io::empty())
+        .expect("long name");
+    builder.into_inner().expect("archive")
 }
 
 /// The name a blob of `content` must carry.
@@ -121,4 +147,39 @@ fn a_sparse_entry_on_a_skipped_path_is_stepped_over_without_being_expanded() {
     let staged = fs::read(stage.path().join("generation.id")).expect("the next entry");
     assert_eq!(staged, b"next");
     assert!(!stage.path().join("snapshot").exists());
+}
+
+#[test]
+fn a_size_record_cannot_understate_what_an_entry_stores() {
+    let refusal = |parts: &[Vec<u8>]| {
+        let stage = tempfile::tempdir().expect("stage");
+        extract_bundle_archive_safely(Cursor::new(parts.concat()), stage.path())
+            .expect_err("refused")
+            .detail()
+            .to_owned()
+    };
+    // The reader believes the record, so each entry below stores nothing and its header's size
+    // field is a claim about bytes that are not there.
+    // A skipped sparse entry claiming 1 GiB must not buy the next entry 1 GiB of metadata.
+    let skipped = sparse_header("snapshot/memory", GIB, &[(GIB, 0)], GIB);
+    let detail = refusal(&[pax_size_zero(), skipped, long_named_entry()]);
+    assert!(detail.contains("extended headers"), "{detail}");
+    // An ingested one must not pass 65 GiB of holes off as stored bytes, which are not charged
+    // to the hole bound. Were it accepted, this would hash all of them before failing.
+    let hollow = sparse_header(
+        &format!("store/v1/blobs/sha256/{}", "0".repeat(64)),
+        65 * GIB,
+        &[(65 * GIB, 0)],
+        65 * GIB,
+    );
+    let detail = refusal(&[pax_size_zero(), hollow, vec![0; 1024]]);
+    assert!(detail.contains("extended headers"), "{detail}");
+    // An ordinary entry is stepped over by the size the reader itself used, which is the record.
+    let mut header = Header::new_gnu();
+    header.set_path("snapshot/memory").expect("path");
+    header.set_size(GIB);
+    header.set_cksum();
+    let plain = header.as_bytes().to_vec();
+    let detail = refusal(&[pax_size_zero(), plain, long_named_entry()]);
+    assert!(detail.contains("entry metadata"), "{detail}");
 }

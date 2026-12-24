@@ -14,12 +14,11 @@ use std::{
 use soma::{HostBind, HostPort, PortPublication, TransportProtocol};
 use soma_guest::LaunchNetwork;
 
-use super::{Owned, Slot, State, claim::claim, endpoints::Endpoints, startup, teardown};
+use super::{Owned, Slot, State, startup, teardown};
 use crate::{
     Assigned, AssignmentRecord, Broker, BundleNames, EgressClass, Error, Ipam, NetworkIntent,
-    PeerIdentity, PortReservation, Reply, Step, SterileBundle, derive_macs, error_code, ingress,
+    PeerIdentity, PortReservation, Reply, Step, SterileBundle, derive_macs, ingress,
     ledger::test_record as record, namespace::NetNamespace, profile::tests::test_profile,
-    recover::rebind_publications, seqpacket_pair,
 };
 
 fn state(root: &Path) -> State {
@@ -119,6 +118,9 @@ fn no_socket(_: &PortPublication, _: u16) -> Result<PortReservation, Error> {
     })
 }
 
+mod restore;
+mod unowned;
+
 const BRIEFLY: Duration = Duration::from_millis(50);
 
 #[test]
@@ -210,7 +212,7 @@ fn a_release_never_replayed_does_not_keep_its_host_port_for_the_life_of_the_brok
         *state.recovered() = startup::rebind(&state.broker);
 
         // The bundle is still assigned: the pass that prunes must leave its endpoint alone.
-        state.recovered().settle(ledger);
+        state.recovered().settle(ledger, &take);
         assert_eq!(
             take(&publication, port).map(|_| ()),
             Err(Error::PortUnavailable)
@@ -224,71 +226,7 @@ fn a_release_never_replayed_does_not_keep_its_host_port_for_the_life_of_the_brok
         if pruned {
             assert_eq!(ledger.prune_released(Duration::ZERO, &|_| false), Ok(1));
         }
-        state.recovered().settle(ledger);
+        state.recovered().settle(ledger, &take);
         take(&publication, port).expect("the host port of a released bundle is free again");
     }
-}
-
-#[test]
-fn no_port_is_published_while_a_live_translation_has_no_owner() {
-    let root = tempfile::tempdir().expect("state");
-    let mut state = state(root.path());
-    // The kernel gives the daemon's own claims no socket for the whole test.
-    state.reserve = no_socket;
-    let ledger = state.broker.ledger();
-    let (published, publication) = publishing();
-    let slot = slot_of(&published);
-    let port = left_by_a_previous_process(&state, &published);
-
-    // Another process holding the port is not starvation: nothing else can take it either.
-    let elsewhere = take(&publication, port).expect("held elsewhere");
-    let conflicted = rebind_publications(ledger, &take).expect("ledger");
-    assert_eq!(conflicted.failed, [published.bundle.short_hex()]);
-    assert!(conflicted.starved.is_empty());
-    drop(elsewhere);
-
-    // No socket to bind it with: the port is free and the translation is live.
-    let rebound = rebind_publications(ledger, &no_socket).expect("ledger");
-    assert!(rebound.held.is_empty());
-    assert_eq!(rebound.starved.iter().copied().collect::<Vec<_>>(), [slot]);
-    let mut endpoints = Endpoints::from(rebound);
-    assert_eq!(
-        endpoints.admit_publishing(ledger, &no_socket),
-        Err(Error::InvalidState("published endpoints unowned"))
-    );
-
-    // The daemon refuses the claim itself, before it takes a bundle, for as long as the
-    // kernel gives it no socket.
-    *state.recovered() = endpoints;
-    let (connection, _peer_end) = seqpacket_pair().expect("pair");
-    let mut other = record(9, 44);
-    other.instance = crate::InstanceId::new([8; 16]).expect("id");
-    let request = (other.instance, other.operation, 44, &published.intent);
-    assert_eq!(
-        claim(&state, &connection, PeerIdentity::new(7, 0, 1), request),
-        Reply::Failed(error_code(&Error::InvalidState(
-            "published endpoints unowned"
-        )))
-    );
-
-    // Once a socket can be had the endpoint is bound, and publishing is admitted again.
-    state
-        .recovered()
-        .admit_publishing(ledger, &take)
-        .expect("bound again");
-    assert_eq!(
-        take(&publication, port).map(|_| ()),
-        Err(Error::PortUnavailable)
-    );
-
-    // A starved endpoint another process took in the meantime is judged as the start would
-    // have judged it: nothing else can reserve it, so publishing is not refused for it.
-    let mut taken = Endpoints::from(rebind_publications(ledger, &no_socket).expect("ledger"));
-    assert_eq!(taken.admit_publishing(ledger, &take), Ok(()));
-    assert_eq!(taken.admit_publishing(ledger, &no_socket), Ok(()));
-
-    // A released bundle has no translation left to own.
-    let mut gone = Endpoints::from(rebind_publications(ledger, &no_socket).expect("ledger"));
-    ledger.record_release(slot.0, slot.1).expect("released");
-    assert_eq!(gone.admit_publishing(ledger, &no_socket), Ok(()));
 }

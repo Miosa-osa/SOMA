@@ -98,6 +98,7 @@ impl Ledger {
                 }
             }
             self.names.removed(stem);
+            self.recorded.removed(stem);
             removed += 1;
         }
         Ok(removed)

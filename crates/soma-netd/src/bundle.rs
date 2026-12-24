@@ -147,11 +147,7 @@ impl Broker {
     ///
     /// Returns the first typed failure after rollback.
     pub fn prepare(&self, id: BundleId) -> Result<SterileBundle, Error> {
-        let (leases, zone) = self
-            .allocator
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()?;
+        let (leases, zone) = self.take_leases()?;
         let names = BundleNames::new(&id.short_hex());
         let short = id.short_hex();
         let namespace = match NetNamespace::create(&self.ns_dir, &short) {

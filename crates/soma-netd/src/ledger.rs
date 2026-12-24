@@ -65,6 +65,8 @@ pub struct Ledger {
     sync: sync::DirectorySync,
     /// Every record name, so a new bundle's short name is checked without listing the directory.
     names: names::Names,
+    /// The ports every publishing assignment holds, so a claim is checked without reading them.
+    recorded: ports::Recorded,
 }
 
 impl Ledger {
@@ -80,6 +82,7 @@ impl Ledger {
             #[cfg(unix)]
             sync: sync::DirectorySync::default(),
             names: names::Names::default(),
+            recorded: ports::Recorded::default(),
         })
     }
 
@@ -212,6 +215,7 @@ impl Ledger {
         result?;
         // The record exists from here on, whether or not the directory sync below succeeds.
         self.names.created(path);
+        self.recorded.created(path);
         #[cfg(unix)]
         {
             self.sync.commit(&self.root)?;

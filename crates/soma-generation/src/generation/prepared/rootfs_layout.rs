@@ -3,7 +3,7 @@
 
 use std::{
     fs::{self, File, OpenOptions},
-    io::{Read as _, Write as _},
+    io::{Read as _, Seek as _, Write as _},
     path::Path,
 };
 
@@ -11,8 +11,11 @@ use flate2::read::MultiGzDecoder;
 use sha2::{Digest as _, Sha256};
 use soma::OciDigest;
 
+use self::source::open_archive;
 use super::{PreparedPublishError, PreparedPublishErrorKind, tree::verify_err};
 use crate::generation::artifacts::Sha256Digest;
+
+mod source;
 
 const MAX_ROOTFS_ARCHIVE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 const TAR_MEDIA_TYPE: &str = "application/vnd.oci.image.layer.v1.tar";
@@ -23,7 +26,8 @@ const MANIFEST_MEDIA_TYPE: &str = "application/vnd.oci.image.manifest.v1+json";
 /// Builds a single-layer `linux/amd64` OCI 1.1 image layout in `out_layout` from one custom
 /// rootfs `.tar` or `.tar.gz` archive file, returning the resulting OCI manifest digest.
 ///
-/// The source path must be a regular non-symlink file. The layer bytes are streamed directly into
+/// The source path must be a regular non-symlink file. It is opened once, and it is that open
+/// file which is checked and hashed. The layer bytes are streamed directly into
 /// `blobs/sha256/<digest>` while computing both the blob digest and the uncompressed tar `diff_id`,
 /// so the layout passes [`crate::import_oci_layout`] and [`crate::normalize_oci_rootfs`] without
 /// loading the rootfs into memory.
@@ -59,10 +63,13 @@ pub struct RootfsTarDigests {
 ///
 /// Returns the refusals of [`build_oci_layout_from_rootfs_tar`].
 pub fn rootfs_tar_digests(rootfs_tar: &Path) -> Result<RootfsTarDigests, PreparedPublishError> {
-    require_archive(rootfs_tar)?;
-    let (compressed, archive, size) = stream_layer(rootfs_tar, None)?;
+    let mut file = open_archive(rootfs_tar)?;
+    let (compressed, archive, size) = stream_layer(&mut file, None)?;
     let diff_id = if compressed {
-        hash_gunzip(rootfs_tar)?
+        // The same open file is read again, so both digests are of the same bytes.
+        file.rewind()
+            .map_err(|_| compile_err("failed to read rootfs tar"))?;
+        hash_gunzip(file)?
     } else {
         archive.clone()
     };
@@ -88,17 +95,18 @@ pub(super) fn wrap_rootfs_tar(
     rootfs_tar: &Path,
     out_layout: &Path,
 ) -> Result<WrappedRootfs, PreparedPublishError> {
-    require_archive(rootfs_tar)?;
+    let mut source = open_archive(rootfs_tar)?;
     let blobs = out_layout.join("blobs/sha256");
     fs::create_dir_all(&blobs).map_err(|_| compile_err("failed to create OCI layout blobs dir"))?;
     let temp_layer = blobs.join(".layer.staging");
-    let (compressed, layer_digest, layer_size) = stream_layer(rootfs_tar, Some(&temp_layer))?;
+    let (compressed, layer_digest, layer_size) = stream_layer(&mut source, Some(&temp_layer))?;
     let final_layer = blobs.join(hex_of(&layer_digest));
     fs::rename(&temp_layer, &final_layer)
         .map_err(|_| compile_err("failed to place rootfs layer blob in OCI layout"))?;
 
     let diff_id = if compressed {
-        hash_gunzip(&final_layer)?
+        let staged = File::open(&final_layer);
+        hash_gunzip(staged.map_err(|_| compile_err("failed to reopen gzip layer"))?)?
     } else {
         layer_digest.clone()
     };
@@ -125,32 +133,6 @@ pub(super) fn wrap_rootfs_tar(
         manifest_digest,
         archive_digest: layer_digest,
     })
-}
-
-/// Refuses anything but a regular, non-empty archive file within the size bound.
-fn require_archive(rootfs_tar: &Path) -> Result<(), PreparedPublishError> {
-    let meta = fs::symlink_metadata(rootfs_tar).map_err(|_| {
-        PreparedPublishError::new(
-            PreparedPublishErrorKind::InvalidSource,
-            "rootfs tar archive does not exist or cannot be described",
-        )
-    })?;
-    if meta.file_type().is_symlink() {
-        return Err(verify_err("rootfs tar path must not be a symbolic link"));
-    }
-    if !meta.is_file() {
-        return Err(PreparedPublishError::new(
-            PreparedPublishErrorKind::InvalidSource,
-            "rootfs tar path is not a regular file",
-        ));
-    }
-    if meta.len() == 0 || meta.len() > MAX_ROOTFS_ARCHIVE_BYTES {
-        return Err(PreparedPublishError::new(
-            PreparedPublishErrorKind::InvalidSource,
-            "rootfs tar archive is empty or exceeds the supported size bound",
-        ));
-    }
-    Ok(())
 }
 
 /// The image configuration and manifest generated around one archive. Both are settled by the
@@ -196,10 +178,9 @@ impl LayoutDocuments {
 
 /// Hashes the archive, copying its bytes to `destination` when there is one.
 fn stream_layer(
-    source: &Path,
+    reader: &mut File,
     destination: Option<&Path>,
 ) -> Result<(bool, OciDigest, u64), PreparedPublishError> {
-    let mut reader = File::open(source).map_err(|_| compile_err("failed to open rootfs tar"))?;
     let mut out = destination
         .map(|destination| {
             OpenOptions::new()
@@ -240,8 +221,7 @@ fn stream_layer(
     Ok((compressed, finish_digest(hasher), total))
 }
 
-fn hash_gunzip(path: &Path) -> Result<OciDigest, PreparedPublishError> {
-    let file = File::open(path).map_err(|_| compile_err("failed to reopen gzip layer"))?;
+fn hash_gunzip(file: File) -> Result<OciDigest, PreparedPublishError> {
     // The importer and the normalizer decode every gzip member, so the diff_id must cover them all.
     let mut decoder = MultiGzDecoder::new(file);
     let mut hasher = Sha256::new();

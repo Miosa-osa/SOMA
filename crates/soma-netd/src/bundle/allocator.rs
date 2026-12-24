@@ -11,6 +11,8 @@ pub(super) struct Allocator {
     ipam: Ipam,
     next_zone: u16,
     free_zones: Vec<u16>,
+    /// Whether what the ledger still names as assigned was taken out of circulation.
+    reserved: bool,
 }
 
 impl Allocator {
@@ -20,11 +22,12 @@ impl Allocator {
             ipam,
             next_zone: 1,
             free_zones: Vec::new(),
+            reserved: false,
         }
     }
 
     /// Takes one lease pair and one conntrack zone, or neither.
-    pub(super) fn take(&mut self) -> Result<(LeasePair, ConntrackZone), Error> {
+    fn take(&mut self) -> Result<(LeasePair, ConntrackZone), Error> {
         let leases = self.ipam.allocate()?;
         let zone = if let Some(zone) = self.free_zones.pop() {
             zone
@@ -53,7 +56,8 @@ impl Allocator {
     /// addresses, routes and zone in the kernel. Handing those out again made every new bundle
     /// fail with `EEXIST` on its route, and the failed index went straight back to the free list,
     /// so no claim could succeed again (SOMA#238). Run before any bundle is built.
-    pub(super) fn reserve(&mut self, leases: &BTreeSet<u32>, zones: &BTreeSet<u16>) {
+    fn reserve(&mut self, leases: &BTreeSet<u32>, zones: &BTreeSet<u16>) {
+        self.reserved = true;
         if let Some(&highest) = leases.last() {
             let mut taken = Vec::new();
             while let Ok(pair) = self.ipam.allocate() {
@@ -87,19 +91,45 @@ impl super::Broker {
     ///
     /// # Errors
     ///
-    /// Returns the ledger's read failure; nothing is reserved then.
+    /// Returns the ledger's read failure; nothing is reserved then, and no bundle is given
+    /// addresses until a later read succeeds.
     pub fn reserve_assigned(&self) -> Result<usize, Error> {
+        let mut allocator = self
+            .allocator
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.reserve_into(&mut allocator)
+    }
+
+    fn reserve_into(&self, allocator: &mut Allocator) -> Result<usize, Error> {
         let mut leases = BTreeSet::new();
         let mut zones = BTreeSet::new();
         for record in self.ledger.unreleased()? {
             leases.insert(record.lease_index);
             zones.insert(record.zone.get());
         }
-        self.allocator
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .reserve(&leases, &zones);
+        allocator.reserve(&leases, &zones);
         Ok(leases.len())
+    }
+
+    /// Takes the addresses and zone of one new bundle.
+    ///
+    /// Nothing is handed out before the ledger's assigned bundles are reserved. A broker whose
+    /// start could not read the ledger reads it again here, and until that succeeds every
+    /// bundle is refused: an index or zone a live bundle holds could otherwise be given twice.
+    ///
+    /// # Errors
+    ///
+    /// Returns the ledger's read failure, or the allocator's refusal.
+    pub(super) fn take_leases(&self) -> Result<(LeasePair, ConntrackZone), Error> {
+        let mut allocator = self
+            .allocator
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !allocator.reserved {
+            self.reserve_into(&mut allocator)?;
+        }
+        allocator.take()
     }
 }
 
@@ -166,6 +196,30 @@ mod tests {
             leases.contains(&1) && leases.contains(&2),
             "free indices are still used"
         );
+    }
+
+    /// A start that cannot read the ledger knows no live lease, so it hands out none.
+    #[test]
+    fn no_bundle_is_given_addresses_until_the_assigned_ones_are_reserved() {
+        let root = tempfile::tempdir().expect("state");
+        let broker = crate::Broker::for_test(root.path());
+        let unreadable = root.path().join("ledger").join("00-00000001.assigned");
+        std::fs::write(&unreadable, b"not a record").expect("write");
+        assert!(
+            broker.reserve_assigned().is_err(),
+            "the start cannot read it"
+        );
+        assert!(broker.take_leases().is_err(), "nothing is handed out");
+
+        // The ledger can be read again, and names a bundle holding index 7 and zone 8.
+        std::fs::remove_file(&unreadable).expect("remove");
+        let live = crate::ledger::test_record(4, 33);
+        broker.ledger().record_assignment(&live).expect("assigned");
+        for _ in 0..12 {
+            let (pair, zone) = broker.take_leases().expect("take");
+            assert_ne!(pair.guest.index(), live.lease_index);
+            assert_ne!(zone, live.zone);
+        }
     }
 
     #[test]
