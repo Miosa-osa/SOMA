@@ -114,7 +114,7 @@ fn set_backing(
     grace: Duration,
 ) -> Result<bool, SessionError> {
     if !machine.try_pause(grace).map_err(|_| SessionError::Pause)? {
-        eprintln!("soma-vmm: workspace backing change refused: a vCPU was slow to stop");
+        eprintln!("soma-vmm: workspace backing change refused: the machine was slow to stop");
         return Ok(false);
     }
     let swapped = match machine.set_paused_workspace(backing) {

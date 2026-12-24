@@ -18,7 +18,7 @@
 
 use crate::{FileFailure, FileOutcome, FileRequest, MAX_SECRET_BYTES, SecretFile};
 
-use super::super::error::ControlError;
+use super::super::{deadline, error::ControlError};
 use super::{HostControlIo, RepairedHostControl, WholeFileWrite};
 
 /// The mode a destination is created at, before its value and its final mode arrive.
@@ -92,8 +92,14 @@ impl<I: HostControlIo> RepairedHostControl<I> {
             return Ok((self, refusal));
         }
         let value = secret.value();
-        let (session, written) =
-            self.write_whole_file(secret.path(), value.expose(), MAX_SECRET_BYTES)?;
+        // The file is new and small, so neither this nor the seal has anything to copy, and a
+        // launch does not wait an hour for a guest that stopped answering.
+        let (session, written) = self.write_whole_file_until(
+            secret.path(),
+            value.expose(),
+            MAX_SECRET_BYTES,
+            deadline::file(),
+        )?;
         self = session;
         match written {
             WholeFileWrite::Written => {}
@@ -122,7 +128,7 @@ impl<I: HostControlIo> RepairedHostControl<I> {
             path: secret.path().into(),
             mode: secret.mode(),
         };
-        let (session, outcome) = self.file(seal)?;
+        let (session, outcome) = self.file_until(seal, deadline::file())?;
         self = session;
         if let Some(refusal) = refusal(&outcome, SecretStage::Mode) {
             return Ok((self, refusal));

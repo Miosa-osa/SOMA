@@ -9,18 +9,46 @@ use super::command;
 use crate::control::{FILE_CONTROL_CEILING, file_work};
 
 #[test]
-fn everyone_who_waits_for_a_recursive_remove_outwaits_the_guest() {
-    let work = |recursive| {
-        file_work(&soma::FileOperation::Remove {
-            path: b"/build".to_vec(),
-            recursive,
-        })
+fn everyone_who_waits_for_a_file_operation_of_any_size_outwaits_the_guest() {
+    use soma::FileOperation as File;
+    let path = || b"/build".to_vec();
+    let remove = |recursive| File::Remove {
+        path: path(),
+        recursive,
     };
     // The worker's own request to the guest may be in front of this one.
-    let inside = soma_guest::RECURSIVE_REMOVE_BUDGET + ceiling::OWN_REQUEST;
-    assert!(ceiling::FILE + work(true) > inside);
-    assert!(FILE_CONTROL_CEILING + work(true) > ceiling::FILE + work(true));
-    assert_eq!(work(false), Duration::ZERO);
+    let inside = soma_guest::FILE_WORK_BUDGET + ceiling::OWN_REQUEST;
+    for long in [
+        remove(true),
+        File::Write {
+            path: path(),
+            bytes: Vec::new(),
+        },
+        File::WriteRange {
+            path: path(),
+            offset: 0,
+            create: false,
+            shorten: false,
+            bytes: Vec::new(),
+        },
+        File::Replace {
+            path: path(),
+            bytes: Vec::new(),
+        },
+        File::SetMode {
+            path: path(),
+            mode: 0o644,
+        },
+        File::Rename {
+            path: path(),
+            to: path(),
+        },
+    ] {
+        let work = file_work(&long);
+        assert!(ceiling::FILE + work > inside, "{long:?}");
+        assert!(FILE_CONTROL_CEILING + work > ceiling::FILE + work);
+    }
+    assert_eq!(file_work(&remove(false)), Duration::ZERO);
 }
 
 /// A memory read behind the worker's own request gave a healthy sandbox up after five seconds.

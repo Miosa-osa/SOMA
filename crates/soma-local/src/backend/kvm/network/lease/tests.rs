@@ -116,7 +116,6 @@ impl Lease {
     pub(in crate::backend::kvm) fn for_test(socket: &std::path::Path) -> Self {
         let generation = CleanupGeneration::new(3).expect("generation");
         Self {
-            connection: BrokerClient::connect(socket).expect("connected"),
             socket: socket.to_path_buf(),
             instance: InstanceId::new([1; 16]).expect("instance"),
             bundle: BundleId::new([2; 16]).expect("bundle"),
@@ -139,7 +138,6 @@ impl Lease {
             },
             tap: None,
             released: true,
-            asked: false,
             settled: std::sync::Arc::default(),
         }
     }
@@ -152,7 +150,7 @@ impl Lease {
 }
 
 /// A broker that makes `changes` egress changes for one lease, each asked for on a connection of
-/// its own, and answers what it was asked for. The lease's own connection is never read.
+/// its own, and answers what it was asked for.
 pub(in crate::backend::kvm) fn egress_broker(
     socket: &std::path::Path,
     changes: usize,
@@ -166,7 +164,6 @@ pub(in crate::backend::kvm) fn egress_broker(
     bind(&listener, &SocketAddrUnix::new(socket).expect("address")).expect("bind");
     listen(&listener, 4).expect("listen");
     std::thread::spawn(move || {
-        let _held = accept(&listener).expect("the lease's connection");
         let change = |_| {
             let asking = accept(&listener).expect("a connection for one change");
             let mut frame = [0_u8; 512];
@@ -196,9 +193,9 @@ pub(in crate::backend::kvm) fn egress_broker(
     })
 }
 
-/// What shuts a window at its deadline must not need the lease's own connection, which belongs
-/// to the thread that is running the guest's command: it asks the broker on a connection of its
-/// own, and for a deny of exactly this lease's bundle.
+/// What shuts a window at its deadline must not need the lease, which belongs to the thread that is
+/// running the guest's command: it asks the broker itself, for a deny of exactly this lease's
+/// bundle.
 #[test]
 fn the_denier_asks_the_broker_to_deny_this_bundle_on_its_own_connection() {
     let directory = tempfile::tempdir().expect("directory");

@@ -125,6 +125,14 @@ impl NotifyFds {
         })
     }
 
+    /// No queue at all, for a device thread that is tested without a VM.
+    #[cfg(test)]
+    pub(crate) const fn none() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
     pub(crate) fn entries(&self) -> &[QueueNotify] {
         &self.entries
     }

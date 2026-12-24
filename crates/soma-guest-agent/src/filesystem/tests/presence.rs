@@ -115,3 +115,68 @@ fn removes_the_link_and_never_what_it_points_at() {
     assert!(!link.exists());
     assert!(target.is_file(), "the target outlives the link");
 }
+
+/// The kernel follows a link whose name ends in a separator, so the target was emptied.
+#[test]
+fn removes_the_link_also_when_its_name_ends_in_a_separator() {
+    for ending in ["/", "/."] {
+        let root = TempDir::new().expect("temporary directory");
+        let target = root.path().join("target");
+        let link = root.path().join("link");
+        fs::create_dir(&target).expect("seed directory");
+        fs::write(target.join("note"), b"x").expect("seed file");
+        std::os::unix::fs::symlink(&target, &link).expect("seed link");
+
+        let named = format!("{}{ending}", link.display());
+        assert_eq!(remove(Path::new(&named), true), FileOutcome::Done);
+        assert!(fs::symlink_metadata(&link).is_err(), "the link is gone");
+        assert!(target.join("note").is_file(), "the target keeps its files");
+    }
+}
+
+/// Gives this process the soft limit a kernel starts its first process with, which the agent has
+/// until it raises it. The seeding below holds no descriptor.
+#[allow(unsafe_code)]
+fn start_with_the_descriptors_of_an_init() {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `RLIMIT_NOFILE` is a valid resource and `limit` is a valid writable `rlimit`.
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) },
+        0
+    );
+    limit.rlim_cur = limit.rlim_max.min(1024);
+    // SAFETY: `RLIMIT_NOFILE` is a valid resource and `limit` holds initialized limits, of which
+    // the soft one is within the hard one that is left as it was.
+    assert_eq!(
+        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) },
+        0
+    );
+}
+
+/// The tree is removed one call deeper for each of its levels, which overran the stack of the
+/// process that is PID 1 in a guest. This test's own thread has a quarter of that stack.
+#[test]
+fn removes_a_tree_deeper_than_the_callers_stack() {
+    // It holds a descriptor and memory for every level, which other tests here measure.
+    if !crate::alone::alone(
+        "filesystem::tests::presence::removes_a_tree_deeper_than_the_callers_stack",
+    ) {
+        return;
+    }
+    start_with_the_descriptors_of_an_init();
+    let root = TempDir::new().expect("temporary directory");
+    let (tree, above) = (root.path().join("tree"), root.path().join("above"));
+    fs::create_dir(&tree).expect("seed tree");
+    // Grown from the bottom, because a path this deep is longer than the kernel takes.
+    for _ in 0..15_000 {
+        fs::create_dir(&above).expect("one more level");
+        fs::rename(&tree, above.join("d")).expect("the tree goes under it");
+        fs::rename(&above, &tree).expect("and is the tree");
+    }
+
+    assert_eq!(remove(&tree, true), FileOutcome::Done);
+    assert!(!tree.exists());
+}

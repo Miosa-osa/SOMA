@@ -4,6 +4,7 @@ use soma::{
     PreparationClass,
 };
 
+use super::super::launch_refusal;
 use super::DockerBackend;
 use super::command::{CONTROL_OUTPUT_LIMIT, CONTROL_TIMEOUT, command, command_owned};
 use super::container::{container_name, remove};
@@ -90,9 +91,8 @@ impl DockerBackend {
     ) -> Result<LaunchObservation, BackendFailure> {
         let operation = request.operation_id();
         let admitted = self.clocks.elapsed_ns(operation);
-        // This backend keeps no prepared containers, so every launch here is on demand.
-        if request.require_prepared() {
-            return Err(self.failure(operation, BackendFailureKind::PreparedNotOffered));
+        if let Some(kind) = launch_refusal::refusal(request) {
+            return Err(self.failure(operation, kind));
         }
         let prepared = request
             .prepared()
@@ -147,7 +147,50 @@ impl DockerBackend {
 
 #[cfg(test)]
 mod tests {
+    use std::{any::Any, path::Path};
+
+    use soma::{
+        BackendFailureKind, InstanceId, LaunchRequest, MachineShape, OciDigest, OciPlatform,
+        OperationId, VolumeAttachment, WorkloadIdentity,
+    };
+
+    use super::super::{DockerBackend, OperationClocks};
     use super::{Create, create_arguments};
+
+    /// Each was launched as an ordinary container and answered as ready.
+    #[test]
+    fn a_launch_that_asks_for_what_a_container_cannot_have_is_refused_before_one_is_created() {
+        let operation = OperationId::new("01".repeat(16)).expect("operation");
+        let instance = InstanceId::new("0123456789abcdef0123456789abcdef").expect("instance");
+        let workload = WorkloadIdentity::new(
+            OciDigest::parse(format!("sha256:{}", "0".repeat(64))).expect("digest"),
+            OciPlatform::new("linux", "amd64", None).expect("platform"),
+            None,
+        );
+        let shape = MachineShape::new(1, 512, 1024).expect("shape");
+        // No launch can use this one, so a request that is not refused first is refused for it,
+        // and no daemon is ever asked.
+        let prepared: Box<dyn Any + Send> = Box::new(());
+        let plain = || LaunchRequest::new(&operation, &instance, &workload, &prepared, &shape);
+        let volume = VolumeAttachment::new([5; 16], "/volume.img");
+        let mut backend = DockerBackend {
+            clocks: OperationClocks::new(),
+        };
+        let mut refused = |request| backend.launch(&request).expect_err("refused").kind();
+
+        for request in [
+            plain().with_volume(Some(&volume)),
+            plain().with_windowed(true),
+            plain().with_resume(Some(Path::new("/opened"))),
+        ] {
+            assert_eq!(refused(request), BackendFailureKind::Unsupported);
+        }
+        assert_eq!(refused(plain()), BackendFailureKind::WorkloadRejected);
+        assert_eq!(
+            refused(plain().with_windowed(true).with_require_prepared(true)),
+            BackendFailureKind::PreparedNotOffered
+        );
+    }
 
     fn create(eco_cpu: bool) -> Vec<String> {
         create_arguments(&Create {

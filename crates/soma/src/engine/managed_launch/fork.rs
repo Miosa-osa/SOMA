@@ -1,9 +1,7 @@
-use crate::{
-    Backend, InstanceId, OperationId, OperationKind, StateStore, TerminalStatus, WorkloadIdentity,
-};
+use crate::{Backend, InstanceId, OperationId, StateStore, TerminalStatus, WorkloadIdentity};
 
 use super::{Engine, LaunchMachineRequest, MachineLaunch, ManagedFailure, ManagedStateError};
-use crate::engine::machine_state::{DurablePhase, TerminalBasis};
+use crate::engine::machine_state::DurablePhase;
 
 impl<B: Backend, S: StateStore> Engine<B, S> {
     /// Launches a distinct managed Instance using the authorized source's checkpoint.
@@ -37,29 +35,15 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             .load_machine(source)?
             .ok_or(ManagedFailure::State(ManagedStateError::MachineNotFound))?;
         // A published checkpoint is immutable on disk and a fork only reads the source record
-        // while locking and writing the destination Instance. Graceful stop keeps published
-        // checkpoints intact (unlike destroy, which discards them), so a source mid-stop remains
-        // a valid fork basis just as it is before and after the stop finishes.
-        let active = match &stored.machine.phase {
-            DurablePhase::Active { active }
-            | DurablePhase::Executing { active, .. }
-            | DurablePhase::Terminating {
-                active,
-                operation: OperationKind::Stop,
-                ..
-            } => active,
-            DurablePhase::Terminal {
-                operation: OperationKind::Stop,
-                basis,
-                receipt,
-                ..
-            } if receipt.terminal_status() == &TerminalStatus::Stopped => {
-                let TerminalBasis::Active { active } = basis.as_ref() else {
-                    return Err(missing);
-                };
-                active
-            }
-            _ => return Err(missing),
+        // while locking and writing the destination Instance, so a source that a stop or a
+        // destroy is ending is a valid fork basis until the end is recorded.
+        if let DurablePhase::Terminal { receipt, .. } = &stored.machine.phase
+            && receipt.terminal_status() != &TerminalStatus::Stopped
+        {
+            return Err(missing);
+        }
+        let Some(active) = stored.machine.checkpoint_source() else {
+            return Err(missing);
         };
         // A named source belongs to that tenant label and refuses any other label.
         // An unnamed source (created via the HTTP API without an explicit machine name,

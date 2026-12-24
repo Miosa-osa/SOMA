@@ -95,7 +95,7 @@ pub enum Response {
     Memory(Result<MemoryLevel, MemoryError>),
     /// All guest execution has stopped and the machine remains resident.
     Paused,
-    /// A vCPU was slow to stop, so the pause was taken back and the guest runs on.
+    /// The machine was slow to stop, so the pause was taken back and the guest runs on.
     StillRunning,
     /// The resident machine resumed.
     Resumed,
@@ -175,7 +175,8 @@ pub enum SessionError {
     CommandRefused,
     /// The worker could not confirm a complete pause and ended the session.
     Pause,
-    /// A vCPU was slow to stop, so the guest was not paused and runs on.
+    /// A vCPU, or a disk request of the host, was slow to stop, so the guest was not paused and
+    /// runs on.
     ///
     /// This does not end the session: the pause was taken back whole and may be asked for again.
     PauseNotTaken,

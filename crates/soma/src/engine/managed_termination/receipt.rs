@@ -1,10 +1,10 @@
 use crate::{
-    CleanupEvidence, Milestone, Observation, ObservationUnavailable, OperationKind, TerminalStatus,
-    WorkloadEvidence,
+    CleanupEvidence, Milestone, Observation, ObservationUnavailable, OperationKind, StateStore,
+    TerminalStatus, WorkloadEvidence,
 };
 
 use crate::engine::{
-    ManagedFailure, RunFailureKind,
+    Engine, ManagedFailure, RunFailureKind,
     machine_state::{ActiveMachine, DurableMachine, DurablePhase, TerminalBasis},
     managed_receipt::{ManagedLaunch, ManagedReceipt, managed_receipt, operation_failure},
 };
@@ -69,19 +69,40 @@ pub(super) fn durable_with_terminal(
     machine
 }
 
-pub(super) fn store_operation_failure(
-    failure: &ManagedFailure,
-    receipt: crate::ExecutionReceipt,
-) -> ManagedFailure {
-    let kind = match failure {
-        ManagedFailure::StateStore(kind) => *kind,
-        _ => crate::StateStoreFailureKind::Corrupt,
-    };
-    ManagedFailure::operation(operation_failure(
-        RunFailureKind::StateStore { kind },
-        receipt,
-        None,
-    ))
+impl<B, S: StateStore> Engine<B, S> {
+    /// Writes the record of an Instance that has ended.
+    ///
+    /// A capture is lost with its record, so for one that was `captured` the write is tried
+    /// again. Any other end is only recorded late: the next stop or destroy finds the record
+    /// as it was and finishes it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the store's failure with `receipt`, which says what has ended all the same.
+    pub(super) fn record_end(
+        &mut self,
+        revision: crate::StateRevision,
+        machine: &DurableMachine,
+        receipt: &crate::ExecutionReceipt,
+        captured: bool,
+    ) -> Result<(), ManagedFailure> {
+        let written = if captured {
+            self.persist_machine(revision, machine)
+        } else {
+            self.replace_machine(revision, machine)
+        };
+        written.map(|_| ()).map_err(|failure| {
+            let kind = match failure {
+                ManagedFailure::StateStore(kind) => kind,
+                _ => crate::StateStoreFailureKind::Corrupt,
+            };
+            ManagedFailure::operation(operation_failure(
+                RunFailureKind::StateStore { kind },
+                receipt.clone(),
+                None,
+            ))
+        })
+    }
 }
 
 /// Refuses the record of a machine that another kind of backend launched.

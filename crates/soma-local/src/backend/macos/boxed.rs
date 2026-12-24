@@ -4,7 +4,7 @@ use soma::{
     BackendFailure, LaunchObservation, LaunchRequest, ResolutionObservation, ResolutionRequest,
 };
 
-use super::{MacBackend, MacPreparedWorkload};
+use super::{super::launch_refusal, MacBackend, MacPreparedWorkload};
 
 impl MacBackend {
     pub(in crate::backend) fn resolve_box(
@@ -26,12 +26,8 @@ impl MacBackend {
         &mut self,
         request: &LaunchRequest<'_, Box<dyn Any + Send>>,
     ) -> Result<LaunchObservation, BackendFailure> {
-        // This backend keeps no prepared machines, so every launch here is on demand.
-        if request.require_prepared() {
-            return Err(self.failure(
-                request.operation_id(),
-                soma::BackendFailureKind::PreparedNotOffered,
-            ));
+        if let Some(kind) = launch_refusal::refusal(request) {
+            return Err(self.failure(request.operation_id(), kind));
         }
         let prepared = request
             .prepared()

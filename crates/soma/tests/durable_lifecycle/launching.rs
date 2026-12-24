@@ -121,7 +121,7 @@ fn a_repeat_of_a_destroy_left_unfinished_is_refused_to_another_backend() {
     );
 }
 
-/// A host that keeps an Instance's checkpoints sends its destroy as a stop under the destroy's
+/// A host that keeps an Instance's checkpoints sent its destroy as a stop under the destroy's
 /// identity. When that stop died part way, the destroy sent again met its own identity on the
 /// record and conflicted with it for good.
 #[test]

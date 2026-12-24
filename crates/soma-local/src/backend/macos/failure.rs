@@ -121,7 +121,8 @@ const fn command_failure_kind(reason: CommandFailureReason) -> BackendFailureKin
             ProcessFailureKind::ExecutableUnavailable
             | ProcessFailureKind::PermissionDenied
             | ProcessFailureKind::SpawnFailed,
-        ) => BackendFailureKind::Unavailable,
+        )
+        | CommandFailureReason::MachineNotRunning => BackendFailureKind::Unavailable,
         CommandFailureReason::Process(_)
         | CommandFailureReason::Status(_)
         | CommandFailureReason::Ownership(_)

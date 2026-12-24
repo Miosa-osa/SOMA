@@ -4,15 +4,21 @@ use crate::{FileRequest, GuestCommand, PtyRequest};
 
 const HANDSHAKE_BUDGET: Duration = Duration::from_secs(10);
 const REPAIR_BUDGET: Duration = Duration::from_secs(5);
-// One filesystem request moves at most one bounded chunk, so the budget covers the guest
-// touching its disk once. The one request that is any amount of work has its own budget below.
+// A filesystem request that only looks, or that makes or removes one empty thing, touches the
+// disk once. The ones that are any amount of work have their own budget below.
 const FILE_BUDGET: Duration = Duration::from_secs(10);
-/// How long the guest may take over one recursive remove, which is as much work as the tree is
-/// large and which no guest API level reports the progress of.
+/// How long the guest may take over one file operation that is as much work as what it names is
+/// large, and that no guest API level reports the progress of.
+///
+/// A recursive remove takes the whole tree away. A write, a change of mode and a rename copy the
+/// whole file first when it is one of the image and was never changed: the guest's root is an
+/// overlay, and it copies before the open, the change or the rename returns, however few bytes
+/// the request carries.
 ///
 /// It is the longest a command may run, because the caller asks for the same work either way.
-/// Whoever waits on the host for a file operation adds this to its own ceiling.
-pub const RECURSIVE_REMOVE_BUDGET: Duration = Duration::from_hours(1);
+/// Whoever waits on the host for a file operation adds this to its own ceiling. The records of one
+/// transfer share it, so the guest's time ends before theirs.
+pub const FILE_WORK_BUDGET: Duration = Duration::from_hours(1);
 /// How long the guest may take over a request it answers only once its filesystems are flushed: a
 /// shutdown, a suspension, and a mount or unmount of the workspace.
 ///
@@ -53,9 +59,17 @@ pub(super) fn file_request(request: &FileRequest) -> Instant {
     after(match request {
         FileRequest::Remove {
             recursive: true, ..
-        } => RECURSIVE_REMOVE_BUDGET,
+        }
+        | FileRequest::Write { .. }
+        | FileRequest::SetMode { .. }
+        | FileRequest::Rename { .. } => FILE_WORK_BUDGET,
         _ => FILE_BUDGET,
     })
+}
+
+/// The one deadline of a transfer whose first record may copy the whole file.
+pub(super) fn file_work() -> Instant {
+    after(FILE_WORK_BUDGET)
 }
 
 pub(super) fn pty(request: &PtyRequest) -> Instant {
@@ -101,16 +115,39 @@ mod tests {
         assert_eq!(PTY_DELIVERY_GRACE, Duration::from_secs(10));
     }
 
-    /// The guest removes the whole tree inside one request, whatever its API level.
+    /// The guest removes the whole tree, or copies the whole file, inside one request, whatever its
+    /// API level.
     #[test]
-    fn only_a_recursive_remove_is_given_the_time_its_tree_takes() {
+    fn only_a_request_that_is_any_amount_of_work_is_given_the_time_it_takes() {
+        let path: Box<[u8]> = b"/build".to_vec().into();
         let remove = |recursive| FileRequest::Remove {
             path: b"/build".to_vec().into(),
             recursive,
         };
         let asked = Instant::now();
-        assert!(file_request(&remove(true)) >= asked + RECURSIVE_REMOVE_BUDGET);
-        assert!(file_request(&remove(false)) < asked + FILE_BUDGET * 2);
+        for long in [
+            remove(true),
+            FileRequest::Write {
+                path: path.clone(),
+                offset: 0,
+                create: false,
+                shorten: false,
+                bytes: Box::default(),
+            },
+            FileRequest::SetMode {
+                path: path.clone(),
+                mode: 0o644,
+            },
+            FileRequest::Rename {
+                path: path.clone(),
+                to: path.clone(),
+            },
+        ] {
+            assert!(file_request(&long) >= asked + FILE_WORK_BUDGET, "{long:?}");
+        }
+        for short in [remove(false), FileRequest::Stat { path }] {
+            assert!(file_request(&short) < asked + FILE_BUDGET * 2, "{short:?}");
+        }
     }
 
     #[test]

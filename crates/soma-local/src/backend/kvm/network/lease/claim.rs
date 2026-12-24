@@ -61,7 +61,6 @@ impl Lease {
         };
         Ok(Self {
             socket: socket.to_path_buf(),
-            connection,
             instance,
             bundle,
             generation,
@@ -73,7 +72,6 @@ impl Lease {
             },
             tap: Some(std::fs::File::from(tap)),
             released: false,
-            asked: false,
             settled: std::sync::Arc::default(),
         })
     }

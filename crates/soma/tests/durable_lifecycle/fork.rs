@@ -7,7 +7,7 @@ use soma::{
 };
 
 use crate::{
-    fixtures::{execute_request, instance, launch_request, operation},
+    fixtures::{FailingCasStore, execute_request, instance, launch_request, operation},
     support::{Mode, TestBackend},
 };
 
@@ -162,46 +162,43 @@ fn a_fork_succeeds_while_the_source_is_stopping() {
     );
 }
 
+/// A destroy keeps an Instance with published checkpoints, and its record says that it is being
+/// destroyed until the end is recorded. Its checkpoints read as absent for all of that time, and
+/// after an interrupted destroy until somebody sent another.
 #[test]
-fn a_fork_is_refused_while_the_source_is_destroying() {
+fn a_source_left_ending_by_a_destroy_still_vouches_for_its_checkpoints() {
     let (backend, _) = TestBackend::new(Mode::Happy);
-    let (backend, gate) = backend.with_cleanup_gate();
-    let store = MemoryStateStore::new();
+    // The launch publishes on the first exchange and the destroy begins on the second; the third
+    // would record its end.
+    let mut engine = Engine::with_state_store(backend, FailingCasStore::new([3]));
     let owner = MachineName::parse("tenant-a").expect("owner");
-    let source_id = instance();
-    let mut launcher = Engine::with_state_store(backend.clone(), store.clone());
-    launcher
-        .launch_machine(networked(operation('1'), source_id.clone()).with_name(owner.clone()))
-        .expect("launch source");
+    let launch = networked(operation('1'), instance()).with_name(owner.clone());
+    engine.launch_machine(launch).expect("launch source");
+    let destroy = DestroyMachineRequest::new(operation('5'), instance());
+    engine
+        .destroy_machine_unless_kept(destroy.clone(), || Ok(true))
+        .expect_err("the destroy is left unfinished");
 
-    let destroy_backend = backend.clone();
-    let destroy_store = store.clone();
-    let destroy_id = source_id.clone();
-    let destroyer = thread::spawn(move || {
-        Engine::with_state_store(destroy_backend, destroy_store)
-            .destroy_machine(DestroyMachineRequest::new(operation('5'), destroy_id))
-    });
-    gate.wait_until_started();
+    assert_eq!(engine.restore_owner(&instance()), Ok(Some(owner.clone())));
+    assert!(engine.recorded_shape(&instance()).expect("shape").is_some());
+    let fork = networked(operation('2'), child()).with_name(owner.clone());
+    engine
+        .fork_machine(fork, &instance(), &operation('a'))
+        .expect("a published checkpoint forks while its source is being destroyed");
 
-    let mut forker = Engine::with_state_store(backend, store);
+    // Once nothing is kept and the end is recorded, the source is gone.
+    engine
+        .destroy_machine_unless_kept(destroy, || Ok(false))
+        .expect("the destroy is finished");
+    assert_eq!(engine.restore_owner(&instance()), Ok(None));
+    let grandchild = InstanceId::new("4".repeat(32)).expect("instance");
+    let fork = networked(operation('3'), grandchild).with_name(owner);
     assert_eq!(
-        forker.restore_owner(&source_id).expect("restore owner"),
-        None,
-        "a destroying source discards its checkpoints and reports no restore owner",
-    );
-    let fork = networked(operation('2'), child()).with_name(owner);
-    assert_eq!(
-        forker
-            .fork_machine(fork, &source_id, &operation('a'))
-            .expect_err("a destroying source refuses forks"),
+        engine
+            .fork_machine(fork, &instance(), &operation('a'))
+            .expect_err("a destroyed source refuses forks"),
         ManagedFailure::State(ManagedStateError::MachineNotFound),
     );
-
-    gate.release();
-    destroyer
-        .join()
-        .expect("destroyer joins")
-        .expect("destroy completes");
 }
 
 #[test]

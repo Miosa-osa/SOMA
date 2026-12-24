@@ -1,9 +1,9 @@
 //! What a durable record says its machine was launched as, for a caller that restores or forks it.
 
-use crate::{Backend, InstanceId, MachineShape, OperationKind, StateStore};
+use crate::{Backend, InstanceId, MachineShape, StateStore};
 
 use super::{Engine, ManagedFailure};
-use crate::engine::machine_state::{DurablePhase, TerminalBasis};
+use crate::engine::machine_state::{ActiveMachine, DurablePhase};
 
 impl<B: Backend, S: StateStore> Engine<B, S> {
     /// Returns the shape an Instance was launched with, as its durable record holds it.
@@ -22,29 +22,14 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         let Some(stored) = self.load_machine(instance)? else {
             return Ok(None);
         };
-        let shape = match stored.machine.phase {
-            DurablePhase::Terminal {
-                operation: OperationKind::Stop,
-                basis,
-                ..
-            } => match *basis {
-                TerminalBasis::Active { active } => Some(active.shape().clone()),
-                TerminalBasis::Launch { .. } => None,
-            },
+        let shape = match &stored.machine.phase {
             DurablePhase::Launching {
                 intent,
                 prior_stop: Some(_),
                 ..
-            } => Some(intent.requested_shape.clone()),
-            DurablePhase::Active { active }
-            | DurablePhase::Executing { active, .. }
-            | DurablePhase::Terminating {
-                active,
-                operation: OperationKind::Stop,
-                ..
-            } => Some(active.shape().clone()),
-            _ => None,
+            } => Some(&intent.requested_shape),
+            _ => stored.machine.checkpoint_source().map(ActiveMachine::shape),
         };
-        Ok(shape)
+        Ok(shape.cloned())
     }
 }

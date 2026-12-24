@@ -91,8 +91,10 @@ pub(super) fn single_request(operation: &FileOperation) -> Option<GuestFileReque
         FileOperation::Exists { path } => Some(GuestFileRequest::Exists {
             path: path.as_slice().into(),
         }),
+        // An agent of an older Generation follows a link whose name ends in `/`, and would empty
+        // the directory it names.
         FileOperation::Remove { path, recursive } => Some(GuestFileRequest::Remove {
-            path: path.as_slice().into(),
+            path: without_trailing_separator(path).into(),
             recursive: *recursive,
         }),
         FileOperation::Stat { path } => Some(GuestFileRequest::Stat {
@@ -115,6 +117,16 @@ pub(super) fn single_request(operation: &FileOperation) -> Option<GuestFileReque
         | FileOperation::MakeDirectoryWith { .. }
         | FileOperation::Replace { .. } => None,
     }
+}
+
+/// `path` without the `/` and `/.` at its end, which make the kernel follow a link there.
+fn without_trailing_separator(mut path: &[u8]) -> &[u8] {
+    while path.len() > 1
+        && let Some(shorter) = path.strip_suffix(b"/").or_else(|| path.strip_suffix(b"/."))
+    {
+        path = shorter;
+    }
+    if path.is_empty() { b"/" } else { path }
 }
 
 /// Whether the guest must speak API level 2 to answer this operation.
@@ -187,7 +199,7 @@ pub(super) fn write_answer(outcome: WholeFileWrite, length: usize) -> FileAnswer
 mod tests {
     use soma::FileOperation;
 
-    use super::{admissible, needs_ranged_files};
+    use super::{GuestFileRequest, admissible, needs_ranged_files, single_request};
 
     fn path() -> Vec<u8> {
         b"/f".to_vec()
@@ -224,6 +236,27 @@ mod tests {
             },
         ] {
             assert!(needs_ranged_files(&operation), "{operation:?}");
+        }
+    }
+
+    /// An older agent emptied the directory a link named when the path ended in a separator.
+    #[test]
+    fn a_remove_names_the_entry_itself_to_a_guest_of_any_age() {
+        for (asked, sent) in [
+            ("/x/link/", "/x/link"),
+            ("/x/link//./", "/x/link"),
+            ("/x/.hidden", "/x/.hidden"),
+            ("/x/link.", "/x/link."),
+            ("//", "/"),
+        ] {
+            let request = single_request(&FileOperation::Remove {
+                path: asked.into(),
+                recursive: true,
+            });
+            let Some(GuestFileRequest::Remove { path, .. }) = request else {
+                panic!("a remove is one request");
+            };
+            assert_eq!(&*path, sent.as_bytes(), "{asked}");
         }
     }
 

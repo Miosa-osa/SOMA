@@ -12,6 +12,7 @@
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use soma_guest::FLUSH_BUDGET;
 use soma_kvm::x86_64::GuestEnd;
 
 use super::super::session::Request;
@@ -24,6 +25,12 @@ const GUEST_END_POLL: Duration = Duration::from_millis(250);
 /// It and the longest a guest spends on one request are together far below the 24 hours of the agent.
 pub(super) const GUEST_REQUEST_INTERVAL: Duration = Duration::from_hours(6);
 
+/// How long a guest whose owner is gone, or destroys it by force, has to flush and leave.
+///
+/// Nobody asked for what it holds to be kept, and whoever ended the session waits for the machine,
+/// so this is far shorter than the time a stop gives.
+const ABANDONED_SHUTDOWN: Duration = Duration::from_secs(5);
+
 /// What waiting for the next request found.
 pub(super) enum Next {
     Request(Request),
@@ -33,7 +40,9 @@ pub(super) enum Next {
     GuestEnded(GuestEnd),
     /// The worker's own request to the guest is due.
     GuestDue,
-    Closed,
+    /// The guest is to shut down, and has this long to answer: the owner asked for a stop, or
+    /// dropped the session, which is an ordinary end too.
+    Shutdown(Duration),
 }
 
 /// Waits for the next request, asking `guest_end` whether the guest ended the machine, until the
@@ -51,7 +60,8 @@ pub(super) fn next(
         }
         match requests.recv_timeout(GUEST_END_POLL) {
             // Ending a machine that already ended is still the owner's to have answered.
-            Ok(request @ (Request::Shutdown | Request::Abort)) => return Next::Request(request),
+            Ok(Request::Shutdown) => return Next::Shutdown(FLUSH_BUDGET),
+            Ok(request @ Request::Abort) => return Next::Request(request),
             Ok(request) => return guest_end().map_or(Next::Request(request), Next::TooLate),
             Err(RecvTimeoutError::Timeout) => {
                 if let Some(end) = guest_end() {
@@ -59,19 +69,15 @@ pub(super) fn next(
                 }
             }
             Err(RecvTimeoutError::Disconnected) => {
-                return guest_end().map_or(Next::Closed, Next::TooLate);
+                return guest_end().map_or(Next::Shutdown(ABANDONED_SHUTDOWN), Next::TooLate);
             }
         }
     }
 }
 
-/// Whether a paused machine refuses `request`: only pause, resume and the two ends reach it.
+/// Whether a paused machine refuses `request`: only pause, resume and the ends reach it.
 pub(super) fn refused_while_paused(paused: bool, request: &Request) -> bool {
-    paused
-        && !matches!(
-            request,
-            Request::Pause | Request::Resume | Request::Shutdown | Request::Abort
-        )
+    paused && !matches!(request, Request::Pause | Request::Resume | Request::Abort)
 }
 
 #[cfg(test)]
@@ -102,10 +108,7 @@ mod tests {
             next(ended, later, &requests),
             Next::TooLate(GuestEnd::Reboot)
         ));
-        assert!(matches!(
-            next(ended, later, &requests),
-            Next::Request(Request::Shutdown)
-        ));
+        assert!(matches!(next(ended, later, &requests), Next::Shutdown(_)));
         assert!(matches!(
             next(|| None, later, &requests),
             Next::Request(Request::GetMemory)
@@ -119,13 +122,30 @@ mod tests {
             next(ended, later, &requests),
             Next::TooLate(GuestEnd::Reboot)
         ));
-        assert!(matches!(next(|| None, later, &requests), Next::Closed));
+        assert!(matches!(next(|| None, later, &requests), Next::Shutdown(_)));
+    }
+
+    /// A stop gave its guest five seconds, and one that was slow to flush lost what it held.
+    #[test]
+    fn a_stop_waits_for_the_flush_and_a_dropped_session_does_not() {
+        let (sender, requests) = std::sync::mpsc::channel();
+        let later = Instant::now() + GUEST_REQUEST_INTERVAL;
+        sender.send(Request::Shutdown).expect("queued");
+        assert!(matches!(
+            next(|| None, later, &requests),
+            Next::Shutdown(FLUSH_BUDGET)
+        ));
+        drop(sender);
+        assert!(matches!(
+            next(|| None, later, &requests),
+            Next::Shutdown(ABANDONED_SHUTDOWN)
+        ));
     }
 
     #[test]
     fn a_guest_nobody_uses_is_asked_well_within_its_limit_and_before_the_owner() {
         const AGENT_LIMIT: Duration = Duration::from_hours(24);
-        const LONGEST_REQUEST: Duration = soma_guest::RECURSIVE_REMOVE_BUDGET;
+        const LONGEST_REQUEST: Duration = soma_guest::FILE_WORK_BUDGET;
         assert!((GUEST_REQUEST_INTERVAL + LONGEST_REQUEST) * 3 < AGENT_LIMIT);
 
         let (sender, requests) = std::sync::mpsc::channel();

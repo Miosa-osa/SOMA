@@ -19,11 +19,21 @@ use rustix::{
     io::Errno,
     net::sockopt,
 };
-use soma::{BackendFailureKind, InstanceId};
+use soma::{BackendFailureKind, FileCaller, InstanceId};
 
 use super::{Answer, Call, HostFailure, channel};
 
 const UNAVAILABLE: HostFailure = HostFailure::Refused(BackendFailureKind::Unavailable);
+/// What everything that fails before the first byte of a call answers, whatever failed.
+///
+/// The host saw no request, so its machine is as it was, and a caller that read this as an outcome
+/// nobody observed would release a healthy machine for it. A host that is gone is not hidden by
+/// it: the same call sent again finds nobody listening.
+pub(super) const NOT_SENT: HostFailure = HostFailure::Refused(BackendFailureKind::MachineBusy);
+
+/// How long a call waits for its turn before it asks whether its caller is still there, and how
+/// often it asks again.
+const CALLER_CHECK: Duration = Duration::from_millis(100);
 
 /// Sends `call` when the host's turn comes, within `turn`, and reads its answer `within` that
 /// long from then on.
@@ -37,12 +47,25 @@ pub(super) fn ask(
     read_answer(&open(directory, instance, call, turn, within)?)
 }
 
+/// [`ask`], given up like a call whose turn does not come when `caller` goes away before it does.
+pub(super) fn ask_for(
+    caller: Option<&FileCaller>,
+    directory: &Path,
+    instance: &InstanceId,
+    call: &Call,
+    turn: Duration,
+    within: Duration,
+) -> Result<Answer, HostFailure> {
+    read_answer(&open_for(caller, directory, instance, call, turn, within)?)
+}
+
 /// Connects, waits up to `turn` for the host to listen to this caller, and sends `call`.
 ///
 /// # Errors
 ///
-/// [`BackendFailureKind::MachineBusy`] when the host was busy for all of `turn`. The call was
-/// not sent, so no host of any build ever serves it.
+/// [`NOT_SENT`] when the host was busy for all of `turn`, or anything else failed before the call
+/// was begun: no host of any build ever serves it. A call that was cut short while it was sent may
+/// have been read, and is [`BackendFailureKind::Unavailable`].
 pub(super) fn open(
     directory: &Path,
     instance: &InstanceId,
@@ -50,12 +73,23 @@ pub(super) fn open(
     turn: Duration,
     within: Duration,
 ) -> Result<UnixStream, HostFailure> {
+    open_for(None, directory, instance, call, turn, within)
+}
+
+fn open_for(
+    caller: Option<&FileCaller>,
+    directory: &Path,
+    instance: &InstanceId,
+    call: &Call,
+    turn: Duration,
+    within: Duration,
+) -> Result<UnixStream, HostFailure> {
     let mut stream = channel::connect(directory, instance)?;
-    take_turn(&mut stream, turn)?;
+    take_turn(&mut stream, turn, caller)?;
     stream
         .set_read_timeout(Some(within))
         .and_then(|()| stream.set_write_timeout(Some(within)))
-        .map_err(|_| UNAVAILABLE)?;
+        .map_err(|_| NOT_SENT)?;
     channel::write_line(&mut stream, call).map_err(|()| UNAVAILABLE)?;
     Ok(stream)
 }
@@ -71,48 +105,58 @@ pub(super) fn open(
 /// `turn` is one deadline over all of the blanks. A write timeout on the socket is not: the
 /// kernel starts it again for every piece it queues, so a wait that ended in it lasted twice as
 /// long as it was given.
-fn take_turn(stream: &mut UnixStream, turn: Duration) -> Result<(), HostFailure> {
+///
+/// A `caller` that goes away while this waits gives the call up, before a word of it is sent.
+fn take_turn(
+    stream: &mut UnixStream,
+    turn: Duration,
+    caller: Option<&FileCaller>,
+) -> Result<(), HostFailure> {
     // The smallest buffer the kernel allows, so that few blanks fill it. One that cannot be
     // made smaller only takes more of them.
-    let usual = sockopt::socket_send_buffer_size(&*stream).map_err(|_| UNAVAILABLE)?;
+    let usual = sockopt::socket_send_buffer_size(&*stream).map_err(|_| NOT_SENT)?;
     let _ignored = sockopt::set_socket_send_buffer_size(&*stream, 1);
-    let held = sockopt::socket_send_buffer_size(&*stream).map_err(|_| UNAVAILABLE)?;
-    stream.set_nonblocking(true).map_err(|_| UNAVAILABLE)?;
+    let held = sockopt::socket_send_buffer_size(&*stream).map_err(|_| NOT_SENT)?;
+    stream.set_nonblocking(true).map_err(|_| NOT_SENT)?;
     let blanks = vec![b' '; held.saturating_mul(2)];
-    write_within(stream, &blanks, Instant::now(), turn)?;
+    write_within(stream, &blanks, Instant::now(), turn, caller)?;
     // The kernel doubles what it is given.
     let _ignored = sockopt::set_socket_send_buffer_size(&*stream, usual / 2);
-    stream.set_nonblocking(false).map_err(|_| UNAVAILABLE)
+    stream.set_nonblocking(false).map_err(|_| NOT_SENT)
 }
 
-/// Writes all of `bytes` to a stream that does not block, or gives up `turn` after `started`.
+/// Writes all of `bytes` to a stream that does not block, or gives up `turn` after `started`, or
+/// when `caller` is gone and it had to wait.
 fn write_within(
     stream: &mut UnixStream,
     mut bytes: &[u8],
     started: Instant,
     turn: Duration,
+    caller: Option<&FileCaller>,
 ) -> Result<(), HostFailure> {
+    let given_up = || started.elapsed() >= CALLER_CHECK && caller.is_some_and(FileCaller::is_gone);
     while !bytes.is_empty() {
         match stream.write(bytes) {
-            Ok(0) => return Err(UNAVAILABLE),
+            Ok(0) => return Err(NOT_SENT),
             Ok(written) => bytes = bytes.get(written..).unwrap_or_default(),
             Err(error) if error.kind() == ErrorKind::Interrupted => {}
             Err(error) if error.kind() == ErrorKind::WouldBlock => {
                 let left = turn.saturating_sub(started.elapsed());
-                if left.is_zero() {
-                    return Err(HostFailure::Refused(BackendFailureKind::MachineBusy));
+                if left.is_zero() || given_up() {
+                    return Err(NOT_SENT);
                 }
-                let left = Timespec::try_from(left).map_err(|_| UNAVAILABLE)?;
+                let left = caller.map_or(left, |_| left.min(CALLER_CHECK));
+                let left = Timespec::try_from(left).map_err(|_| NOT_SENT)?;
                 // A wait that ends for any reason is followed by a write, which says why.
                 match poll(&mut [PollFd::new(&*stream, PollFlags::OUT)], Some(&left)) {
                     Ok(_) | Err(Errno::INTR) => {}
-                    Err(_) => return Err(UNAVAILABLE),
+                    Err(_) => return Err(NOT_SENT),
                 }
             }
-            Err(_) => return Err(UNAVAILABLE),
+            Err(_) => return Err(NOT_SENT),
         }
     }
-    Ok(())
+    if given_up() { Err(NOT_SENT) } else { Ok(()) }
 }
 
 /// Sends `call` at once and reads its answer, for a listener that is never busy for long.

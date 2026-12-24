@@ -216,7 +216,7 @@ fn a_destroy_that_gives_up_behind_another_destroy_leaves_it_to_finish() {
     assert_eq!(cleanups(&calls), 1);
 }
 
-/// A destroy that keeps published checkpoints is sent to the engine as a stop that ends commands,
+/// A destroy that keeps published checkpoints was sent to the engine as a stop that ends commands,
 /// so two of those failed each other in the same way.
 #[test]
 fn a_stop_that_gives_up_behind_another_stop_leaves_it_to_finish() {

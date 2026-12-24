@@ -68,6 +68,8 @@ pub enum CommandFailureReason {
     InvalidJson,
     MissingVersionComponent,
     RuntimeNotRunning,
+    /// The machine was gone before a command, or was not running after one that failed.
+    MachineNotRunning,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]

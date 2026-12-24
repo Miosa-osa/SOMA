@@ -25,14 +25,20 @@ pub const FILE_CONTROL_CEILING: Duration =
 
 /// How much longer than its ceiling everyone who waits for `operation` waits.
 ///
-/// A recursive remove is as much work as its tree is large. Each wait around the guest adds the
-/// guest's own budget for it, so the waits keep their order and the guest's always ends first.
+/// Some operations are as much work as what they name is large: see
+/// [`soma_guest::FILE_WORK_BUDGET`]. Each wait around the guest adds that budget for them, so the
+/// waits keep their order and the guest's always ends first.
 #[must_use]
 pub const fn file_work(operation: &FileOperation) -> Duration {
     match operation {
         FileOperation::Remove {
             recursive: true, ..
-        } => soma_guest::RECURSIVE_REMOVE_BUDGET,
+        }
+        | FileOperation::Write { .. }
+        | FileOperation::WriteRange { .. }
+        | FileOperation::Replace { .. }
+        | FileOperation::SetMode { .. }
+        | FileOperation::Rename { .. } => soma_guest::FILE_WORK_BUDGET,
         _ => Duration::ZERO,
     }
 }

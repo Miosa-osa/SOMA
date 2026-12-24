@@ -59,11 +59,11 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         request: ExecuteMachineRequest,
         sink: crate::OutputSink<'_>,
     ) -> Result<MachineExecution, ManagedFailure> {
-        let _turn =
-            self.operation_turn(&request.instance_id, None)?
-                .ok_or(ManagedFailure::StateStore(
-                    crate::StateStoreFailureKind::Conflict,
-                ))?;
+        let _turn = self
+            .operation_turn(&request.instance_id, None, None)?
+            .ok_or(ManagedFailure::StateStore(
+                crate::StateStoreFailureKind::Conflict,
+            ))?;
         let admission = self.admit_execution(&request)?;
         let mut milestones = vec![Milestone::new(MilestoneKind::Accepted, 0)];
         let observation = self.backend.execute_streaming(

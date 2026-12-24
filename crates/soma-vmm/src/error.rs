@@ -24,7 +24,7 @@ pub enum FailureKind {
     GuestAgentOutdated,
     StopFailed,
     PauseFailed,
-    /// A vCPU was slow to stop, so the pause was taken back; the machine is still Ready.
+    /// The machine was slow to stop, so the pause was taken back; the machine is still Ready.
     PauseNotTaken,
     ResumeFailed,
 }

@@ -56,7 +56,7 @@ const fn runtime_failure_message(failure: &RuntimeFailure) -> &'static str {
         RuntimeFailureKind::NotFound => "the sandbox was not found",
         RuntimeFailureKind::Conflict => "the operation conflicts with existing state",
         RuntimeFailureKind::Busy => {
-            "the sandbox served other requests for the whole wait; nothing was done, retry"
+            "the sandbox's machine could not take the request now; nothing was done, retry"
         }
         RuntimeFailureKind::Timeout => "the operation exceeded its deadline",
         RuntimeFailureKind::OutputLimit => "guest output exceeded its allowance",

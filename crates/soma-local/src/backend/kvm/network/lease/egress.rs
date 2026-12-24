@@ -89,9 +89,7 @@ impl Lease {
 
 /// Asks the broker for one egress change over a connection of its own, once.
 ///
-/// The lease's own connection is idle for as long as the machine runs, so the broker has closed
-/// it by the time a window is opened. A change the broker did not answer in time is not asked
-/// for again here: the watch owes a deny for it, and the broker does not apply an open it had
+/// A change the broker did not answer in time is not asked for again here: the watch owes a deny for it, and the broker does not apply an open it had
 /// not begun when this connection closed.
 fn ask(socket: &Path, request: &Request) -> Result<EgressSetOutcome, EgressSetFailure> {
     let connection = BrokerClient::connect_within(socket, PATIENCE)

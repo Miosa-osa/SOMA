@@ -21,7 +21,7 @@ use soma::{
 pub(crate) use self::layout::MACHINE_HOST_DIRECTORY;
 pub use self::layout::SERVICE_DIRECTORY;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub(crate) use self::layout::SUSPENSION_DIRECTORY;
+pub(crate) use self::layout::{SUSPENSION_DIRECTORY, SUSPENSION_KEY_FILE};
 use self::{
     barrier::{SyncBarrier, for_root},
     enumerate::instance_identities,

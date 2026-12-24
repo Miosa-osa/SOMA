@@ -18,7 +18,8 @@ use soma_guest::FLUSH_BUDGET;
 pub const OWN_EXCHANGE: Duration = Duration::from_mins(2);
 
 /// How long one attempt to pause the guest may take, for its owner, for a workspace change or after
-/// that request. A vCPU that takes longer runs on and costs the attempt, not the machine.
+/// that request. A vCPU, or a disk request of the host, that takes longer costs the attempt and not
+/// the machine, which runs on.
 pub const PAUSE_GRACE: Duration = Duration::from_secs(15);
 
 /// The same where the machine cannot serve on without the pause.

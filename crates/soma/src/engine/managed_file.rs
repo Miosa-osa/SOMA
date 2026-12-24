@@ -8,7 +8,7 @@
 //! directory listing and a recovery case that could never fire.
 
 use crate::{
-    Backend, FileAnswer, FileObservation, FileOperation, InstanceId, ManagedStateError,
+    Backend, FileAnswer, FileCaller, FileObservation, FileOperation, InstanceId, ManagedStateError,
     OperationId, StateStore,
 };
 
@@ -33,11 +33,11 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         &mut self,
         request: FileMachineRequest,
     ) -> Result<MachineFile, ManagedFailure> {
-        let _turn =
-            self.operation_turn(&request.instance_id, None)?
-                .ok_or(ManagedFailure::StateStore(
-                    crate::StateStoreFailureKind::Conflict,
-                ))?;
+        let _turn = self
+            .operation_turn(&request.instance_id, None, request.caller.as_ref())?
+            .ok_or(ManagedFailure::StateStore(
+                crate::StateStoreFailureKind::Conflict,
+            ))?;
         self.admit_operation(&request.instance_id)?;
         let observation = self
             .backend
@@ -45,6 +45,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 &request.operation_id,
                 &request.instance_id,
                 &request.operation,
+                request.caller.as_ref(),
             ))
             .map_err(|failure| ManagedFailure::Backend(failure.kind()))?;
         let answer = accept(observation, &request.operation_id, &request.instance_id)
@@ -138,6 +139,7 @@ pub struct FileMachineRequest {
     pub(super) operation_id: OperationId,
     pub(super) instance_id: InstanceId,
     pub(super) operation: FileOperation,
+    pub(super) caller: Option<FileCaller>,
 }
 
 impl FileMachineRequest {
@@ -160,6 +162,17 @@ impl FileMachineRequest {
             operation_id,
             instance_id,
             operation,
+            caller: None,
         }
+    }
+
+    /// This request, given up if it has to wait for its Instance and `caller` goes away meanwhile.
+    ///
+    /// It then fails with [`BackendFailureKind::MachineBusy`](crate::BackendFailureKind::MachineBusy)
+    /// and nothing was sent.
+    #[must_use]
+    pub fn asked_by(mut self, caller: Option<FileCaller>) -> Self {
+        self.caller = caller;
+        self
     }
 }

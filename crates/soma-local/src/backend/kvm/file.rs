@@ -26,7 +26,8 @@ impl KvmBackend {
         let answer = match self.hosted_directory() {
             None => self.file_resident(&instance, request.operation()),
             Some(directory) => {
-                host::file(&directory, &instance, request.operation()).map_err(Self::host_kind)
+                host::file(&directory, &instance, request.operation(), request.caller())
+                    .map_err(Self::host_kind)
             }
         };
         let answer = answer.map_err(|kind| self.fail(operation, kind))?;

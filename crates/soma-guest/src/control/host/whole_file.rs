@@ -10,9 +10,14 @@ mod replace;
 
 pub use outcome::{WholeFileRead, WholeFileWrite};
 
+use std::time::Instant;
+
 use crate::{FileOutcome, FileRequest, MAX_CHUNK_BYTES};
 
-use super::super::error::{ControlError, ControlFailureClass, ControlStage};
+use super::super::{
+    deadline,
+    error::{ControlError, ControlFailureClass, ControlStage},
+};
 use super::{HostControlIo, RepairedHostControl};
 
 impl<I: HostControlIo> RepairedHostControl<I> {
@@ -86,10 +91,21 @@ impl<I: HostControlIo> RepairedHostControl<I> {
     /// Returns a redacted File error after poisoning the transport exactly once, including when
     /// the guest answers a write with anything but the exact count of bytes it was handed.
     pub fn write_whole_file(
+        self,
+        path: &[u8],
+        bytes: &[u8],
+        maximum: usize,
+    ) -> Result<(Self, WholeFileWrite), ControlError> {
+        self.write_whole_file_until(path, bytes, maximum, deadline::file_work())
+    }
+
+    /// [`Self::write_whole_file`] with one deadline for all of its records.
+    pub(super) fn write_whole_file_until(
         mut self,
         path: &[u8],
         bytes: &[u8],
         maximum: usize,
+        deadline: Instant,
     ) -> Result<(Self, WholeFileWrite), ControlError> {
         if bytes.len() > maximum {
             return Ok((self, WholeFileWrite::TooLarge));
@@ -109,7 +125,7 @@ impl<I: HostControlIo> RepairedHostControl<I> {
                 bytes: chunk.into(),
             };
             let expected = u64::try_from(chunk.len()).unwrap_or(u64::MAX);
-            let (session, outcome) = self.file(request)?;
+            let (session, outcome) = self.file_until(request, deadline)?;
             self = session;
             match outcome {
                 // A short write would leave this loop deriving its next offset from the guest's

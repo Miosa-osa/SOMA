@@ -20,7 +20,7 @@ use crate::{
 use super::{
     Engine, FailurePhase, LaunchMachineRequest, MachineLaunch, ManagedFailure, ManagedStateError,
     RunFailureKind,
-    machine_state::{DurableMachine, DurablePhase, LaunchIntent},
+    machine_state::{ActiveMachine, DurableMachine, DurablePhase, LaunchIntent},
     managed_receipt::{ManagedLaunch, operation_failure},
     run_evidence::{append_failure, append_launch, append_milestone, validate_launch},
 };
@@ -72,39 +72,25 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         &mut self,
         instance: &crate::InstanceId,
     ) -> Result<Option<crate::MachineName>, ManagedFailure> {
-        use crate::{OperationKind, engine::machine_state::TerminalBasis};
-
         let Some(stored) = self.load_machine(instance)? else {
             return Ok(None);
         };
-        let name = match stored.machine.phase {
-            DurablePhase::Terminal {
-                operation: OperationKind::Stop,
-                basis,
-                ..
-            } => match *basis {
-                TerminalBasis::Active { active } => active.machine_name().cloned(),
-                TerminalBasis::Launch { .. } => None,
-            },
+        let name = match &stored.machine.phase {
             DurablePhase::Launching {
                 intent,
                 prior_stop: Some(_),
                 ..
-            } => intent.machine_name.clone(),
-            DurablePhase::Active { active }
-            | DurablePhase::Executing { active, .. }
-            | DurablePhase::Terminating {
-                active,
-                operation: OperationKind::Stop,
-                ..
-            } => active.machine_name().cloned(),
+            } => intent.machine_name.as_ref(),
             DurablePhase::Recovery {
                 source,
                 installed: true,
-            } => Some(source.owner.clone()),
-            _ => None,
+            } => Some(&source.owner),
+            _ => stored
+                .machine
+                .checkpoint_source()
+                .and_then(ActiveMachine::machine_name),
         };
-        Ok(name)
+        Ok(name.cloned())
     }
 
     /// Restores a checkpoint created for the same stopped Instance.

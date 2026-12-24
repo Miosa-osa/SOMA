@@ -8,7 +8,7 @@ use super::MIN_NOFILE_LIMIT;
 /// commands inherit the higher open-file ceiling without needing a `pre_exec` hook (which would
 /// defeat `posix_spawn`).
 #[allow(unsafe_code)]
-pub(super) fn raise_nofile_limit() {
+pub(crate) fn raise_nofile_limit() {
     static RAISED: Once = Once::new();
     RAISED.call_once(|| {
         let mut current = libc::rlimit {

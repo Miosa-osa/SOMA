@@ -56,12 +56,26 @@ Every other failure of a command ends it: an exchange that broke off or timed ou
 The other exchanges need no such rule, because what a guest or a device refuses there is an answer and not a failure:
 
 - A file operation the guest cannot be sent, or that the guest refuses, is answered as refused; only a broken exchange fails.
-  A recursive remove is one request to the guest and as much work as its tree is large, so its exchange has one hour, the longest a command may run, where every other file request has 10 seconds.
-  Each wait around that one, in the worker, in the process that owns the worker and in the caller of the machine host, is longer by the same hour, so the wait nearest the guest ends first.
+  Some file requests are any amount of work, so their exchange has one hour, the longest a command may run, where every other file request has 10 seconds, `FILE_WORK_BUDGET` in `crates/soma-guest/src/control/deadline.rs`.
+  A recursive remove is as much work as its tree is large.
+  A write, a change of mode and a rename are as much as the file they name is large, when that file is still the image's: a guest's root is an overlay, and the first change of such a file copies all of it before the request is answered.
+  Opening it for writing is enough, so a write of no bytes, which the runner's append begins with, copies it too, and a file that is replaced whole is copied before it is emptied.
+  The requests one file operation is made of share the hour.
+  A write of a secret at launch and the mode a new directory is given have nothing to copy and keep the 10 seconds.
+  Each wait around such a request, in the worker, in the process that owns the worker and in the caller of the machine host, is longer by the same hour, so the wait nearest the guest ends first.
   The time is the host's, so guests of every agent build have it, and the sandbox serves nothing else meanwhile, as during a command.
   It is compiled into the worker, so a sandbox held by a worker of an earlier build keeps the 10 seconds until it is launched again.
-  A remove that takes longer than the hour still ends the machine.
-  As first built it had the 10 seconds too, and a large tree cost the sandbox.
+  A request that takes longer than the hour still ends the machine.
+  The price is that a guest that stops answering under a write is noticed after the hour and not after 10 seconds, and the calls that wait for the sandbox wait behind it as behind a command.
+  As first built all of them had the 10 seconds, and a large tree or a large file of the image cost the sandbox.
+- A remove takes its path without a `/` or `/.` at the end, in the worker and in the guest's agent.
+  The kernel follows a link that is named so, and a recursive remove of `link/` emptied the directory the link named and answered `wrong_kind`.
+  It now removes the link, as it does for `link`, with an agent of every Generation, because the worker does it before it asks.
+  A file named with a `/` at its end is removed too, where it was refused `wrong_kind`.
+- The guest's agent removes a tree on a thread with 64 MiB of stack.
+  The removal goes one call deeper for each level of the tree, and the agent is the guest's first process, whose own stack is far smaller: a tree tens of thousands of levels deep could end the guest.
+  Each level also holds a descriptor, of which the agent allows itself 65,536 before it removes a tree, so a deeper tree is refused as `failed` with nothing below that depth removed.
+  An agent of an earlier Generation keeps its own stack until its Generation is built again.
 - A terminal call is checked against the protocol's bounds before a worker is asked, and the guest's refusal is an answer; only a broken exchange fails.
 - A memory request fails only when the worker's own machine thread gives no answer, since the device's refusal is an answer.
 - A workspace change fails when the exchange broke, when the machine could not be paused or resumed for it, or when a refused change could not be rolled back; a refusal that was rolled back is an answer.
@@ -162,7 +176,7 @@ As first built such a machine lost its processes after a day, and one started by
 The worker now sends every guest one request of its own every 6 hours, whatever its caller does.
 It is the guest API level probe of [ADR 0051](0051-guest-api-level-and-ranged-files.md), an ordinary read that agents of every level answer and that changes nothing in the guest.
 It is sent only between two requests of the caller, and is neither journaled nor counted as activity, so the 30 minute idle ceiling and the runner's idle timers are unchanged.
-The guest has two minutes to answer it, where a caller's file request has 10 seconds, because nobody waits for the answer and a guest that is only starved or behind a stalled disk must not lose its machine to it.
+The guest has two minutes to answer it, where most of a caller's file requests have 10 seconds, because nobody waits for the answer and a guest that is only starved or behind a stalled disk must not lose its machine to it.
 A guest that stays silent for all of that time, closes its session or stops has failed, and its sandbox reads as lost.
 As first built it had the 10 seconds of a caller's request.
 
@@ -207,12 +221,18 @@ As first built the host waited 5 seconds for the first two answers and 10 for th
 A pause of the owner, and the pause in which the disk of a workspace is exchanged, had 2 seconds, and a virtual CPU that needed longer, behind a page fault of the host for example, ended the worker and the sandbox.
 
 - Both now have 15 seconds and are taken back when they pass, as the worker's own pause is: the guest runs on.
+- The 15 seconds are for the device thread as well, which stops before the virtual CPUs are asked to.
+  That thread cannot leave a disk request it has begun, and a flush lasts as long as the host's own disk takes.
+  A pause it holds up is taken back before any virtual CPU was asked, and what it leaves of the 15 seconds is the virtual CPUs', at least two of them.
+  As first built the wait for it had no end, and a flush of more than about three and a half minutes outlasted the wait around the pause and cost the sandbox.
+  A checkpoint pauses the same way and is refused the same way.
 - The owner is told that the pause was not confirmed, and may ask again.
   The loopback API and the runner answer it `503 pause_unavailable`, retryable, a code both had for a pause that was not confirmed, so nothing depends on the API version a request states.
   `soma_vmm::FailureKind` gains `PauseNotTaken` and `soma_vmm::sandbox::SessionError` gains the same name for it; both are exhaustive.
   An owner that repeats a pause while the worker still owes it one is told `paused`, as the sandbox reads.
 - A detach mounts the volume again and is refused, and an attach is refused, and the sandbox keeps the workspace it had.
-- Two pauses cannot be taken back, and have 60 seconds before they end the machine: the one that takes a disk away again that the guest refused to mount, and the one after a guest acknowledged its suspension, which had 5.
+- Two pauses cannot be taken back, and give the virtual CPUs 60 seconds before they end the machine: the one that takes a disk away again that the guest refused to mount, and the one after a guest acknowledged its suspension, which had 5.
+  Their wait for the device thread has no end of its own; the wait around the worker ends it.
 
 ## Trust
 
@@ -229,10 +249,12 @@ None of this was exercised on a KVM host.
 `a_reset_is_what_the_agent_said_was_asked_for_and_otherwise_a_lost_machine` in `crates/soma-kvm/src/x86_64/run.rs` holds which resets are restarts, from console text.
 `a_guest_nobody_uses_is_asked_well_within_its_limit_and_before_the_owner` in `crates/soma-vmm/src/sandbox/worker/wait.rs` holds when the worker's own request is due, and `a_guest_nobody_asks_anything_outlives_every_host` in `crates/soma-guest-agent` that a new agent has no limit; no test sends that request to a machine, running or paused.
 `every_wait_for_a_ready_session_outlasts_the_workers_own_request` and `a_guest_that_could_not_be_paused_again_stays_the_owners_paused_guest_until_it_is` in `crates/soma-vmm` hold the waits behind that request and the retried pause, the second over a scripted attempt, and `a_probe_with_a_budget_ends_with_it` in `crates/soma-guest` that the exchange has the time it is given.
-`only_a_recursive_remove_is_given_the_time_its_tree_takes` in `crates/soma-guest` and `everyone_who_waits_for_a_recursive_remove_outwaits_the_guest` in `crates/soma-vmm` hold the times of a remove; none removes a large tree.
+`only_a_request_that_is_any_amount_of_work_is_given_the_time_it_takes` in `crates/soma-guest` and `everyone_who_waits_for_a_file_operation_of_any_size_outwaits_the_guest` in `crates/soma-vmm` hold the times of the long file requests; none removes a large tree or copies a large file of an image.
+`removes_the_link_also_when_its_name_ends_in_a_separator` and `removes_a_tree_deeper_than_the_callers_stack` in `crates/soma-guest-agent` and `a_remove_names_the_entry_itself_to_a_guest_of_any_age` in `crates/soma-vmm` hold what a remove removes, the second with a tree of 15,000 levels on a host.
+`a_device_thread_that_cannot_stop_in_time_runs_on` in `crates/soma-kvm` holds a stop of the device thread that is taken back, over a thread that is kept from its devices and no virtual machine.
 `a_request_to_a_guest_that_ended_is_not_sent_to_it`, `only_a_restart_asked_for_inside_the_guest_is_its_own_end_after_a_failure` and `a_worker_whose_operation_met_the_guests_own_end_exits_as_the_guest_ended_it` in `crates/soma-vmm`, with `only_a_restart_prints_a_line_the_host_reads_as_one` in `crates/soma-guest-agent`, hold the pieces of the guest's own end; no test here drives a guest that reboots under a request.
 `old_guest_refuses_workspace_mounts_without_losing_control` and its sibling in `crates/soma-guest` hold the time an unmount and a shutdown are given, `every_wait_for_a_ready_session_outlasts_the_workers_own_request` that the waits around them are longer, and `a_guest_that_was_slow_to_stop_keeps_serving` in `crates/soma-vmm` and `a_pause_the_worker_took_back_keeps_the_handle_and_one_it_cannot_vouch_for_does_not` in `crates/soma-local` that a pause taken back keeps the machine, over scripted guests and workers.
-No test flushes a guest with much unwritten data, keeps a virtual CPU from stopping, or exchanges a disk under either.
+No test flushes a guest with much unwritten data, delays a disk of the host, keeps a virtual CPU from stopping, or exchanges a disk under either.
 The tests cover the request path, the pool claim, the idle decision, the wire frame, the revision and the refusal mapping, on a host without `/dev/kvm`.
 `a_host_ends_with_its_dead_worker` and `a_host_asked_to_stay_ends_with_its_dead_worker_too` in `crates/soma-local/src/backend/kvm/host/serve/worker_tests.rs` drive the serve loop and its watcher over a child process that lives and is then killed.
 `only_a_machine_that_was_given_no_saved_disk_is_started_again` in the same file holds which machines a guest restart ends.

@@ -110,7 +110,8 @@ impl OwnRequest {
     }
 }
 
-/// Makes one attempt at a pause; `false` is a vCPU that was slow to stop, and a guest that runs on.
+/// Makes one attempt at a pause; `false` is a vCPU, or a disk request on the host, that did not end
+/// in time, and a guest that runs on.
 pub(super) fn pause(machine: &SandboxMachine) -> Result<bool, SessionError> {
     machine
         .try_pause(PAUSE_GRACE)

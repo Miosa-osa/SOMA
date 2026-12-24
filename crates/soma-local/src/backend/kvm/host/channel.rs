@@ -17,9 +17,9 @@ use std::{
 };
 
 use serde::{Serialize, de::DeserializeOwned};
-use soma::{BackendFailureKind, InstanceId};
+use soma::InstanceId;
 
-use super::{HostFailure, wire::MAX_LINE_BYTES};
+use super::{HostFailure, transport, wire::MAX_LINE_BYTES};
 
 /// Only the owning user may address a machine host.
 const PRIVATE: u32 = 0o700;
@@ -184,7 +184,8 @@ pub(super) fn forget_abandoned(socket: &Path) {
 ///
 /// Only two answers prove that nothing here serves this Instance: there is no socket, or the
 /// kernel says no process listens on the one that exists. Any other failure is this process's own,
-/// such as a full descriptor table, and says nothing about the host.
+/// such as a full descriptor table, and says nothing about the host. Nothing was sent, so it is
+/// answered as the refusal that ran nothing ([`transport::NOT_SENT`]).
 ///
 /// The name is never removed here, whatever the answer. Between this caller's refused connect and
 /// its unlink a new host can bind the same name, and the unlink would then remove the only way to
@@ -203,7 +204,7 @@ pub(super) fn connect(directory: &Path, instance: &InstanceId) -> Result<UnixStr
         {
             Err(HostFailure::Absent)
         }
-        Err(_) => Err(HostFailure::Refused(BackendFailureKind::Unavailable)),
+        Err(_) => Err(transport::NOT_SENT),
     }
 }
 

@@ -19,14 +19,20 @@ pub(super) enum TerminationAdmission {
     /// A stop or a destroy of a suspended Instance whose release did not complete. The backend is
     /// asked for it again, under the turn, before the record can answer anything.
     Owed(VersionedMachine),
-    /// A destroy of an Instance whose launch never finished: one left launching (the host restarted
-    /// under it), or one whose launch failed. `cleaned` says the failed launch already released
-    /// the host; a launch left launching is rolled back first (SOMA#220).
-    NeverLaunched {
-        revision: crate::StateRevision,
-        intent: Box<LaunchIntent>,
-        cleaned: bool,
-    },
+    /// A destroy of an Instance whose launch never finished.
+    NeverLaunched(NeverLaunched),
+}
+
+/// A launch that never finished: one left launching (the host restarted under it), or one that
+/// failed.
+pub(super) struct NeverLaunched {
+    pub(super) revision: crate::StateRevision,
+    pub(super) intent: Box<LaunchIntent>,
+    /// Whether the launch already released the host, as one that failed did. A launch left
+    /// launching is rolled back first (SOMA#220).
+    pub(super) cleaned: bool,
+    /// What a launch left launching was made over: a stopped record, or an imported recovery.
+    pub(super) prior: Option<Box<DurableMachine>>,
 }
 
 impl TerminationAdmission {
@@ -147,7 +153,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 request_fingerprint,
             )),
             launching @ DurablePhase::Launching { .. } => {
-                self.admit_unfinished_launch(instance_id, mode, revision, launching)
+                self.admit_unfinished_launch(operation_id, instance_id, mode, revision, launching)
             }
             // An Instance a command already took down (or another end with its cleanup complete)
             // is destroyed, or stopped, without asking the backend for anything (SOMA#220).
@@ -179,8 +185,8 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
 
     /// Admits a request whose identity already names a different operation that ended the Instance.
     ///
-    /// A host that keeps an Instance's checkpoints answers its destroy with a stop under the
-    /// destroy's own identity (`MachineDestroy::from_stop`). Once the checkpoints are gone the same
+    /// The destroy of an Instance that is kept is recorded as a stop under the destroy's own
+    /// identity ([`Engine::destroy_machine_unless_kept`]). Once the checkpoints are gone the same
     /// destroy is repeated, and it finishes here instead of conflicting with the stop it was
     /// recorded as, which no repeat could ever get past (ADR 0104). Any other reuse conflicts.
     fn admit_reused_identity(
@@ -255,11 +261,12 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 return Err(ManagedFailure::State(ManagedStateError::MachineStopped));
             }
             TerminalBasis::Launch { intent, .. } => {
-                return Ok(TerminationAdmission::NeverLaunched {
+                return Ok(TerminationAdmission::NeverLaunched(NeverLaunched {
                     revision,
                     intent,
                     cleaned: true,
-                });
+                    prior: None,
+                }));
             }
         };
         ensure_backend(&active, self.backend.kind())?;

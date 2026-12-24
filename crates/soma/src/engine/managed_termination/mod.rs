@@ -1,5 +1,6 @@
 mod admission;
 mod claim;
+mod kept;
 mod mode;
 mod never_launched;
 pub(super) mod owed;
@@ -23,7 +24,7 @@ use super::{
 use self::{
     admission::TerminationAdmission,
     mode::TerminationMode,
-    receipt::{durable_with_terminal, store_operation_failure, termination_receipt},
+    receipt::{durable_with_terminal, termination_receipt},
 };
 
 impl<B: Backend, S: StateStore> Engine<B, S> {
@@ -45,6 +46,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             &request.instance_id,
             (TerminationMode::Graceful, request.ends_commands),
             None,
+            &mut || Ok(false),
         )
         .map(|receipt| MachineStop { receipt })
     }
@@ -67,6 +69,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             &request.instance_id,
             (TerminationMode::Forced, true),
             None,
+            &mut || Ok(false),
         )
         .map(|receipt| MachineDestroy { receipt })
     }
@@ -87,6 +90,9 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
     /// [`ManagedStateError::OperationConflict`], and that destroy or stop sent again,
     /// or any other destroy, ends the machine.
     ///
+    /// A machine that was read, and whose end the store then refused to record, fails with the
+    /// store's failure and a receipt that says `Suspended`: the machine is gone.
+    ///
     /// A machine that was read is `Suspended` whatever its release then answered: the capture is
     /// all that is left of it, and the receipt's cleanup evidence says what the host still owes.
     pub fn suspend_machine(
@@ -98,6 +104,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             &request.instance_id,
             (TerminationMode::Suspend, false),
             Some(&request.staging),
+            &mut || Ok(false),
         )
         .map(|receipt| MachineSuspend { receipt })
     }
@@ -108,40 +115,33 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         instance_id: &crate::InstanceId,
         (mode, ends_commands): (TerminationMode, bool),
         staging: Option<&Path>,
+        keeps: &mut kept::Keeps<'_>,
     ) -> Result<crate::ExecutionReceipt, ManagedFailure> {
         // Held to the end, like a command holds it. A live command, launch or termination finishes
         // before this one reads the record, so a record found mid-operation was left by a dead
         // process. One that ends commands claims the record first, and again while it waits.
         let Some(_turn) = self.termination_turn(&operation_id, instance_id, mode, ends_commands)?
         else {
-            return self.end_without_the_turn(&operation_id, instance_id, mode);
+            return self.end_without_the_turn(&operation_id, instance_id, mode, keeps);
         };
         let stored = self
             .load_machine(instance_id)?
             .ok_or(ManagedFailure::State(ManagedStateError::MachineNotFound))?;
-        let admission = match self.admit_termination(&operation_id, instance_id, mode, stored)? {
-            TerminationAdmission::Proceed(admission) => admission,
-            TerminationAdmission::Replay(receipt) => return Ok(receipt),
-            TerminationAdmission::AlreadyEnded(context) => {
-                return self.record_ended_destroy(operation_id, instance_id, mode, context);
-            }
-            TerminationAdmission::Owed(stored) => {
-                return self.terminate_owed(operation_id, instance_id, mode, stored);
-            }
-            TerminationAdmission::NeverLaunched {
-                revision,
-                intent,
-                cleaned,
-            } => {
-                return self.destroy_never_launched(
-                    operation_id,
-                    instance_id,
-                    revision,
-                    *intent,
-                    cleaned,
-                );
-            }
-        };
+        let mode = kept::unless_kept(mode, &stored.machine, keeps)?;
+        let mut admission =
+            match self.admit_termination(&operation_id, instance_id, mode, stored)? {
+                TerminationAdmission::Proceed(admission) => admission,
+                TerminationAdmission::Replay(receipt) => return Ok(receipt),
+                TerminationAdmission::AlreadyEnded(context) => {
+                    return self.record_ended_destroy(operation_id, instance_id, mode, context);
+                }
+                TerminationAdmission::Owed(stored) => {
+                    return self.terminate_owed(operation_id, instance_id, mode, stored);
+                }
+                TerminationAdmission::NeverLaunched(launch) => {
+                    return self.destroy_never_launched(operation_id, instance_id, launch, keeps);
+                }
+            };
         let mut milestones = vec![Milestone::new(MilestoneKind::Accepted, 0)];
         // A suspension reads the machine before anything is released. A refusal means nothing
         // happened, so the record goes back to active and the Instance keeps running; a failure
@@ -171,6 +171,12 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             mode.cleanup_reason(ends_commands),
             &mut milestones,
         );
+        let (mode, kept) = match mode {
+            TerminationMode::Forced if cleanup.complete => {
+                admission.end_of_destroy(instance_id, keeps)?
+            }
+            mode => (mode, Ok(())),
+        };
         let terminal = if captured || (cleanup.complete && !suspend_failed) {
             mode.terminal_status()
         } else {
@@ -208,10 +214,8 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             admission.fingerprint,
             receipt.clone(),
         );
-        if let Err(failure) = self.replace_machine(admission.revision, &terminal_state) {
-            return Err(store_operation_failure(&failure, receipt));
-        }
-        Ok(receipt)
+        self.record_end(admission.revision, &terminal_state, &receipt, captured)?;
+        kept.map(|()| receipt)
     }
 
     /// Records the destroy of an Instance that had already ended with its cleanup complete.
@@ -248,9 +252,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             context.fingerprint,
             receipt.clone(),
         );
-        if let Err(failure) = self.replace_machine(context.revision, &terminal_state) {
-            return Err(store_operation_failure(&failure, receipt));
-        }
+        self.record_end(context.revision, &terminal_state, &receipt, false)?;
         Ok(receipt)
     }
 

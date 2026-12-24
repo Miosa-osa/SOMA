@@ -18,6 +18,8 @@ mod ending;
 mod fixtures;
 #[path = "durable_lifecycle/fork.rs"]
 mod fork;
+#[path = "durable_lifecycle/kept.rs"]
+mod kept;
 #[path = "durable_lifecycle/launch_turn.rs"]
 mod launch_turn;
 #[path = "durable_lifecycle/launching.rs"]

@@ -1,7 +1,10 @@
 //! Recoverable pause, so a busy vCPU never costs the machine a live checkpoint is taken of or one
 //! its worker pauses on its own.
 
-use std::{sync::atomic::Ordering, time::Duration};
+use std::{
+    sync::atomic::Ordering,
+    time::{Duration, Instant},
+};
 
 use super::{
     super::{PortBusHandle, Running, SandboxMachine},
@@ -18,16 +21,18 @@ use crate::x86_64::{
 pub(in crate::x86_64) enum PauseAttempt {
     /// Every vCPU and the device loop are parked cleanly for state capture.
     Paused,
-    /// At least one vCPU did not leave `KVM_RUN` within `grace`; the pause was aborted before
-    /// any state mutation and the source machine resumed cleanly in place.
+    /// At least one vCPU did not leave `KVM_RUN` within `grace`, or the device thread did not
+    /// finish the disk request it had begun; the pause was aborted before any state mutation and
+    /// the source machine runs on in place.
     TimedOutResumed,
 }
 
 impl SandboxMachine {
     /// Stops guest execution as [`Self::pause`] does, or leaves the guest running.
     ///
-    /// `false` is a vCPU that did not leave `KVM_RUN` within `grace`: the pause was taken back and
-    /// the machine runs on, where [`Self::pause`] ends the process.
+    /// `false` is a vCPU that did not leave `KVM_RUN`, or a device thread that was still in a disk
+    /// request of the host, within `grace`: the pause was taken back and the machine runs on. For
+    /// the first [`Self::pause`] ends the process, and for the second it waits.
     ///
     /// # Errors
     ///
@@ -38,9 +43,11 @@ impl SandboxMachine {
 
     /// Attempts a recoverable pause for live checkpoint capture.
     ///
-    /// If any vCPU fails to leave `KVM_RUN` within `grace` while every other vCPU paused cleanly,
-    /// the pause is aborted before any state mutation, the device loop and paused vCPUs resume in
-    /// place, and [`PauseAttempt::TimedOutResumed`] is returned so the live session stays usable.
+    /// If the device thread does not stop within `grace`, it runs on and no vCPU is asked to stop.
+    /// If any vCPU fails to leave `KVM_RUN` within what is left of it while every other vCPU
+    /// paused cleanly, the pause is aborted before any state mutation, and the device loop and
+    /// paused vCPUs resume in place. Either returns [`PauseAttempt::TimedOutResumed`], so the live
+    /// session stays usable.
     pub(in crate::x86_64) fn try_pause_for_checkpoint(
         &self,
         grace: Duration,
@@ -53,8 +60,22 @@ impl SandboxMachine {
             vcpus,
             event_loop,
         } = running;
-        let devices = event_loop.park();
-        let outcomes = watchdog::pause_all(vcpus, grace);
+        let deadline = Instant::now() + grace;
+        let devices = match event_loop.park_within(grace) {
+            Ok(devices) => devices,
+            // No vCPU was asked yet, so the guest runs on without anything to undo.
+            Err(event_loop) => {
+                *self.stage.borrow_mut() = super::Stage::Running(Running {
+                    vcpus,
+                    event_loop,
+                    context,
+                });
+                return Ok(PauseAttempt::TimedOutResumed);
+            }
+        };
+        // A slow device thread leaves the vCPUs what a cancelled one gets, and never nothing.
+        let left = deadline.saturating_duration_since(Instant::now());
+        let outcomes = watchdog::pause_all(vcpus, left.max(CANCELLATION_GRACE.min(grace)));
         let any_timed_out = outcomes
             .iter()
             .any(|outcome| matches!(outcome, PauseOutcome::TimedOut(_)));

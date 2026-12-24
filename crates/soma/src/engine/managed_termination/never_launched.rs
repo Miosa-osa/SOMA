@@ -6,8 +6,8 @@
 //! failed already released the host. Either way the record becomes a destroy, so the same request
 //! replays and a new create may take the identity.
 //!
-//! A stop ends no launch, with one exception: a start over a stopped record that a termination
-//! claimed while it was in flight, which can never publish.
+//! A stop ends no launch, with one exception: a start over a stopped record, or over an imported
+//! recovery, that a termination claimed while it was in flight, which can never publish.
 
 use crate::{
     Backend, CleanupEvidence, CleanupReason, Milestone, MilestoneKind, Observation,
@@ -21,18 +21,30 @@ use crate::engine::{
 };
 
 use super::{
-    admission::TerminationAdmission, mode::TerminationMode, receipt::store_operation_failure,
+    admission::{NeverLaunched, TerminationAdmission},
+    kept::Keeps,
+    mode::TerminationMode,
 };
 
 impl<B: Backend, S: StateStore> Engine<B, S> {
+    /// Rolls the launch back if it was left launching, and records the destroy.
+    ///
+    /// A launch over a record that can be restored from leaves the Instance kept when `keeps`
+    /// says so. The machine host of such a launch may have been alive and published a capture
+    /// until the rollback, so it is asked after it.
     pub(super) fn destroy_never_launched(
         &mut self,
         operation_id: crate::OperationId,
         instance_id: &crate::InstanceId,
-        revision: crate::StateRevision,
-        intent: LaunchIntent,
-        cleaned: bool,
+        launch: NeverLaunched,
+        keeps: &mut Keeps<'_>,
     ) -> Result<crate::ExecutionReceipt, ManagedFailure> {
+        let NeverLaunched {
+            revision,
+            intent,
+            cleaned,
+            prior,
+        } = launch;
         // The rollback of a record left launching asks the backend to release what the launch
         // built, so only the backend the launch was sent to may answer it. Another backend owns
         // nothing of the Instance and says so, which read as a finished rollback and recorded a
@@ -45,7 +57,6 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 crate::StateStoreFailureKind::Corrupt,
             ));
         }
-        let mode = TerminationMode::Forced;
         let mut milestones = vec![Milestone::new(MilestoneKind::Accepted, 0)];
         let (complete, evidence, failure_kind) = if cleaned {
             milestones.push(Milestone::new(MilestoneKind::CleanupStarted, 0));
@@ -60,29 +71,41 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             );
             (cleanup.complete, cleanup.evidence, cleanup.failure_kind)
         };
-        let fingerprint = mode.fingerprint(&intent.workload, instance_id);
-        let receipt = managed_receipt(ManagedReceipt {
-            operation: OperationKind::Destroy,
-            operation_id: operation_id.clone(),
-            instance_id: instance_id.clone(),
-            machine_name: intent.machine_name.clone(),
-            fingerprint: fingerprint.clone(),
-            workload: WorkloadEvidence::Resolved {
-                identity: intent.workload.clone(),
-            },
-            backend: intent.backend,
-            launch: ManagedLaunch::NotReached,
-            shape: intent.requested_shape.clone(),
+        if complete
+            && let Some(prior) = prior
+            && keeps()?
+        {
+            // Marked, so the same start sent again puts the earlier record back and launches
+            // nothing under this answer. This caller holds the turn, so nothing else runs it.
+            let mut marked =
+                DurableMachine::restoring(instance_id.clone(), (*intent).clone(), (*prior).clone());
+            if let DurablePhase::Launching { ending, .. } = &mut marked.phase {
+                *ending = true;
+            }
+            self.replace_machine(revision, &marked)?;
+            return Ok(kept_receipt(
+                &operation_id,
+                instance_id,
+                &intent,
+                *prior,
+                milestones,
+                evidence,
+            ));
+        }
+        let terminal = if complete {
+            TerminalStatus::Destroyed
+        } else {
+            TerminalStatus::Failed
+        };
+        let receipt = never_launched_receipt(
+            TerminationMode::Forced,
+            &operation_id,
+            instance_id,
+            &intent,
             milestones,
-            terminal: if complete {
-                mode.terminal_status()
-            } else {
-                TerminalStatus::Failed
-            },
-            output: Observation::Unavailable(ObservationUnavailable::NotReached),
-            cleanup: evidence,
-            measurement: mode.measurement(),
-        });
+            terminal,
+            evidence,
+        );
         if !complete {
             // The half-built machine is still owned, so the record stays launching and a later
             // destroy retries the rollback.
@@ -92,54 +115,59 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 None,
             )));
         }
-        let mut terminal = DurableMachine::launching(instance_id.clone(), intent.clone());
+        let mut terminal = DurableMachine::launching(instance_id.clone(), (*intent).clone());
         terminal.phase = DurablePhase::Terminal {
             // A destroy never says the launch did not run, with the mark or without it.
             basis: Box::new(TerminalBasis::Launch {
-                intent: Box::new(intent),
+                intent,
                 relaunched: false,
             }),
             operation: OperationKind::Destroy,
             operation_id,
-            request_fingerprint: fingerprint,
+            request_fingerprint: receipt.request_fingerprint().clone(),
             receipt: Box::new(receipt.clone()),
         };
-        if let Err(failure) = self.replace_machine(revision, &terminal) {
-            return Err(store_operation_failure(&failure, receipt));
-        }
+        self.record_end(revision, &terminal, &receipt, false)?;
         Ok(receipt)
     }
 
     /// Admits a termination that holds the turn over a record left launching.
     ///
-    /// A destroy rolls the launch back and records itself. A stop does so only for a launch
-    /// over a stopped record that a termination had claimed: that launch can never publish,
-    /// and whoever ran it is gone. Any other request waits for the same launch to be sent
-    /// again, or for a destroy.
+    /// A destroy rolls the launch back and records itself. A stop rolls back only a launch over
+    /// a stopped record, or an imported recovery, that a termination had claimed: that launch
+    /// can never publish, and whoever ran it is gone. Any other request waits for the same
+    /// launch to be sent again, or for a destroy.
     pub(super) fn admit_unfinished_launch(
         &mut self,
+        operation_id: &crate::OperationId,
         instance_id: &crate::InstanceId,
         mode: TerminationMode,
         revision: crate::StateRevision,
         launching: DurablePhase,
     ) -> Result<TerminationAdmission, ManagedFailure> {
         let unfinished = ManagedFailure::State(ManagedStateError::RecoveryRequired);
-        let (intent, stopped) = match (mode, launching) {
-            (TerminationMode::Forced, DurablePhase::Launching { intent, .. }) => {
-                return Ok(TerminationAdmission::NeverLaunched {
+        let (intent, prior) = match (mode, launching) {
+            (
+                TerminationMode::Forced,
+                DurablePhase::Launching {
+                    intent, prior_stop, ..
+                },
+            ) => {
+                return Ok(TerminationAdmission::NeverLaunched(NeverLaunched {
                     revision,
                     intent,
                     cleaned: false,
-                });
+                    prior: prior_stop,
+                }));
             }
             (
                 TerminationMode::Graceful,
                 DurablePhase::Launching {
                     intent,
-                    prior_stop: Some(stopped),
+                    prior_stop: Some(prior),
                     ending: true,
                 },
-            ) => (intent, stopped),
+            ) => (intent, prior),
             _ => return Err(unfinished),
         };
         if intent.backend != self.backend.kind() {
@@ -147,26 +175,84 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 crate::StateStoreFailureKind::Corrupt,
             ));
         }
+        let mut milestones = vec![Milestone::new(MilestoneKind::Accepted, 0)];
         let cleanup = self.perform_cleanup(
             &intent.operation_id,
             instance_id,
             CleanupReason::Rollback,
-            &mut vec![Milestone::new(MilestoneKind::Accepted, 0)],
+            &mut milestones,
         );
         if !cleanup.complete {
             return Err(unfinished);
         }
-        // The record stays as it is. Only the launch that staged a checkpoint restore can
-        // reconcile its storage, under the lease a stop does not hold, so the same start sent
-        // again puts the stopped record back. The machine it was launched over was stopped and
-        // nothing of the launch runs, which is what the earlier stop answers.
-        match stopped.phase {
-            DurablePhase::Terminal {
-                operation: OperationKind::Stop,
-                receipt,
-                ..
-            } => Ok(TerminationAdmission::Replay(*receipt)),
-            _ => Err(ManagedFailure::State(ManagedStateError::MachineStopped)),
-        }
+        Ok(TerminationAdmission::Replay(kept_receipt(
+            operation_id,
+            instance_id,
+            &intent,
+            *prior,
+            milestones,
+            cleanup.evidence,
+        )))
     }
+}
+
+/// What a termination answers over a rolled back launch that leaves its Instance kept.
+///
+/// The record stays launching. Only the launch that staged a checkpoint restore can reconcile its
+/// storage, under the lease a termination does not hold, so the same start sent again puts the
+/// earlier record back. A machine that was stopped before the launch is what the earlier stop
+/// answers. An imported recovery had no machine and no receipt, so its answer is made here.
+fn kept_receipt(
+    operation_id: &crate::OperationId,
+    instance_id: &crate::InstanceId,
+    intent: &LaunchIntent,
+    prior: DurableMachine,
+    milestones: Vec<Milestone>,
+    evidence: CleanupEvidence,
+) -> crate::ExecutionReceipt {
+    match prior.phase {
+        DurablePhase::Terminal { receipt, .. } => *receipt,
+        _ => never_launched_receipt(
+            TerminationMode::Graceful,
+            operation_id,
+            instance_id,
+            intent,
+            milestones,
+            TerminalStatus::Stopped,
+            evidence,
+        ),
+    }
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "a receipt states every part of its evidence"
+)]
+fn never_launched_receipt(
+    mode: TerminationMode,
+    operation_id: &crate::OperationId,
+    instance_id: &crate::InstanceId,
+    intent: &LaunchIntent,
+    milestones: Vec<Milestone>,
+    terminal: TerminalStatus,
+    cleanup: CleanupEvidence,
+) -> crate::ExecutionReceipt {
+    managed_receipt(ManagedReceipt {
+        operation: mode.operation(),
+        operation_id: operation_id.clone(),
+        instance_id: instance_id.clone(),
+        machine_name: intent.machine_name.clone(),
+        fingerprint: mode.fingerprint(&intent.workload, instance_id),
+        workload: WorkloadEvidence::Resolved {
+            identity: intent.workload.clone(),
+        },
+        backend: intent.backend,
+        launch: ManagedLaunch::NotReached,
+        shape: intent.requested_shape.clone(),
+        milestones,
+        terminal,
+        output: Observation::Unavailable(ObservationUnavailable::NotReached),
+        cleanup,
+        measurement: mode.measurement(),
+    })
 }

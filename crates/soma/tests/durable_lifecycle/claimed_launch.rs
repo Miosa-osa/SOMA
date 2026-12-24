@@ -45,7 +45,7 @@ fn bounded(
     engine
 }
 
-/// The stop a host sends for the destroy of an Instance that keeps checkpoints.
+/// The stop a host sent for the destroy of an Instance that keeps checkpoints.
 fn stop_ending_commands(digit: char) -> StopMachineRequest {
     StopMachineRequest::new(operation(digit), instance()).ending_commands()
 }

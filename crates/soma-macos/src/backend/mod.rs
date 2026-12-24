@@ -1,4 +1,5 @@
 mod command;
+mod execute;
 mod image;
 mod lifecycle;
 mod network;

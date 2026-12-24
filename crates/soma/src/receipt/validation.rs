@@ -58,8 +58,8 @@ impl ExecutionReceipt {
             || (self.terminal_status == TerminalStatus::Failed
                 && self.effective_network.all_not_reached())
             // The destroy of an Instance whose launch never finished has no network to report
-            // (SOMA#220).
-            || (self.operation == OperationKind::Destroy
+            // (SOMA#220), and neither has the stop that answers one that is kept.
+            || (matches!(self.operation, OperationKind::Destroy | OperationKind::Stop)
                 && self.effective_network.all_not_reached())
     }
 

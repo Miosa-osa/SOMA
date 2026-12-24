@@ -32,7 +32,11 @@ use std::time::Duration;
 
 use crate::{Backend, ExecutionReceipt, StateStore, StateStoreFailureKind};
 
-use super::{admission::TerminationAdmission, mode::TerminationMode};
+use super::{
+    admission::TerminationAdmission,
+    kept::{Keeps, unless_kept},
+    mode::TerminationMode,
+};
 use crate::engine::{
     Engine, ManagedFailure, ManagedStateError, RunFailureKind, machine_state::DurablePhase,
 };
@@ -100,9 +104,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 }
                 // Whoever is ending it holds the turn and may yet fail and put the machine back
                 // to active. Its writes are against the revision this one replaces. One of the
-                // same kind is left to finish: taking its record would only fail both callers. A
-                // destroy that keeps published checkpoints is recorded as a stop, so that holds
-                // for two of those as well.
+                // same kind is left to finish: taking its record would only fail both callers.
                 DurablePhase::Terminating {
                     active,
                     operation,
@@ -139,6 +141,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         operation_id: &crate::OperationId,
         instance_id: &crate::InstanceId,
         mode: TerminationMode,
+        keeps: &mut Keeps<'_>,
     ) -> Result<ExecutionReceipt, ManagedFailure> {
         loop {
             self.claim_without_the_turn(operation_id, instance_id, mode, true)?;
@@ -155,18 +158,14 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                     return Err(HELD);
                 }
             }
+            let mode = unless_kept(mode, &stored.machine, keeps)?;
             let ended = match self.admit_termination(operation_id, instance_id, mode, stored)? {
                 TerminationAdmission::Replay(receipt) => return Ok(receipt),
                 TerminationAdmission::AlreadyEnded(context) => {
                     self.record_ended_destroy(operation_id.clone(), instance_id, mode, context)
                 }
-                TerminationAdmission::NeverLaunched {
-                    revision,
-                    intent,
-                    cleaned: true,
-                } => {
-                    let operation_id = operation_id.clone();
-                    self.destroy_never_launched(operation_id, instance_id, revision, *intent, true)
+                TerminationAdmission::NeverLaunched(launch) if launch.cleaned => {
+                    self.destroy_never_launched(operation_id.clone(), instance_id, launch, keeps)
                 }
                 // Only a suspension that owes the host its release gets here, and asking for that
                 // needs the turn. Its record stays, and no command can start over it.

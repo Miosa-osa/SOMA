@@ -14,9 +14,11 @@
 //! bytes of a file one call will hold in host memory.
 
 mod answer;
+mod caller;
 mod path;
 
 pub use answer::{FileAnswer, FileEntry, FileKind, FileMetadata, FileObservation, FileRefusal};
+pub use caller::FileCaller;
 pub use path::{MAX_GUEST_PATH_BYTES, PathRejected, check_guest_path};
 
 use core::fmt;
@@ -236,6 +238,7 @@ pub struct FileRequest<'a> {
     operation_id: &'a OperationId,
     instance_id: &'a InstanceId,
     operation: &'a FileOperation,
+    caller: Option<&'a FileCaller>,
 }
 
 impl<'a> FileRequest<'a> {
@@ -243,11 +246,13 @@ impl<'a> FileRequest<'a> {
         operation_id: &'a OperationId,
         instance_id: &'a InstanceId,
         operation: &'a FileOperation,
+        caller: Option<&'a FileCaller>,
     ) -> Self {
         Self {
             operation_id,
             instance_id,
             operation,
+            caller,
         }
     }
 
@@ -264,5 +269,11 @@ impl<'a> FileRequest<'a> {
     #[must_use]
     pub const fn operation(&self) -> &FileOperation {
         self.operation
+    }
+
+    /// Who to ask, when the backend has to wait before it sends this, whether it is still wanted.
+    #[must_use]
+    pub const fn caller(&self) -> Option<&FileCaller> {
+        self.caller
     }
 }

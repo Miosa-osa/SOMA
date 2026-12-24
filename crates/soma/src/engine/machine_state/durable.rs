@@ -106,6 +106,32 @@ impl DurableMachine {
         self.stopped_source(intent).is_some()
     }
 
+    /// The machine whose published checkpoints this record vouches for: one that runs, one that a
+    /// stop or a destroy is ending, or one that was stopped.
+    ///
+    /// Nothing that ends a machine discards a published checkpoint, so whoever asks for one is
+    /// answered by the checkpoint itself and not by how far the end has come (ADR 0105).
+    pub(in crate::engine) fn checkpoint_source(&self) -> Option<&ActiveMachine> {
+        match &self.phase {
+            DurablePhase::Active { active }
+            | DurablePhase::Executing { active, .. }
+            | DurablePhase::Terminating {
+                active,
+                operation: OperationKind::Stop | OperationKind::Destroy,
+                ..
+            } => Some(active),
+            DurablePhase::Terminal {
+                operation: OperationKind::Stop,
+                basis,
+                ..
+            } => match basis.as_ref() {
+                TerminalBasis::Active { active } => Some(active),
+                TerminalBasis::Launch { .. } => None,
+            },
+            _ => None,
+        }
+    }
+
     pub(in crate::engine) fn stopped_source(
         &self,
         intent: &LaunchIntent,

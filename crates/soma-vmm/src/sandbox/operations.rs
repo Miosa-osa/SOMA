@@ -164,7 +164,7 @@ impl Session {
     ///
     /// A filesystem operation is bounded by the session's own file deadline rather than the
     /// command ceiling: it runs no program, so the time a command may take says nothing about it.
-    /// A recursive remove is given the guest's own budget for it on top.
+    /// One that may copy a whole file or remove a tree is given the guest's own budget on top.
     ///
     /// # Errors
     ///

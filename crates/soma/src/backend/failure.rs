@@ -5,9 +5,11 @@ pub enum BackendFailureKind {
     ResourceConflict,
     /// The machine could not take the request now, and is as it was before it.
     ///
-    /// It served other requests for as long as this one waited for its turn, so the request was
-    /// never sent. Or the request was a pause that a virtual CPU was too slow for, which was taken
-    /// back whole. Either way nothing ran, the guest runs on, and the same request may be sent
+    /// It served other requests for as long as this one waited for its turn, or the caller's own
+    /// process could not reach it, for want of a descriptor for example, or the caller of a file
+    /// operation went away while it waited, so the request was never sent. Or the request was a
+    /// pause that a virtual CPU was too slow for, or that a disk request on the host held up,
+    /// which was taken back whole. In each case nothing ran, the guest runs on, and the same request may be sent
     /// again. A backend that sent any other request answers [`Self::Unavailable`].
     MachineBusy,
     /// The request was refused because the sandbox is paused.

@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use crate::{InstanceId, StateRevision, StateStore, StateStoreFailureKind};
+use crate::{BackendFailureKind, InstanceId, StateRevision, StateStore, StateStoreFailureKind};
 
 use super::{
     Engine,
@@ -40,6 +40,10 @@ impl<B, S: StateStore> Engine<B, S> {
     /// record that says launching ends the wait. `None` says the turn was still held as `wait`
     /// ended.
     ///
+    /// A call whose `caller` goes away while it waits is given up with the failure of a machine
+    /// that was busy for the whole wait, because its answer has nobody to go to and a change would
+    /// land on what was changed since.
+    ///
     /// The repeated read is only as good as the store's [`StateStore::turn_within`]: a store
     /// that keeps that method's default waits for the turn once it is asked for, so there only
     /// a launch whose record was already written when the call arrived is answered at once.
@@ -47,8 +51,11 @@ impl<B, S: StateStore> Engine<B, S> {
         &mut self,
         instance_id: &InstanceId,
         wait: Option<Duration>,
+        caller: Option<&crate::FileCaller>,
     ) -> Result<Option<crate::InstanceTurn>, ManagedFailure> {
         let started = Instant::now();
+        // Asked only of a call that had to wait: one that did not is as fresh as its caller.
+        let mut waited = false;
         loop {
             if let Some(stored) = self.load_machine(instance_id)?
                 && matches!(stored.machine.phase, DurablePhase::Launching { .. })
@@ -57,13 +64,17 @@ impl<B, S: StateStore> Engine<B, S> {
             }
             let left = wait.map(|wait| wait.saturating_sub(started.elapsed()));
             let slice = left.map_or(LAUNCH_CHECK, |left| left.min(LAUNCH_CHECK));
-            if let Some(turn) = self
+            let turn = self
                 .state
                 .turn_within(instance_id, slice)
-                .map_err(store_failure)?
-            {
-                return Ok(Some(turn));
+                .map_err(store_failure)?;
+            if (waited || turn.is_none()) && caller.is_some_and(crate::FileCaller::is_gone) {
+                return Err(ManagedFailure::Backend(BackendFailureKind::MachineBusy));
             }
+            if turn.is_some() {
+                return Ok(turn);
+            }
+            waited = true;
             if left.is_some_and(|left| left <= LAUNCH_CHECK) {
                 return Ok(None);
             }
@@ -105,8 +116,8 @@ impl<B, S: StateStore> Engine<B, S> {
     /// Replaces the record like [`Self::replace_machine`], and tries again while the store is
     /// unavailable, which a full or failing disk is.
     ///
-    /// This is for the writes around a command, and the one that puts a termination back, whose
-    /// Instance turn the caller holds. A record that wrongly stays executing reads as a command
+    /// This is for the writes around a command, the one that puts a termination back, and the one
+    /// that ends a suspension whose machine was read, whose Instance turn the caller holds. A record that wrongly stays executing reads as a command
     /// its process abandoned, and the next call releases the machine for it; one that wrongly
     /// stays terminating refuses every command. So one failed write would cost a sandbox nothing
     /// is wrong with. A store that is still failing after [`WRITE_RETRIES`] is reported as before.

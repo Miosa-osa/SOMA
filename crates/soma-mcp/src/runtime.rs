@@ -41,7 +41,7 @@ pub enum RuntimeFailureKind {
     InvalidState,
     NotFound,
     Conflict,
-    /// The sandbox served other requests for the whole wait, and this one was never begun.
+    /// The sandbox's machine could not take the request now, and nothing of it was done.
     Busy,
     Timeout,
     OutputLimit,

@@ -166,8 +166,8 @@ impl<I: HostControlIo> RepairedHostControl<I> {
         let mut in_flight: VecDeque<(OperationId, u64)> =
             VecDeque::with_capacity(WRITE_PIPELINE_DEPTH);
         let mut done_sending = false;
+        let deadline = deadline::file_work();
         loop {
-            let deadline = deadline::file();
             // When creating a new file, wait for the first chunk before pipelining follow-ups so
             // a refused create never queues additional write records against a missing target.
             let depth = if first && create {

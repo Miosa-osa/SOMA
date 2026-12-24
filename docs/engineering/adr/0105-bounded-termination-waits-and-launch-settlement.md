@@ -44,10 +44,10 @@ A destroy, and a stop that ends commands, that stops waiting for the turn fails 
   That operation's own writes are against the revision the claim replaced, so when its cleanup fails it cannot put the machine back to active.
   When its cleanup succeeds it fails to record itself and answers a store conflict, and the claiming request sent again records the end.
   A stop never claims from a destroy, and neither claims from one of its own kind: it answers the store's `Conflict` and leaves the record to the one that is ending the machine.
-  A destroy that keeps published checkpoints is recorded as a stop, so two of those leave each other alone as well.
+  A destroy that keeps published checkpoints is a destroy until its end is recorded, so it claims and is left alone as any other destroy is.
   As first built a destroy, or a stop that ends commands, did take the record of another of its kind, which then released the machine and could not record it, so both callers were told that they had failed.
   The limit that leaves: when the first one's cleanup fails it puts the machine back to active, and the second, which was answered `Conflict`, has to be sent again to end it.
-  That includes a destroy that keeps checkpoints behind a plain stop, because the record does not say which of the two a stop is.
+  As first built that included a destroy that keeps checkpoints behind a plain stop, because it was sent as a stop.
 - A launch still in flight is marked: its launching record gains `ending: true`.
   The launch holds the turn, so its publishing write is the only thing the mark can meet, and that write is against the revision the mark replaced.
   The launch releases the machine it built, ends its own record at the mark, and answers `RunFailureKind::LaunchClaimed`, a new variant of that public enum.
@@ -70,8 +70,14 @@ No launch is admitted over a marked record: the same create sent again, a restor
 While the claimed launch is still in flight it holds the turn, and the same launch sent again is answered `ManagedStateError::RecoveryRequired` from the record, as over any launch in flight.
 A command, a filesystem call and a terminal call answer `RecoveryRequired` for it, as for any record left launching.
 A destroy rolls it back and records itself.
-A stop finishes it only when it was launched over a stopped record: it runs the rollback and answers with the stop the Instance was started from, and leaves the record as it is.
-The same start sent again then reconciles what it staged, puts the stopped record back and is refused with `ManagedStateError::OperationConflict`.
+A destroy over a launch made over a stopped record, or over an imported recovery ([ADR 0066](0066-recover-a-checkpoint-on-a-replacement-broker.md)), rolls it back too, and only then asks whether the Instance keeps checkpoints.
+One that does is answered as the stop below, and the destroy marks the record itself when nothing had, because it holds the turn and the launch is therefore dead.
+As first built it asked before the rollback, so a capture answered by the machine host of that launch between the two was left under an Instance recorded as destroyed.
+As built before, it was refused with `RecoveryRequired` for as long as the record was unmarked and the same start was not sent again.
+A stop finishes it only when it was launched over a stopped record or an imported recovery: it runs the rollback, answers with the stop the Instance was started from, and leaves the record as it is.
+An imported recovery has no such stop, so the receipt is made for the request: a stop under its own operation, whose launch and network were `not_reached`, which the receipt contract now accepts of a stop as it did of a destroy.
+As first built that termination was refused with `ManagedStateError::MachineStopped`, a destroy that keeps the imported checkpoint included, however often it was sent.
+The same start sent again then reconciles what it staged, puts the earlier record back and is refused with `ManagedStateError::OperationConflict`.
 A stop of a marked create answers `ManagedStateError::RecoveryRequired`, as it does of any launch left unfinished, and a destroy ends it.
 
 What these answers do not promise is in Limits.
@@ -80,15 +86,54 @@ What these answers do not promise is in Limits.
 
 `StopMachineRequest::ending_commands()` asks for a stop that does not wait for a command the Instance is running.
 It claims the record without the turn, as a destroy does, and is recorded as a stop.
-`LocalRuntime::destroy_machine` uses it for an Instance with published checkpoints, which it stops and keeps.
-Such a destroy therefore releases the machine under a running command, exactly as a destroy of an Instance without checkpoints does.
-Before, it waited for the command.
+It is still a stop, so it does not finish an interrupted destroy.
+`LocalRuntime::destroy_machine` used it for an Instance with published checkpoints until the section below replaced that.
 The backend is asked for that release as `CleanupReason::ForcedDestroy`, so the guest is not given the time a stop has to write what it holds (ADR 0090).
-As first built it was asked as a graceful stop, and a guest that never answered would have held the destroy, and the runner's reaper with it, for five minutes.
+As first built it was asked as a graceful stop, and a guest that never answered would have held a destroy sent this way, and the runner's reaper with it, for five minutes.
 What the guest had not written to a durable volume is lost, as with every destroy.
 The receipt still says `stopped`, now with the cleanup method `forced`.
 The receipt contract therefore accepts `forced` under `stopped`, which it refused before.
 The engine still refuses it of a stop that does not end commands.
+
+### Whether a destroy keeps the Instance is decided when its machine is gone
+
+A destroy of an Instance with published checkpoints is recorded as a stop, because its checkpoints are restored from that record.
+As built before, the local runtime listed the checkpoints once, before the destroy, and sent either a destroy or a stop that ends commands.
+A capture takes no Instance turn, so one could publish after that listing.
+The destroy then listed again and deleted what it found, a checkpoint whose caller had been answered included.
+And a destroy that was interrupted before its end was recorded left a record a stop may not finish, so once a checkpoint was published every later destroy was refused with `OperationConflict`.
+
+`Engine::destroy_machine_unless_kept(request, keeps)` replaces both (`crates/soma/src/engine/managed_termination/kept.rs`).
+
+- It is a destroy until its end is recorded: it claims, waits, releases and finishes an interrupted termination as `destroy_machine` does.
+- `keeps` is asked once before anything is ended, and only its failure matters then: it refuses the destroy.
+- It is asked again after the backend confirmed the release, and when it says that something was published the end is recorded as `stopped`, under the destroy's identity.
+  Nothing can capture from a machine that is gone, so that answer stands.
+- Over the record of an Instance that has ended it is asked at once, and a kept Instance is answered as a stop answers it.
+  Over a launch left launching it is asked after the rollback, as above.
+- A listing that fails after the release records the Instance as stopped and fails the destroy with the store's `Unavailable`, so the destroy sent again asks once more.
+- An Instance that a destroy or a failed launch had ended is destroyed whatever is published, because nothing can be restored from such a record.
+
+`LocalRuntime::destroy_machine` no longer deletes any published checkpoint.
+It only finishes discards that somebody asked for earlier ([ADR 0104](0104-a-kept-destroy-is-finished-by-its-repeat-and-by-its-retired-checkpoints.md)).
+`MachineDestroy::from_stop` had no other use and is removed.
+
+The record therefore says that the Instance is being destroyed until its end is recorded, and after an interrupted destroy until the next one.
+A fork, `Engine::restore_owner` and `Engine::recorded_shape` read such a record as they read that of a running or a stopping machine (`DurableMachine::checkpoint_source` in `crates/soma/src/engine/machine_state/durable.rs`), because a destroy discards no published checkpoint.
+A fork still fails when the checkpoint it names is not published.
+As first built they read it as no source, so a fork from a kept checkpoint, or its removal, was answered that it did not exist for as long as the destroy took.
+
+The alternative was to exclude captures once a destroy has claimed.
+It was not chosen because a capture would have to take the Instance turn, which it can hold for a quarter of an hour, or read a record it does not read today.
+
+The limits:
+
+- An import of a checkpoint is not a capture and needs no machine, so one that was authorized before the destroy can install after that answer.
+  Its files then stay under an Instance that is recorded as destroyed: it can be listed and discarded, and not restored.
+- A capture of a machine whose create never published its record keeps its files the same way.
+  A start over a stopped record is not such a create: the Instance is kept, as above.
+- A kept Instance whose record stays launching is no source of a fork until the same start sent again has put the earlier record back.
+- An imported recovery that nothing was launched over holds no machine, and a stop or a destroy of it is refused with `ManagedStateError::MachineStopped`, as before.
 
 ### A backend says whether it delivers a command's context
 
@@ -132,6 +177,12 @@ The machine runs on, and the same suspension sent again once the store answers t
 When a destroy, or a stop that ends commands, has claimed the record meanwhile, the failure is the store's `Conflict`.
 The same suspension sent again is then refused with `ManagedStateError::OperationConflict`, and the claiming request sent again, or any other destroy, ends the machine.
 A cleanup that did not complete keeps its own failure as the answer, because a later stop or destroy takes such a record over.
+
+The write that ends a suspension whose machine was read is tried again the same way.
+As first built it was tried once, after the machine was gone, and one failed write threw the capture away.
+When the store fails for longer, the engine's failure carries a receipt that says `suspended`, and the local runtime answers `SuspensionFailure::Unsealed`, whose `ended` is true.
+The Instance has ended and its memory is lost; before, the failure read as one that may have left the sandbox running.
+The write that ends a stop or a destroy is still tried once, because nothing is lost with it: the record stays terminating and the next one finishes it.
 
 ### A launch holds the Instance turn
 
@@ -282,6 +333,8 @@ A stop or a destroy that finds a record left `Terminating` by another operation 
   Once the Instance is destroyed and its record is released, nothing tells that a machine ran, and the same resume may launch again as the limits above say.
   In the other direction an older build refuses the repeat of a resume this build recorded while its machine runs, and launches it again when the machine is gone.
   The operating rule above, to let every resume end before the switch, avoids both.
+- A destroy of an Instance with checkpoints that is interrupted now leaves its record `Terminating` as a destroy and not as a stop.
+  A build from before refuses every plain destroy of such an Instance with `OperationConflict`; finish the destroy with this build before a rollback.
 - The record of an Instance destroyed with its checkpoints kept may now say `stopped` with the cleanup method `forced`.
   A build from before refuses that receipt as corrupt, so after a rollback it can neither inspect, start nor destroy such an Instance; destroy it with its checkpoints discarded before the rollback.
 - A record created by this build in the file store starts at a revision taken from the clock and not at one, so a write against a record that was released since cannot land on the next record of the same Instance.
@@ -327,7 +380,6 @@ Two builds on one state root at the same time were not tested.
 - A create, a restore or a start that finds the turn held over the record of an ended Instance waits up to 2 seconds for it and is then answered `RecoveryRequired`, where it was answered `OperationConflict` at once.
   The loopback API answers that as `409 operation_in_progress` to a request that states 1.18 or later and as `409 state_conflict` to any other (ADR 0091).
 - A stop that ends commands and gives up behind a launch claims the launch, where it recorded nothing.
-  On the loopback API that is the `DELETE` of a sandbox with published checkpoints.
 - A create on a store that keeps the default `StateStore::turn_within` waits behind whatever holds the Instance turn.
 - A sandbox whose launch was left unfinished, or failed, is destroyed only through the backend that launched it; through another backend the destroy fails as a corrupt store and the record stays.
 - An interrupted resume over an identity that another launch has since used keeps its Suspension instead of destroying it.
@@ -365,5 +417,9 @@ That test drives the store alone: no test drives a stale mark of a termination a
 They cover a create and a restore; no test drives a workspace start, which is admitted through the same function as a restore.
 `a_destroy_that_gives_up_behind_a_launch_claims_it_through_the_file_store` in `crates/soma-local/tests/file_store_claim.rs` drives the engine over the file store with the engine's test backend.
 It uses two store handles in one process, so the advisory lock between two processes was not exercised.
+`what_is_published_before_the_release_keeps_the_instance`, `an_interrupted_destroy_is_finished_when_a_checkpoint_was_published_since`, `a_listing_that_fails_never_ends_an_instance_for_good` and `a_kept_instance_left_launching_over_its_stop_can_be_destroyed`, `what_an_unfinished_start_publishes_before_its_rollback_keeps_the_instance` and `a_kept_instance_left_launching_over_an_imported_recovery_can_be_destroyed` in `crates/soma/tests/durable_lifecycle/kept.rs` pin the destroy that may keep its Instance, with a closure in the place of the checkpoint store.
+`a_source_left_ending_by_a_destroy_still_vouches_for_its_checkpoints` in `fork.rs` beside it pins what an unfinished destroy leaves readable.
+No test drives `LocalRuntime::destroy_machine` over real checkpoints, because that needs KVM.
+`a_capture_outlives_a_failed_write_of_its_record_or_says_the_instance_has_ended` in `crates/soma-local/src/runtime/suspension/here/tests/flow/incomplete.rs` pins the write that ends a suspension.
 The author of this decision did not rerun the tests of the bounded wait, of `ending_commands`, of `delivers_command_context` or of the foreign backend, which the round that added them reported as passing.
 Nothing was run on KVM, and no resume was interrupted on a real host.

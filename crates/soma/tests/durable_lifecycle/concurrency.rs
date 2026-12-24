@@ -1,8 +1,8 @@
-use std::{thread, time::Duration};
+use std::{sync::Arc, thread, time::Duration};
 
 use soma::{
-    Engine, FileMachineRequest, FileOperation, InspectMachineRequest, InstanceId, ManagedFailure,
-    MemoryStateStore, StopMachineRequest,
+    BackendFailureKind, Engine, FileCaller, FileMachineRequest, FileOperation,
+    InspectMachineRequest, InstanceId, ManagedFailure, MemoryStateStore, StopMachineRequest,
 };
 
 use crate::{
@@ -69,6 +69,56 @@ fn spawn_execute(
         Engine::with_state_store(backend, store)
             .execute_machine(execute_request(operation(digit), instance))
     })
+}
+
+/// An editor saves, gives up behind a long command and saves again: the first save must not land
+/// on the second.
+#[test]
+fn a_file_change_whose_caller_went_away_while_it_waited_is_never_sent() {
+    let (backend, calls) = TestBackend::new(Mode::Happy);
+    let (backend, gate) = backend.with_execute_gate();
+    let store = MemoryStateStore::new();
+    let instance = instance();
+    Engine::with_state_store(backend.clone(), store.clone())
+        .launch_machine(launch_request(operation('1'), instance.clone()))
+        .expect("launch");
+    let worker = spawn_execute(&backend, &store, &instance, '4');
+    gate.wait_until_started();
+
+    let caller = Arc::new(());
+    let watched = Arc::downgrade(&caller);
+    let save = FileMachineRequest::new(
+        operation('6'),
+        instance,
+        FileOperation::Write {
+            path: b"/workspace/a".to_vec(),
+            bytes: b"old".to_vec(),
+        },
+    )
+    .asked_by(Some(FileCaller::new(move || watched.strong_count() == 0)));
+    let save = thread::spawn(move || Engine::with_state_store(backend, store).file_machine(save));
+    thread::sleep(Duration::from_millis(300));
+    assert!(!save.is_finished(), "it waits while its caller does");
+    drop(caller);
+    for _ in 0..500 {
+        if save.is_finished() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        save.is_finished(),
+        "it still waits for a caller that has gone"
+    );
+    let given_up = save.join().expect("the save ends behind the command");
+    assert_eq!(
+        given_up.expect_err("nobody waits for it"),
+        ManagedFailure::Backend(BackendFailureKind::MachineBusy)
+    );
+    gate.release();
+    worker.join().expect("worker joins").expect("command");
+    let calls = calls.lock().expect("call log poisoned").clone();
+    assert!(!calls.contains(&"file"), "{calls:?}");
 }
 
 /// A stop sent while a command runs is a stop, not the recovery of a crashed command: the command

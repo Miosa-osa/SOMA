@@ -24,6 +24,15 @@ pub(super) struct OwnedInspection {
     pub(super) network: InspectedNetwork,
 }
 
+impl OwnedInspection {
+    pub(super) fn is_running(&self) -> bool {
+        self.document
+            .pointer("/0/status/state")
+            .and_then(Value::as_str)
+            == Some("running")
+    }
+}
+
 pub(super) struct OwnedCleanup {
     pub(super) resources: Option<MachineResources>,
     pub(super) published_ports: Option<Vec<PublishedPort>>,

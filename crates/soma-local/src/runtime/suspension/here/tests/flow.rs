@@ -123,7 +123,7 @@ fn suspend_request(of: char, under: char) -> SuspendRequest {
     }
 }
 
-fn launch(engine: &mut Runtime, digit: char) {
+fn launch<S: soma::StateStore>(engine: &mut Engine<Capturing, S>, digit: char) {
     let shape = MachineShape::new(1, 16, 16).expect("shape");
     let request = LaunchMachineRequest::new(operation(digit), instance(digit), image(), shape);
     engine.launch_machine(request).expect("launch");

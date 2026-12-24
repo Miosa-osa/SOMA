@@ -2,7 +2,7 @@ use std::{
     io::{self, Read},
     process::{Command, Stdio},
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
@@ -14,6 +14,9 @@ use crate::{ExecutionStatus, ProcessFailureKind};
 use super::{ProcessInvocation, ProcessOutput, ProcessRunner};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(2);
+
+/// How long the readers have to take what a process that had to be stopped left in its pipes.
+const DRAIN: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct SystemProcessRunner;
@@ -48,25 +51,24 @@ impl ProcessRunner for SystemProcessRunner {
                 terminate(&mut child)?;
                 break ExecutionStatus::TimedOut;
             }
-            match child
-                .try_wait()
-                .map_err(|_| ProcessFailureKind::WaitFailed)?
+            // A process the CLI left behind may hold a pipe open after the CLI has exited, and
+            // until it is closed the output is not known to be whole.
+            if stdout_reader.is_finished()
+                && stderr_reader.is_finished()
+                && let Some(exit) = child
+                    .try_wait()
+                    .map_err(|_| ProcessFailureKind::WaitFailed)?
             {
-                Some(exit) => {
-                    break exit.code().map_or(ExecutionStatus::Signaled, |code| {
-                        ExecutionStatus::Exited { code }
-                    });
-                }
-                None => thread::sleep(POLL_INTERVAL),
+                break exit.code().map_or(ExecutionStatus::Signaled, |code| {
+                    ExecutionStatus::Exited { code }
+                });
             }
+            thread::sleep(POLL_INTERVAL);
         };
 
-        let stdout = stdout_reader
-            .join()
-            .map_err(|_| ProcessFailureKind::ReaderPanicked)??;
-        let stderr = stderr_reader
-            .join()
-            .map_err(|_| ProcessFailureKind::ReaderPanicked)??;
+        let drained = Instant::now() + DRAIN;
+        let stdout = stdout_reader.take(drained)?;
+        let stderr = stderr_reader.take(drained)?;
         if budget.failed.load(Ordering::Acquire) {
             return Err(ProcessFailureKind::ReadFailed);
         }
@@ -119,13 +121,39 @@ impl CaptureBudget {
     }
 }
 
-fn capture(
-    mut stream: impl Read + Send + 'static,
-    budget: Arc<CaptureBudget>,
-) -> thread::JoinHandle<Result<CapturedStream, ProcessFailureKind>> {
-    thread::spawn(move || {
-        let mut captured = Vec::new();
-        let mut observed_bytes = 0_u64;
+/// One stream being read, and what was read of it so far.
+///
+/// The thread is never joined while it reads: a pipe a stranger holds open would hold the caller
+/// for as long. It ends when the pipe closes or the output limit is used up.
+struct Capture {
+    captured: Arc<Mutex<CapturedStream>>,
+    reader: thread::JoinHandle<Result<(), ProcessFailureKind>>,
+}
+
+impl Capture {
+    fn is_finished(&self) -> bool {
+        self.reader.is_finished()
+    }
+
+    /// What was read, waiting until `deadline` for the end of the stream.
+    fn take(self, deadline: Instant) -> Result<CapturedStream, ProcessFailureKind> {
+        while !self.is_finished() && Instant::now() < deadline {
+            thread::sleep(POLL_INTERVAL);
+        }
+        if self.is_finished() {
+            self.reader
+                .join()
+                .map_err(|_| ProcessFailureKind::ReaderPanicked)??;
+        }
+        let mut captured = self.captured.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(std::mem::take(&mut *captured))
+    }
+}
+
+fn capture(mut stream: impl Read + Send + 'static, budget: Arc<CaptureBudget>) -> Capture {
+    let captured = Arc::new(Mutex::new(CapturedStream::default()));
+    let kept = Arc::clone(&captured);
+    let reader = thread::spawn(move || {
         let mut chunk = [0_u8; 8_192];
         loop {
             let Ok(read) = stream.read(&mut chunk) else {
@@ -133,25 +161,26 @@ fn capture(
                 return Err(ProcessFailureKind::ReadFailed);
             };
             if read == 0 {
-                return Ok(CapturedStream {
-                    bytes: captured,
-                    observed_bytes,
-                });
+                return Ok(());
             }
-            observed_bytes = observed_bytes.saturating_add(u64::try_from(read).unwrap_or(u64::MAX));
             let granted = budget.claim(read);
-            captured.extend_from_slice(&chunk[..granted]);
+            {
+                let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+                kept.observed_bytes = kept
+                    .observed_bytes
+                    .saturating_add(u64::try_from(read).unwrap_or(u64::MAX));
+                kept.bytes.extend_from_slice(&chunk[..granted]);
+            }
             if granted < read {
                 budget.exceeded.store(true, Ordering::Release);
-                return Ok(CapturedStream {
-                    bytes: captured,
-                    observed_bytes,
-                });
+                return Ok(());
             }
         }
-    })
+    });
+    Capture { captured, reader }
 }
 
+#[derive(Default)]
 struct CapturedStream {
     bytes: Vec<u8>,
     observed_bytes: u64,

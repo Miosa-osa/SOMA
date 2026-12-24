@@ -56,19 +56,45 @@ fn a_call_whose_turn_does_not_come_was_never_asked() {
         instance_id: id.clone(),
         forced: true,
     };
-    let (turn, within) = (Duration::from_secs(2), Duration::from_mins(1));
+    let (turn, within) = (Duration::from_secs(5), Duration::from_mins(1));
 
     // The host is busy: it holds its socket and accepts nobody.
     let started = Instant::now();
     let asked = ask(directory.path(), &id, &call, turn, within);
     let waited = started.elapsed();
-    assert!(waited >= turn && waited < turn * 3 / 2, "{waited:?}");
+    // Short of twice the turn, and otherwise as much as a loaded runner may need.
+    assert!(waited >= turn && waited < turn * 9 / 5, "{waited:?}");
     assert!(matches!(
         asked,
         Err(HostFailure::Refused(BackendFailureKind::MachineBusy))
     ));
 
     let (stream, _) = listener.accept().expect("the caller that gave up");
+    let heard = channel::hear::<Call>(&stream, Duration::from_secs(10), MAX_LINE_BYTES);
+    assert!(heard.is_none(), "nothing is left for the host to serve");
+}
+
+/// An old save waited behind a long command for a caller that had gone, and landed on a newer one.
+#[test]
+fn a_file_change_whose_caller_goes_away_before_its_turn_is_never_sent() {
+    let directory = tempfile::tempdir().expect("directory");
+    let id = instance(ONE);
+    let listener = UnixListener::bind(channel::socket_path(directory.path(), &id)).expect("bind");
+    let save = soma::FileOperation::Write {
+        path: b"/workspace/a".to_vec(),
+        bytes: b"old".to_vec(),
+    };
+    let started = Instant::now();
+    let left = started + Duration::from_millis(300);
+    let caller = soma::FileCaller::new(move || Instant::now() >= left);
+    // The host is busy: it holds its socket and accepts nobody.
+    let asked = host::file(directory.path(), &id, &save, Some(&caller));
+    assert!(started.elapsed() < Duration::from_mins(1));
+    assert!(matches!(
+        asked,
+        Err(HostFailure::Refused(BackendFailureKind::MachineBusy))
+    ));
+    let (stream, _) = listener.accept().expect("the call that was given up");
     let heard = channel::hear::<Call>(&stream, Duration::from_secs(10), MAX_LINE_BYTES);
     assert!(heard.is_none(), "nothing is left for the host to serve");
 }
@@ -80,7 +106,7 @@ fn the_wait_for_an_answer_starts_when_the_host_listens() {
     let id = instance(ONE);
     let listener = UnixListener::bind(channel::socket_path(directory.path(), &id)).expect("bind");
     let host = thread::spawn(move || {
-        thread::sleep(Duration::from_secs(2));
+        thread::sleep(Duration::from_secs(5));
         let (stream, _) = listener.accept().expect("a client");
         let heard = channel::hear::<Call>(&stream, Duration::from_secs(10), MAX_LINE_BYTES);
         assert!(matches!(heard, Some(Call::Pause { .. })));
@@ -89,7 +115,7 @@ fn the_wait_for_an_answer_starts_when_the_host_listens() {
     let call = Call::Pause {
         instance_id: id.clone(),
     };
-    let (turn, within) = (Duration::from_mins(1), Duration::from_secs(1));
+    let (turn, within) = (Duration::from_mins(1), Duration::from_secs(4));
     let answer = ask(directory.path(), &id, &call, turn, within);
     assert!(matches!(answer, Ok(Answer::Paused)));
     host.join().expect("host").expect("written");

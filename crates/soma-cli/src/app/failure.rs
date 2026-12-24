@@ -206,7 +206,7 @@ pub(super) fn backend_failure_details(
         BackendFailureKind::MachineBusy => (
             FailureBody::new(
                 "turn_busy",
-                "the sandbox served other requests for the whole wait; nothing was done, retry",
+                "the sandbox's machine could not take the request now; nothing was done, retry",
                 true,
             ),
             ProcessExit::Conflict,

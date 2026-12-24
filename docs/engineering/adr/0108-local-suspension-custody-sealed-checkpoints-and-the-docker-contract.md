@@ -138,16 +138,23 @@ Each wait is now derived from the command's own timeout and is longer than the o
 - The time a reader of a streamed command takes is not counted by the supervisor or by the client.
   The serve loop and the runner bound it over the whole stream.
 - A machine host answers one caller at a time, and the Instance turn does not keep every other request away.
-  A checkpoint and a workspace change take no turn, more than one checkpoint can be waiting, and a request whose caller died, such as a recursive remove of up to an hour, is served to its end after its turn was freed.
+  A checkpoint and a workspace change take no turn, more than one checkpoint can be waiting, and a request whose caller died after it was sent, such as a recursive remove of up to an hour, is served to its end after its turn was freed.
   So no fixed allowance for what is in front holds, and a client does not send its request until the host listens to it (`crates/soma-local/src/backend/kvm/host/transport.rs`).
   It first writes more blanks than the socket holds unread, and that write ends only when the host has accepted the connection and begun to read.
   A client whose write does not end in time closes the connection.
   Its request was never sent, so the host never serves it, and neither a command nor a release that somebody gave up on runs later.
   The time it waits is one deadline over the whole write.
   As first built it was the write timeout of the socket, which starts again for each write, so every wait for a turn in this record lasted twice what is stated here.
+- Whatever else fails before the first byte of a request is answered the same way: a connect that fails for a reason of the client's own, such as a full descriptor table, and a host that hangs up before it listens (`NOT_SENT` in `crates/soma-local/src/backend/kvm/host/transport.rs`).
+  Only a name that is not there, or that the kernel says nobody listens on, answers that the host is gone.
+  As built before, such a failure was `Unavailable`, which the engine reads as an outcome nobody observed: a command or a suspension that was never sent released a healthy sandbox as soon as the release could connect again.
+  A host that died while a caller waited for its turn therefore answers that caller as busy, and the request sent again finds it gone.
+  A request that was cut short while it was sent may have been read, and stays `Unavailable`.
 - A command given up this way is `BackendFailureKind::MachineBusy`, a refusal that ran nothing: the sandbox is kept, and the same command may be sent again.
   The loopback API answers `429 turn_busy`, retryable, to a request that states 1.18 or later, and `503 backend_unavailable`, as before, to every other one.
   The runner answers `429 SANDBOX_BUSY`, and the command line `turn_busy`.
+  The message on every surface says that the sandbox's machine could not take the request and that nothing was done, which holds for each of these causes.
+  As first built it said that the sandbox had served other requests for the whole wait, and the runner added `sandbox_alive`, which a host that died while its caller waited makes untrue.
   The MCP server answers the new code `busy` with `retryable` true, through the new `RuntimeFailureKind::Busy`.
   As first built it answered `conflict` with `retryable` false, which told an agent not to send again a call that had done nothing.
   A tool call states no API version, so the new code is not gated; a client that does not know it reads `retryable`.
@@ -168,6 +175,7 @@ Each wait is now derived from the command's own timeout and is longer than the o
 Every request to a machine host waits for its turn the same way, and its own time starts when the host listens.
 
 - A filesystem call, a terminal call, a suspension and a checkpoint wait 17 minutes for their turn, which outlasts one checkpoint.
+- A filesystem call whose own caller goes away while it waits gives up its turn, and is not sent ([ADR 0115](0115-platform-only-host-routes-and-admission-refusals.md)).
   A suspension whose turn does not come leaves the sandbox running and is answered like the command above; before this rule it released the sandbox.
 - A pause, a resume, a resize, a workspace change, an inspection and a release wait two minutes for their turn, and an egress change does too when it goes to the host's own socket.
   Automatic sizing waits 10 seconds and decides again ([ADR 0111](0111-loopback-suspension-tenancy-volume-release-and-resize-answers.md)).
@@ -193,6 +201,9 @@ The rules are in `crates/soma-local/src/backend/docker`.
 - A container is recorded as cleaned only when its removal was proven.
 - A resize reports the limits the container was created with and refuses to change them.
 - A command that carries an environment, a working directory, a user or standard input is refused as unsupported and the sandbox is kept, which ADR 0105 records for every backend that does not deliver a context.
+- A launch that names a durable volume, asks for a windowed egress or resumes a Suspension is refused as unsupported before a container is created (`crates/soma-local/src/backend/launch_refusal.rs`).
+  Before, the container was started without it and answered as ready.
+  A launch that also requires a prepared machine is refused for that first, as before.
 
 ### What the macOS development backend answers
 
@@ -202,8 +213,17 @@ The rules are in `crates/soma-local/src/backend/macos`.
   Before, it was answered with a status, and its record stayed active over a machine that was gone.
 - A release of a container the runtime does not hold answers that nothing was owned, where it failed.
   A release that deleted the container and then could not verify its published ports fails, and the same release sent again gets that answer too, with the ports still unverified.
+- A launch that names a durable volume, asks for a windowed egress or resumes a Suspension is refused as unsupported, by the same rule as on Docker.
+- A non-zero exit of the `container` CLI counts as the command's only while the container is still running to have run it, as on Docker.
+  A container that stopped, or was gone before the command or after it, is reported as a lost sandbox.
+  Before, the CLI's own exit status was answered as the command's, and a container gone before the command was reported as an isolation failure.
+  The CLI's own error over a container that still runs, such as for a program the image does not have, is still answered as the command's status, and so is every error of the CLI in a one-shot run.
+- The timeout of a `container` CLI call also bounds the wait for its output, with one second more to read what is left.
+  Before, a process that held the pipe open after the CLI had ended held the caller for as long.
+  A call whose output did not end in time has timed out, even when the CLI itself had exited.
 
-These changes were type-checked and their status mapping was tested on Linux; nothing was run on macOS, and the release of an absent container has no test.
+These changes were type-checked, and their status mapping, the checks before a command and after a failed one, and the bound on the output were tested on Linux, with a scripted runner or ordinary processes in the place of the CLI.
+Nothing was run on macOS, and the release of an absent container and the refusal of a launch there have no test.
 
 ## Consequences
 
@@ -264,6 +284,7 @@ The authors of the changes reported these tests as passing.
 - `a_suspension_whose_answer_was_lost_is_answered_again_and_resumes` and `a_suspension_under_an_identity_in_use_is_refused_with_nothing_touched` in `crates/soma-local/src/runtime/suspension/here/tests/flow.rs` cover a repeated suspension over a real suspension store and a test backend.
 - `one_resume_at_a_time_holds_a_suspension_and_an_interrupted_one_is_remembered` and `a_sweep_removes_what_nobody_holds_and_leaves_what_is_in_use` cover custody and the sweep within one process.
 - `a_connect_that_fails_for_another_reason_keeps_the_socket_and_claims_no_absence` covers the socket.
+- The same test covers the kind such a connect answers, and `a_host_that_hangs_up_before_it_listens_was_sent_nothing` in the same file covers a host that goes away before it listens, both over real sockets and with no machine.
 - `a_release_removes_a_dead_name_and_never_a_name_a_host_answers_on` in `crates/soma-local/src/backend/kvm/host/tests/naming.rs` covers the name a release removes.
 - `a_lookup_never_removes_a_name_and_the_next_host_to_bind_it_replaces_it`, `a_host_that_saw_a_dead_name_looks_again_under_the_lock_before_it_replaces_it` and `a_host_that_stops_leaves_a_name_another_host_took` in the same file cover the lookup, the bind under the lock and the stop.
   They use real sockets in a temporary directory and no machine.
@@ -284,6 +305,9 @@ The authors of the changes reported these tests as passing.
 - `a_command_that_was_never_sent_leaves_the_sandbox_serving` and `a_suspension_whose_turn_never_came_leaves_the_instance_running` in `crates/soma/tests` cover what the engine does with it, over a test backend.
 - `the_largest_admitted_output_is_read_whole` in the same file covers the longest answer, over a socket in the place of a host.
 - `a_command_stopped_with_its_machine_is_a_failure_that_names_why` covers the macOS status mapping.
+- `a_failed_command_is_the_commands_only_while_its_machine_runs` and `a_pipe_held_open_by_a_stranger_does_not_outlast_the_timeout` in `crates/soma-macos/src/tests` cover the macOS check after a failed command and the bound on its output.
+- `a_command_for_a_machine_that_is_already_gone_is_not_sent_and_says_so`, beside them, covers a container that is gone before the command.
+- `a_launch_that_asks_for_what_a_container_cannot_have_is_refused_before_one_is_created` in `crates/soma-local/src/backend/docker/launch.rs` covers the refusal, and asks no daemon.
 
 The tests in `crates/soma-local/tests/docker_lifecycle.rs` need a Docker daemon and are ignored without one; no gate runs them and no run of them is retained.
 No test covers two processes of different builds on one state root, and no test shows that a checkpoint survives a loss of power.

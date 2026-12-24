@@ -21,8 +21,9 @@ impl StopMachineRequest {
 
     /// The same stop, ending a command the Instance is running instead of waiting for it.
     ///
-    /// It is a destroy recorded as a stop: the host that keeps an Instance's checkpoints answers
-    /// its destroy this way. The machine is released by force ([`crate::CleanupReason::ForcedDestroy`]),
+    /// It ends the machine as a destroy does and is recorded as a stop. It is still a stop: it does
+    /// not finish a destroy that was interrupted. A host that may have to keep an Instance it
+    /// destroys asks for [`crate::Engine::destroy_machine_unless_kept`]. The machine is released by force ([`crate::CleanupReason::ForcedDestroy`]),
     /// so neither a command that may run for a day nor a guest that is slow to write what it
     /// holds is waited for, and what the guest had not written is lost.
     #[must_use]

@@ -149,29 +149,30 @@ impl LocalRuntime {
     ///
     /// Returns the facade's typed managed failure.
     ///
-    /// When the Instance has retained published checkpoints, this stops the VM (releasing CPU,
-    /// RAM, and network) while preserving the durable owner record and checkpoint artifacts so
-    /// checkpoints remain forkable until explicitly deleted. Otherwise, the Instance is destroyed
-    /// and any orphan checkpoints are discarded. When the checkpoints cannot be listed, nothing
-    /// is stopped or destroyed and the store is answered as unavailable, so the request can be
-    /// sent again.
+    /// The Machine is released by force: neither a command it is running nor the guest's flush is
+    /// waited for. An Instance with published checkpoints is then recorded as stopped and not as
+    /// destroyed, so they stay restorable and forkable until they are discarded. That is decided
+    /// once the machine is gone, because a capture can publish until then, and no published
+    /// checkpoint is discarded here.
     ///
-    /// Either way neither a command the Machine is running nor the guest's flush is waited for:
-    /// the stop that keeps the checkpoints releases the machine by force, as the destroy would.
+    /// When the checkpoints cannot be listed, the store is answered as unavailable and the request
+    /// can be sent again. Nothing was stopped or destroyed when they could not be listed before
+    /// the release; when they could not be listed after it, the Instance is recorded as stopped.
     pub fn destroy_machine(
         &mut self,
         request: DestroyMachineRequest,
     ) -> Result<MachineDestroy, ManagedFailure> {
         let instance = request.instance_id().clone();
-        // Asked before anything is ended: a listing that failed refuses the destroy, because
-        // going on would end for good an Instance whose checkpoints may be on this host.
-        if self.has_published_checkpoints(&instance)? {
-            let stop = StopMachineRequest::new(request.operation_id().clone(), instance);
-            let stopped = self.engine.stop_machine(stop.ending_commands())?;
-            return Ok(MachineDestroy::from_stop(stopped));
+        let hosted = self.host_directory.is_some();
+        let destroyed = self.engine.destroy_machine_unless_kept(request, || {
+            super::published::has_published_checkpoints(hosted, &instance)
+        })?;
+        if let Err(failure) = self.finish_checkpoint_discards(&instance) {
+            eprintln!(
+                "soma: a discarded checkpoint of destroyed {} was not removed: {failure:?}",
+                instance.as_str()
+            );
         }
-        let destroyed = self.engine.destroy_machine(request)?;
-        self.discard_checkpoints_of(&instance);
         Ok(destroyed)
     }
 

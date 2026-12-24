@@ -13,9 +13,12 @@ mod claim;
 mod egress;
 
 /// One assignment held for the life of one Instance.
+///
+/// It holds no connection to the broker, which serves a bounded number of them and would keep one
+/// for this lease until it had been idle for long enough. Each request is made on its own, and the
+/// broker knows the claimant by its kernel identity.
 pub(in crate::backend::kvm) struct Lease {
     socket: std::path::PathBuf,
-    connection: BrokerClient,
     instance: InstanceId,
     bundle: BundleId,
     generation: CleanupGeneration,
@@ -25,8 +28,6 @@ pub(in crate::backend::kvm) struct Lease {
     tap: Option<std::fs::File>,
     /// Whether the broker confirmed the release; until then, every release asks again.
     released: bool,
-    /// Whether it was asked to; a repeat goes on a fresh connection.
-    asked: bool,
     /// Where a background activation reports, so release and dials can wait for it.
     settled: std::sync::Arc<Settled>,
 }
@@ -75,21 +76,10 @@ impl Settled {
 const ACTIVATION_PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl Lease {
-    /// Sends one request, reconnecting once when the broker closed an idle connection.
-    ///
-    /// The broker drops a connection that stays silent, and a sandbox is silent on it for its
-    /// whole life, so the release at the end would otherwise find a dead socket and leave the
-    /// bundle to reconciliation. Activate and release are idempotent under the bundle and
-    /// generation, and the broker authenticates the reconnecting peer by its kernel identity.
-    fn call(&mut self, request: &Request) -> Result<(Reply, Option<std::os::fd::OwnedFd>), ()> {
-        match self.connection.call(request) {
-            Ok(answer) => return Ok(answer),
-            // The broker answered and said no; asking again would only repeat the refusal.
-            Err(ClientError::Refused(_)) => return Err(()),
-            Err(_) => {}
-        }
-        self.connection = BrokerClient::connect(&self.socket).map_err(|_| ())?;
-        self.connection.call(request).map_err(|_| ())
+    /// Asks the broker one thing on a connection of its own.
+    fn call(&self, request: &Request) -> Result<Reply, ClientError> {
+        let (reply, _) = BrokerClient::connect(&self.socket)?.call(request)?;
+        Ok(reply)
     }
 
     pub(super) fn attachment(&mut self, enable_offloads: bool) -> Option<NetworkAttachment> {
@@ -131,7 +121,7 @@ impl Lease {
             generation: self.generation,
             receipt: *receipt,
         };
-        if let Ok((Reply::Activated, _)) = self.call(&request) {
+        if let Ok(Reply::Activated) = self.call(&request) {
             return Ok(());
         }
         // A refused activation leaves a bundle the broker may already have torn down, and in
@@ -142,9 +132,9 @@ impl Lease {
 
     /// Builds the broker half of an activation so it can run on another thread.
     ///
-    /// The job opens its own connection, because the lease's connection is not shared, and
-    /// reports into the lease's state so that [`Self::release`] and [`Self::connect_guest`]
-    /// wait for it instead of racing it.
+    /// The job opens a connection of its own, as every request does, and reports into the
+    /// lease's state so that [`Self::release`] and [`Self::connect_guest`] wait for it instead
+    /// of racing it.
     pub(super) fn activation_job(
         &self,
         receipt: &ActivationReceipt,
@@ -186,9 +176,7 @@ impl Lease {
         ) {
             return Err(ClientError::Protocol);
         }
-        // A viewer may open a new stream long after the broker closed the idle claim
-        // connection. Use an authenticated control connection for each dial. The returned
-        // guest socket remains open independently of that connection.
+        // The returned guest socket remains open independently of this connection.
         let connection = BrokerClient::connect(&self.socket)?;
         connection.connect_guest(self.instance, self.bundle, self.generation, port)
     }
@@ -211,14 +199,8 @@ impl Lease {
             bundle: self.bundle,
             generation: self.generation,
         };
-        // A broker that answered early may read this connection no more until it is done.
-        if std::mem::replace(&mut self.asked, true)
-            && let Ok(fresh) = BrokerClient::connect(&self.socket)
-        {
-            self.connection = fresh;
-        }
         let answer = self.call(&request);
-        self.released = matches!(answer, Ok((Reply::Released { complete: true }, _)));
+        self.released = matches!(answer, Ok(Reply::Released { complete: true }));
         if self.released {
             Released::Complete
         } else {

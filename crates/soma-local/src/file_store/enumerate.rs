@@ -24,7 +24,10 @@ use soma::{InstanceId, StateStoreFailure};
 
 use super::{
     failure::unavailable,
-    layout::{LOCK_DIRECTORY, MACHINE_HOST_DIRECTORY, SERVICE_DIRECTORY, SUSPENSION_DIRECTORY},
+    layout::{
+        LOCK_DIRECTORY, MACHINE_HOST_DIRECTORY, SERVICE_DIRECTORY, SUSPENSION_DIRECTORY,
+        SUSPENSION_KEY_FILE,
+    },
 };
 use crate::prewarm::PERSISTED_FILE;
 
@@ -42,6 +45,7 @@ pub(super) fn instance_identities(root: &Path) -> Result<Vec<InstanceId>, StateS
             MACHINE_HOST_DIRECTORY,
             SUSPENSION_DIRECTORY,
             SERVICE_DIRECTORY,
+            SUSPENSION_KEY_FILE,
         ]
         .contains(&name)
         {

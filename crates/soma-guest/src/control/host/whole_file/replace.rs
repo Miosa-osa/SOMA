@@ -8,7 +8,10 @@
 
 use crate::{EntryKind, FileFailure, FileOutcome, FileRequest, MAX_FILE_MODE, MAX_PATH_BYTES};
 
-use super::super::super::error::{ControlError, ControlFailureClass, ControlStage};
+use super::super::super::{
+    deadline,
+    error::{ControlError, ControlFailureClass, ControlStage},
+};
 use super::super::{HostControlIo, RepairedHostControl};
 use super::WholeFileWrite;
 
@@ -120,7 +123,10 @@ impl<I: HostControlIo> RepairedHostControl<I> {
             }
             _ => return Err(session.unexpected()),
         }
-        let (session, written) = session.write_whole_file(&staging, bytes, maximum)?;
+        // One time for the transfer and the rename, so that whoever waits for both outwaits them.
+        let deadline = deadline::file_work();
+        let (session, written) =
+            session.write_whole_file_until(&staging, bytes, maximum, deadline)?;
         if written != WholeFileWrite::Written {
             return Ok((session.discard(&staging)?, written));
         }
@@ -128,7 +134,7 @@ impl<I: HostControlIo> RepairedHostControl<I> {
             path: staging.as_slice().into(),
             to: path.into(),
         };
-        match session.file(rename)? {
+        match session.file_until(rename, deadline)? {
             (session, FileOutcome::Done) => Ok((session, WholeFileWrite::Written)),
             (session, FileOutcome::Failed(failure)) => {
                 Ok((session.discard(&staging)?, WholeFileWrite::Failed(failure)))
@@ -218,7 +224,8 @@ impl<I: HostControlIo> RepairedHostControl<I> {
             path: path.into(),
             mode,
         };
-        match session.file(set)? {
+        // The directory was just made, so there is nothing to copy.
+        match session.file_until(set, deadline::file())? {
             (session, FileOutcome::Done) => Ok((session, FileOutcome::Done)),
             (session, refused) => Ok((session.discard(path)?, refused)),
         }

@@ -40,7 +40,7 @@ use std::{
 };
 
 use soma::{
-    BackendFailureKind, CleanupEvidence, CommandStatus, EffectiveNetwork, FileAnswer,
+    BackendFailureKind, CleanupEvidence, CommandStatus, EffectiveNetwork, FileAnswer, FileCaller,
     FileOperation, InstanceId, MachineState, PtyAnswer, PtyOperation, SandboxLiveness,
 };
 use soma_vmm::sandbox::ceiling;
@@ -54,7 +54,7 @@ pub(in crate::backend::kvm) use serve::worker_is_running;
 pub(crate) use sterile::{
     PrewarmPlan, TargetPlan, install_sets, prewarm as prewarm_machine_hosts, snapshot,
 };
-use transport::{ask, await_close, open, read_answer};
+use transport::{ask, ask_for, await_close, open, read_answer};
 pub(crate) use tunnel::open_tunnel;
 use wire::{Answer, Call};
 pub(in crate::backend::kvm) use wire::{HeadSpanWire, Launched};
@@ -141,19 +141,21 @@ pub(super) enum HostFailure {
 /// Asks the host holding this Instance for one bounded filesystem operation.
 ///
 /// A whole-file transfer is several guest records, so it is given longer than the control ceiling:
-/// the guest is doing real work for the whole of it. A recursive remove adds the budget
-/// the guest has for it, as every wait inside this one does.
+/// the guest is doing real work for the whole of it. One that may copy a whole file or remove a
+/// tree adds the budget the guest has for it, as every wait inside this one does. It is not sent
+/// when `caller` goes away before the host's turn comes.
 pub(super) fn file(
     directory: &Path,
     instance: &InstanceId,
     operation: &FileOperation,
+    caller: Option<&FileCaller>,
 ) -> Result<FileAnswer, HostFailure> {
     let call = Call::File {
         instance_id: instance.clone(),
         operation: operation.clone(),
     };
     let ceiling = FILE_CEILING + soma_vmm::control::file_work(operation);
-    match ask(directory, instance, &call, TURN_CEILING, ceiling)? {
+    match ask_for(caller, directory, instance, &call, TURN_CEILING, ceiling)? {
         Answer::FileAnswered { answer } => Ok(answer),
         Answer::Refused(refusal) => Err(HostFailure::Refused(refusal.into())),
         _ => Err(HostFailure::Refused(BackendFailureKind::GuestFailure)),
@@ -211,7 +213,8 @@ const SUSPEND_CEILING: Duration = ceiling::SUSPEND.saturating_add(Duration::from
 
 /// Asks the host holding `instance` to suspend it into `staging`; `false` is a refusal.
 ///
-/// A suspension whose turn never came fails with [`BackendFailureKind::MachineBusy`], and the
+/// A suspension that was never sent, because its turn never came or the host could not be reached
+/// for a reason of this process's own, fails with [`BackendFailureKind::MachineBusy`], and the
 /// machine runs on. So it does after [`BackendFailureKind::CapacityExhausted`], which says that the
 /// disk may have no room for the Suspension; a host built before that check makes none.
 pub(super) fn suspend(

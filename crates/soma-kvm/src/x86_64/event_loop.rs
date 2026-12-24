@@ -18,6 +18,7 @@ use std::{
     os::fd::{AsRawFd as _, RawFd},
     sync::{Arc, mpsc},
     thread::{self, JoinHandle},
+    time::Duration,
 };
 
 use vmm_sys_util::{
@@ -29,6 +30,8 @@ use super::{devices::SharedBus, events::IrqLines, events::NotifyFds, memory::Sha
 use crate::virtio::{
     INTERRUPT_CONFIG_CHANGE, NET_RX_QUEUE, SLOT_COUNT, ServiceError, ServiceReport, Slot,
 };
+#[cfg(test)]
+mod tests;
 mod worker;
 use worker::Worker;
 
@@ -89,22 +92,23 @@ impl StartFailure {
 /// The running device thread and the descriptor that stops it.
 pub(crate) struct EventLoop {
     worker: Option<JoinHandle<Result<Worker, mpsc::RecvError>>>,
-    stop: Option<EventFd>,
+    /// Asks the thread to stop. The thread takes the request by reading it, so whoever reads it
+    /// first decides: the thread stops, or a caller that asked has taken its request back.
+    stop: Arc<EventFd>,
+    /// Closes when the thread has ended.
+    ended: mpsc::Receiver<()>,
 }
 
 /// A quiescent device loop retaining its queue registrations and epoll instance.
 pub(crate) struct ParkedDevices {
     worker: Worker,
-    stop: EventFd,
 }
 
 impl ParkedDevices {
     pub(crate) fn resume(self) -> Result<EventLoop, Box<StartFailure>> {
-        // Consume the wakeup that ended the previous thread before re-entering epoll.
-        if let Err(error) = self.stop.read() {
-            return Err(Box::new(StartFailure::of(error, self.worker)));
-        }
-        EventLoop::start_worker(self.worker, self.stop)
+        // The previous thread took the request that stopped it, unless it ended for another reason.
+        let _ignored = self.worker.stop.read();
+        EventLoop::start_worker(self.worker)
     }
 
     pub(crate) fn release(self) -> (EventLoopReport, NotifyFds, IrqLines) {
@@ -132,6 +136,7 @@ impl EventLoop {
             notify,
             irq,
             host_work,
+            stop: Arc::new(stop),
             epoll,
             net_rx,
             net_rx_armed: net_rx.is_some(),
@@ -139,7 +144,7 @@ impl EventLoop {
             block_scratch: Vec::new(),
             block_ranges: Vec::new(),
         };
-        Self::start_worker(worker, stop)
+        Self::start_worker(worker)
     }
 
     /// Creates the stop descriptor and an epoll instance watching everything the thread serves.
@@ -178,13 +183,18 @@ impl EventLoop {
         Ok((stop, epoll))
     }
 
-    fn start_worker(worker: Worker, stop: EventFd) -> Result<Self, Box<StartFailure>> {
+    fn start_worker(worker: Worker) -> Result<Self, Box<StartFailure>> {
+        let stop = Arc::clone(&worker.stop);
+        let (running, ended) = mpsc::channel();
         // The worker is handed over once the thread exists, so a thread that could not be
         // created has not taken the routes with it.
         let (hand, taken) = mpsc::sync_channel(1);
         let spawned = thread::Builder::new()
             .name("soma-kvm-devices".to_owned())
-            .spawn(move || taken.recv().map(Worker::run));
+            .spawn(move || {
+                let _running: mpsc::Sender<()> = running;
+                taken.recv().map(Worker::run)
+            });
         let handle = match spawned {
             Ok(handle) => handle,
             Err(error) => return Err(Box::new(StartFailure::of(error, worker))),
@@ -195,16 +205,32 @@ impl EventLoop {
         }
         Ok(Self {
             worker: Some(handle),
-            stop: Some(stop),
+            stop,
+            ended,
         })
     }
 
     /// Joins the thread while retaining the resources it can resume with.
     pub(crate) fn park(mut self) -> Option<ParkedDevices> {
-        let stop = self.stop.take()?;
-        let _ignored = stop.write(1);
+        let _ignored = self.stop.write(1);
         let worker = self.worker.take()?.join().ok()?.ok()?;
-        Some(ParkedDevices { worker, stop })
+        Some(ParkedDevices { worker })
+    }
+
+    /// Parks as [`Self::park`] does, or gives the running loop back when `grace` passes first.
+    ///
+    /// The thread cannot leave a disk request it has begun, and a flush lasts as long as the
+    /// host's own disk takes. One that is given back runs on as if it had never been asked.
+    pub(crate) fn park_within(self, grace: Duration) -> Result<Option<ParkedDevices>, Self> {
+        let _ignored = self.stop.write(1);
+        // Nothing is ever sent, so only the end of the thread ends this wait early.
+        if self.ended.recv_timeout(grace) == Err(mpsc::RecvTimeoutError::Timeout)
+            && self.stop.read().is_ok()
+        {
+            return Err(self);
+        }
+        // The thread has ended, or has taken the request and is ending.
+        Ok(self.park())
     }
 
     /// Stops the thread and returns its report together with the descriptors it owned.
@@ -215,8 +241,8 @@ impl EventLoop {
 
 impl Drop for EventLoop {
     fn drop(&mut self) {
-        if let (Some(worker), Some(stop)) = (self.worker.take(), self.stop.take()) {
-            let _ignored = stop.write(1);
+        if let Some(worker) = self.worker.take() {
+            let _ignored = self.stop.write(1);
             let _ignored = worker.join();
         }
     }

@@ -15,6 +15,7 @@ pub(super) struct Worker {
     pub(super) notify: NotifyFds,
     pub(super) irq: IrqLines,
     pub(super) host_work: EventFd,
+    pub(super) stop: Arc<EventFd>,
     pub(super) epoll: Epoll,
     pub(super) net_rx: Option<RawFd>,
     pub(super) net_rx_armed: bool,
@@ -33,15 +34,17 @@ impl Worker {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => break 'serve,
             };
+            // Taking the request is what stops the thread: one that was taken back is gone.
             if events[..ready]
                 .iter()
                 .any(|event| event.data() == TOKEN_STOP)
+                && self.stop.read().is_ok()
             {
                 break 'serve;
             }
             for event in &events[..ready] {
                 match event.data() {
-                    TOKEN_STOP => break 'serve,
+                    TOKEN_STOP => {}
                     TOKEN_HOST_WORK => self.host_work(),
                     TOKEN_NET_RX => {
                         bump(&mut self.report.host_wakeups);

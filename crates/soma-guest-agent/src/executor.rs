@@ -33,7 +33,7 @@ use crate::timings::{self, Step};
 mod exit;
 mod lapse;
 mod pipes;
-mod rlimit;
+pub(crate) mod rlimit;
 mod source;
 mod wait;
 mod writers;

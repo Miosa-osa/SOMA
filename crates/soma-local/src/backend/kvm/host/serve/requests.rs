@@ -104,12 +104,10 @@ pub(super) fn perform(backend: &mut KvmBackend, call: Call) -> Answer {
             instance_id,
             staging,
             knows_no_room,
-        } => match backend.suspend_resident(&instance_id, staging) {
-            Ok(true) => Answer::Suspended,
-            Ok(false) => Answer::SuspendRefused,
-            Err(BackendFailureKind::CapacityExhausted) if !knows_no_room => Answer::SuspendRefused,
-            Err(kind) => Answer::Refused(kind.into()),
-        },
+        } => suspended(
+            backend.suspend_resident(&instance_id, staging),
+            knows_no_room,
+        ),
         // An egress change is answered by the loop too, in the turn of the host's window watch.
         Call::Cleanup { .. }
         | Call::SetEgress { .. }
@@ -117,6 +115,17 @@ pub(super) fn perform(backend: &mut KvmBackend, call: Call) -> Answer {
         | Call::WorkerEnded
         | Call::Tunnel { .. }
         | Call::ExecuteStreaming { .. } => Answer::Refused(BackendFailureKind::Unsupported.into()),
+    }
+}
+
+/// What became of a suspension, in words its caller knows.
+fn suspended(outcome: Result<bool, BackendFailureKind>, knows_no_room: bool) -> Answer {
+    match outcome {
+        Ok(true) => Answer::Suspended,
+        Ok(false) => Answer::SuspendRefused,
+        // Its machine runs on, and a caller that does not know that would end it.
+        Err(BackendFailureKind::CapacityExhausted) if !knows_no_room => Answer::SuspendRefused,
+        Err(kind) => Answer::Refused(kind.into()),
     }
 }
 
@@ -229,5 +238,7 @@ fn stream_command(
     })
 }
 
+#[cfg(test)]
+mod suspended_tests;
 #[cfg(test)]
 mod unread_tests;

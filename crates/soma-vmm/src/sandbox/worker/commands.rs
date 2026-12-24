@@ -7,7 +7,7 @@
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
-use soma_guest::{FLUSH_BUDGET, GuestApi, GuestCommand, OperationId, RepairedHostControl};
+use soma_guest::{GuestApi, GuestCommand, OperationId, RepairedHostControl};
 use soma_kvm::head_reads::HeadSpan;
 use soma_kvm::x86_64::{Milestone, SandboxMachine};
 
@@ -23,12 +23,6 @@ use super::{
     own_request::{self, OwnRequest},
     pty,
 };
-
-/// How long a guest whose owner is gone, or destroys it by force, has to flush and leave.
-///
-/// Nobody asked for what it holds to be kept, and whoever ended the session waits for the machine,
-/// so this is far shorter than the time a stop gives.
-const ABANDONED_SHUTDOWN: Duration = Duration::from_secs(5);
 
 /// Announces Ready and serves bounded commands until the owner shuts the sandbox down.
 ///
@@ -78,7 +72,6 @@ fn serve_ready<'a>(
     let mut workspace = super::workspace::Workspace::default();
     let mut own = OwnRequest::new();
 
-    // A closed channel is an ordinary end: the owner dropped the session, as a shutdown would.
     let within = loop {
         let request = match wait::next(|| machine.guest_end(), own.due(), requests) {
             Next::Request(request) => request,
@@ -91,7 +84,7 @@ fn serve_ready<'a>(
                 repaired = next;
                 continue;
             }
-            Next::Closed => break ABANDONED_SHUTDOWN,
+            Next::Shutdown(within) => break within,
         };
         if wait::refused_while_paused(own.left_paused(machine.is_paused()), &request) {
             responses
@@ -143,8 +136,9 @@ fn serve_ready<'a>(
             }
             // A machine that is already serving an Instance cannot be assigned another. The
             // pool only ever sends this to a parked sterile worker, so reaching it here means
-            // the session is being addressed by something that does not own it.
-            Request::Assign(_) => return Err(SessionError::Execute),
+            // the session is being addressed by something that does not own it. A shutdown is
+            // `Next::Shutdown` and never a request.
+            Request::Assign(_) | Request::Shutdown => return Err(SessionError::Execute),
             Request::Pause => {
                 let stopped = own_request::pause(machine)?;
                 own.answer_pause(stopped)
@@ -161,7 +155,6 @@ fn serve_ready<'a>(
                 Response::Workspace(outcome)
             }
             Request::Checkpoint(job) => workspace.checkpoint(&job, machine),
-            Request::Shutdown => break FLUSH_BUDGET,
             Request::Suspend(target) => {
                 let admission = if suspendable && !workspace.is_offline() {
                     suspend::admit(machine, &target)

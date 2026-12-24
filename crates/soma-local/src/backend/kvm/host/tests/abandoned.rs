@@ -18,9 +18,10 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
-use soma::SandboxLiveness;
+use soma::{BackendFailureKind, SandboxLiveness};
 
 use super::{ONE, channel, instance};
+use crate::backend::kvm::host::{HostFailure, transport::open, wire::Call};
 
 /// Leaves `listener`'s socket the way a killed host leaves its own: present and silent.
 pub(super) fn abandon(listener: UnixListener) {
@@ -89,9 +90,37 @@ fn a_connect_that_fails_for_another_reason_keeps_the_socket_and_claims_no_absenc
         super::super::liveness(directory.path(), &instance(ONE)),
         SandboxLiveness::Unknown
     );
+    // Nothing was sent, so a command that met it must not cost a healthy sandbox: any other kind
+    // reads as an outcome nobody observed, and the engine then releases the machine.
+    assert!(matches!(
+        channel::connect(directory.path(), &instance(ONE)),
+        Err(HostFailure::Refused(BackendFailureKind::MachineBusy))
+    ));
     assert!(channel::bind(&socket).is_err());
     assert!(
         socket.exists(),
         "the only way to reach a running machine must survive a failed lookup"
     );
+}
+
+/// A host that goes away before it has listened to a caller was sent no request, so that caller
+/// is refused as one whose turn never came is, and not told of an outcome nobody observed.
+#[test]
+fn a_host_that_hangs_up_before_it_listens_was_sent_nothing() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let id = instance(ONE);
+    let host = channel::bind(&channel::socket_path(directory.path(), &id)).expect("a host");
+    let hangs_up = std::thread::spawn(move || drop(host.accept()));
+    let call = Call::Inspect {
+        instance_id: id.clone(),
+    };
+    let long = std::time::Duration::from_secs(30);
+
+    let asked = open(directory.path(), &id, &call, long, long);
+
+    assert!(matches!(
+        asked,
+        Err(HostFailure::Refused(BackendFailureKind::MachineBusy))
+    ));
+    hangs_up.join().expect("the host");
 }
