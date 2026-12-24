@@ -56,6 +56,11 @@ A destroy, and a stop that ends commands, that stops waiting for the turn fails 
   Deciding them needs no turn: nothing in them says an operation is under way, and nothing is asked of the backend.
   Whoever holds the turn and read the same record first loses its own write and is refused.
 
+The mark can also land while the same create sent again rolls back what its first attempt left launching.
+That repeat asks the backend for no machine, ends its record at the mark and answers `RunFailureKind::LaunchClaimed`.
+As built before, it answered the raw store conflict and left the record launching and marked.
+A marked repeat that is refused for want of a prepared machine ends its record as a failed launch too, where it left it launching and marked.
+
 A claimed launch whose rollback is incomplete, whose storage does not reconcile, or whose process died stays launching and marked.
 No launch is admitted over a marked record: the same create sent again, a restore and a workspace start are refused with `ManagedStateError::OperationConflict` by a caller that gets the turn.
 While the claimed launch is still in flight it holds the turn, and the same launch sent again is answered `ManagedStateError::RecoveryRequired` from the record, as over any launch in flight.
@@ -118,8 +123,8 @@ The cleanup of a launch whose publishing write fails for any reason but a claim 
 
 - `NoRecord`: the store holds no record of the Instance.
 - `Ran`: the record's machine was launched by `launch`, whether it still runs or has ended, or was stopped and has another launch over it.
-- `NeverRan`: the record holds the intent of `launch` and ended from that launch's own failure with its cleanup complete, and the launch that failed was not admitted over an earlier attempt of itself.
-- `Unsettled`: anything else, which includes a record of any other launch of the same Instance, a record left launching, a record of that launch that a destroy ended, whether it was launching or had failed, and the failure of a launch that was sent again over an attempt whose outcome was never recorded.
+- `NeverRan`: the record holds the intent of `launch` and ended from that launch's own failure with its cleanup complete, the backend never answered it with a machine, and the launch that failed was not admitted over an earlier attempt of itself.
+- `Unsettled`: anything else, which includes a record of any other launch of the same Instance, a record left launching, a record of that launch that a destroy ended, whether it was launching or had failed, the failure of a launch that was sent again over an attempt whose outcome was never recorded, and the failure of a launch whose machine the backend had answered with and the engine then released: one a termination claimed, and one whose answer did not match what was asked.
 
 A record left launching answers `Unsettled` whatever the backend says of its host.
 The record is written before the backend is asked for a machine and published after it answered, so a launch whose publishing write failed, or whose process died after the backend answered, leaves the same record over a machine that ran.
@@ -130,13 +135,27 @@ A launch is now admitted with a mark when the record it replaces or rolls back a
 A marked launch that fails records the mark on its failed record, `relaunched`, and that record answers `Unsettled`.
 A marked launch refused for want of a prepared machine leaves its record launching instead of releasing it, which is the one exception to the release ADR 0102 describes: the same operation is still admitted again, and a different operation is refused until the record is destroyed.
 The mark is a field older builds do not know, and they refuse a record that carries it as corrupt.
+A launch that fails after the backend answered it with a machine records the same mark.
+As built before, a resume that a termination claimed after its guest had started from the suspended memory settled as `NeverRan`, and another operation could resume the same Suspension.
 Only the same resume sent again and producing a machine settles such a launch, as `Ran`, which spends the Suspension.
 A destroy of the Instance followed by the release of its record still answers `NoRecord`: the engine keeps nothing of a released record.
 The local runtime therefore does not read `NoRecord` as a launch that never ran, as the next section records.
 
-A resume from a Suspension that died before it could answer is settled from this.
+`Engine::resume_settlement(instance, launch, suspension_id)` answers the same for a launch that resumed one Suspension, and `Unsettled` for a record of that operation that does not name it.
+
+### A resume is recorded with the Suspension it resumes
+
+`LaunchMachineRequest::with_resume` takes the identity of the Suspension beside the directory it was decrypted into, and the launch fingerprint of a resume carries it.
+A resume that reuses the operation and Instance another Suspension was resumed under, or a plain launch used, is therefore another request and is refused, with its own Suspension whole.
+Before, it was answered with the other one's machine, and its own Suspension was destroyed as spent.
+The identity joins only the fingerprint of a resume, so every other launch keeps the fingerprint it was recorded under and is replayed as before.
+
+A resume from a Suspension that died before it could answer is settled from `resume_settlement`.
 `Ran` destroys the Suspension, `NeverRan` leaves it whole for the next resume, and `Unsettled` and `NoRecord` keep it and answer every other resume as busy.
 The same resume sent again, with the same operation and Instance, is not refused as busy: the engine replays or finishes it.
+It is never launched again over a record that says its operation already produced a machine, whether that machine runs, is lost with its host, or has ended.
+The exact request that was recorded is replayed while the record is active; any other form of it, such as one that changes only `keep_alive`, is refused as `MachineAlreadyExists` over an active record and as `OperationConflict` over an ended one.
+A launch that resumes nothing still boots a lost machine again.
 
 `NoRecord` under a mark is not a launch that never ran.
 The mark is written before the launch and cleared when the launch itself reports that it left nothing, so a mark that is still there belongs to a launch nobody saw the end of.
@@ -144,10 +163,12 @@ Its record may never have been written, or the launch ran, was left launching by
 As built in the two rounds before, `NoRecord` left the Suspension whole, and the left-launching-then-destroyed-then-released sequence let the same memory and secrets resume a second time as another Instance.
 `settled` in `crates/soma-local/src/runtime/suspension/here.rs` is where this is decided.
 
-The same resume sent again over a mark that does not settle is admitted, as before, and may launch again from the same members under the same Instance identity.
+The same resume sent again over a mark that does not settle is taken up, as before, and over a record left launching, a failed one or no record it may launch again from the same members under the same Instance identity.
 Before it launches, the mark is noted as `unsure`, durably.
 A repeat that is admitted over no record and then fails leaves a record that answers `NeverRan` of the repeat, and the note is what keeps that from being read as an answer about the attempt before it.
 An `unsure` mark is settled only by `Ran`.
+The failure of a resume clears the mark only when the backend itself failed the launch, or the launch never reached the backend.
+A failure after the backend answered with a machine, and one whose own record could not be written, leave it.
 The failure of a repeat no longer clears the mark either, unless the record already said `NeverRan` of the earlier attempt before the repeat began.
 
 A Suspension kept this way ends in one of three ways: the same resume is sent again and produces a machine, the Suspension is destroyed by its owner, or it expires and the sweep removes it.
@@ -188,12 +209,13 @@ These are stated, not fixed.
   The same resume sent again, a destroy of the Suspension, or its expiry ends that.
 - `NeverRan` says that no machine was published: no caller was answered with one and no command, filesystem call or terminal call reached one.
   It does not say that no guest executed.
-  Every launch that ends in its own failure with its cleanup complete settles this way: one the backend refused before it built anything, one whose guest booted and then failed its readiness, and one the backend answered and the engine then refused because the answer did not match what was asked.
-  The record keeps neither the failure's kind nor how far the backend had come, and the `Backend` trait has no contract that says which launch failures come before a guest, so the engine cannot tell them apart.
-  An earlier revision of this limit named the last case only.
+  Every launch the backend itself failed settles this way once its cleanup is complete: one refused before anything was built, and one whose guest booted and then failed its readiness.
+  A launch the backend answered with a machine does not, whatever kept the machine from being published.
+  The record keeps neither the failure's kind nor how far a backend that failed had come, and the `Backend` trait has no contract that says which launch failures come before a guest, so the engine cannot tell them apart.
   A Suspension whose resume failed after its guest had begun to run from the suspended memory is therefore left whole for the next resume.
   Whether a backend's own failed launches can have run a guest was read from `crates/soma/src/engine/managed_launch/settled.rs` and `failure.rs`, and was not traced through the KVM backend.
 - A Suspension is not protected from the same resume sent again.
+  A repeat over a record that says a machine was published launches nothing.
   A repeat over a record left launching rolls that machine back and launches again, and a repeat after the record was released launches again, in both cases from the same members and under the same Instance identity.
 - A Suspension that settles as `Unsettled` because its Instance's record is of another launch stays busy until that record is released.
   Nothing times that out.
@@ -217,6 +239,16 @@ A stop or a destroy that finds a record left `Terminating` by another operation 
   A build from before the member refuses a record that carries it as corrupt, so after a rollback, or beside this build on one state root, an older process can neither inspect, launch over nor destroy such an Instance.
   The member is short lived when the launch that was claimed is alive, because that launch replaces or releases the record as it ends.
   It outlives the launch only when the rollback was incomplete, the storage did not reconcile, or the process died; such an Instance is destroyed with this build before a rollback, or its record is removed by the operator.
+- The same member is now also written for a launch whose machine the backend answered with and the engine released, so an older build refuses those records as corrupt as well.
+- A resume recorded by a build from before the Suspension joined its fingerprint names none.
+  The same resume sent again after an upgrade is refused, as `MachineAlreadyExists` over an active record, whether its machine still runs or is gone, and as `OperationConflict` over a record left launching or ended, and neither spends nor frees the Suspension by that record.
+  Every other resume of that Suspension is answered as busy, so discard the Suspension.
+  Once the Instance is destroyed and its record is released, nothing tells that a machine ran, and the same resume may launch again as the limits above say.
+  In the other direction an older build refuses the repeat of a resume this build recorded while its machine runs, and launches it again when the machine is gone.
+  The operating rule above, to let every resume end before the switch, avoids both.
+- A record created by this build in the file store starts at a revision taken from the clock and not at one, so a write against a record that was released since cannot land on the next record of the same Instance.
+  An older build reads such a record and counts on from its revision.
+  A record an older build creates starts at one again, so beside such a build the protection is absent.
 - The Suspension claim file may carry a new `unsure` line after the mark.
   The claim file with a mark exists only on this branch, so the only builds that read one without knowing the line are unreleased builds of this branch.
   Such a build reads `ran` only when it is the line directly after the mark (`crates/soma-local/src/suspension/custody.rs` as of commit `45888039`).
@@ -252,6 +284,11 @@ Two builds on one state root at the same time were not tested.
 - An interrupted resume whose Instance has no record keeps its Suspension busy to every other resume, where it used to leave it whole.
   A caller that gets `ResourceConflict` for a resume with a new operation or Instance sends the interrupted resume again with its own operation and Instance, or destroys the Suspension.
 - A failed repeat of a resume no longer frees the Suspension for another resume unless the earlier attempt's own record said it never ran.
+- A resume that reuses the operation and Instance of another launch, or that is sent again over a machine that is gone, fails with `MachineAlreadyExists` or `OperationConflict`.
+  The loopback API answers both `409 state_conflict`, not retryable, whatever `soma-api-version` the request states.
+  It is not gated on the version, because the old answer was a success that ran one memory and its secrets twice, or that named another Suspension's machine, and the code is one the route already answered.
+- `LaunchMachineRequest::with_resume` takes the Suspension's identity as a new first argument, and `Engine::resume_settlement` is new.
+- `StateStore::create` must not start a record at a revision that a released record of the same Instance had, which an implementation outside this repository has to follow ([ADR 0055](0055-release-terminal-machine-records.md)).
 
 ## Evidence
 
@@ -261,7 +298,12 @@ Tests named here drive public interfaces with an in-memory store and a test back
 `a_destroy_still_waiting_when_a_launch_ends_releases_the_machine_it_built` in `destroy_behind_launch.rs`, and `a_destroy_of_a_launch_left_launching_is_refused_to_another_backend`, `a_destroy_of_a_launch_that_failed_is_refused_to_another_backend` and `a_repeat_of_a_destroy_left_unfinished_is_refused_to_another_backend` in `crates/soma/tests/durable_lifecycle/launching.rs` pin the turn a launch holds and the backend check.
 `a_repeat_that_fails_over_an_attempt_that_ran_does_not_settle_the_launch_as_never_ran` and `a_repeat_refused_for_want_of_a_prepared_machine_keeps_the_record_of_an_attempt_that_ran` pin the mark.
 `a_launch_left_launching_then_destroyed_then_released_never_reads_as_a_whole_suspension` and `a_repeat_that_failed_over_an_unsettled_attempt_does_not_settle_the_attempt_before_it` in `crates/soma-local/src/runtime/suspension/here/tests.rs` pin what the local runtime makes of each settlement, and `a_mark_remembers_that_its_resume_was_sent_again_over_an_unsettled_attempt` in `crates/soma-local/src/suspension/tests.rs` pins that the note outlives its writer.
-They drive the function `resume_here` and `recover` decide by, not a resume: no test here launches a machine from a Suspension.
+They drive the function `resume_here` and `recover` decide by.
+`a_resume_claimed_after_its_machine_ran_does_not_free_the_suspension`, `a_resume_under_the_identity_of_another_keeps_its_suspension` and `a_resume_the_backend_refused_leaves_the_suspension_whole` in `here/tests/flow.rs` drive the resume itself over a real suspension store, with an in-memory state store and a test backend, so no guest runs in them.
+`a_resume_is_never_launched_again_over_the_machine_it_already_produced` in `crates/soma/tests/launch_settlement.rs` and `a_repeated_resume_starts_no_second_guest_once_its_machine_is_lost` in `here/tests/flow/lost.rs` pin that a resume whose machine is gone is refused without a second launch.
+`a_mark_that_lands_during_the_rollback_of_a_repeat_settles_it_as_claimed` and `a_marked_repeat_that_built_nothing_ends_its_record` in `claimed_repeat.rs` pin the marked repeat.
+`a_release_removes_every_revision_and_the_instance_directory` pins that a released record's revision is not used again.
+That test drives the store alone: no test drives a stale mark of a termination against a record that was released and created again.
 `a_destroy_that_gave_up_waiting_is_answered_busy_and_finished_by_its_repeat` pins the runner's answer and failed before the change.
 `an_ending_the_facade_gave_up_waiting_for_is_answered_as_the_callers_version_names_it` covers the stop, suspension and destroy routes.
 `a_destroy_that_gives_up_behind_a_launch_keeps_the_launch_from_publishing` in `destroy_behind_launch.rs`, the four tests of `claimed_launch.rs` and the four of `claimed_record.rs`, all under `crates/soma/tests/durable_lifecycle`, pin what a termination that stops waiting answers and leaves, with an in-memory store and a gated test backend.

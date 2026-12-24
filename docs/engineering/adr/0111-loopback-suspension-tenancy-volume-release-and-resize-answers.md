@@ -29,6 +29,7 @@ The loopback listener changed four answers while defects were fixed, and no reco
 `DELETE /v1/sandboxes/{instance}` detaches the volume the sandbox ran with, after the sandbox is destroyed, under an identity derived from the destroy's own operation.
 A detach that fails is written to the service's log and does not change the destroy's answer.
 The volume's owner can still detach or destroy it by name.
+A volume that the service has recorded for another tenant, or for none, is left alone unless the platform sent the destroy; a stop follows the same rule and does not name such a volume in its answer ([ADR 0053](0053-durable-data-volume.md)).
 
 ### What a resize answers
 
@@ -40,6 +41,9 @@ The volume's owner can still detach or destroy it by name.
 
 A change that states an `operation_id` and repeats the last answered attempt is answered from that attempt and does not reach the machine.
 Only the latest answered attempt of a sandbox is kept, in the memory of the running service, and an attempt that could not be answered is not kept.
+While a change that states an `operation_id` is being applied to a sandbox, another that states one, the same or not, is answered the retryable `429 sandbox_busy` and does not reach the machine.
+It is not made to wait, because it would hold a worker for as long as the machine's host takes to answer and, when that attempt fails, ask the host itself.
+An earlier revision of this decision made it wait.
 
 ### Autosize on a stopped sandbox
 
@@ -53,6 +57,8 @@ A sandbox the host does not hold is still `404 machine_not_found`, and one that 
 They were added in the round that made the API minor 1.16, and `docs/product/reference/api-surface.md` describes them.
 The narrowing of who may resume or discard a Suspension is a narrowing under that document's compatibility rule, made within major 1 for the same reason as the gates of [ADR 0079](0079-platform-only-host-routes-and-admission-refusals.md): the listener is reached only through a trusted caller that states the tenant.
 The surface digest covers routes and request fields and not error codes, so it is unchanged by them.
+The `429 sandbox_busy` to a keyed change sent beside another is sent whatever version the request states: it is a retryable refusal the route's admission already used, where the request waited before.
+The refusals of a volume attach and of the other volume routes that ADR 0053 records use codes those routes already answered, and are not gated either.
 
 ## Consequences
 
@@ -70,6 +76,9 @@ The authors of the changes reported these tests as passing against a route doubl
 - `destroying_a_sandbox_with_a_volume_releases_the_volume` covers the detach.
 - `a_stopped_sandboxs_range_can_be_read_and_turned_off_but_not_set` and `a_suspension_that_gave_up_waiting_gives_the_range_back` cover autosize.
 
-No test was found for the two resize answers.
+`a_repeat_of_an_attempt_in_flight_is_refused_at_once_and_applied_once_that_has_ended` in `crates/soma-api/tests/resources_in_flight.rs` covers a keyed change sent beside another.
+`an_attach_in_flight_authorizes_nothing_until_the_host_accepts_it` and `ending_a_sandbox_leaves_a_volume_that_is_not_the_callers_alone` in `crates/soma-api/tests/volume_claim.rs` cover the ownership of a volume.
+
+No test was found for the two `409` answers of a resize.
 The author of this record did not rerun the tests.
 Nothing was run on KVM.

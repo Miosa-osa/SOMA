@@ -32,6 +32,15 @@ A block device that exists in the Generation but was never mounted when the snap
    - Stop = clean detach and destroy the VM; Start = restore the sterile snapshot (fast, no cold boot) and attach the same volume.
    - `soma-api` restart: volume files are untouched; running Instances are re-adopted exactly as today.
    - Host reboot: all VMs die; the volume files remain; the registry on tmpfs is gone, so `soma-hostd` rebuilds the set of stopped persistent Instances from the `volume.json` sidecars on start. The control plane marks previously running Instances stopped and the customer starts them.
+     Where launch ownership is on and the launch ledger survives the reboot, the daemon releases those Instances when it starts, by the boot each was started in, so the start is not refused ([ADR 0109](0109-hostd-launch-starts-its-worker-and-one-daemon-serves-a-socket-path.md)).
+   - An attach is refused when its tenant is not the one the sidecar records, whichever Instance it names.
+     The tenant's ownership record of the HTTP service lives in the state directory and does not survive a reboot, so the sidecar is what keeps a volume its tenant's.
+     The daemon compares the tenant of an attach only; it finds the volume of a detach, a destroy, a start or a stop by the Instance, and the service's record is what authorizes those.
+     The service therefore writes that record only after the daemon accepted the attach: a tenant whose attach is refused, or still in flight, owns nothing and is answered `VolumeMissing` on every other volume route and on a create that names the volume.
+     A stop or a destroy of a sandbox leaves a volume alone, and does not name it, when that record is not the caller's.
+     An attach that the daemon accepted and whose record could not be written, because the service died or the write failed, is repeated by the tenant.
+     Earlier builds wrote the record first, so one killed during an attach could leave a record for a refused tenant; it lasts until the state directory is cleared or the platform acts on the volume.
+     The volume's own tenant takes ownership again with its next attach; the service does not rebuild the records from the sidecars, which would need a request the daemon does not have.
 5. The state directory stays on tmpfs in step A. It holds only running-VM records, and a running VM cannot survive a reboot, so persisting it adds cost without adding durability. Stopped Instances are described by their sidecar, not by the tmpfs.
 6. A persistent Instance is pinned to its host: the volume is local. Loss of the host is loss of the data until the replication or backup work (not in this ADR). The control plane must show this in the capability text.
 7. Encryption at rest: the volume directory is on the host's existing encrypted data volume where one exists (the `miosa-enc` LUKS mount on the Ryzen hosts); host-11 needs the same mount before it hosts persistent sandboxes.

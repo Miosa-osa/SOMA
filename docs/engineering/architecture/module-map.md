@@ -1129,14 +1129,17 @@ crates/soma-hostd/src/
   admission/profile.rs
   admission/rejection.rs
   admission/reserve.rs
+  admission/restore.rs
   admission/shape.rs
   admission/usage.rs
   pool.rs
   pool/backpressure.rs
+  pool/boot.rs
   pool/capacity.rs
   pool/claim.rs
   pool/claim/error.rs
   pool/claim/registry.rs
+  pool/error.rs
   pool/inspect.rs
   pool/key.rs
   pool/launcher.rs
@@ -1147,6 +1150,7 @@ crates/soma-hostd/src/
   pool/ledger/index.rs
   pool/ledger/record.rs
   pool/ledger/record/tests.rs
+  pool/ledger/shapes.rs
   pool/ledger/tests.rs
   pool/ledger/tests/recovery.rs
   pool/ledger/tombstones.rs
@@ -1191,6 +1195,7 @@ crates/soma-hostd/tests/
   lifecycle.rs
   reconcile.rs
   replay.rs
+  restart.rs
   threads.rs
   support/broker.rs
   support/mod.rs
@@ -1203,7 +1208,7 @@ crates/soma-hostd/tests/
 `pool/transfer.rs` and its `run` module deliver the eight ordered authority frames, identity, deadline, entropy, launch page, disk head, TAP, control, and commit, each acknowledged before the next; any fault, timeout, partial acknowledgement, deadline, or intent mismatch destroys the worker, and a grant issued by another pool is refused and destroyed through the pool that issued it.
 `pool/replenish.rs`, `pool/replenish/background.rs`, and `pool/backpressure.rs` bound construction by concurrency, deadline, target, and maximum and return typed `Exhausted` and `Overloaded` results; every pass reaps the construction threads that finished, so nothing accumulates one join handle per construction ever started.
 `pool/ledger.rs`, `pool/ledger/record.rs`, and `pool/ledger/fold.rs` are the durable ledger of create-exclusive, checksummed, file-and-directory-synced records and the projection that fails closed on any record that skips a phase of the transition table, moves the lease generation that only a claim bumps, or claims a worker that was already assigned; the fresh per-Instance references are recorded before the first authority frame and refreshed by every transfer record, so a crash mid-transfer releases the leased head and the network bundle at the next reconciliation.
-`pool/reconcile.rs` treats every nonterminal entry without a live slot as suspect after a restart, probes the launcher and the brokers, terminates or releases, retains a live running Instance, and gates replenishment until it has run; passes are serialized and the slot table refuses a worker it already holds, so no Instance is adopted twice.
+`pool/reconcile.rs` treats every nonterminal entry without a live slot as suspect after a restart, probes the launcher and the brokers, terminates or releases, retains a running Instance unless the launcher or a reboot proves it gone, counts it at the shape it was launched with, and gates replenishment until it has run; passes are serialized and the slot table refuses a worker it already holds, so no Instance is adopted twice.
 `pool/release.rs` tears down assigned, running, claimed, and sterile workers by reason and never returns one to the pool; a start keeps its worker in the owned table and runs the blocking launcher round trip outside the pool-wide lock, so a concurrent release is refused by phase rather than told the pool owns nothing.
 `pool/launcher.rs` and `pool/resources.rs` are the seams the jail adapter from decision-map ticket #9 and the live `soma-storage` and `soma-netd` brokers will implement; `testing/` is the in-process launcher with per-step fault injection over a shared process table and the in-process broker that leases heads through the real `soma-storage` ledger over socket pairs.
 `pool/capacity.rs` binds one pool to the host [`Admission`] and the exact Machine shape its workers are prepared for, so every claim reserves each visual-atlas dimension atomically before it wins a slot, a refusal is the typed `CapacityRejection` naming the gate, the transfer frees the Launch slot at commit, every teardown returns the reservation, and reconciliation rebuilds the committed usage of each retained Instance.

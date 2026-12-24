@@ -103,6 +103,7 @@ The record exists only on this branch, and an unreleased build of it wrote and r
 The cgroup root and the jail root parent come from the reader's own configuration, so a reader that was not configured to build jails, and a record that is not whole leaf names, both answer a cleanup failure.
 A record that is not whole stays until an operator removes it or the host machine restarts: the first use of the socket directory in each boot removes the unreadable records and the staged `*.jail-new` files the boots before it left, and marks the directory with a file named `jail-records-of-boot-` and the kernel's boot id so it is done once.
 No clock is read for that, and a whole record from an earlier boot is kept and reclaimed as any other.
+The boot is in the name of that mark and in nothing else: a record does not state the boot it was written in, although the message of commit `07d13aca` says that it does.
 Until then every release of that Instance, a forced one included, fails as a cleanup failure and every launch of it is refused with a resource conflict.
 As first built the record was not synced and nothing swept it, so a loss of power could leave an empty record that held its Instance that way for good; an earlier revision of this decision stated the two halves apart and never that outcome.
 Only bytes that were read and are not a record count as unreadable there.
@@ -122,6 +123,8 @@ Limits of the record, stated and not fixed:
 - A process that holds its own machine, as `soma run` does, has no socket and writes no record.
 - The record's bytes are synced before the rename that names them, so a power loss leaves the name on a whole record or on none.
   The rename is not synced, because no jail outlives a restart of the host machine.
+  Every launch that writes a record waits for that sync before it answers, which is every launch of a jailed machine in a machine host.
+  The wait was not measured, and a launch time measured before the sync was added excludes it.
   An empty record under the name would otherwise fail every release and every launch of its Instance.
 - A machine host started by a build before the record wrote none.
   Where no record is found, the leaf a launch that claimed no prepared worker names after its Instance is looked for all the same, on a host configured to build jails.

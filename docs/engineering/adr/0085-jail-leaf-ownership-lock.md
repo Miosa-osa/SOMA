@@ -43,7 +43,11 @@ The lock is advisory, so it does not restrain any other privileged process.
 
 - An Instance whose launcher was killed can be launched again without an operator removing directories.
 - A caller of `JailLedger::recover` during a handover between two daemons must treat the `EWOULDBLOCK` residual as "still owned", not as a failed cleanup.
-  No crate in this repository calls it outside the jail's own live tests.
+  `soma-local` calls it in two places of `crates/soma-local/src/backend/kvm/jailed/release.rs`, and in both it kills what the leaf still holds.
+  One is a release sent again after a teardown that was not proven.
+  The other reclaims a jail whose supervisor is gone, by the leaf name its machine host recorded or the name a launch gives the leaf of its Instance ([ADR 0098](0098-volume-destroy-names-its-instance-and-launch-ownership-switch.md)).
+  Neither tells the `EWOULDBLOCK` residual from another: anything but a released jail fails the cleanup, and the release is sent again.
+  As first written, this record said that nothing outside the jail's own live tests called it.
 - A caller that depends on the order of residuals sees the jail root before the cgroup leaf.
 - A caller that read a successful `CgroupLeaf::remove`, or a pass without a `JailRoot` residual, as "released" keeps that reading; what changes is that a name which could not be examined is no longer reported that way.
   Such a caller now sees a `Cgroup` or `JailRoot` residual carrying the errno of the failed examination, for example `EACCES` or `EIO`, and must retry instead of forgetting the jail.

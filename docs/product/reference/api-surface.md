@@ -98,6 +98,10 @@ The owner has not seen such a request, so the caller sends the same request to `
 `DELETE /api/v1/sandboxes/{id}/checkpoints/{checkpoint}` is answered this way like every other call that names a sandbox in its path, whatever its body, and never `404 CHECKPOINT_NOT_FOUND` by a runner that does not hold the sandbox.
 A sandbox id in that path that cannot be read is answered `400 INVALID_ID`, where it was `404 CHECKPOINT_NOT_FOUND`.
 `DELETE /api/v1/checkpoints/{checkpoint}` names no sandbox in its path: it is answered by the runner it was sent to, which answers `421` when the body names another runner's sandbox and `404 CHECKPOINT_NOT_FOUND` when the body names none and that runner has no record of the checkpoint.
+What the body of either route states binds the delete.
+Only a checkpoint of the sandbox named in `sandbox_id` is removed, and when that sandbox holds none under the id the answer is `404 CHECKPOINT_NOT_FOUND`.
+A checkpoint that does not carry the stated `state_digest` is kept, and the answer is `409 checkpoint_identity_mismatch`.
+A body that cannot be read, or that names another sandbox than the path, is answered `400 INVALID_PARAM`.
 
 A call that was handed to the owner's link and never answered is treated by its method.
 `GET`, `HEAD`, `PUT`, `DELETE`, `OPTIONS` and `TRACE` are answered `421` as above, because sending one again does nothing the first did not.
@@ -254,7 +258,11 @@ The host stages the saved workspace, verifies the restored worker, and then atta
 The prior backing retains writes made after the checkpoint and is available to the host's offline rollback transaction.
 Older mounted checkpoints without a volume ID remain eligible for independent forks.
 
-The authenticated runner accepts `POST /api/v1/sandboxes/{source}/fork` with `operation_id`, `checkpoint_id`, `image`, and the exact checkpoint source `shape`.
+The authenticated runner accepts `POST /api/v1/sandboxes/{source}/fork` with a required `checkpoint_id` and optional `operation_id`, `image` and `shape`.
+A `shape` left out is the one the source's record holds, or the runner's configured shape when the record holds none, and one that is stated must be exactly that shape.
+An `image` left out is the one the runner launched the source from, which it knows only for a sandbox created, restored or forked since the runner started; for any other source it is the runner's configured image.
+After a restart, a fork of a sandbox created with another `image` therefore has to state it ([ADR 0093](../../engineering/adr/0093-recorded-launch-shape-and-honest-checkpoint-lifecycle.md)).
+On this route and on `POST /api/v1/sandboxes/{id}/restore`, a stated `image` is read as a create reads it, so the name the sandbox was created with is accepted, and so is an exact reference that the operator maps to no other image.
 It returns the destination `sandbox_id` and launch receipt once the fork is ready.
 Retry with the same operation ID and request on the same source to address the same destination.
 The source may be active or stopped.
@@ -273,6 +281,7 @@ The public runner's `POST /api/v1/sandboxes/{id}/checkpoints` takes no version, 
 `GET /v1/sandboxes/{instance}/checkpoints` answers `instance_id` and `checkpoints`, the receipt of every checkpoint the sandbox has published on this host, ordered by `checkpoint_id`.
 Each entry is the receipt its capture answered, so a caller whose capture request timed out can record or discard what was published.
 A sandbox with none, and a host with no checkpoint store, answer an empty list.
+A service that has no way to list checkpoints answers `409 checkpoint_unsupported` here and to a destroy with `discard_checkpoints`, and leaves `retained_checkpoints` out of any other destroy.
 
 ## Destroy a sandbox that has checkpoints
 
@@ -435,7 +444,7 @@ None of this was observed on a KVM host.
 | --- | --- | --- |
 | `409 egress_not_windowed` | The sandbox holds no bundle whose rules can be changed. | No |
 | `409 egress_window_open` | Another window is open on the sandbox. | No |
-| `409 egress_window_opening` | The same window is still being opened by another request. | Yes |
+| `409 egress_window_opening` | Another request is opening this window or changing this sandbox's egress. | Yes |
 | `409 egress_window_mismatch` | The close names a window other than the one that is open. | No |
 | `409 egress_not_active` | The sandbox's network is not active yet. | Yes |
 | `502 egress_flip_failed` | The rules could not be put in force. | No |
@@ -455,6 +464,30 @@ The volume routes need `SOMA_HOSTD_SOCKET`.
 A host that sets `SOMA_HOSTD_LAUNCH_OWNERSHIP=off` beside it serves them without registering its launches with the daemon.
 A host that sets the socket alone is unchanged: it still registers every launch with the daemon, so a daemon with an empty pool refuses every create there.
 A deployment that wants the volumes only must add the variable to the same unit or drop-in.
+
+## Who may use a durable volume
+
+A volume belongs to the tenant whose attach the host accepted, and that tenant alone may detach, destroy or read it or create a sandbox with it ([ADR 0053](../../engineering/adr/0053-durable-data-volume.md)).
+An attach by another tenant answers `409 VolumeBusy`, also when it names the instance the volume is bound to.
+Until an attach has been accepted, its tenant is answered `404 VolumeMissing` on the other volume routes and on a create that names the volume.
+An attach that answers `503 ownership_unavailable` may have attached the volume; repeating it records the owner.
+The service's record of the owner does not survive a reboot of a host that keeps its state directory in memory, and the tenant's next attach writes it again.
+A stop or a `DELETE` of a sandbox detaches the volume it ran with only when the caller owns the volume or is the platform, and a stop names no other volume in its answer.
+
+## Suspend a sandbox and resume it
+
+`POST /v1/sandboxes/{instance}/suspend` answers `suspension_id`, `expires_unix` and `sealed_bytes`, and the sandbox has ended.
+The same request sent again with the same `operation_id` is answered with the same three values while the Suspension is held ([ADR 0108](../../engineering/adr/0108-local-suspension-custody-sealed-checkpoints-and-the-docker-contract.md)).
+A caller that left `operation_id` out cannot repeat it, because the service draws one for each request.
+A repeat sent while the first request is still at work is refused at once, as a suspension that could not get the sandbox is under [Limits a caller can meet](#limits-a-caller-can-meet).
+A repeat of a Suspension that expired answers `410 suspension_expired`, and one of a Suspension that is no longer held answers `500 suspension_store_failed`, which says `retryable` true although no repeat changes it.
+
+`POST /v1/suspensions/{suspension}/resume` starts one sandbox from a Suspension, once ([ADR 0105](../../engineering/adr/0105-bounded-termination-waits-and-launch-settlement.md)).
+The `operation_id` and `instance_id` of another launch, a resume of another Suspension included, are refused with `409 state_conflict`, and the Suspension is kept.
+A resume that answered has spent its Suspension, so the same request sent again answers `404 suspension_not_found`.
+A resume whose answer was lost while the Suspension is still held is sent again with the same `operation_id` and `instance_id`.
+It starts no second sandbox over a record that says the first one ran: the exact request is replayed while that record is active, and anything else is refused with `409 state_conflict`.
+A resume whose machine ran and was not published leaves the Suspension in use: every other resume of it is answered `409 resource_conflict` until it is discarded or expires.
 
 ## Host-wide routes
 
@@ -505,15 +538,18 @@ A request that states none of these fields is served exactly as before 1.16.
 
 A request whose head or body takes longer than 60 seconds in all to arrive receives `408 request_timeout`, and its connection is closed.
 A restore and a resume from a suspension count toward the concurrent create limit, and receive the same `503 runtime_busy` with `Retry-After: 0`.
+On the public runner a create, a fork and a restore hold their place in the runner's own create limit until the launch has ended, also when the create was answered early or its client went away, and one beyond the limit is answered `429 runtime_busy`.
 Commands, filesystem calls and terminal calls wait for one turn at their sandbox.
 A read of one sandbox, a pause, a resume, a checkpoint, an egress open or close and the dial of a tunnel take no turn, but each asks the sandbox's machine host, which answers one request at a time, so behind a running command each waits on a worker as those calls do and is counted with them.
+So do `GET` and `PATCH .../resources` and `GET` and `PUT .../autosize`, which are counted the same way.
+A volume attach, detach and destroy are counted at the sandbox their body names, and a volume read at the volume it names.
 A tunnel is counted only while its guest port is being dialled, not for as long as it stays open.
 One sandbox may have an eighth of the service's workers in flight, or four when that is more, and never the whole pool unless it is one worker; beyond that it answers `429 sandbox_busy`.
 One tenant may hold three quarters of the workers across its sandboxes, beyond which it receives `503 runtime_busy`.
 A stop, a suspension and a destroy are counted apart from those, so each reaches a sandbox that has its share of them waiting.
 Two stops or suspensions may wait at one sandbox, and two destroys beside them; one tenant may have a sixteenth of the workers, and at least one, waiting on stops and suspensions, and as much again on destroys.
 Beyond those they answer `429 sandbox_busy` and `503 runtime_busy` as the other routes do.
-The public runner leases from the same workers, so its commands, its `fs` and `files` calls, its read of one sandbox, its pause, resume and checkpoint, its egress open and close, the dial of its tunnels, and the `filesystem`, `terminal` and `stop` calls it forwards are counted against the same shares, by the tenant of the key that made them.
+The public runner leases from the same workers, so its commands, its `fs` and `files` calls, its read of one sandbox, its pause, resume and checkpoint, its egress open and close, the dial of its tunnels, and the `filesystem`, `terminal`, `resources` and `stop` calls it forwards are counted against the same shares, by the tenant of the key that made them.
 A runner egress close that is refused for want of a place or a worker leaves the window it names due at once, so the runner's sweep closes it whether or not the caller asks again.
 A runner destroy is counted among its tenant's destroys in the same way, so a tenant with a sixteenth of the workers, and at least one, already waiting on destroys receives `429 TENANT_BUSY` for the next, and the sandbox it named is left as it was.
 The same admission can answer `429 SANDBOX_BUSY` when two destroys of that one sandbox already wait; the runner claims a sandbox for one destroy at a time before it asks, so that takes destroys of the same sandbox waiting on the loopback listener.
@@ -560,6 +596,7 @@ A range for a sandbox whose size can never change while it runs receives `501 un
 `PATCH /v1/sandboxes/{instance}/resources` answers `409 resize_not_applied`, which is not retryable, when the change applied nothing; its `result` is the report a success carries, and states the reason for each dimension.
 A change that states an `operation_id` is answered once: the same identity with the same request replays the first answer without touching the machine, and the same identity with another request receives `409 state_conflict`.
 Only the latest answered attempt of a sandbox is remembered, and only by the running service.
+While one such change is being applied, another that states an `operation_id` receives `429 sandbox_busy`, which is retryable: send it again with the same identity.
 
 ## Publish a prepared Generation
 

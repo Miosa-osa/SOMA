@@ -20,6 +20,9 @@ The loopback service accepts a caller's operation and Instance identities, so a 
 
 1. `StateStore` gains `release(instance_id, expected)`, which removes a record only when its durable revision equals `expected` and fails with `Conflict` otherwise, so a release never removes a document newer than the one it judged.
    The file store removes superseded revisions first and the current one last, syncs the removal before it reports it, and removes the Instance directory.
+   `StateStore::create` starts a record at a revision no released record of the same Instance had, so a write that read the released record cannot land on the new one.
+   The file store takes it from the clock, because a release leaves nothing on disk to count on from, and the in-memory store counts on from the highest revision it released.
+   As first built both started at one.
 2. The engine owns which records may go.
    `Engine::terminal_census` counts the records and names the terminal ones; `Engine::release_machine` removes a record only when it is terminal at the revision it read, and keeps a record in any other phase.
    A record that cannot be decoded is counted and never released.

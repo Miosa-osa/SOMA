@@ -21,7 +21,9 @@ A call that held a sandbox also kept the reaper away from it at its hard deadlin
 `Caller::owns` in `crates/soma-api/src/runner/owner.rs` is the rule, and the registry in `crates/soma-api/src/runner/sandboxes.rs` applies it wherever it looks a sandbox up for a key.
 
 - A sandbox answers only to its own tenant and, within the tenant, only to a key whose project scope covers the project the sandbox was created in.
-- A sandbox with no project answers to every key of its tenant.
+- A sandbox with no project answers to the keys of its tenant that are not limited to projects.
+  A key limited to projects reaches it only when that key created it, or when the sandbox was placed in an entry of that key's scope.
+  [ADR 0088](0088-runner-project-placement-and-project-ids.md) amends this record with that rule; as first written, this record said such a sandbox answered to every key of its tenant.
 - A sandbox outside the key's scope is answered as one that does not exist.
 - Fork, restore and checkpoint deletion can reach durable state without holding the sandbox, so they ask `Sandboxes::reach` in `crates/soma-api/src/runner/sandboxes/lifetime.rs` before they trust the tenant label.
 - A fork is recorded in its source's project.
@@ -81,8 +83,9 @@ Inside the runner the refusal is `Unavailable::Overdue`, kept apart from a sandb
 
 - A scoped key that relied on reaching another project's sandboxes now receives `404`, including on fork and restore; deleting such a checkpoint receives `404 CHECKPOINT_NOT_FOUND`.
 - Listings made with a scoped key leave those sandboxes out.
-- Project scope is not an isolation boundary for a sandbox that has no project: a sandbox created without one, or recovered without an entry, answers to every key of its tenant.
-- On the first restart into this build no sandbox has an entry, so every running sandbox is recovered with no project and answers to every key of its tenant until it ends.
+- A sandbox created with no project and placed in no scope entry answers to every key of its tenant that is not limited to projects, and to the key that created it.
+- A sandbox recovered without an entry has no recorded creating key either, so it answers to the keys that are not limited to projects and to no scoped key, the one that created it included.
+- On the first restart into this build no sandbox has an entry, so every running sandbox is recovered with no project and no creating key, and until it ends only the keys of its tenant that are not limited to projects reach it.
 - `cap_pending` defaults to false when an entry does not state it.
 - An operator who clears the journal directory also clears the lifetimes and projects.
 - A long download or terminal can now be cut off at the sandbox's hard deadline.

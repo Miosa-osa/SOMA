@@ -9,7 +9,7 @@ They do not substitute for real KVM execution, production admission, or performa
 | Change or event | Workflow | Purpose |
 | --- | --- | --- |
 | Rust, benchmark, kernel, or script change on a pull request or `main` | CI | Full Ubuntu 24.04 correctness plus Linux ARM64 compile-check |
-| FrozenLake workload change on a pull request or `main`, or a change to `crates/**`, `kernel/**`, `scripts/**`, `Cargo.toml`, `Cargo.lock` or `rust-toolchain.toml` on `main` | RL workload | Build and verify the FrozenLake image, and on a push to `main` run the end-to-end check on the KVM runner |
+| FrozenLake workload change on a pull request or `main`, or a change to `crates/**`, `kernel/**`, `scripts/**`, `Cargo.toml`, `Cargo.lock` or `rust-toolchain.toml` on `main` | RL workload | Build and verify the FrozenLake image, and on a push to `main` publish the image archive and run the end-to-end check on the KVM runner |
 | Crate, workspace manifest, lock file, toolchain file or fuzz target change on a pull request, weekly schedule or manual request | Fuzz | Build every fuzz target and run each for 30 seconds, or 300 seconds on the weekly run, looking for a panic or a failed assertion; it is not a coverage claim |
 | Markdown or claim-ledger change on a pull request or `main` | Documentation policy | Fast architecture, forbidden-dash, and claim-ledger validation |
 | Rust, benchmark, or script change on a pull request or `main` | Portability | macOS ARM64 portable profile, Intel macOS compile-check, Windows x86_64 portable client with lint, tests, and rustdoc, Windows ARM64 compile-check, native Linux ARM64 lint and tests, and the Ubuntu 26.04 Linux profile |
@@ -25,14 +25,15 @@ That job builds the runtime, the guest agent and the kernel from the checkout wi
 Every push to `main` that starts the workflow rebuilds the FrozenLake image and pushes it to the registry as `ghcr.io/miosa-osa/soma-rl-frozenlake:<commit>`, moving the `main` tag to it, because the KVM job pulls the image of its own commit from the registry by digest.
 A source push therefore adds one image tag to the registry whether or not the workload changed.
 The image archive is a prerelease named for the last commit that changed `workloads/rl-frozenlake` or the workflow file, which `scripts/rl-workload-release-commit.sh` reads from the history.
-A run that finds that prerelease already published makes none, so a push that left the workload alone publishes no archive of its own, and it publishes the one that is owed when the run of the workload push never reached that step.
+A run that finds that prerelease already published makes none, so a push that left the workload alone publishes no archive of its own, and it publishes the one that is owed when the run of the workload push never reached that job.
 The archive holds the image built by the run that published it, which can be a later commit than the one it is named for; the workload directory is the same in both.
 If the history cannot be read, the archive is published under the commit of the run.
-A run for `main` is not cancelled by a later push, because each source push starts the workflow and would otherwise stop the KVM job and the archive step of the run before it.
+The archive is published by a job of its own, which pulls the image the image job pushed; the KVM job does not need it, so a release GitHub refuses fails the workflow without stopping the end-to-end check.
+A run for `main` is not cancelled by a later push, because each source push starts the workflow and would otherwise stop the KVM job and the archive job of the run before it.
 Runs for `main` wait for one another, and while one is running only the newest of those waiting is kept, so on a busy `main` a commit in the middle can have no run and no image tag of its own; the run that follows covers its changes.
-`scripts/check-workflows.sh` fails when the workflow cancels a superseded run for anything but a pull request, or when its image job does not check out the whole history, and `scripts/tests/rl-workload-release-contract.sh` holds the choice of commit on a history it makes.
+`scripts/check-workflows.sh` fails when the workflow cancels a superseded run for anything but a pull request, when its archive job does not check out the whole history, or when the KVM job needs a job that makes a release, and `scripts/tests/rl-workload-release-contract.sh` holds the choice of commit on a history it makes.
 The KVM job passes `--accept-unverified processes` to the end-to-end check, so on the hosted runner an unread process table does not fail the job, while a process of the run that is seen, an unread namespace list and an unread nftables list do.
-Nothing in this branch has run that job; the trigger, the flag, the concurrency rule and the archive step are unmeasured until a push to `main` runs them.
+Nothing in this branch has run that job; the trigger, the flag, the concurrency rule and the archive job are unmeasured until a push to `main` runs them.
 `scripts/check-workflows.sh` fails when `kernel/**` is missing from the `paths` of either CI trigger or `crates/**`, `kernel/**`, `scripts/**`, `Cargo.toml`, `Cargo.lock` or `rust-toolchain.toml` is missing from the `paths` of the RL workload push trigger, or when either list also holds a negated entry, and `scripts/tests/check-workflows-contract.sh`, which `scripts/check.sh` runs, holds that check to the trigger a path is listed under.
 No workflow was run for this change; the triggers were read and checked by that script.
 

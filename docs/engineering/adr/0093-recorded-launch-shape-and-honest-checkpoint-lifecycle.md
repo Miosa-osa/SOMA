@@ -37,14 +37,27 @@ A fork that states no name from a source launched without one is answered `400 i
 `image` stays required.
 The record holds the resolved workload identity and not the reference that was resolved, so the engine cannot rebuild the request from the record alone.
 
+The public runner's `POST /api/v1/sandboxes/{id}/fork` never required either field, and filled them in from its own configuration.
+It now reads a shape left out from the same record, and uses its configured shape only where the record holds none.
+An image left out is the one the runner launched the source from, which it knows only for a sandbox created, restored or forked since it started.
+For any other source it uses its configured image, so a fork of a sandbox created with another `image` before a restart must state `image`, or is refused `409 state_conflict`.
+An `image` stated to the runner's fork or restore is read as its create reads one, through the operator's `launch.image_generations`, so the name the sandbox was created with is the name to state.
+A reference that a create would refuse is launched as it is written, and is held to the source's workload like any other.
+A name the operator has mapped to another image since the create is read as the present map has it, and is refused `409 state_conflict`.
+Before, both routes took a stated image unmapped, so stating the name the sandbox was created with was refused or did not resolve.
+Before, a fork that left the shape or the image out was refused that way for every sandbox created with another `size` or `image`.
+
 ### A destroy reports the checkpoints it kept, and can be asked to discard them
 
 The answer of `DELETE /v1/sandboxes/{instance}` gains `retained_checkpoints`, a list of `checkpoint_id` and `state_digest`.
 A non-empty list means the host stopped the sandbox and kept its record and those checkpoints.
-The member is absent only when the host could not read its checkpoint store after the destroy.
+The member is absent only when the host could not read its checkpoint store after the destroy, or the service has no way to list checkpoints.
 A host that cannot list the sandbox's checkpoints before the destroy refuses it as a state store that is unavailable, which a caller may send again, and stops nothing: a listing that failed is never read as a sandbox with no checkpoints.
 An entry in the checkpoint root that is not filed under the sandbox does not fail its listing.
 An entry filed under the sandbox that cannot be read still fails it, and so does any foreign entry for the listing of every sandbox's Generation holds that a prune of prepared Generations reads, which is not filtered by sandbox and refuses the prune.
+A service whose facade cannot list checkpoints at all refuses the listing, and a destroy with `discard_checkpoints`, as `409 checkpoint_unsupported`: it cannot say there are none.
+No facade in this repository is one: a host with no checkpoint store holds none and lists none.
+An earlier revision answered an empty list and destroyed the sandbox.
 `state` is still `destroyed`, because callers require that word today and changing it is the decision this record does not make.
 
 The request gains `discard_checkpoints`, false when left out.
@@ -95,6 +108,8 @@ One route that does either atomically would need a new admission path in the eng
 
 ## Evidence
 
+`a_fork_takes_the_shape_and_image_its_source_was_launched_with` in `crates/soma-api/src/runner/service/fork_tests.rs` drives the runner's fork, before and after a restart, against a fake host.
+`a_fork_and_a_restore_read_a_stated_image_as_the_create_did` beside it states a mapped name and exact references to both routes after a restart.
 `a_stopped_instance_restores_with_the_shape_its_record_holds` drives the engine's public interface with an in-memory store and a test backend.
 `tests/checkpoints.rs` in `soma-api` drives the four routes through the HTTP parser and router against a route double.
 `a_listing_holds_each_published_receipt_and_refuses_one_filed_under_another_name` reads a temporary directory laid out as the checkpoint root.

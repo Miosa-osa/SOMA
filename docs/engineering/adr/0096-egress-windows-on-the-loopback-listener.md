@@ -50,6 +50,8 @@ The rules are the runner's:
 
 The loopback listener serves each connection on its own thread and holds no sandbox for a request, as the runner does.
 An open, a close, an expiry and the deny after a restart therefore take the sandbox's turn in `egress.rs`, one at a time, around the call to the host and the change to the record.
+An open does not wait for the turn: it is answered the retryable `409 egress_window_opening` while another change holds it, because it would hold a worker while it waited and then ask the same host in its turn.
+A close waits, because a close refused beside an open in flight would leave that window open.
 Without it a close could be answered by the host before an open and recorded after it, which leaves the host open with nothing on record.
 A record that is gone when the host confirms an open, as when the sandbox was forgotten meanwhile, is treated as a failed open: the host is asked to deny before the caller is told.
 The runner takes a turn of its own for the same reason, kept per sandbox id in `runner/service/egress/turn.rs`.
@@ -137,10 +139,28 @@ A sandbox with no running machine answers `404 machine_not_found`, the code the 
 - A close does not wait for a command the sandbox is running.
   The machine host answers a close on a second socket beside its own, served by a thread that holds no machine, so a window that runs out during a command is closed when the sweep asks and not when the command ends.
   A machine host started by a build before this has no second socket and no deadline: a close for its sandbox waits behind the running command, for as long as that host runs.
-  There a window that runs out during a command stays open until the command ends, and a command may be allowed a day.
+  There a window that runs out during a command stays open until the command ends, and the guest protocol allows a command an hour.
   As first written, this decision named only a host that does not answer, and the service's own comments said a window is closed when it runs out.
   The second socket is named `<instance>.deny` beside the host's own, bound and unlinked under the same directory lock, and takes one request, a deny for the Instance that host holds.
   Each host of a windowed machine runs two more threads for this, one for the deadline and one for that socket; a machine that holds no window has neither.
+  That socket serves one caller at a time, and gives each five seconds in all and 4096 bytes to state its request.
+  The host's own socket gives a caller thirty seconds in all to state its request; both limits applied to each read before, so a caller that sent a byte now and then could hold either socket.
+  A host that is killed leaves its `.deny` name behind.
+  The next host of the Instance replaces the name, and a release that finds no host removes it.
+  A build from before the second socket does neither, so after a rollback such a file stays until this build runs again or it is removed by hand.
+  It misleads nobody: the older build does not look for it, and a connect to it is refused, which this build reads as no second socket.
+- A broker that does not answer does not hold a machine host.
+  Each step of an egress change, the connect, the request and the answer, is given fifty seconds; after that the change is unconfirmed, and the host goes on asking for a deny.
+  That is longer than the longest the broker allows itself for one change, forty-eight seconds: ten for another request on the same bundle, ten for each of the three tools a close runs, and eight to end a tool that is stuck.
+  It was twenty seconds before, so on a loaded host a close the broker had made could be reported as unconfirmed, and asked for again, every time.
+  A deny asked for that way has the last word over the open before it, whichever of the two the broker reaches first: an egress change waits for another one on the same bundle instead of being told the bundle is not assigned, and the broker does not apply an open whose client has gone.
+  A broker built before this does neither, so an open it is slow to apply can still land after the deny.
+  A change that finds the bundle still worked on after ten seconds is refused with the broker's code 17, which the host reports as `EgressSetFailure::FlipFailed`, and not with code 11, which it reads as a network that is not active.
+- Every other exchange with the broker is bounded too, by sixty seconds a step: a claim, an activation, a release and a dial used to wait without a limit.
+  One that runs out fails as the existing `Unavailable`, or as an incomplete release that can be asked for again.
+  An exchange that did not complete ends its connection, so a late answer is never read as the answer to the next request.
+  The broker may still perform a request it did not answer in time.
+  In `soma-netd`, `BrokerClient::connect_within` and `EGRESS_ANSWER_CEILING` are new and public, and `BrokerClient::connect` answers `Protocol` instead of `Unreachable` for a broker whose backlog stays full.
 - The machine host refuses what it could not shut afterwards.
   An open on a windowed machine whose host could not bind the second socket or start its deadline thread is refused with `EgressSetFailure::Unavailable` and the broker is asked nothing; the bind is tried again at each open.
   An open that waited on the host's own socket behind a command until its caller had hung up is refused and not performed, because that caller has already recorded the window as failed.
@@ -155,14 +175,23 @@ A sandbox with no running machine answers `404 machine_not_found`, the code the 
 - A sandbox that had not confirmed its deny when the start stopped waiting is still asked while requests are served.
   A window the public runner opens on it in that time can be closed by the loopback sweep, and the runner's record then shows a window the host no longer holds.
   It fails closed, and the start logs a warning when it happens.
-- At the runner's recovery after a restart, a sandbox whose deny the host answers while still open is logged and recorded as windowed, and nothing asks it again: the runner records a deny as owed only for an open that failed, not at recovery.
-  That recovery also runs without the egress turn, before the runner serves.
+- At the runner's recovery after a restart, a sandbox whose deny the host answers while still open is logged and recorded as windowed, and the runner does not ask it again by itself: the runner records a deny as owed only for an open that failed, not at recovery.
+  A sandbox whose host could not be asked, because it was busy, unreachable or not active yet, is logged too and recorded as one that may be windowed: `GET .../network` answers `base` null for it, and an open asks the host.
+  Only a host that answers that the sandbox is gone or holds no window makes the runner refuse an open with `egress_not_windowed`.
+  Before, the runner recorded nothing for a sandbox whose host could not be asked, and refused every later open that way although the sandbox was windowed.
+  Every sandbox is recorded as one that may be windowed as it is adopted, before a call can address it, and that record is what its host's answer replaces.
+  The recovery normally ends before the runner serves.
+  When the state store cannot be listed ten times in a row the runner serves first and recovers beside its requests, so an open can arrive before the recovery has asked that sandbox's host.
+  Such an open asks the host itself: each deny of the recovery takes the sandbox's egress turn, and a sandbox with a window opened by this process is not asked to deny.
+  As first built the recovery took no turn and recorded each sandbox only once its host had answered, so on that path one silent host left every sandbox after it refused `egress_not_windowed` for as long as its control call waited.
 - The runner's sweep is a task of its own, started every second beside the reaper and not inside it, so a reaper pass that waits on a destroy does not delay a close, and a close does not delay an expiry.
   It closes each due window on a task and a facade of its own.
   The number of closes at a time is a share of the facade pool the runner was started with: a sixteenth of the workers, at least one and at most eight, and a quarter of those, at least one, for one tenant's sandboxes.
   The service's default of 512 workers gives eight at a time and two for one tenant, and the sentences below that name eight and two describe that pool.
   As first built on its own tasks, the sweep took eight and two whatever the pool's size, so in a pool of eight workers or fewer the unanswering hosts of four tenants, or of two in a pool of four, held every facade and each request on both listeners was answered busy.
-  A window the host did not confirm is tried again by a later sweep, after the windows never tried and after the unconfirmed ones whose last close ended longer ago.
+  A window the host did not confirm is tried again by a later sweep, after every window that has waited longer and before every window found due later.
+  A window waits from the sweep that first found it due, and an unconfirmed one from one sweep interval after its last close ended, which is the order the loopback listener's sweep uses.
+  Before, every window never tried went first, so on a pool with one close at a time a steady stream of new ones could hold back an unconfirmed close until the machine host's own deadline.
   A close that ends with its window shut starts the next one waiting, so a tenant with many windows due does not wait a second for every two.
   One machine host that does not answer therefore delays no other sandbox's window, where its tenant has a second close.
   Two of one tenant delay that tenant's other windows for as long as their control calls wait, and no other tenant's.
@@ -170,7 +199,7 @@ A sandbox with no running machine answers `404 machine_not_found`, the code the 
   The sweep's closes take no tenant's admission place, so up to a sixteenth of the pool, and never more than eight facades, can be held by them beside the shares ADR 0079 describes.
   In a pool of sixteen workers or more, one tenant's shares and the sweep together leave at least a sixteenth of the workers to other tenants' requests.
   A pool of fewer than 128 workers has one close for a tenant, so one unanswering host delays that tenant's other windows for as long as its control call waits.
-  A pool of fewer than 32 workers has one close in all: one unanswering host delays every other window on the runner that long, the windows never tried are closed before that host is asked again, and each further host that does not answer adds as much.
+  A pool of fewer than 32 workers has one close in all: one unanswering host delays every other window on the runner that long, the windows found due by then are closed before that host is asked again, and each further host that does not answer adds as much.
   That is the cost of not giving the sweep more of a small pool, and it is a later deny of windows that have run out, never an earlier answer.
   In a pool of one worker the one close is the whole pool while its host is silent, as any single request is.
   The loopback listener's sweep is bounded apart from this, by the four workers described under Consequences, whatever the pool's size.
@@ -180,6 +209,7 @@ A sandbox with no running machine answers `404 machine_not_found`, the code the 
   `SandboxFacade::holds_egress_windows` is a new trait method whose default answers `true`, and `LocalRuntime::holds_egress_windows` is new in `soma-local`; existing implementors compile unchanged.
   `failure::named_codes_known` is new and public: it says whether the request being answered states 1.16 or later, and `failure::IN_PROGRESS_SINCE` now stands for the capture codes of ADR 0093 and `turn_busy` on the ending routes of ADR 0079 as well as for `operation_in_progress`.
   On the runner, `Runner::reap` no longer closes windows, `Runner::sweep_windows` does, and an embedder that drove `reap` alone to close windows must call both.
+  The runner's `Sandboxes::recover` takes a fourth argument, a closure run under the table's lock as the sandbox is adopted, and returns whether it was adopted.
 - Against `main`, the start of the service on a hosted KVM runtime is new work: `main` started at once, and this build waits for the denies as the Restart section describes.
 - A stuck close holds a facade from the request pool for as long as the control call waits.
   At most four closes hold one at a time: at most two of sandboxes known to be slow, and at most three of the others.
@@ -215,15 +245,20 @@ In `a_window_that_runs_out_during_a_command_is_asked_for_and_stays_on_record_unt
 The sweep asks for the deny at the window's time on a facade the test checks is not the command's, the network read keeps reporting the window while that deny is unanswered, and the deny the host answers once the command ends is what ends the record.
 That test proves what this service does about a silent host, and nothing about when a real machine host answers.
 `a_runtime_that_keeps_its_machines_in_process_holds_no_egress_window` in `crates/soma-api/tests/local_holds.rs` drives the real local facade for that answer; the answer of a hosted KVM runtime is not tested, because one cannot be opened without `/dev/kvm`.
-The runner's sweep is driven against a fake host whose answer to one sandbox can be withheld, in `crates/soma-api/src/runner/service/egress_flow_tests/sweep.rs`: `a_host_that_does_not_answer_delays_no_other_sandboxes_close_and_no_reaper_pass`, `one_tenants_silent_hosts_hold_two_closers_and_another_tenants_window_still_closes` and `a_window_the_host_did_not_confirm_waits_behind_the_ones_never_tried`.
+The runner's sweep is driven against a fake host whose answer to one sandbox can be withheld, in `crates/soma-api/src/runner/service/egress_flow_tests/sweep.rs`: `a_host_that_does_not_answer_delays_no_other_sandboxes_close_and_no_reaper_pass`, `one_tenants_silent_hosts_hold_two_closers_and_another_tenants_window_still_closes` and `a_window_the_host_did_not_confirm_waits_its_turn_and_no_longer`.
 `silent_hosts_of_two_tenants_leave_a_small_pool_its_facades_for_requests` runs the sweep on a real pool of four facades with the bounds the service gives a pool that size, and failed while the sweep took eight closes whatever the pool.
 `the_window_sweep_and_one_tenant_leave_a_sixteenth_of_the_pool` in `crates/soma-api/src/admission/turns.rs` checks the arithmetic for every pool size up to 1024.
 Those prove the order and the bounds of the runner's asking, and nothing about when a real machine host answers.
 The runner's flow is driven through `Runner::handle` against a fake host in `crates/soma-api/src/runner/service/egress_flow_tests`: `an_open_repeated_after_the_window_ran_out_denies_then_opens_anew`, `a_lapsed_window_the_host_does_not_shut_is_not_reopened`, `a_sweep_beside_an_open_of_a_lapsed_window_does_not_wipe_the_new_one` and `an_open_whose_record_went_meanwhile_is_denied_again_and_owed_to_the_sweep`.
-On the loopback listener the sandbox's turn in `egress.rs` is not covered by a test.
+What a recovery records is covered in `recovered.rs` beside them: `a_sandbox_whose_host_could_not_be_asked_can_still_be_opened`, `a_sandbox_whose_host_says_it_is_not_windowed_is_refused_and_owed_nothing` and `an_open_behind_a_silent_host_is_answered_and_not_shut_by_the_recovery`.
+On the loopback listener `an_open_sent_while_the_host_is_asked_for_another_is_told_to_ask_again` covers an open that finds the sandbox's turn taken; no test covers a close that waits for it.
 More than one sandbox closing at once is covered by `egress_unanswering_host.rs` and `egress_slow_lane.rs` only, against the stand-in host.
 The machine host's side is covered in `crates/soma-local/src/backend/kvm/host/tests/window.rs`, through the client call `host::set_egress` and the real threads of the second socket and the deadline, against a closure that stands in for the broker and a host socket that is bound and never accepted from: `a_close_is_answered_while_the_host_serves_a_command`, `a_window_nobody_closes_is_shut_at_the_hosts_deadline`, `a_change_the_broker_did_not_confirm_is_denied_by_the_host`, `an_open_whose_caller_stopped_waiting_leaves_the_egress_denied` and `a_host_with_no_door_opens_nothing`.
 `a_close_for_a_host_without_a_door_goes_to_the_hosts_socket` covers the path a close takes to a host of an earlier build.
+`a_caller_that_does_not_finish_its_request_is_not_waited_for` beside them covers a caller that stalls on the second socket.
+`a_window_the_door_shut_is_reported_shut_by_the_next_request` and `a_restarted_machine_is_denied_by_its_own_bundle_and_owes_nothing_for_the_last` in `settle.rs` cover what the host's own requests read after the second socket denied, and what a guest restart carries over, against a stand-in that speaks the broker's protocol.
+In `crates/soma-netd`, `a_broker_that_never_answers_ends_the_exchange_and_the_connection`, `an_open_whose_client_is_gone_is_not_applied` and `a_change_waits_for_the_one_being_applied_and_is_never_told_not_assigned` cover the client's limits and the order of two changes; no ruleset was applied in them.
+That the host waits longer than the broker's own ceiling is checked when it compiles, and no real close was timed.
 The wiring of those threads into the host's serve loop needs a launched machine and was checked by compiling and reading only.
 `a_named_network_replaces_the_network_of_the_shape` in `crates/soma-api/src/wire/tests.rs` compares the launch a named network builds with the launch the same capability builds.
 Nothing was run against a real broker or on KVM, so the rules in force on a host were not observed.

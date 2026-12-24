@@ -36,9 +36,31 @@ The Docker backend reported outcomes it could not back: a stop that failed, a ti
 A runtime sweeps when it opens, and one thread for each process sweeps the root every ten minutes after that.
 The sweep removes plaintext no living process holds, seals that never became a Suspension, and Suspensions that expired or were resumed.
 
+### A suspension whose answer was lost is answered again
+
+The identity of a Suspension is derived from the Instance and the operation that suspended it.
+The same suspension sent again, for the same tenant, is answered with the receipt the engine kept and what the sealed header says: the identity, the expiry and the size.
+`Engine::suspension_receipt` is the new public method that reads that receipt.
+Before, every attempt drew a random identity, so a repeat staged an empty directory, failed to seal it and answered a store failure every time, and the sealed state could not be named until it expired.
+
+- The identity can be computed by whoever knows the Instance and the operation, so it is not a secret.
+  What keeps another tenant out is the tenant in the sealed header, as before.
+  A repeat for another tenant is answered as a Suspension that does not exist.
+- A repeat that arrives while the first attempt is still at work is answered `StateStore(Conflict)` at once and touches nothing of it.
+  The loopback API answers that as the `429 turn_busy` or the retryable `500 state_store_failure` of [ADR 0079](0079-platform-only-host-routes-and-admission-refusals.md), by the version the request states.
+- An operation used again after the Instance was launched again is refused as `OperationConflict`, with nothing read, while the Suspension it named before is still here.
+- A caller that states no operation cannot repeat it: the loopback API draws one for each such request.
+- A repeat is still answered with a store failure when nothing is held any more: the Suspension was resumed, discarded or swept, its seal failed or was cut short by a crash after the machine ended, or an older build sealed it under a random identity.
+  The loopback API calls that failure retryable, although no repeat changes it.
+- A repeat that finds the Suspension expired and not yet swept is answered as expired.
+- A repeat after the record of the ended Instance was released finds no Instance, or the conflict above, although the Suspension may still be held.
+
+None of these answers is gated on the API version: a repeat used to fail with a retryable `500` every time, and the codes are ones the listener already used.
+
 `LocalRuntime::suspension_tenant` is a new public method that returns the tenant a Suspension was sealed for.
 
-ADR 0034 asks, in its verification gates, that two concurrent resumes of one Suspension produce two private heads and leave it unmodified.
+ADR 0034 says that a Suspension is addressed by an opaque random identity, and this record changes that to the derived one.
+It also asks, in its verification gates, that two concurrent resumes of one Suspension produce two private heads and leave it unmodified.
 The code decides the other way: one Suspension resumes once, and a second resume is refused while the first holds it.
 This record states the code, and the gate in ADR 0034 waits for the same decision.
 
@@ -91,10 +113,16 @@ The rules are in `crates/soma-local/src/backend/docker`.
 - A process built before this change does not look for a claim either, so after a rollback it can resume a Suspension that a process of this build holds.
 - The operating rule: stop every older process that uses the state root, and wait for its resumes to end, before a process of this build is started on it, and the same in the other direction for a rollback.
 - A mark left by this build is ignored by an older build, so a resume interrupted before a rollback is not settled until this build runs again.
+- An older build seals a Suspension under a random identity, so a suspension it answered or lost is not found by its repeat here, and one this build sealed is not found by a repeat sent to an older build.
+  A resume or a discard by the identity that was answered works in either build.
 - The directory lock on socket names excludes only processes of this build.
   A process built before it unlinks a name it could not connect to, and a machine host built before it unlinks its Instance's name by path when it leaves, whoever holds the name by then.
   Machine hosts keep running across an upgrade, so such a host can take the name of a host of this build.
   A host of this build looks at its own name every fifteen seconds; one whose name is gone or names another socket shuts its listener and releases its machine, and removes neither the name nor the jail record unless they are still its own (`crates/soma-local/src/backend/kvm/host/serve/named.rs`).
+  It kills the machine's jailed worker in the same step, so a command that is running does not keep the machine alive: the command is lost and its caller is told the machine is unavailable.
+  A machine that is not in a jail has no worker to kill, so its host leaves when the request it is serving ends, which for a command is at most five minutes.
+  A caller that stays connected and stops reading its answer adds to both: the host gives such a caller up after two and a half minutes in which it takes nothing, and after at most five for a line it took part of, and releases the machine only then (`crates/soma-local/src/backend/kvm/host/serve/requests.rs`).
+  As first written, this record did not name that case, and the host waited for such a caller without a limit.
   Until it has looked, two hosts can hold a machine for one Instance, and the machine of the displaced one is ended, not kept.
   That holds for a machine launched with `keep_alive` as well: before, a host that had lost its name kept such a machine running where nothing could reach it.
   This build cannot stop an older process from unlinking a name; it only bounds how long the displaced host stays.
@@ -110,6 +138,7 @@ The rules are in `crates/soma-local/src/backend/docker`.
 
 The authors of the changes reported these tests as passing.
 
+- `a_suspension_whose_answer_was_lost_is_answered_again_and_resumes` and `a_suspension_under_an_identity_in_use_is_refused_with_nothing_touched` in `crates/soma-local/src/runtime/suspension/here/tests/flow.rs` cover a repeated suspension over a real suspension store and a test backend.
 - `one_resume_at_a_time_holds_a_suspension_and_an_interrupted_one_is_remembered` and `a_sweep_removes_what_nobody_holds_and_leaves_what_is_in_use` cover custody and the sweep within one process.
 - `a_connect_that_fails_for_another_reason_keeps_the_socket_and_claims_no_absence` covers the socket.
 - `a_release_removes_a_dead_name_and_never_a_name_a_host_answers_on` in `crates/soma-local/src/backend/kvm/host/tests/naming.rs` covers the name a release removes.
@@ -117,6 +146,8 @@ The authors of the changes reported these tests as passing.
   They use real sockets in a temporary directory and no machine.
 - `a_root_that_cannot_be_opened_does_not_vouch_for_its_leaves` covers the cgroup root, over ordinary directories.
 - `a_host_whose_name_was_taken_stops_serving_and_leaves_the_name_alone` in `crates/soma-local/src/backend/kvm/host/serve/named.rs` covers the host that looks at its own name, with a short interval and no machine.
+- `a_displaced_host_ends_a_machine_that_is_running_a_command` in the same file covers the worker that is killed, with an ordinary child process in its place.
+- `a_streaming_caller_that_never_reads_does_not_hold_the_loop` in `crates/soma-local/src/backend/kvm/host/serve/requests/unread_tests.rs` covers the caller that stops reading, with a socket in the place of the worker and a limit of 200 milliseconds.
 
 The tests in `crates/soma-local/tests/docker_lifecycle.rs` need a Docker daemon and are ignored without one; no gate runs them and no run of them is retained.
 No test covers two processes of different builds on one state root, and no test shows that a checkpoint survives a loss of power.

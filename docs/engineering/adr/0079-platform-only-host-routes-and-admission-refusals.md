@@ -32,6 +32,10 @@ The service refuses work it cannot admit instead of letting it hold the pool:
   A read of one sandbox, a pause, a resume, a checkpoint, an egress open or close and the dial of a tunnel are counted with them.
   None of those takes the sandbox's turn, but each asks the machine host, which answers one request at a time, so behind a running command each holds a worker for as long as a file call does.
   As first written, this decision counted none of them, on the listener or on the runner, so one long command and enough pauses behind it held every worker.
+  A read and a change of a sandbox's size (`GET` and `PATCH .../resources`) and of its automatic sizing (`GET` and `PUT .../autosize`) ask the machine host as well and are counted with them, on the listener and, for the size, on the runner.
+  A volume attach, detach and destroy are counted at the sandbox their body names, and a volume read at the volume, because an attach or a detach may ask the machine host and all four ask the host daemon, which answers none of them while it repairs a volume.
+  An earlier revision of this decision counted neither the sizes nor the volumes and did not say so: one key repeating a read of the size of a busy sandbox could hold every worker.
+  `http/server/admit.rs` lists every route with no default arm, so a new route does not compile until it says what it is counted as.
   That the machine host makes them wait was read from the code and is not backed by a `/dev/kvm` run.
 - One tenant may have three quarters of the workers in flight on those routes, beyond which it receives `503 runtime_busy`.
   The platform acts for every tenant, so only the per-sandbox bound applies to it.
@@ -43,6 +47,7 @@ The service refuses work it cannot admit instead of letting it hold the pool:
 - A stop, a suspension or a destroy waits at most 30 seconds for another operation to let go of its sandbox, and then receives `429 turn_busy` when its request states API 1.16 or later.
   A request that states an earlier version, or none, receives the retryable `500 state_store_failure` that the same conflict answered before.
   A stop or a suspension that gave up changed nothing.
+  A suspension first asks the machine host for the sandbox's size, which behind a running command waits up to two minutes more than that, on the place it holds as a stop.
   A destroy is answered this way only once the record says the sandbox is ending: a running machine is recorded as being destroyed, so no new command starts, and a launch still in flight is marked, so it rolls back instead of publishing (ADR 0105).
   The same destroy sent again finishes it.
   A destroy that gave up over a sandbox with no record is answered `404 machine_not_found`, and over one that had already ended as it would have been without the wait.
@@ -55,7 +60,7 @@ The service refuses work it cannot admit instead of letting it hold the pool:
   A create the runner had answered before its machine was up is waited for by the runner before it destroys, as before.
   As first built, the runner answered `503 SANDBOX_DESTROY_OUTCOME_UNKNOWN` with the reason `state_store_failure`.
 - The public runner counts its own calls against the same shares, because it leases from the same workers.
-  Its commands and command streams, every `fs` and `files` call, its read of one sandbox, its pause, resume and checkpoint, its egress open and close, the dial of its tunnels, and the `filesystem`, `terminal` and `stop` calls it forwards each take a place before any worker is leased.
+  Its commands and command streams, every `fs` and `files` call, its read of one sandbox, its pause, resume and checkpoint, its egress open and close, the dial of its tunnels, and the `filesystem`, `terminal`, `resources` and `stop` calls it forwards each take a place before any worker is leased.
   A tenant on the runner is the tenant of the key that made the call.
   A call beyond its sandbox's share is answered `429 SANDBOX_BUSY` with `retry_after_ms` 200, and one beyond its tenant's share `429 TENANT_BUSY` with `retry_after_ms` 1000.
   `TENANT_BUSY` is a new runner error code.
@@ -73,6 +78,8 @@ The service refuses work it cannot admit instead of letting it hold the pool:
   The reaper holds one worker at a time, and the sweep holds as many as the closes it may run at once, a sixteenth of the pool, at least one and at most eight (ADR 0096).
   As this decision first described the sweep, it ran inside the reaper and held one worker.
   A restore and a fork on the runner are bounded by the create limit and by no tenant's share.
+  A create, a restore and a fork hold their place in that limit until the launch has ended and its worker is back in the pool, also when the runner answered the create early or the client went away.
+  Before, the place belonged to the request, so either freed it while the launch ran on, and creates sent with `wait_ready` false were not bounded by the limit once answered.
   As first written, this decision bounded none of the runner's calls: a tenant with one long command and enough file reads behind it held every worker, and the reaper and the egress sweep were refused with the other tenants.
   The service hands the runner its listener's bounds through `Backend::sharing(&CreateAdmission)`, which replaces `Backend::with_terminal_waits` in the library; a runner built with `Backend::new` alone keeps bounds of its own, sized for the default pool.
 - A restore and a resume from a suspension start a machine, so they count toward the concurrent create limit.
@@ -90,6 +97,8 @@ The three `403` gates and the autosize status change from `404` to `503` are nar
 This decision makes a one-time exception and keeps major 1.
 Serving the old behavior beside the new one would keep the hole open, and the listener is reached only through a trusted caller that chooses the tenant it states.
 
+The same two codes became new answers on the size, automatic sizing and volume routes in that round.
+They are sent there whatever version the request states, because they refuse for load a request that waited before.
 The bounds on stops, suspensions and destroys were added after 1.15, in the round that made the minor 1.16.
 `429 sandbox_busy` and `503 runtime_busy` already existed and are new answers on three existing routes.
 `429 turn_busy` did not exist before 1.16: that round added it for the terminal routes (ADR 0095) and for these three.
@@ -139,6 +148,10 @@ The author of the first change reported that `crates/soma-api/tests/admission.rs
 The authors of the later bounds reported these tests as passing, against a route double and an in-memory store.
 
 - `a_sandbox_with_stops_waiting_refuses_the_next_stop_and_can_still_be_destroyed` and `a_sandbox_with_its_share_of_requests_waiting_refuses_the_next_but_can_still_be_ended` cover the bounds for one sandbox.
+  The second also sends each size and automatic sizing route, and the attach, detach and destroy of a volume, to a sandbox with its share waiting.
+  Its author reported that it fails when the size routes are not counted.
+  It stops at the first route that is not refused, so that failure says nothing of the routes after it: the automatic sizing routes and the volume operations that name their sandbox in the body were not left uncounted on their own to see the test fail.
+- `a_volume_with_its_share_of_reads_waiting_refuses_the_next_and_another_volume_is_read` covers the read of a volume, and its author reported that it fails when that read is not counted.
 - `a_tenant_with_its_share_of_requests_waiting_is_refused_and_another_tenant_is_served` covers the bound for one tenant on commands, through the real accept loop with eight workers.
 - `an_ending_the_facade_gave_up_waiting_for_is_answered_as_the_callers_version_names_it` covers the stop, suspension and destroy routes, for a request that states 1.16, one that states 1.15 and one that states no version.
 - `a_bounded_stop_gives_up_while_a_command_runs_and_succeeds_once_it_has_ended` covers the engine's bounded wait.

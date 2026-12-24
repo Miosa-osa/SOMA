@@ -74,6 +74,13 @@ The gate and the Step A adapter it is run through were corrected in a later roun
 `scripts/stepa-gate/host-api.sh` had no `read` call, the adapter sent one, and the gate discarded the adapter's standard error, so gates 1 to 3 reported changed content on every run and the Step A gate could not pass; it failed closed.
 The helper now has the `read` call, and its delete and its create from standard input exit non-zero on an answer outside the 200s, where they discarded it.
 `scripts/persistence-gate.sh` shows the adapter's standard error, reports a read the adapter could not make as a failed read and not as changed content, and fails gate 1 when the check for a surviving process itself fails, which it used to read as no survivor.
+Both reported green for things that did not happen, and a later round closed that.
+Gate 2 passed on a host that never rebooted, because the adapter discarded the reboot's status and nothing looked at the boot; the gate now compares the host's boot identity around the reboot, and the soma-api invocation around the gate 3 restart, and fails when it did not change.
+The helper checked only the HTTP status of a command, so a command that failed in the guest read as done; it now fails unless the guest command exited zero, and each gate writes a payload of its own so that an earlier gate's file cannot stand in for a lost write.
+An adapter must therefore answer two more calls, `boot-id` and `api-id`.
+Gate 2 is expected to fail on a host whose state directory does not outlive a reboot.
+The service's record of who owns the volume is gone then, the gate runs as a tenant that is not the platform and creates without attaching again, and such a create is answered `VolumeMissing` until the tenant attaches the volume again ([ADR 0053](0053-durable-data-volume.md)).
+That was read from the scripts and the code, and it fails closed.
 None of this was run against a host: the contracts below use a fake API and an ssh stub.
 
 ## Consequences
@@ -115,8 +122,8 @@ They run the executor on the host, not in a guest.
 - `a_pipe_is_told_by_its_link_text_and_a_file_named_like_one_is_not_a_pipe`, `a_process_whose_first_thread_has_exited_still_holds_what_its_other_threads_do` and `a_pass_in_which_a_member_went_is_not_believed_and_the_next_one_finds_its_child` cover the holder check.
 - `terminal_precedence_is_limit_then_deadline_then_ending` covers the status.
 - `a_command_that_ran_over_takes_only_what_it_started_and_nothing_listed` and `the_command_sweep_keeps_the_listed_survivor_and_kills_and_collects_the_stray` cover the sweep, the second over a process table limited to the test's own children.
-- `scripts/tests/persistence-gate-contract.sh` covers the gate against a fake adapter, with cases for a read that cannot be made and a survivor check that fails.
-- `scripts/tests/stepa-gate-contract.sh` drives every adapter call, write, read, exec, stop, start, reboot, api-restart and an unknown one, through the generated adapter and the real helper against a strict ssh stub and a fake API, and runs gates 2 and 3 through them; before, it exercised `start` alone.
+- `scripts/tests/persistence-gate-contract.sh` covers the gate against a fake adapter, with cases for a read that cannot be made, a survivor check that fails, a write that is dropped, and a reboot and a restart that did not happen.
+- `scripts/tests/stepa-gate-contract.sh` drives every adapter call, write, read, exec, stop, start, reboot, api-restart, the two identities and an unknown one, through the generated adapter and the real helper against a strict ssh stub and a fake API, and runs gates 2 and 3 through them; before, it exercised `start` alone.
   Its first-phase ssh stub still answers unknown preflight probes with success, by design.
 
 The sweep after a timeout runs only when the agent is PID 1, so the kill of a detached process after a held-pipe timeout was not observed.

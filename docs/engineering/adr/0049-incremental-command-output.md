@@ -33,5 +33,7 @@ A caller watching a long build or an interactive tool saw nothing until it finis
 
 - Chunks reach the caller before the command has been validated and receipted, so a caller that must not act on unverified output waits for the final event.
 - A slow reader applies backpressure to the guest exchange, bounded by the command's own deadline.
+  A machine host gives up a caller that takes nothing for two and a half minutes: it closes the connection without a `StreamEnded` line, and the command runs on to its own end.
+  That is longer than the two minutes after which the runner drops output for a stalled reader ([ADR 0112](0112-runner-streams-journal-feed-and-intake-bounds.md)), so a stream of the runner still ends as that record says.
 - The loopback `commands` route and the buffered runner `exec` route are unchanged.
 - The control protocols grow by one request word and one call variant each, with older peers refusing them.
