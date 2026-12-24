@@ -8,11 +8,17 @@ use std::{
 };
 
 use super::{LedgerError, RECORD_LEN, Record};
+use crate::WorkerId;
 
 /// The file whose lock is the ownership of the directory.
 const OWNER_FILE: &str = "owner.lock";
-/// The sequences a retirement has decided to remove, eight big-endian bytes each.
-const RETIRED_FILE: &str = "retired.list";
+/// The workers a retirement has decided to remove, sixteen bytes each.
+///
+/// The decision names workers and not record sequences, because a build from before retirement
+/// that runs between an interrupted pass and its resumption appends records this build never
+/// listed, and reuses the sequences of the records the pass had already removed.
+const RETIRED_FILE: &str = "retired.workers";
+const WORKER_LEN: usize = 16;
 const UNPUBLISHED: &str = "tmp";
 
 /// Takes exclusive ownership of the directory without waiting for it.
@@ -55,28 +61,30 @@ pub(super) fn append(root: &Path, seq: u64, record: &Record) -> Result<(), Ledge
     })
 }
 
-/// Reads every record in sequence order, leaving out those a retirement has decided to remove.
+/// Reads every record in sequence order, leaving out those of the workers a retirement has
+/// decided to remove.
 pub(super) fn records(root: &Path) -> Result<Vec<(u64, Record)>, LedgerError> {
-    let retired: BTreeSet<u64> = retired(root)
-        .map_err(|error| LedgerError::Read(error.kind()))?
-        .into_iter()
-        .collect();
-    sequences(root)?
-        .into_iter()
-        .filter(|seq| !retired.contains(seq))
-        .map(|seq| {
-            let bytes = read(root, seq)?;
-            Record::decode(&bytes)
-                .map(|record| (seq, record))
-                .ok_or(LedgerError::Corrupt { seq })
-        })
-        .collect()
+    let unread = |error: io::Error| LedgerError::Read(error.kind());
+    let retired = retired(root).map_err(unread)?;
+    let mut records = Vec::new();
+    for seq in sequences(root)? {
+        let bytes = read(root, seq).map_err(unread)?;
+        let record = Record::decode(&bytes).ok_or(LedgerError::Corrupt { seq })?;
+        if !retired.contains(&record.worker) {
+            records.push((seq, record));
+        }
+    }
+    Ok(records)
 }
 
 pub(super) fn sequences(root: &Path) -> Result<Vec<u64>, LedgerError> {
+    listed(root).map_err(|error| LedgerError::Read(error.kind()))
+}
+
+fn listed(root: &Path) -> io::Result<Vec<u64>> {
     let mut sequences = Vec::new();
-    for entry in fs::read_dir(root).map_err(|error| LedgerError::Read(error.kind()))? {
-        let entry = entry.map_err(|error| LedgerError::Read(error.kind()))?;
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
         let name = entry.file_name();
         if let Some(stem) = name.to_string_lossy().strip_suffix(".rec")
             && let Ok(seq) = u64::from_str_radix(stem, 16)
@@ -107,7 +115,7 @@ pub(super) fn discard_unpublished(root: &Path) -> Result<(), LedgerError> {
 /// interrupted write, and so is a short one with a good record after it: both still fail closed.
 pub(super) fn set_torn_tail_aside(root: &Path) -> Result<(), LedgerError> {
     for seq in sequences(root)?.into_iter().rev() {
-        let bytes = read(root, seq)?;
+        let bytes = read(root, seq).map_err(|error| LedgerError::Read(error.kind()))?;
         if bytes.len() >= RECORD_LEN && bytes.iter().any(|byte| *byte != 0) {
             break;
         }
@@ -121,51 +129,87 @@ pub(super) fn set_torn_tail_aside(root: &Path) -> Result<(), LedgerError> {
     Ok(())
 }
 
-/// Records durably that `sequences` are to be removed.
-pub(super) fn intend_retirement(root: &Path, sequences: &[u64]) -> io::Result<()> {
-    let bytes: Vec<u8> = sequences.iter().flat_map(|seq| seq.to_be_bytes()).collect();
+/// Records durably that every record of `workers` is to be removed.
+pub(super) fn intend_retirement(root: &Path, workers: &[WorkerId]) -> io::Result<()> {
+    let bytes: Vec<u8> = workers.iter().flat_map(|id| *id.as_bytes()).collect();
     let staged = root.join(format!("{RETIRED_FILE}.{UNPUBLISHED}"));
     write_synced(&staged, &bytes)?;
     fs::rename(staged, root.join(RETIRED_FILE))?;
     sync_directory(root)
 }
 
-/// Removes every record a retirement decided on, then the decision itself.
+/// Finishes a retirement that was decided and not finished, from what the directory holds now.
+///
+/// Every record of a decided worker goes, whichever build wrote it and whenever.
+/// A build from before retirement that ran since the pass was interrupted saw the oldest records
+/// of such a worker as a worker that never closed, and appended its own reconciliation of it;
+/// those records are of a decided worker too, so they go with the rest and leave no record
+/// without its beginning.
+/// A record of another worker stays, also under a sequence that the interrupted pass had freed
+/// and that build then used again.
+/// A record that cannot be decoded is left for the listing to refuse.
 pub(super) fn finish_retirement(root: &Path) -> io::Result<()> {
     let retired = retired(root)?;
     if retired.is_empty() {
         return Ok(());
     }
-    for seq in retired {
+    let mut decided = Vec::new();
+    for seq in listed(root)? {
+        let record = Record::decode(&read(root, seq)?);
+        if record.is_some_and(|record| retired.contains(&record.worker)) {
+            decided.push(seq);
+        }
+    }
+    remove_retired(root, decided)
+}
+
+/// Removes `sequences`, which are every record of the decided workers, then the decision itself.
+///
+/// The newest record goes first, whatever order they are given in.
+/// A build from before retirement does not read the decision and folds every record it finds,
+/// and it refuses a record whose worker has no earlier one.
+/// Removing from the newest end means that what an interrupted pass leaves is the oldest records
+/// of each worker, which that build folds as a worker that never closed.
+/// It then records its own reconciliation of that worker, which [`finish_retirement`] removes
+/// when this build next opens the directory.
+/// This holds across a power loss only where the filesystem makes directory changes durable in
+/// the order they were made, as the journals of ext4 and XFS do; the unlinks are not synced
+/// one by one.
+pub(super) fn remove_retired(root: &Path, mut sequences: Vec<u64>) -> io::Result<()> {
+    sequences.sort_unstable_by(|older, newer| newer.cmp(older));
+    for seq in sequences {
         remove(&record_path(root, seq))?;
     }
-    // The decision outlives the records it names, or a crash could bring some of them back.
+    // The decision outlives the records it covers, or a crash could bring some of them back.
     sync_directory(root)?;
     remove(&root.join(RETIRED_FILE))?;
     sync_directory(root)
 }
 
-fn retired(root: &Path) -> io::Result<Vec<u64>> {
+fn retired(root: &Path) -> io::Result<BTreeSet<WorkerId>> {
     let bytes = match fs::read(root.join(RETIRED_FILE)) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
         Err(error) => return Err(error),
     };
-    let (sequences, []) = bytes.as_chunks::<8>() else {
+    let (workers, []) = bytes.as_chunks::<WORKER_LEN>() else {
         return Err(io::ErrorKind::InvalidData.into());
     };
-    Ok(sequences.iter().copied().map(u64::from_be_bytes).collect())
+    workers
+        .iter()
+        .map(|id| WorkerId::new(*id).map_err(|_| io::ErrorKind::InvalidData.into()))
+        .collect()
 }
 
 fn record_path(root: &Path, seq: u64) -> PathBuf {
     root.join(format!("{seq:016x}.rec"))
 }
 
-fn read(root: &Path, seq: u64) -> Result<Vec<u8>, LedgerError> {
+fn read(root: &Path, seq: u64) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::with_capacity(RECORD_LEN + 1);
-    File::open(record_path(root, seq))
-        .and_then(|file| file.take(RECORD_LEN as u64 + 1).read_to_end(&mut bytes))
-        .map_err(|error| LedgerError::Read(error.kind()))?;
+    File::open(record_path(root, seq))?
+        .take(RECORD_LEN as u64 + 1)
+        .read_to_end(&mut bytes)?;
     Ok(bytes)
 }
 

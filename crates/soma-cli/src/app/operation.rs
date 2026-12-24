@@ -40,6 +40,21 @@ pub(super) fn invoke(
     dispatch(&mut runtime, command, operation)
 }
 
+/// Answers a stop from what the runtime said of it.
+///
+/// A failed stop has a table of its own, and this is the one place that chooses it. It takes the
+/// runtime's answer rather than the runtime so the tests can hand it the engine's.
+pub(super) fn stopped(
+    command: &'static str,
+    instance_id: soma::InstanceId,
+    answer: Result<soma::MachineStop, soma::ManagedFailure>,
+) -> Execution {
+    match answer {
+        Ok(outcome) => ended_success(command, instance_id, outcome.receipt()),
+        Err(failure) => stop_failure(command, instance_id, &failure),
+    }
+}
+
 fn dispatch(
     runtime: &mut LocalRuntime,
     command: &'static str,
@@ -91,10 +106,7 @@ fn dispatch(
         PreparedOperation::Stop {
             instance_id,
             request,
-        } => match runtime.stop_machine(request) {
-            Ok(outcome) => ended_success(command, instance_id, outcome.receipt()),
-            Err(failure) => stop_failure(command, instance_id, &failure),
-        },
+        } => stopped(command, instance_id, runtime.stop_machine(request)),
         PreparedOperation::File {
             instance_id,
             request,

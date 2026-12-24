@@ -240,8 +240,9 @@ impl Ledger {
     ///
     /// The identities of their operations are durable before the intent, so no operation is ever
     /// neither answered nor refused.
-    /// The intent is durable before the first unlink and a listing leaves out what it names, so
-    /// a crash part way through can never show half of a worker's history.
+    /// The intent names the workers and is durable before the first unlink, and a listing leaves
+    /// out every record of a worker it names, so a crash part way through can never show half of
+    /// a worker's history.
     /// A failure only leaves the records in place for a later pass.
     fn retire(&self, index: &mut Index) {
         let due = index.due(self.retained);
@@ -249,12 +250,14 @@ impl Ledger {
             return;
         }
         let buried = self.tombstones().bury(&self.root, &index.operations(&due));
-        if buried.is_err() || files::intend_retirement(&self.root, &index.sequences(&due)).is_err()
-        {
+        if buried.is_err() || files::intend_retirement(&self.root, &due).is_err() {
             return;
         }
+        // This process owns the directory and indexed every record in it, so it knows the
+        // records of these workers without reading the directory again as a restart has to.
+        let sequences = index.sequences(&due);
         index.forget(&due);
-        let _ = files::finish_retirement(&self.root);
+        let _ = files::remove_retired(&self.root, sequences);
     }
 
     fn tombstones(&self) -> MutexGuard<'_, Tombstones> {

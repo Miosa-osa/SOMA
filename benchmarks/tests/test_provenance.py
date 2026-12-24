@@ -147,16 +147,13 @@ class ProvenanceTests(unittest.TestCase):
 
         self.assertEqual(
             set(settings),
-            {
-                "SOMA_GENERATION_STORE",
-                "SOMA_HEAD_DIR",
-                "SOMA_ALLOW_UNCERTIFIED_GENERATION",
-            },
+            {"SOMA_GENERATION_STORE", "SOMA_HEAD_DIR"},
+            "the engine reads no opt-in for an uncertified Generation, so none is forwarded",
         )
         self.assertNotIn("SOMA_EROFS_TOOLS", settings)
         self.assertNotIn("SOMA_E2FSPROGS", settings)
         self.assertNotIn("SOMA_OPERATOR_TOKEN", settings)
-        self.assertTrue(identity["allow_uncertified_generation"])
+        self.assertIs(identity["allow_uncertified_generation"], False)
         self.assertEqual(len(identity["generation_store"]["locator_sha256"]), 64)
         self.assertEqual(len(identity["head_directory"]["locator_sha256"]), 64)
         self.assertNotIn("/srv/soma", json.dumps(identity))

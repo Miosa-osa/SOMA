@@ -190,10 +190,7 @@ fn invoke_runtime(
         }
         RuntimeRequest::Stop(request) => {
             let instance = request.instance_id().clone();
-            runtime
-                .stop_machine(request.into_facade())
-                .map(|outcome| ended_result(instance, outcome.receipt()).map(RuntimeResponse::Stop))
-                .map_err(|failure| map_stop_failure(&failure))?
+            stopped(instance, runtime.stop_machine(request.into_facade()))
         }
         RuntimeRequest::Destroy(request) => {
             let instance = request.instance_id().clone();
@@ -204,6 +201,20 @@ fn invoke_runtime(
                 })
                 .map_err(|failure| map_managed_failure(&failure))?
         }
+    }
+}
+
+/// Answers a stop from what the runtime said of it.
+///
+/// A failed stop has a table of its own, and this is the one place that chooses it. It takes the
+/// runtime's answer rather than the runtime so the tests can hand it the engine's.
+fn stopped(
+    instance: soma::InstanceId,
+    answer: Result<soma::MachineStop, soma::ManagedFailure>,
+) -> Result<RuntimeResponse, RuntimeFailure> {
+    match answer {
+        Ok(outcome) => ended_result(instance, outcome.receipt()).map(RuntimeResponse::Stop),
+        Err(failure) => Err(map_stop_failure(&failure)),
     }
 }
 

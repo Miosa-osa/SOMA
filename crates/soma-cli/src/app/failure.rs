@@ -150,6 +150,17 @@ pub(super) fn failure_details(kind: RunFailureKind) -> (FailureBody, ProcessExit
             ),
             ProcessExit::Software,
         ),
+        // The launch is over and the identical request is answered with its failure, so this
+        // is a settled conflict and not something to send again.
+        RunFailureKind::LaunchClaimed => (
+            FailureBody::new(
+                "state_conflict",
+                "a destroy or a stop claimed the sandbox while it was launching; the launch was \
+                 rolled back",
+                false,
+            ),
+            ProcessExit::Conflict,
+        ),
         RunFailureKind::StateStore { kind } => (state_store_body(kind), ProcessExit::Software),
         RunFailureKind::Backend { phase, kind } => backend_failure_details(phase, kind),
     }

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
-# Proves the Step A gate sequence refuses before it touches a host it must not, and files a report
-# for a red gate. Nothing here reaches a network: ssh is a stub that records that it was called.
+# Proves the Step A gate sequence refuses before it touches a host it must not, that every call of
+# the adapter it generates is answered by the API helper it places on the host, and that it files a
+# report for a red gate. Nothing here reaches a network: ssh, curl and openssl are stubs.
 
 set -euo pipefail
 
@@ -38,7 +39,9 @@ expect_refusal 'the build host build.example is a protected' \
     SOMA_JUMP=jump SOMA_GATE_HOST=gate SOMA_BUILD_HOST=build.example SOMA_PROTECTED_HOSTS='other build'
 
 # The recapture boots the vCPUs the create and the adapter's restart ask for. The stub answers each
-# host command up to the placing of the API helper, where the sequence stops.
+# host command up to the placing of the API helper, where the sequence stops. It answers a probe it
+# does not know with success, which is what the preflight wants of a healthy host; the adapter's
+# calls are driven further down against a stub that refuses what it does not know.
 cat >"$WORK/bin/ssh" <<'STUB'
 #!/usr/bin/env bash
 said="${*//\\/}"
@@ -46,7 +49,6 @@ printf '%s\n' "$said" >>"$STUB_LOG"
 case "$said" in
     *'-X POST'*/v1/sandboxes*) cat >"$STUB_LOG.create"; printf '{}\n201\n' ;;
     *'-X POST'*) cat >/dev/null; printf '{}\n200\n' ;;
-    *create-stdin*) cat >"$STUB_LOG.start" ;;
     *SOMA_GENERATION_STORE*) echo /store ;;
     *SOMA_HOSTD_VOLUME_KEY_FILE*) echo /key ;;
     */generation.id*) printf 'sha256:%064d\n' 0 ;;
@@ -62,15 +64,107 @@ said="$(PATH="$WORK/bin:$PATH" SOMA_JUMP=jump SOMA_GATE_HOST=gate SOMA_BUILD_HOS
     SOMA_PROTECTED_HOSTS=other "$TEST_REPO_ROOT/scripts/stepa-gate.sh" --reference stub:1 \
     --report-dir "$WORK/reports" 2>&1)" && fail 'the stubbed sequence did not stop at the API helper'
 [[ "$said" == *'could not place the API helper'* ]] || fail "the sequence stopped early: $said"
-PATH="$WORK/bin:$PATH" bash "$WORK"/reports/*.adapter.sh start 1
 vcpus="$(sed -n 's/.*SOMA_PREPARE_VCPUS=\([0-9]*\) .*prepare-generation.sh.*/\1/p' "$STUB_LOG")"
 [[ -n "$vcpus" ]] || fail 'the recapture does not say how many vCPUs to boot'
+
+# From here the gate host is real enough to answer: ssh runs the API helper the sequence would
+# have placed there, and curl is a sandbox whose /workspace is a directory of this test. Every
+# call the adapter can make goes through both files, and a host command neither stub knows is
+# refused, so an adapter call with no arm in the helper fails here as it would on the host.
+mkdir "$WORK/guest"
+export GATE_HELPER="$TEST_REPO_ROOT/scripts/stepa-gate/host-api.sh" GUEST="$WORK/guest"
+cat >"$WORK/bin/ssh" <<'STUB'
+#!/usr/bin/env bash
+remote="$2"
+case "$remote" in
+    *"'/srv/soma/stepa-tools/stepa-api.sh "*"'")
+        inner="${remote#*\'}"
+        read -r -a words <<<"${inner%\'}"
+        exec bash "$GATE_HELPER" "${words[@]:1}"
+        ;;
+    *"'systemctl reboot'") echo reboot >>"$STUB_LOG.host" ;;
+    *"'systemctl is-system-running --wait'") echo rebooted >>"$STUB_LOG.host" ;;
+    *"'systemctl restart soma-api.service && systemctl is-active --wait soma-api.service'")
+        echo api-restart >>"$STUB_LOG.host" ;;
+    *) printf 'the stub host does not know: %s\n' "$remote" >&2; exit 97 ;;
+esac
+STUB
+cat >"$WORK/bin/curl" <<'STUB'
+#!/usr/bin/env python3
+import base64, json, os, subprocess, sys
+
+args = sys.argv[1:]
+method = args[args.index("-X") + 1]
+body = args[args.index("-d") + 1] if "-d" in args else ""
+url = next(arg for arg in args if arg.startswith("http://"))
+route = url.split("/v1/", 1)[1]
+status = os.environ.get("STUB_HTTP", "200")
+with open(os.environ["STUB_LOG"] + ".api", "a") as log:
+    log.write(f"{method} {route}\n")
+if status != "200":
+    sys.stdout.write('{"error":"refused"}')
+elif method == "POST" and route.endswith("/commands"):
+    script = json.loads(body)["arguments"][1].replace("/workspace/", os.environ["GUEST"] + "/")
+    ran = subprocess.run(["/bin/sh", "-c", script], capture_output=True, check=False)
+    data = base64.b64encode(ran.stdout).decode()
+    sys.stdout.write(json.dumps({"result": {"stdout": {"encoding": "base64", "data": data}}}))
+elif method == "POST" and route == "sandboxes":
+    with open(os.environ["STUB_LOG"] + ".start", "w") as start:
+        start.write(body)
+    sys.stdout.write("{}")
+elif method == "DELETE":
+    sys.stdout.write("{}")
+else:
+    sys.exit(f"the stub API does not know: {method} {route}")
+sys.stdout.write("\n" + status)
+STUB
+printf '#!/bin/sh\nprintf "%%064d\\n" 0\n' >"$WORK/bin/openssl"
+# The adapter waits half a minute for a reboot to begin.
+printf '#!/bin/sh\nexit 0\n' >"$WORK/bin/sleep"
+chmod +x "$WORK/bin/curl" "$WORK/bin/openssl" "$WORK/bin/sleep"
+ADAPTER_FILE="$(echo "$WORK"/reports/*.adapter.sh)"
+adapter() { PATH="$WORK/bin:$PATH" "$ADAPTER_FILE" "$@"; }
+
+adapter write 1 /workspace/note "it's \$HOME; two  spaces" || fail 'the adapter could not write'
+[[ "$(cat "$GUEST/note")" == "it's \$HOME; two  spaces" ]] || fail 'the write changed the content'
+[[ "$(adapter read 1 /workspace/note)" == "it's \$HOME; two  spaces" ]] ||
+    fail 'the adapter did not read back what it wrote'
+[[ "$(adapter exec 1 'echo alive')" == alive ]] || fail 'the adapter did not run a command'
+adapter stop 1 || fail 'the adapter could not stop'
+adapter start 1 || fail 'the adapter could not start'
+adapter reboot gate || fail 'the adapter could not reboot'
+adapter api-restart gate || fail 'the adapter could not restart the API'
+diff <(printf 'reboot\nrebooted\napi-restart\n') "$STUB_LOG.host" ||
+    fail 'the host was not asked to reboot and to restart the API, once each and in that order'
+diff <(printf 'POST sandboxes/1/commands\n%.0s' 1 2 3; printf 'DELETE sandboxes/1\nPOST sandboxes\n') \
+    "$STUB_LOG.api" || fail 'the adapter made other API calls than the five asked of it'
+status=0
+adapter erase 1 2>/dev/null || status=$?
+[[ "$status" -eq 2 ]] || fail "a call the adapter does not know exited $status"
+# An answer that is not a success fails the call, whichever call it is.
+for call in 'write 1 /workspace/note x' 'read 1 /workspace/note' 'exec 1 true' 'stop 1' 'start 1'; do
+    # shellcheck disable=SC2086 # the words of one call
+    if STUB_HTTP=500 adapter $call >/dev/null 2>&1; then fail "a refused '$call' was reported as done"; fi
+done
+
 python3 - "$vcpus" "$STUB_LOG.create" "$STUB_LOG.start" <<'PY' || fail 'the shapes differ'
 import json, sys
-created = json.load(open(sys.argv[2]))["shape"]
-assert created == json.load(open(sys.argv[3])), "the restart asks for another shape"
-assert created["vcpu_count"] == int(sys.argv[1]), "the recapture boots other vCPUs"
+created = json.load(open(sys.argv[2]))
+restarted = json.load(open(sys.argv[3]))
+assert created["shape"] == restarted["shape"], "the restart asks for another shape"
+assert created["shape"]["vcpu_count"] == int(sys.argv[1]), "the recapture boots other vCPUs"
+for field in ("image", "volume_id"):
+    assert created[field] == restarted[field], f"the restart names another {field}"
+assert restarted["instance_id"] == "1"
 PY
+
+# The harness itself, through the generated adapter and the helper: the two gates that need no
+# process table pass when the file comes back, which no gate could while the helper had no read.
+for gate in 2 3; do
+    PATH="$WORK/bin:$PATH" "$TEST_REPO_ROOT/scripts/persistence-gate.sh" --adapter "$ADAPTER_FILE" \
+        --sandbox 1 --runtime-digest d --host gate --gate "$gate" >"$WORK/gate.out" 2>&1 ||
+        fail "gate $gate is red through the generated adapter: $(cat "$WORK/gate.out")"
+done
 
 # A red gate still leaves its report, and its status still reaches the caller.
 # shellcheck disable=SC2034 # read by gate_and_report

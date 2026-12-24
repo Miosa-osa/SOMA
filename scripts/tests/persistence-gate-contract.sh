@@ -24,19 +24,26 @@ state="${FAKE_STATE:?}"
 action="$1"
 case "$action" in
     write) printf '%s' "$4" >"$state/file" ;;
-    read) cat "$state/file" 2>/dev/null || true ;;
+    read)
+        [[ "${FAKE_UNREADABLE:-0}" != 1 ]] || { printf 'the fake cannot read\n' >&2; exit 2; }
+        cat "$state/file" 2>/dev/null || true
+        ;;
     exec)
+        [[ "${FAKE_BLIND:-0}" != 1 || ! -e "$state/stopped" || "$3" != *pgrep* ]] || exit 2
         # The background process runs from the command that starts it until the stop, unless
         # the fake is told that it never started or that the stop left it running.
         if [[ "$3" == *pgrep* ]]; then
-            [[ -e "$state/running" ]] && printf '4242\n'
+            if [[ -e "$state/running" ]]; then printf '4242\n'; fi
         elif [[ "$3" == *"sleep 600"* ]]; then
             [[ "${FAKE_STILLBORN:-0}" == 1 ]] || : >"$state/running"
         else
             printf 'alive\n'
         fi
         ;;
-    stop) [[ "${FAKE_SURVIVOR:-0}" == 1 ]] || rm -f -- "$state/running" ;;
+    stop)
+        : >"$state/stopped"
+        [[ "${FAKE_SURVIVOR:-0}" == 1 ]] || rm -f -- "$state/running"
+        ;;
     start|reboot|api-restart) : ;;
     *) exit 2 ;;
 esac
@@ -59,7 +66,7 @@ run_gate() {
     fi
 }
 
-mkdir -p "$WORK/good" "$WORK/survivor" "$WORK/stillborn" "$WORK/lost"
+mkdir -p "$WORK/good" "$WORK/survivor" "$WORK/stillborn" "$WORK/lost" "$WORK/unreadable" "$WORK/blind"
 
 # A green gate 1: the file comes back and no process survived.
 run_gate pass 1 "$WORK/good" 0 --adapter "$WORK/adapter" --sandbox sb-1 \
@@ -87,6 +94,28 @@ FAKE_STILLBORN=1 run_gate fail 1 "$WORK/stillborn" 0 --adapter "$WORK/adapter" -
 # like from the outside.
 run_gate fail 1 "$WORK/lost" 0 --adapter /bin/true --sandbox sb-1 \
     --runtime-digest deadbeef --host host-11 --gate 1
+
+# A read the adapter cannot make turns the gate red as a failed read, with the adapter's reason
+# shown, and not as a file that changed: an adapter with no read call looked like data loss.
+FAKE_UNREADABLE=1 run_gate fail 1 "$WORK/unreadable" 0 --adapter "$WORK/adapter" --sandbox sb-1 \
+    --runtime-digest deadbeef --host host-11 --gate 1
+grep -q 'FAIL: gate 1 the adapter could not read the file back' "$WORK/out.txt" &&
+    grep -q 'the fake cannot read' "$WORK/out.txt" &&
+    ! grep -q 'content changed' "$WORK/out.txt" || {
+    printf 'a failed read was not reported as one:\n' >&2
+    cat "$WORK/out.txt" >&2
+    exit 1
+}
+
+# A survivor check the adapter cannot make turns gate 1 red even though it names no process, and
+# here one did survive.
+FAKE_BLIND=1 run_gate fail 1 "$WORK/blind" 1 --adapter "$WORK/adapter" --sandbox sb-1 \
+    --runtime-digest deadbeef --host host-11 --gate 1
+grep -q 'could not look for a surviving process' "$WORK/out.txt" || {
+    printf 'a failed survivor check was not reported:\n' >&2
+    cat "$WORK/out.txt" >&2
+    exit 1
+}
 
 # A green gate 3: exec answers and the file is present after the api restart.
 run_gate pass 3 "$WORK/good" 0 --adapter "$WORK/adapter" --sandbox sb-1 \

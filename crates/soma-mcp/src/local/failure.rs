@@ -69,7 +69,11 @@ fn map_operation_failure(
 /// first of them, and [`stop_clears`] says why.
 const fn clears_on_its_own(kind: RunFailureKind) -> bool {
     match kind {
-        RunFailureKind::Interrupted | RunFailureKind::ObservationMismatch => false,
+        // A launch a destroy or a stop claimed is over: the identical request is answered
+        // with its failure.
+        RunFailureKind::Interrupted
+        | RunFailureKind::ObservationMismatch
+        | RunFailureKind::LaunchClaimed => false,
         RunFailureKind::StateStore { kind } => store_clears_on_its_own(kind),
         _ => true,
     }
@@ -158,6 +162,7 @@ const fn map_run_failure_kind(kind: RunFailureKind) -> RuntimeFailureKind {
         // A program the guest could not start is a request the caller can fix, in the same way
         // a request the machine would not take is, so both read as a rejection.
         RunFailureKind::SpawnFailed { .. } => RuntimeFailureKind::Rejected,
+        RunFailureKind::LaunchClaimed => RuntimeFailureKind::Conflict,
         RunFailureKind::Interrupted
         | RunFailureKind::ObservationMismatch
         | RunFailureKind::StateStore { .. } => RuntimeFailureKind::Internal,

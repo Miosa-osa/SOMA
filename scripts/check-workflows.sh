@@ -85,27 +85,59 @@ fi
 # A gate that reads a path has to run when that path changes, or the change that breaks it lands
 # unchecked. The path has to be an entry of the `paths` list of the named trigger under `on`: one
 # listed under another trigger, under `paths-ignore`, or in a job does not start the workflow.
+# A list that also holds a negated entry is refused whatever it negates: a later `!kernel/**`
+# takes the path out again, and telling which negations overlap a required path means matching
+# globs the way the service does.
 require_trigger_path() {
-    local workflow="$1" trigger="$2" path="$3"
-    if ! awk -v trigger="  ${trigger}:" -v entry="      - ${path}" '
+    local workflow="$1" trigger="$2" path="$3" status=0
+    awk -v trigger="  ${trigger}:" -v entry="      - ${path}" '
         /^[^ #]/ { in_on = ($0 == "on:"); in_trigger = 0; in_paths = 0; next }
         in_on && /^  [^ #]/ { in_trigger = ($0 == trigger); in_paths = 0; next }
         in_trigger && /^    [^ #]/ { in_paths = ($0 == "    paths:"); next }
         in_paths && $0 == entry { found = 1 }
-        END { exit !found }
-    ' "$workflow"; then
-        printf '%s must list %s in the paths of its %s trigger\n' "$workflow" "$path" "$trigger" >&2
-        failed=1
-    fi
+        in_paths && /^ *- *["\047]?!/ { negated = 1 }
+        END { exit negated ? 3 : !found }
+    ' "$workflow" || status=$?
+    case "$status" in
+        0) ;;
+        3)
+            printf '%s negates a path in the paths of its %s trigger, which must list %s\n' \
+                "$workflow" "$trigger" "$path" >&2
+            failed=1
+            ;;
+        *)
+            printf '%s must list %s in the paths of its %s trigger\n' "$workflow" "$path" "$trigger" >&2
+            failed=1
+            ;;
+    esac
 }
 
 # scripts/check.sh runs the kernel configuration gates, so the pull request and the push both count.
 require_trigger_path .github/workflows/ci.yml pull_request 'kernel/**'
 require_trigger_path .github/workflows/ci.yml push 'kernel/**'
-# Only the push to main reaches the job that runs the end to end check on real KVM.
-for path in scripts/end-to-end-check.sh scripts/end-to-end-record.sh 'scripts/end-to-end/**'; do
+# Only the push to main reaches the job that runs the end to end check on real KVM, and that job
+# builds what it boots from the crates, the kernel tree and the scripts of the checkout.
+for path in 'crates/**' 'kernel/**' 'scripts/**' Cargo.lock Cargo.toml rust-toolchain.toml; do
     require_trigger_path .github/workflows/rl-workload.yml push "$path"
 done
+
+# Every one of those pushes starts the workflow, so a run for main that a later push could cancel
+# would lose its KVM job, or the release of a workload change, to the next source push.
+if ! grep -qxF "  cancel-in-progress: \${{ github.event_name == 'pull_request' }}" \
+    .github/workflows/rl-workload.yml; then
+    printf '%s must cancel a superseded run for a pull request only\n' \
+        .github/workflows/rl-workload.yml >&2
+    failed=1
+fi
+# The release step of the image job reads the history, and the default checkout has one commit.
+if ! awk '
+    /^  [^ #]/ { in_image = ($0 == "  image:") }
+    in_image && /^ +fetch-depth: 0$/ { found = 1 }
+    END { exit !found }' .github/workflows/rl-workload.yml; then
+    printf '%s must check out the whole history in its image job\n' \
+        .github/workflows/rl-workload.yml >&2
+    failed=1
+fi
 
 if (( failed != 0 )); then
     exit 1

@@ -1,6 +1,7 @@
 //! What a stopped process may leave behind, who may pick it up, and what is let go over time.
 
 use super::*;
+use crate::ReconcileDisposition;
 
 /// One worker's whole life under its own operation, from construction to teardown.
 fn close(ledger: &Ledger, worker: u8) {
@@ -92,8 +93,8 @@ fn old_closed_workers_are_retired_and_open_ones_never_are() {
         .map(|(seq, _)| seq)
         .collect();
     drop(ledger);
-    files::intend_retirement(dir.path(), &doomed).expect("decision");
-    fs::remove_file(dir.path().join(format!("{:016x}.rec", doomed[0]))).expect("first unlink");
+    files::intend_retirement(dir.path(), &[worker]).expect("decision");
+    fs::remove_file(dir.path().join(format!("{:016x}.rec", doomed[4]))).expect("first unlink");
     let tombstones = dir.path().join("operations.retired");
     let mut torn = fs::read(&tombstones).expect("tombstones");
     torn.extend(&operation(open).as_bytes()[..9]);
@@ -105,4 +106,94 @@ fn old_closed_workers_are_retired_and_open_ones_never_are() {
     let entries = ledger.entries().expect("no half of a history is folded");
     assert!(!entries.contains_key(&worker));
     assert!(entries.contains_key(&record(RecordKind::Constructing, open).worker));
+}
+
+/// What a build from before retirement does on start: every record file, in order, folded.
+fn folded_without_the_decision(root: &Path) -> Result<Vec<u64>, LedgerError> {
+    let mut entries = BTreeMap::new();
+    let sequences = files::sequences(root).expect("sequences");
+    for seq in &sequences {
+        let bytes = fs::read(root.join(format!("{seq:016x}.rec"))).expect("record");
+        let record = Record::decode(&bytes).expect("whole record");
+        fold(&mut entries, *seq, &record)?;
+    }
+    Ok(sequences)
+}
+
+#[test]
+fn an_interrupted_retirement_is_finished_after_an_earlier_build_ran_in_between() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ledger = Ledger::open(dir.path()).expect("ledger");
+    // Two workers whose records alternate, as those of concurrent launches do.
+    for (kind, generation) in [
+        (RecordKind::Constructing, LeaseGeneration::FIRST),
+        (RecordKind::Sterile, LeaseGeneration::FIRST),
+        (RecordKind::Claiming, claimed()),
+        (RecordKind::Destroying, claimed()),
+        (RecordKind::Dead, claimed()),
+    ] {
+        for worker in [1, 2] {
+            ledger
+                .append(&record_at(kind, worker, generation).operation(operation(worker)))
+                .expect("append");
+        }
+    }
+    drop(ledger);
+    let retired = [1, 2].map(|worker| record(RecordKind::Dead, worker).worker);
+    files::intend_retirement(dir.path(), &retired).expect("decision");
+    // The pass stops at record six: a directory under its name cannot be unlinked as a file.
+    // The records are handed over one worker after the other, which is how the index lists them.
+    let stopped_at = dir.path().join(format!("{:016x}.rec", 6));
+    let sixth = fs::read(&stopped_at).expect("record");
+    fs::remove_file(&stopped_at).expect("remove");
+    fs::create_dir(&stopped_at).expect("obstruction");
+    files::remove_retired(dir.path(), vec![1, 3, 5, 7, 9, 2, 4, 6, 8, 10])
+        .expect_err("the pass is interrupted");
+    assert!(
+        matches!(Ledger::open(dir.path()).err(), Some(LedgerError::Open(_))),
+        "a record that cannot be read stops the restart before it removes anything"
+    );
+    fs::remove_dir(&stopped_at).expect("remove obstruction");
+    fs::write(&stopped_at, sixth).expect("the record the pass never reached");
+    assert_eq!(
+        folded_without_the_decision(dir.path()),
+        Ok(vec![1, 2, 3, 4, 5, 6]),
+        "only the newest records are gone, so no worker is left without its beginning"
+    );
+
+    // The earlier build starts here. It numbers from the highest record it finds, so it uses
+    // again the sequences the pass freed: for a worker of its own, and for the reconciliation of
+    // the two it took for open, whose last record lands on a sequence no decision ever named.
+    let fresh = record(RecordKind::Constructing, 3);
+    let released = ReconcileDisposition::Released as u8;
+    for (seq, appended) in [
+        (7, fresh),
+        (8, record_at(RecordKind::Suspect, 1, claimed())),
+        (
+            9,
+            record_at(RecordKind::Reconciled, 1, claimed()).detail(released),
+        ),
+        (10, record_at(RecordKind::Suspect, 2, claimed())),
+        (
+            11,
+            record_at(RecordKind::Reconciled, 2, claimed()).detail(released),
+        ),
+    ] {
+        files::append(dir.path(), seq, &appended).expect("the earlier build appends");
+    }
+    assert_eq!(
+        folded_without_the_decision(dir.path()).map(|sequences| sequences.len()),
+        Ok(11),
+        "these are records the earlier build accepts as its own"
+    );
+
+    let ledger = Ledger::open(dir.path()).expect("this build finishes the retirement");
+    let entries = ledger.entries().expect("no half of a history is folded");
+    assert_eq!(
+        entries.keys().copied().collect::<Vec<_>>(),
+        [fresh.worker],
+        "every record of a retired worker is gone, and the other build's own worker is kept"
+    );
+    assert_eq!(ledger.has_nonterminal(), Ok(true));
+    assert_eq!(files::sequences(dir.path()), Ok(vec![7]));
 }

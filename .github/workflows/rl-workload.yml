@@ -9,19 +9,26 @@ on:
     branches: [main]
     paths:
       - workloads/rl-frozenlake/**
-      # The kvm job below is the only real KVM run of the end to end check, and it runs on a push
-      # to main alone, so a change to the check has to start this workflow there.
-      - scripts/end-to-end-check.sh
-      - scripts/end-to-end-record.sh
-      - scripts/end-to-end/**
+      # The kvm job below is the only run of the end to end check on real KVM, and it runs on a
+      # push to main alone. It builds the runtime, the guest agent and the kernel from this
+      # checkout with the scripts, so a change to any of them has to start this workflow there.
+      - crates/**
+      - kernel/**
+      - scripts/**
+      - Cargo.lock
+      - Cargo.toml
+      - rust-toolchain.toml
       - .github/workflows/rl-workload.yml
 
 permissions:
   contents: read
 
+# A run for main is never cancelled by a later push: every source push starts this workflow, and
+# cancelling would stop the KVM job, or the release of a workload change, each time one arrived.
+# Runs for main wait their turn instead, and of those still waiting only the newest is kept.
 concurrency:
   group: rl-workload-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   IMAGE: ghcr.io/miosa-osa/soma-rl-frozenlake
@@ -39,6 +46,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The release step asks the history which commit last changed the workload.
+          fetch-depth: 0
 
       - name: Build image
         run: |
@@ -98,16 +107,23 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          tag="rl-frozenlake-${GITHUB_SHA:0:12}"
+          # The archive is released under the last commit that changed the workload or this
+          # workflow, by whichever run gets here first. A push that left the workload alone
+          # started this workflow for the KVM job: it finds that release already made and makes
+          # none of its own, or makes the one an earlier run was stopped before making. The image
+          # saved is the one this run built, from a workload directory that commit left as it is.
+          # Without the history the archive is published under this commit, as it once always was.
+          commit=$(./scripts/rl-workload-release-commit.sh) || commit="$GITHUB_SHA"
+          tag="rl-frozenlake-${commit:0:12}"
           archive=soma-rl-frozenlake-linux-amd64.tar.gz
           if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             docker tag "$IMAGE:$GITHUB_SHA" soma-rl-frozenlake:release
             docker save soma-rl-frozenlake:release | gzip -n > "$archive"
             sha256sum "$archive" > "$archive.sha256"
             gh release create "$tag" "$archive" "$archive.sha256" \
-              --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false --prerelease \
-              --title "FrozenLake workload ${GITHUB_SHA:0:12}" \
-              --notes "Verified Linux x86_64 FrozenLake workload image built from $GITHUB_SHA."
+              --repo "$GITHUB_REPOSITORY" --target "$commit" --latest=false --prerelease \
+              --title "FrozenLake workload ${commit:0:12}" \
+              --notes "Verified Linux x86_64 FrozenLake workload image as of $commit, built by the run for $GITHUB_SHA."
           fi
           url=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url --jq .url)
           printf '\n[Download the verified workload image](%s)\n' "$url" >> "$GITHUB_STEP_SUMMARY"
@@ -152,6 +168,10 @@ jobs:
           export RL_KVM_IMAGE="$IMAGE@$digest"
           export SOMA_MACHINE_HOST_LOG="$RUNNER_TEMP/rl-kvm/machine-host.log"
           df -h "$RUNNER_TEMP" "$RUNNER_TEMP/rl-kvm"
+          # The check exits 3 when a cleanup surface could not be read. The runner starts root
+          # services of its own during the run, and this user cannot read their environments to
+          # tell them from a machine host, so that one check is accepted unmade here. A process
+          # of the run that is seen, an unread namespace list and an unread table list still fail.
           sg kvm -c 'bash -eu -s' <<'SCRIPT'
           : <> /dev/kvm
           ./scripts/end-to-end-check.sh \
@@ -160,6 +180,7 @@ jobs:
             --work "$RUNNER_TEMP/rl-kvm" \
             --expect '"trained_goal_count": 100' \
             --purge \
+            --accept-unverified processes \
             --command /usr/local/bin/python3 /opt/soma-rl/train.py --seed 42
           SCRIPT
 

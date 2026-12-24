@@ -23,10 +23,11 @@ _SECRET_MARKERS = ("API_KEY", "PASSWORD", "SECRET", "TOKEN", "CREDENTIAL")
 
 # Runtime settings the development KVM Backend needs in order to serve a request.
 # Build-tool paths remain outside measured children because Generation construction is preparation.
+# The engine refuses a prepared entry that was not certified and reads no setting that says
+# otherwise, so the harness neither reads nor forwards one.
 ENGINE_SETTINGS = (
     "SOMA_GENERATION_STORE",
     "SOMA_HEAD_DIR",
-    "SOMA_ALLOW_UNCERTIFIED_GENERATION",
 )
 
 
@@ -43,10 +44,10 @@ def engine_setting_provenance(settings: Mapping[str, str]) -> dict[str, object]:
         "schema": "soma.engine-settings.v1",
         "generation_store": _locator_identity(settings.get("SOMA_GENERATION_STORE")),
         "head_directory": _locator_identity(settings.get("SOMA_HEAD_DIR")),
-        "allow_uncertified_generation": settings.get(
-            "SOMA_ALLOW_UNCERTIFIED_GENERATION"
-        )
-        == "1",
+        # The schema keeps the field the retained results carry. No engine this harness can
+        # start admits an uncertified Generation, whatever its environment says, so a run
+        # recorded here was never allowed one.
+        "allow_uncertified_generation": False,
     }
 
 

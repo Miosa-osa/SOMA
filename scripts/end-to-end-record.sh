@@ -9,7 +9,8 @@
 # results schema cannot quietly change what a stage checks, and the reverse.
 #
 # Sourced by end-to-end-check.sh, which owns the stage functions and the arrays filled here:
-# NAMES, STATUSES, DETAILS, DURATIONS, plus DETAIL, FIRST_FAILURE, LOG_DIR, WORK, and IMAGE.
+# NAMES, STATUSES, DETAILS, DURATIONS, plus DETAIL, FIRST_FAILURE, LOG_DIR, WORK, IMAGE, and
+# ACCEPT_UNVERIFIED.
 
 # A detail string goes into a JSON field on one line, so control characters are dropped, tabs and
 # newlines become spaces, quotes and backslashes are escaped, and the result is cut to a bound.
@@ -48,7 +49,8 @@ write_results() {
         printf '{"schema":"soma.e2e.v1","image":"%s","host":"%s","commit":"%s",' \
             "$IMAGE" "$(uname -srm | bound)" \
             "${SOMA_E2E_COMMIT:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}"
-        printf '"work":"%s","first_failure":%s,"stages":[' "$WORK" "$failure"
+        printf '"work":"%s","first_failure":%s,"cleanup_unverified":[%s],"stages":[' "$WORK" \
+            "$failure" "$(unverified_checks | sed 's/[^,]\{1,\}/"&"/g')"
         while (( index < ${#NAMES[@]} )); do
             printf '%s{"stage":"%s","status":"%s","detail":"%s","duration_ms":%s,"log":"%s"}' \
                 "$separator" "${NAMES[index]}" "${STATUSES[index]}" "${DETAILS[index]}" \
@@ -61,6 +63,15 @@ write_results() {
     printf '%s\n' "$results"
 }
 
+# The cleanup checks that could not be made, separated by commas.
+unverified_checks() {
+    awk -F '\t' '$2 == "unverified" { printf "%s%s", sep, $1; sep = "," }' \
+        "$WORK/cleanup-checks.tsv" 2>/dev/null
+}
+
+# Returns 0 when every stage passed and every cleanup check was made or was accepted unmade, 1 when
+# a stage failed, and 3 when every stage passed but a cleanup check that was not accepted could not
+# be made: a surface nobody read is not a surface that was clean.
 summarize() {
     log "summary"
     # `read` assigns into the caller's scope unless the name is local, so every name it fills is
@@ -82,12 +93,22 @@ summarize() {
         printf '\nFAILED at stage %s. Read %s.\n' "$FIRST_FAILURE" "$LOG_DIR/$FIRST_FAILURE.log"
         return 1
     fi
-    # A surface that could not be read was not compared, so the closing line does not cover it.
-    local unverified
-    unverified="$(awk -F '\t' '$2 == "unverified" { printf "%s%s", sep, $1; sep = ", " }' \
-        "$WORK/cleanup-checks.tsv" 2>/dev/null)"
-    if [[ -n "$unverified" ]]; then
-        printf '\nEvery stage passed. Not verified, so nothing is claimed about: %s.\n' "$unverified"
+    # A surface that could not be read was not compared, so the closing line does not cover it,
+    # and the run is not a pass unless the caller said beforehand that this host cannot show it.
+    local name unverified refused="" accepted=""
+    unverified="$(unverified_checks)"
+    for name in ${unverified//,/ }; do
+        if [[ ",${ACCEPT_UNVERIFIED:-}," == *",$name,"* ]]; then accepted+="${accepted:+, }$name"
+        else refused+="${refused:+, }$name"; fi
+    done
+    if [[ -n "$refused" ]]; then
+        printf '\nEvery stage passed, but nothing is claimed about: %s.\n' "${unverified//,/, }"
+        printf 'NOT VERIFIED: %s. Run where it can be read, or pass --accept-unverified.\n' "$refused"
+        return 3
+    fi
+    if [[ -n "$accepted" ]]; then
+        printf '\nEvery stage passed. Not verified, as accepted, so nothing is claimed about: %s.\n' \
+            "$accepted"
         return 0
     fi
     printf '\nEvery stage passed and the sandbox left nothing behind.\n'

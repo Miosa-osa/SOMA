@@ -10,7 +10,7 @@ set -euo pipefail
 TEST_REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 readonly TEST_REPO_ROOT
 readonly CHECK="$TEST_REPO_ROOT/scripts/check-workflows.sh"
-readonly E2E='      - scripts/end-to-end/**'
+readonly E2E='      - scripts/**'
 readonly KERNEL='      - kernel/**'
 
 FIXTURE_WORK="$(mktemp -d)"
@@ -19,11 +19,11 @@ trap 'rm -rf -- "$FIXTURE_WORK"' EXIT
 
 # Copies the workflows, rewrites one of them with an awk program, and runs the check on the copy.
 check_with() {
-    local workflow="$1" program="$2" tree="$FIXTURE_WORK/tree"
+    local workflow="$1" program="$2" assignment="${3:-unused=}" tree="$FIXTURE_WORK/tree"
     rm -rf -- "$tree"
     mkdir -p "$tree/.github"
     cp -R "$TEST_REPO_ROOT/.github/workflows" "$tree/.github/workflows"
-    awk -v e2e="$E2E" -v kernel="$KERNEL" "$program" \
+    awk -v e2e="$E2E" -v kernel="$KERNEL" -v "$assignment" "$program" \
         "$TEST_REPO_ROOT/.github/workflows/$workflow" >"$tree/.github/workflows/$workflow"
     SOMA_WORKFLOW_ROOT="$tree" "$CHECK" >/dev/null 2>"$FIXTURE_WORK/stderr"
 }
@@ -47,8 +47,8 @@ check_with rl-workload.yml '{ print }' || {
 }
 
 # The pull request never reaches the KVM job, so the path listed there alone starts nothing.
-refused 'an end to end path under pull_request only' \
-    'must list scripts/end-to-end/** in the paths of its push trigger' rl-workload.yml '
+refused 'the scripts under pull_request only' \
+    'must list scripts/** in the paths of its push trigger' rl-workload.yml '
     $0 == e2e { next }
     { print }
     $0 == "  pull_request:" { getline; print; print e2e }'
@@ -65,5 +65,29 @@ refused 'a kernel path under paths-ignore' \
     $0 == "  push:" { in_push = 1 }
     in_push && $0 == "    paths:" { print "    paths-ignore:"; in_push = 0; next }
     { print }'
+
+# A path listed and then negated does not start the workflow, however the negation is quoted.
+for negation in "'!kernel/**'" '"!kernel/**"' '!kernel/config-*'; do
+    refused "a kernel path negated by $negation" \
+        'negates a path in the paths of its push trigger, which must list kernel/**' ci.yml '
+        { print }
+        $0 == "  push:" { in_push = 1 }
+        in_push && $0 == kernel { print "      - " negation; in_push = 0 }' negation="$negation"
+done
+# The KVM job builds from the crates, so a push that changes only them has to reach it.
+refused 'the crates left out of the KVM workflow' \
+    'must list crates/** in the paths of its push trigger' rl-workload.yml '
+    $0 != "      - crates/**" { print }'
+
+# Every source push starts that workflow, so one that cancelled the run before it would stop the
+# KVM job and the release of a workload change.
+refused 'a run for main that the next push cancels' \
+    'must cancel a superseded run for a pull request only' rl-workload.yml '
+    /^  cancel-in-progress:/ { print "  cancel-in-progress: true"; next }
+    { print }'
+# The release step asks the history for the last workload change, which one commit cannot answer.
+refused 'an image job with a checkout one commit deep' \
+    'must check out the whole history in its image job' rl-workload.yml '
+    !/^ +fetch-depth: 0$/ { print }'
 
 printf 'workflow check contract passed\n'

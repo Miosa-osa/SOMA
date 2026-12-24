@@ -13,7 +13,13 @@
 #
 # Usage:
 #   end-to-end-check.sh [--image REF] [--work DIR] [--fs-tools DIR] [--expect REGEX]
-#                       [--with-host-setup] [--purge] [--command CMD ARG...]
+#                       [--with-host-setup] [--purge] [--accept-unverified CHECK[,CHECK]]
+#                       [--command CMD ARG...]
+#
+# It exits 0 when every stage passed and every cleanup check was made, 1 when a stage failed, 2 on
+# a usage or platform error, and 3 when every stage passed but a cleanup check could not be made.
+# --accept-unverified names the checks (processes, netns, nftables) this host is known to be unable
+# to show the caller, and a run that could not make one of those still exits 0 and says so.
 
 set -uo pipefail
 
@@ -41,6 +47,7 @@ EXPECT="^v[0-9]"
 GUEST_COMMAND=(/usr/local/bin/node --version)
 RUN_SETUP=0
 PURGE=0
+ACCEPT_UNVERIFIED=""
 DETAIL=""
 FIRST_FAILURE=""
 ENTRY=""
@@ -51,19 +58,24 @@ declare -a NAMES=() STATUSES=() DETAILS=() DURATIONS=()
 log() { printf '\n==> %s\n' "$1"; }
 die() { printf '%s\n' "$1" >&2; exit 2; }
 
+# Without errexit a `shift 2` with one argument left shifts nothing, and the loop never ends.
+valued() { (( $1 >= 2 )) || die "$2 needs a value"; }
 parse_args() {
     while (( $# > 0 )); do
         case "$1" in
-            --image) IMAGE="$2"; shift 2 ;;
-            --work) WORK="$2"; shift 2 ;;
-            --fs-tools) FS_TOOLS="$2"; shift 2 ;;
-            --expect) EXPECT="$2"; shift 2 ;;
+            --image) valued $# "$1"; IMAGE="$2"; shift 2 ;;
+            --work) valued $# "$1"; WORK="$2"; shift 2 ;;
+            --fs-tools) valued $# "$1"; FS_TOOLS="$2"; shift 2 ;;
+            --expect) valued $# "$1"; EXPECT="$2"; shift 2 ;;
+            --accept-unverified) valued $# "$1"; ACCEPT_UNVERIFIED="$2"; shift 2 ;;
             --with-host-setup) RUN_SETUP=1; shift ;;
             --purge) PURGE=1; shift ;;
             --command) shift; GUEST_COMMAND=("$@"); break ;;
             *) die "unknown argument: $1" ;;
         esac
     done
+    [[ ",${ACCEPT_UNVERIFIED//,/,,}," =~ ^(,(processes|netns|nftables)?,)*$ ]] ||
+        die "--accept-unverified takes processes, netns or nftables, not: $ACCEPT_UNVERIFIED"
     [[ -n "$WORK" ]] || WORK="$(mktemp -d "${TMPDIR:-/tmp}/soma-e2e.XXXXXXXX")"
     mkdir -p "$WORK" || die "cannot create the work directory $WORK"
     WORK="$(cd "$WORK" && pwd -P)"
@@ -275,7 +287,7 @@ main() {
     run_stage large_command stage_large_command
     run_stage cleanup_proof stage_cleanup_proof
     local status=0
-    summarize || status=1
+    summarize || status=$?
     # The prepared store, heads, and state root are large; the results and logs are the record.
     (( ! PURGE )) || rm -rf -- "$STORE" "$HEAD_DIR" "$STATE_ROOT" "$RUNNER_STATE"
     return "$status"

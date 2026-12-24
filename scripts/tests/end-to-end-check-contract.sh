@@ -139,11 +139,51 @@ if [[ "$(uname -s)" == Linux ]]; then
     }
     LOG_DIR="$WORK/logs" FIRST_FAILURE=""
     mkdir -p "$LOG_DIR"
-    closing="$(summarize | tail -1)"
+    # Unmade checks are not a pass: the run exits 3, apart from the checks the caller accepted.
+    summary_of() {
+        local status=0
+        ACCEPT_UNVERIFIED="$1" summarize >"$FIXTURE_WORK/summary" || status=$?
+        printf '%s\n' "$status"
+    }
+    [[ "$(summary_of '')" == 3 && "$(summary_of netns)" == 3 ]] || {
+        printf 'a run with unmade cleanup checks was a pass: %s\n' "$(cat "$FIXTURE_WORK/summary")" >&2
+        exit 1
+    }
+    grep -qx 'NOT VERIFIED: nftables. Run where it can be read, or pass --accept-unverified.' \
+        "$FIXTURE_WORK/summary" || {
+        printf 'the summary does not name the unmade check: %s\n' "$(cat "$FIXTURE_WORK/summary")" >&2
+        exit 1
+    }
+    grep -q '"first_failure":null,"cleanup_unverified":\["netns","nftables"\],' "$WORK/results.json" || {
+        printf 'the results do not name the unmade checks: %s\n' "$(cat "$WORK/results.json")" >&2
+        exit 1
+    }
+    [[ "$(summary_of nftables,netns)" == 0 ]] || {
+        printf 'accepted unmade checks were not accepted\n' >&2
+        exit 1
+    }
+    closing="$(tail -1 "$FIXTURE_WORK/summary")"
     [[ "$closing" == *'nothing is claimed about: netns, nftables.' ]] || {
         printf 'the summary claimed more than was verified: %s\n' "$closing" >&2
         exit 1
     }
+    FIRST_FAILURE=large_command
+    [[ "$(summary_of '')" == 1 ]] || { printf 'a failed stage did not exit 1\n' >&2; exit 1; }
+    FIRST_FAILURE=""
+    status=0
+    (parse_args --accept-unverified state_root) 2>/dev/null || status=$?
+    [[ "$status" -eq 2 ]] || { printf 'an unknown check to accept exited %s\n' "$status" >&2; exit 1; }
+    # An option whose value is missing is a usage error. It once shifted nothing and read itself
+    # again without end, so each gets ten seconds and no more.
+    for option in --accept-unverified --image --work --fs-tools --expect; do
+        status=0
+        timeout 10 bash -c 'source "$1"; shift; parse_args "$@"' _ \
+            "$TEST_REPO_ROOT/scripts/end-to-end-check.sh" --purge "$option" 2>/dev/null || status=$?
+        [[ "$status" -eq 2 ]] || {
+            printf '%s with no value exited %s\n' "$option" "$status" >&2
+            exit 1
+        }
+    done
     # Read the other way round, a first sample that failed must not turn every entry into a leak.
     probe before
     nft_tables() { printf 'table ip filter\n'; }

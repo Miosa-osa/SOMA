@@ -72,7 +72,7 @@ check_repository_contract() {
 
     local contract
     for contract in check-workflows end-to-end-check live-memory-resize persistence-gate \
-        prepare-generation kernel-build-check reproduce stepa-gate; do
+        prepare-generation kernel-build-check reproduce rl-workload-release stepa-gate; do
         log "${contract} contract tests"
         "${SCRIPT_DIR}/tests/${contract}-contract.sh"
     done

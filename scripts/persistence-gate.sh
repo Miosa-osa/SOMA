@@ -97,6 +97,20 @@ digest_of() {
     fi
 }
 
+# Compares the marker with what was written.
+# A read the adapter could not make is reported as that, with the adapter's own words on stderr,
+# and never as content that changed: the two have different causes and different fixes.
+expect_marker() {
+    local gate="$1" changed="$2" read_back
+    if ! read_back="$("$ADAPTER" read "$SANDBOX" "$MARKER")"; then
+        fail "$gate the adapter could not read the file back"
+        return
+    fi
+    if [[ "$read_back" != "$PAYLOAD" ]]; then
+        fail "$gate $changed"
+    fi
+}
+
 # Gate 1: write, stop, start on the same host, file present and process gone.
 gate_1() {
     printf '\n==> gate 1: write, stop, start, same host\n'
@@ -108,20 +122,18 @@ gate_1() {
         "setsid sleep 600 >/dev/null 2>&1 & echo \$! > /workspace/persistence-gate-pid" \
         || fail "gate 1 background process"
     local running
-    running="$("$ADAPTER" exec "$SANDBOX" "pgrep -f '[s]leep 600' || true" 2>/dev/null || true)"
+    running="$("$ADAPTER" exec "$SANDBOX" "pgrep -f '[s]leep 600' || true" || true)"
     if [[ -z "$running" ]]; then
         fail "gate 1 the background process was not running before the stop"
     fi
     step "$ADAPTER" stop "$SANDBOX" || { fail "gate 1 stop"; return; }
     step "$ADAPTER" start "$SANDBOX" || { fail "gate 1 start"; return; }
-    local read_back
-    read_back="$("$ADAPTER" read "$SANDBOX" "$MARKER" 2>/dev/null || true)"
-    if [[ "$read_back" != "$PAYLOAD" ]]; then
-        fail "gate 1 file content changed across stop and start"
-    fi
+    expect_marker "gate 1" "file content changed across stop and start"
+    # An exec that failed found no process either, and says nothing about whether one survived.
     local survivors
-    survivors="$("$ADAPTER" exec "$SANDBOX" "pgrep -f '[s]leep 600' || true" 2>/dev/null || true)"
-    if [[ -n "$survivors" ]]; then
+    if ! survivors="$("$ADAPTER" exec "$SANDBOX" "pgrep -f '[s]leep 600' || true")"; then
+        fail "gate 1 the adapter could not look for a surviving process"
+    elif [[ -n "$survivors" ]]; then
         fail "gate 1 a process survived the stop"
     fi
 }
@@ -133,11 +145,7 @@ gate_2() {
     step "$ADAPTER" stop "$SANDBOX" || { fail "gate 2 stop"; return; }
     step "$ADAPTER" reboot "$HOST" || { fail "gate 2 reboot"; return; }
     step "$ADAPTER" start "$SANDBOX" || { fail "gate 2 start"; return; }
-    local read_back
-    read_back="$("$ADAPTER" read "$SANDBOX" "$MARKER" 2>/dev/null || true)"
-    if [[ "$read_back" != "$PAYLOAD" ]]; then
-        fail "gate 2 the sidecar rebuild did not recover the volume"
-    fi
+    expect_marker "gate 2" "the sidecar rebuild did not recover the volume"
 }
 
 # Gate 3: a running sandbox survives a soma-api restart with its file present.
@@ -146,15 +154,11 @@ gate_3() {
     step "$ADAPTER" write "$SANDBOX" "$MARKER" "$PAYLOAD" || { fail "gate 3 write"; return; }
     step "$ADAPTER" api-restart "$HOST" || { fail "gate 3 api-restart"; return; }
     local answer
-    answer="$("$ADAPTER" exec "$SANDBOX" 'echo alive' 2>/dev/null || true)"
+    answer="$("$ADAPTER" exec "$SANDBOX" 'echo alive' || true)"
     if [[ "$answer" != *alive* ]]; then
         fail "gate 3 exec did not answer after the api restart"
     fi
-    local read_back
-    read_back="$("$ADAPTER" read "$SANDBOX" "$MARKER" 2>/dev/null || true)"
-    if [[ "$read_back" != "$PAYLOAD" ]]; then
-        fail "gate 3 the file did not survive the api restart"
-    fi
+    expect_marker "gate 3" "the file did not survive the api restart"
 }
 
 case "$GATE" in

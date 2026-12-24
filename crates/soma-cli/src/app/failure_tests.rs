@@ -11,10 +11,8 @@ use soma_local::{LocalFailureKind, MachineHosting};
 
 use crate::exit::ProcessExit;
 
-use super::{
-    backend_failure_details, failure_details, local_failure, managed_failure, not_hosted,
-    stop_failure,
-};
+use super::super::operation::stopped;
+use super::{backend_failure_details, failure_details, local_failure, managed_failure, not_hosted};
 
 #[path = "failure_tests/abandoned.rs"]
 mod abandoned;
@@ -134,6 +132,17 @@ fn a_failed_cleanup_is_never_reported_as_the_guest_running_out_of_time() {
     }
 }
 
+/// A launch that a destroy or a stop claimed is over, and the identical create is then answered
+/// with its recorded failure, so it is a conflict and never something to send again.
+#[test]
+fn a_launch_a_termination_claimed_is_a_settled_conflict() {
+    let (body, exit) = failure_details(RunFailureKind::LaunchClaimed);
+
+    assert_eq!(body.code, "state_conflict");
+    assert!(!body.retryable);
+    assert_eq!(exit, ProcessExit::Conflict);
+}
+
 /// The recovery that finds an interrupted command destroys the sandbox it ran in.
 #[test]
 fn an_interrupted_command_is_neither_retryable_nor_a_guest_exit() {
@@ -144,17 +153,19 @@ fn an_interrupted_command_is_neither_retryable_nor_a_guest_exit() {
 }
 
 /// A stop that finds a command its process abandoned is told to send the stop again, and the
-/// identical stop is then recorded. The failure is the engine's own, so this fails when either
-/// the answer or what the answer promises changes.
+/// identical stop is then answered as stopped. Both answers are the engine's own, read through the
+/// function the command line answers every stop with, so this fails when the engine's answer, the
+/// stop's own table, or the choice of that table for a stop changes.
 #[test]
 fn a_stop_told_to_send_again_is_recorded_when_it_is_sent_again() {
     let mut engine = abandoned::engine_after_an_abandoned_command();
     let stop = soma::StopMachineRequest::new(abandoned::operation('5'), instance());
 
-    let failure = engine
-        .stop_machine(stop.clone())
-        .expect_err("the first stop finds the abandoned command");
-    let first = stop_failure("machine.stop", instance(), &failure);
+    let first = stopped(
+        "machine.stop",
+        instance(),
+        engine.stop_machine(stop.clone()),
+    );
     let error = first.response.error().expect("a refusal carries an error");
     assert_eq!(error.code, "guest_interrupted");
     assert!(error.retryable, "the identical stop succeeds");
@@ -164,11 +175,15 @@ fn a_stop_told_to_send_again_is_recorded_when_it_is_sent_again() {
     );
     assert_eq!(first.exit, ProcessExit::BackendFailure);
 
-    let stopped = engine
-        .stop_machine(stop)
-        .expect("the stop the caller was told to send again is recorded");
+    let again = stopped("machine.stop", instance(), engine.stop_machine(stop));
+    assert!(again.response.error().is_none(), "the second stop is done");
+    assert_eq!(again.exit, ProcessExit::Success);
     assert_eq!(
-        stopped.receipt().terminal_status(),
+        again
+            .response
+            .receipt()
+            .expect("a stop carries its receipt")
+            .terminal_status(),
         &soma::TerminalStatus::Stopped
     );
 }
