@@ -4,7 +4,9 @@ use std::fs::File;
 use std::sync::mpsc::{Receiver, Sender};
 
 use soma_guest::HostLaunchMaterial;
-use soma_kvm::x86_64::{NetworkAttachment, RestoreRequest, SandboxConfig, SandboxMachine, restore};
+use soma_kvm::x86_64::{
+    NetworkAttachment, RestoreRequest, SandboxConfig, SandboxMachine, SuspendAdmission, restore,
+};
 
 use super::super::pending::PendingActivation;
 use super::super::session::{Request, Response, SessionError};
@@ -171,8 +173,9 @@ fn serve_restore(
         responses,
         &reads,
     );
-    if let Ok(Ending::Suspended(target)) = &outcome {
+    if let Ok(Ending::Suspended(target, admission)) = &outcome {
         let read = (suspend_disks, args.generation, args.contract);
+        let target = (&**target, *admission);
         answer_suspension(&mut restored.machine, target, read, responses);
     }
     report(restored.machine, &outcome, responses, args.instance);
@@ -229,7 +232,7 @@ fn duplicate(disks: &soma_kvm::x86_64::SandboxDisks) -> std::io::Result<SuspendD
 /// Reads a suspended machine into its target and answers the owner with the result.
 fn answer_suspension(
     machine: &mut SandboxMachine,
-    target: &super::super::session::SuspendTarget,
+    target: (&super::super::session::SuspendTarget, SuspendAdmission),
     read: (SuspendDisks, [u8; 32], soma_kvm::contract::MachineContract),
     responses: &Sender<Response>,
 ) {

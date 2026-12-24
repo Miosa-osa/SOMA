@@ -4,6 +4,7 @@ use std::fs::File;
 use std::time::Instant;
 
 use super::super::artifacts::SnapshotPaths;
+use super::SuspendAdmission;
 use crate::snapshot::Digest;
 
 /// How a capture learns that the guest agent is parked and the machine may be read.
@@ -15,7 +16,8 @@ pub enum CapturePoint {
     /// A suspension (ADR 0034): the caller already holds the agent's authenticated Suspend
     /// acknowledgement, which the agent sends only after taking the link down and flushing the
     /// overlay. The session is retired with it, so the machine is read without a console wait.
-    Acknowledged,
+    /// The admission was taken before the guest was asked.
+    Acknowledged(SuspendAdmission),
 }
 
 /// Everything a capture needs beyond the running machine itself.

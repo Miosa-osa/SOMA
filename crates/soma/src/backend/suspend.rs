@@ -49,6 +49,7 @@ pub enum SuspendObservation {
     /// The machine was read into the staging directory and no longer runs.
     Suspended,
     /// Refused with nothing sent: the Instance cannot be suspended (its guest agent is too old,
-    /// or its machine was not restored from a snapshot). It runs exactly as before.
+    /// or its machine is paused, was not restored from a snapshot, serves a volume, or holds or
+    /// was offered memory beyond its boot size). The machine is as it was before.
     Refused,
 }

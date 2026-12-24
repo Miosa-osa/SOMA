@@ -109,8 +109,9 @@ pub enum Response {
     Halted,
     /// The machine was read into its Suspension members and released.
     Suspended(Box<soma_kvm::x86_64::CaptureOutcome>),
-    /// Suspend was refused with nothing sent: this guest's agent is below API level 4, or the
-    /// machine was cold booted. The session is untouched.
+    /// Suspend was refused with nothing sent to suspend the guest: its agent is below API level 5,
+    /// or a capture of the machine could only fail. The session is still usable. A paused machine
+    /// answers `GuestPaused` instead.
     SuspendRefused,
     /// The session failed and the thread is ending.
     Failed(SessionError),

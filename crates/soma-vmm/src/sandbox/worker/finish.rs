@@ -7,7 +7,7 @@
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
-use soma_kvm::x86_64::SandboxMachine;
+use soma_kvm::x86_64::{SandboxMachine, SuspendAdmission};
 
 use super::super::session::{EXIT_GRACE, Response, SessionError};
 
@@ -22,7 +22,7 @@ pub enum Ending {
     Aborted,
     /// The guest acknowledged Suspend and is parked; the machine is read into the target and then
     /// released by the caller, which alone holds it mutably.
-    Suspended(Box<super::super::session::SuspendTarget>),
+    Suspended(Box<super::super::session::SuspendTarget>, SuspendAdmission),
     /// The guest ended the machine itself, shut down or restarted from inside.
     GuestEnded(soma_kvm::x86_64::GuestEnd),
 }
@@ -42,7 +42,7 @@ pub fn report(
     match outcome {
         // The machine was paused and read, and the owner already has the Suspension's members;
         // only the release is left, and nobody waits on it.
-        Ok(Ending::Suspended(_)) => drop(sandbox.finish(grace)),
+        Ok(Ending::Suspended(..)) => drop(sandbox.finish(grace)),
         Ok(Ending::Aborted) => {
             // The owner is answered once the guest can no longer run, and the release it would
             // otherwise wait on, which is closing the VM and returning its memory, happens after.
@@ -77,7 +77,7 @@ const fn exit_grace(outcome: &Result<Ending, SessionError>) -> Duration {
         Ok(
             Ending::Aborted
             | Ending::ReleasedWhilePaused
-            | Ending::Suspended(_)
+            | Ending::Suspended(..)
             | Ending::GuestEnded(_),
         ) => Duration::ZERO,
         Ok(Ending::ShutDown) | Err(_) => EXIT_GRACE,

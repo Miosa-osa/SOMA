@@ -36,10 +36,26 @@ pub(super) fn next(machine: &SandboxMachine, requests: &Receiver<Request>) -> Ne
 }
 
 /// Whether a paused machine refuses `request`: only pause, resume and the two ends reach it.
-pub(super) fn refused_while_paused(machine: &SandboxMachine, request: &Request) -> bool {
-    machine.is_paused()
+pub(super) fn refused_while_paused(paused: bool, request: &Request) -> bool {
+    paused
         && !matches!(
             request,
             Request::Pause | Request::Resume | Request::Shutdown | Request::Abort
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::session::SuspendTarget;
+    use super::*;
+
+    #[test]
+    fn a_suspend_never_reaches_a_paused_guest() {
+        let suspend = Request::Suspend(Box::new(SuspendTarget {
+            directory: std::path::PathBuf::new(),
+        }));
+        assert!(refused_while_paused(true, &suspend));
+        assert!(!refused_while_paused(false, &suspend));
+        assert!(!refused_while_paused(true, &Request::Resume));
+    }
 }

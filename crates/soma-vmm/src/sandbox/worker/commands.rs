@@ -16,6 +16,7 @@ use super::super::io::HostIo;
 use super::super::memory;
 use super::super::session::{Completed, Request, Response, SessionError};
 use super::Ending;
+use super::suspend::{self, Step};
 use super::wait::{self, Next};
 use super::{files, pty};
 
@@ -44,7 +45,7 @@ pub(super) fn serve_commands(
             Next::GuestEnded(end) => return Ok(Ending::GuestEnded(end)),
             Next::Closed => break,
         };
-        if wait::refused_while_paused(machine, &request) {
+        if wait::refused_while_paused(machine.is_paused(), &request) {
             responses
                 .send(Response::GuestPaused)
                 .map_err(|_| SessionError::Gone)?;
@@ -118,23 +119,17 @@ pub(super) fn serve_commands(
             Request::Checkpoint(job) => workspace.checkpoint(&job, machine),
             Request::Shutdown => break,
             Request::Suspend(target) => {
-                // Plugged memory lives outside the memory object a capture reads, so a machine
-                // that grew is refused here, before the guest is told anything; asking it to
-                // suspend first would end it on a capture that must fail.
-                let grown = memory::level(&memory::device_of(machine)).plugged_bytes > 0;
-                match suspend(
-                    repaired,
-                    target,
-                    suspendable && !grown && !workspace.is_offline(),
-                    &mut guest_api,
-                    responses,
-                )? {
-                    SuspendStep::Refused(untouched) => {
+                let admission = (suspendable && !workspace.is_offline())
+                    .then(|| suspend::admit(machine))
+                    .flatten();
+                match suspend::ask(repaired, admission, &mut guest_api, responses)? {
+                    Step::Refused(untouched) => {
                         repaired = *untouched;
                         continue;
                     }
-
-                    SuspendStep::Suspended(ending) => return Ok(ending),
+                    Step::Acknowledged(admission) => {
+                        return Ok(Ending::Suspended(target, admission));
+                    }
                 }
             }
             // The guest is not told. The session is abandoned with the machine, which the
@@ -254,42 +249,4 @@ fn stream_command<'a>(
         })))
         .map_err(|_| SessionError::Gone)?;
     Ok(repaired)
-}
-
-/// What one Suspend request left: the untouched session, or the ending that leaves the loop.
-enum SuspendStep<'a> {
-    Refused(Box<RepairedHostControl<HostIo<'a>>>),
-    Suspended(Ending),
-}
-
-/// Suspends the session, or refuses with nothing sent and hands the untouched session back.
-///
-/// A guest without the integrated suspension capability could poison its session, and a cold-booted
-/// machine has no snapshot to resume into, so either is answered `SuspendRefused` instead.
-fn suspend<'a>(
-    repaired: RepairedHostControl<HostIo<'a>>,
-    target: Box<super::super::session::SuspendTarget>,
-    suspendable: bool,
-    guest_api: &mut Option<GuestApi>,
-    responses: &Sender<Response>,
-) -> Result<SuspendStep<'a>, SessionError> {
-    let (repaired, level) = if suspendable {
-        let (next, level) = repaired
-            .ensure_guest_api(guest_api, || files::nonce_text(&fresh16()).into_bytes())
-            .map_err(|_| SessionError::Execute)?;
-        (next, Some(level))
-    } else {
-        (repaired, None)
-    };
-    if !level.is_some_and(GuestApi::has_suspend) {
-        responses
-            .send(Response::SuspendRefused)
-            .map_err(|_| SessionError::Gone)?;
-        return Ok(SuspendStep::Refused(Box::new(repaired)));
-    }
-    let operation = OperationId::new(fresh16()).map_err(|_| SessionError::Execute)?;
-    repaired
-        .suspend(operation)
-        .map_err(|_| SessionError::Suspend)?;
-    Ok(SuspendStep::Suspended(Ending::Suspended(target)))
 }

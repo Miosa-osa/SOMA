@@ -8,7 +8,7 @@ use std::time::Duration;
 use soma_guest::{GuestCommand, OutputSource, TerminalStatus};
 
 use super::session::{Completed, Request, Response};
-use super::{Session, SessionError};
+use super::{Session, SessionError, SuspendTarget, Suspension};
 
 fn command() -> GuestCommand {
     GuestCommand::new(b"/bin/true".to_vec(), Vec::new(), 1_000, 1 << 20).expect("command")
@@ -211,6 +211,8 @@ fn a_paused_session_refuses_guest_operations_and_remains_usable_for_lifecycle_re
         replies.send(Response::Paused).unwrap();
         assert!(matches!(received_requests.recv(), Ok(Request::Execute(_))));
         replies.send(Response::GuestPaused).unwrap();
+        assert!(matches!(received_requests.recv(), Ok(Request::Suspend(_))));
+        replies.send(Response::GuestPaused).unwrap();
         assert!(matches!(received_requests.recv(), Ok(Request::Pause)));
         replies.send(Response::Paused).unwrap();
         assert!(matches!(received_requests.recv(), Ok(Request::Resume)));
@@ -234,6 +236,12 @@ fn a_paused_session_refuses_guest_operations_and_remains_usable_for_lifecycle_re
         session.execute(command(), Duration::from_secs(5)).err(),
         Some(SessionError::GuestPaused)
     );
+    assert!(session.is_usable());
+    // A suspension that failed instead would have the engine destroy the paused sandbox.
+    let target = SuspendTarget {
+        directory: std::path::PathBuf::new(),
+    };
+    assert!(matches!(session.suspend(target), Ok(Suspension::Refused)));
     assert!(session.is_usable());
     session.pause().expect("replay the completed pause");
     session.resume().expect("resume the original machine");

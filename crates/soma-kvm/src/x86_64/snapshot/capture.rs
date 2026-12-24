@@ -33,23 +33,14 @@ use crate::x86_64::{
 // no ordering, so keeping it apart is what stops the read order below being read as part of it.
 use manifest::{Parts, build};
 
+pub(super) mod admission;
 pub(super) mod manifest;
 mod members;
 
-/// Generation and suspension artifacts do not contain the durable volume's data.
-pub(super) fn require_placeholder_volume(
-    bus: &crate::virtio::MmioBus,
-) -> Result<(), SnapshotError> {
-    if bus
-        .volume()
-        .is_some_and(|volume| !volume.device().is_placeholder())
-    {
-        return Err(SnapshotError::VolumeNotPlaceholder);
-    }
-    Ok(())
-}
 mod request;
 
+pub use admission::SuspendAdmission;
+use admission::{require_placeholder_volume, retire_ingress};
 pub use request::{CaptureOutcome, CapturePoint, CaptureRequest};
 
 /// Captures `sandbox` at the repair point and publishes the snapshot.
@@ -76,7 +67,7 @@ pub fn capture(
                     "the guest agent never announced the disconnected repair point",
                 ))?
         }
-        CapturePoint::Acknowledged => Instant::now(),
+        CapturePoint::Acknowledged(_) => Instant::now(),
     };
     // The watched line carries the pinned agent's own prefix, so it proves both that the
     // Generation's agent is the code that ran and that it parked in the launch-page wait
@@ -84,13 +75,9 @@ pub fn capture(
     // agent's authenticated acknowledgement, which only the Instance's own agent can send.
     quiesced.prove(QuiescePrecondition::GenerationAgentBooted)?;
     quiesced.prove(QuiescePrecondition::RepairPointReached)?;
-    let suspension = matches!(request.point, CapturePoint::Acknowledged);
+    let suspension = matches!(request.point, CapturePoint::Acknowledged(_));
     if suspension {
-        sandbox
-            .bus()
-            .vsock_mut()
-            .device_mut()
-            .retire_for_suspension();
+        retire_ingress(&mut sandbox.bus());
     }
     quiesce::prove_no_ingress(&sandbox.bus())?;
     quiesced.prove(QuiescePrecondition::IngressDisabled)?;
@@ -109,7 +96,7 @@ pub fn capture(
     quiesce::drain(&mut bus, &paused.memory)?;
     // The final drain may have taken the guest's last packets on the retired connection.
     if suspension {
-        bus.vsock_mut().device_mut().retire_for_suspension();
+        retire_ingress(&mut bus);
     }
     quiesce::prove_queues_quiescent(&mut bus, &paused.memory)?;
     let posted = quiesce::posted(&mut bus, &paused.memory);

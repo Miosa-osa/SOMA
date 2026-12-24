@@ -1,8 +1,9 @@
 //! Suspending a session's sandbox (ADR 0034): the guest retires its session and parks, the
 //! machine is read into a Suspension's plaintext members, and the machine is released.
 //!
-//! A refusal changes nothing: a guest below API level 4, or a cold-booted machine, is answered
-//! before anything reaches it, and the session stays exactly as usable as it was. Anything else
+//! A refusal changes nothing: a guest below API level 5, a paused or cold-booted machine, and a machine
+//! that serves a volume or holds or was offered resized memory are answered before the guest is
+//! asked to suspend, and the session stays exactly as usable as it was. Anything else
 //! ends the session, because after an acknowledged Suspend the guest no longer holds it.
 
 use std::time::Duration;
@@ -41,7 +42,8 @@ impl Session {
             .send(Request::Suspend(Box::new(target)))
             .map_err(|_| SessionError::Gone)?;
         match self.await_response(SUSPEND_CEILING) {
-            Ok(Response::SuspendRefused) => Ok(Suspension::Refused),
+            // A paused guest cannot retire its session, and was asked nothing: it stays paused.
+            Ok(Response::SuspendRefused | Response::GuestPaused) => Ok(Suspension::Refused),
             Ok(Response::Suspended(captured)) => {
                 self.poisoned = true;
                 self.join();

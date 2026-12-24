@@ -1,0 +1,110 @@
+use std::collections::VecDeque;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
+
+use soma_guest::{
+    ControlIo, GuestControl, GuestLaunchMaterial, GuestRequest, HostControl, HostControlIo,
+    HostLaunchMaterial, LAUNCH_PAGE_SIZE, LaunchNetwork, OperationId,
+};
+
+use super::{Response, Step, ask};
+
+/// One end of an in-memory control connection.
+struct MemoryIo {
+    incoming: Receiver<Vec<u8>>,
+    outgoing: Sender<Vec<u8>>,
+    buffered: VecDeque<u8>,
+}
+
+impl ControlIo for MemoryIo {
+    type Error = ();
+
+    fn read_exact(&mut self, bytes: &mut [u8], deadline: Instant) -> Result<(), ()> {
+        while self.buffered.len() < bytes.len() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            self.buffered
+                .extend(self.incoming.recv_timeout(left).map_err(|_| ())?);
+        }
+        for byte in bytes {
+            *byte = self.buffered.pop_front().ok_or(())?;
+        }
+        Ok(())
+    }
+
+    fn write_all(&mut self, bytes: &[u8], _deadline: Instant) -> Result<(), ()> {
+        self.outgoing.send(bytes.to_vec()).map_err(|_| ())
+    }
+
+    fn poison(&mut self) {}
+}
+
+impl HostControlIo for MemoryIo {
+    fn commit_repair(&mut self, _deadline: Instant) -> Result<(), ()> {
+        Ok(())
+    }
+}
+
+fn pair() -> (MemoryIo, MemoryIo) {
+    let (host_out, guest_in) = mpsc::channel();
+    let (guest_out, host_in) = mpsc::channel();
+    let end = |incoming, outgoing| MemoryIo {
+        incoming,
+        outgoing,
+        buffered: VecDeque::new(),
+    };
+    (end(host_in, host_out), end(guest_in, guest_out))
+}
+
+#[test]
+fn a_machine_that_was_not_admitted_is_refused_and_its_session_goes_on() {
+    let network = LaunchNetwork::new(
+        3,
+        1,
+        [0x02, 0, 0, 0, 0, 1],
+        [10, 0, 0, 2],
+        24,
+        [10, 0, 0, 1],
+        [10, 0, 0, 1],
+        1,
+    )
+    .expect("network");
+    let mut page = [0_u8; LAUNCH_PAGE_SIZE];
+    let host = HostLaunchMaterial::generate([0x2c; 32], [1; 16], [2; 16], network)
+        .expect("host material")
+        .deliver_with(|bytes| {
+            page.copy_from_slice(bytes);
+            Ok::<(), ()>(())
+        })
+        .expect("delivery");
+    let guest = GuestLaunchMaterial::take_from_page(&mut page)
+        .expect("guest material")
+        .reseed_with(|_| Ok::<(), ()>(()))
+        .expect("entropy");
+    let (host_io, guest_io) = pair();
+    let deadline = Instant::now() + Duration::from_mins(1);
+    let guest = std::thread::spawn(move || {
+        let guest = GuestControl::connect(guest, guest_io, deadline).expect("guest session");
+        let (guest, _) = guest.next_request(deadline).expect("prepare");
+        let guest = guest.repair_complete(deadline).expect("repaired");
+        // The first request after the refusal: neither a probe nor a Suspend came before it.
+        let (guest, request) = guest.next_request(deadline).expect("a next request");
+        assert!(matches!(request, GuestRequest::Shutdown { .. }));
+        guest.shutdown_ack(deadline).expect("acknowledged");
+    });
+    let repaired = HostControl::connect(host, host_io)
+        .expect("host session")
+        .prepare()
+        .expect("repair");
+
+    let (responses, answers) = mpsc::channel();
+    let step = ask(repaired, None, &mut None, &responses).expect("an answer");
+
+    assert!(matches!(answers.try_recv(), Ok(Response::SuspendRefused)));
+    let Step::Refused(repaired) = step else {
+        panic!("a machine that was not admitted was suspended");
+    };
+    repaired
+        .shutdown(OperationId::new([7; 16]).expect("operation"))
+        .expect("the session still answers");
+    guest.join().expect("guest");
+}
