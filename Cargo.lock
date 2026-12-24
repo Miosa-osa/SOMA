@@ -1492,6 +1492,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "quinn",
+ "rustix",
  "rustls",
  "rustls-pki-types",
  "serde",
