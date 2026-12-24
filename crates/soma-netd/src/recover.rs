@@ -15,12 +15,20 @@
 //! kernel, but the socket that reserved its host endpoint belonged to the previous process. The
 //! host port each publication resolved is recorded beside the assignment, so a start binds every
 //! endpoint again before it serves a claim, and the restored base admits the same mappings.
+//!
+//! An endpoint that could not be bound because no socket could be had, as when the process is
+//! out of descriptors, is different from one another process holds: the port is free, so a later
+//! claim could reserve it and install a second translation behind the first. Such an assignment
+//! is reported as starved, and the daemon takes no publishing claim until it is bound or
+//! released.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+use soma::PortPublication;
 
 use crate::{
-    AssignmentRecord, Broker, BundleId, BundleNames, CleanupGeneration, Error, PortReservation,
-    PublishedPort, SandboxRuleset, ingress, namespace::NetNamespace, nft, sysctl,
+    AssignmentRecord, Broker, BundleId, BundleNames, CleanupGeneration, Error, Ledger,
+    PortReservation, PublishedPort, SandboxRuleset, ingress, namespace::NetNamespace, nft, sysctl,
 };
 
 /// What a start did with the bundles it found.
@@ -72,7 +80,7 @@ fn restore_one(broker: &Broker, record: &AssignmentRecord) -> Result<(), Error> 
         .ok_or(Error::InvalidState("lease index"))?;
     // A record whose resolved ports are unknown renders without them: the base still denies
     // egress, which is what this restore is for.
-    let published = resolved_ports(broker, record)
+    let published = resolved_ports(broker.ledger(), record)
         .and_then(|ports| {
             let publications = record.intent.publications().iter().zip(ports);
             publications
@@ -105,9 +113,9 @@ fn cut_forwarding(broker: &Broker, record: &AssignmentRecord) -> Result<(), Erro
 ///
 /// A record written before resolved ports were recorded is still answered when every
 /// publication named its port; one with an automatic port cannot be.
-fn resolved_ports(broker: &Broker, record: &AssignmentRecord) -> Result<Vec<u16>, Error> {
+fn resolved_ports(ledger: &Ledger, record: &AssignmentRecord) -> Result<Vec<u16>, Error> {
     let publications = record.intent.publications();
-    if let Some(ports) = broker.ledger().ports(record.bundle, record.generation)? {
+    if let Some(ports) = ledger.ports(record.bundle, record.generation)? {
         return if ports.len() == publications.len() {
             Ok(ports)
         } else {
@@ -132,6 +140,17 @@ pub(crate) struct Rebound {
     pub(crate) held: BTreeMap<(BundleId, CleanupGeneration), Vec<PortReservation>>,
     /// Bundles with a publication whose host endpoint could not be bound again.
     pub(crate) failed: Vec<String>,
+    /// The assignments among `failed` whose endpoint is not known to be held by anyone: the
+    /// kernel gave no socket to bind it with, so the port is free and has no owner.
+    pub(crate) starved: BTreeSet<(BundleId, CleanupGeneration)>,
+}
+
+/// How one host endpoint is bound: the publication and the port it resolved.
+pub(crate) type Reserve<'a> = &'a dyn Fn(&PortPublication, u16) -> Result<PortReservation, Error>;
+
+/// Whether a failed bind left the port free: the kernel refused the socket, not the port.
+pub(crate) const fn left_unowned(error: &Error) -> bool {
+    matches!(error, Error::Kernel { .. })
 }
 
 /// Binds the host endpoint of every publication an unreleased assignment still translates.
@@ -139,29 +158,39 @@ pub(crate) struct Rebound {
 /// # Errors
 ///
 /// Returns a ledger read failure; nothing is bound then.
-pub(crate) fn rebind_publications(broker: &Broker) -> Result<Rebound, Error> {
+pub(crate) fn rebind_publications(ledger: &Ledger, reserve: Reserve<'_>) -> Result<Rebound, Error> {
     let mut rebound = Rebound::default();
-    for record in broker.ledger().unreleased()? {
-        let publications = record.intent.publications();
-        if publications.is_empty() {
+    for record in ledger.unreleased()? {
+        if record.intent.publications().is_empty() {
             continue;
         }
-        let held = resolved_ports(broker, &record).and_then(|ports| {
-            let endpoints = publications.iter().zip(ports);
-            endpoints
-                .map(|(publication, port)| ingress::reserve_at(publication, port))
-                .collect::<Result<Vec<PortReservation>, Error>>()
-        });
-        match held {
+        let slot = (record.bundle, record.generation);
+        match rebind_one(ledger, &record, reserve) {
             Ok(held) => {
-                rebound
-                    .held
-                    .insert((record.bundle, record.generation), held);
+                rebound.held.insert(slot, held);
             }
-            Err(_) => rebound.failed.push(record.bundle.short_hex()),
+            Err(error) => {
+                if left_unowned(&error) {
+                    rebound.starved.insert(slot);
+                }
+                rebound.failed.push(record.bundle.short_hex());
+            }
         }
     }
     Ok(rebound)
+}
+
+/// Binds every host endpoint of one assignment, or none of them.
+pub(crate) fn rebind_one(
+    ledger: &Ledger,
+    record: &AssignmentRecord,
+    reserve: Reserve<'_>,
+) -> Result<Vec<PortReservation>, Error> {
+    let ports = resolved_ports(ledger, record)?;
+    let endpoints = record.intent.publications().iter().zip(ports);
+    endpoints
+        .map(|(publication, port)| reserve(publication, port))
+        .collect()
 }
 
 impl Broker {

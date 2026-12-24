@@ -22,6 +22,10 @@ pub struct PublishedPort {
 
 impl PublishedPort {
     /// Builds one mapping; `bind` is `None` when the request named the IPv4 wildcard.
+    ///
+    /// The unspecified address is the wildcard however it is passed, so a mapping never holds
+    /// it as an address: rendered as a destination it would select nothing, and the published
+    /// port would be reserved and reported without ever being reachable.
     #[must_use]
     pub const fn new(
         bind: Option<Ipv4Addr>,
@@ -30,6 +34,10 @@ impl PublishedPort {
         guest_port: u16,
         protocol: TransportProtocol,
     ) -> Self {
+        let bind = match bind {
+            Some(address) if address.is_unspecified() => None,
+            other => other,
+        };
         Self {
             bind,
             host_port,

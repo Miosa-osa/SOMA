@@ -96,6 +96,7 @@ fn a_released_pair_is_pruned_after_its_retention_unless_the_kernel_still_names_i
             .released
     );
     let short = released.bundle.short_hex();
+    assert!(ledger.names_short(&short).expect("the names are read here"));
     let named = |name: &str| name == short;
     assert_eq!(
         ledger.prune_released(std::time::Duration::ZERO, &named),
@@ -138,5 +139,62 @@ fn a_pair_caught_half_pruned_is_never_seen_as_unreleased() {
     assert_eq!(
         ledger.record_release(released.bundle, released.generation),
         Err(Error::NotAssigned)
+    );
+}
+
+/// Kernel objects are named by the short form alone, and the answer is asked for every bundle
+/// built, so it must not cost a listing of every record the host still holds.
+#[test]
+fn a_short_name_is_answered_from_the_names_the_ledger_wrote_after_one_listing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("ledger");
+    let ledger = Ledger::open(&root).expect("ledger");
+    let before = record(4, 33);
+    ledger.record_assignment(&before).expect("recorded");
+    assert!(
+        ledger
+            .names_short(&before.bundle.short_hex())
+            .expect("read")
+    );
+    assert!(!ledger.names_short("0a0b0c0d").expect("unknown"));
+
+    let mut after = record(5, 34);
+    after.bundle = BundleId::new([9; 16]).expect("id");
+    ledger.record_assignment(&after).expect("recorded");
+    assert!(
+        ledger
+            .names_short(&after.bundle.short_hex())
+            .expect("known"),
+        "a record written after the listing is known the moment its file exists"
+    );
+
+    // With the directory out of reach a listing would fail, so these answers are not listings.
+    fs::rename(&root, dir.path().join("moved")).expect("moved");
+    assert_eq!(ledger.names_short(&before.bundle.short_hex()), Ok(true));
+    assert_eq!(ledger.names_short(&after.bundle.short_hex()), Ok(true));
+    assert_eq!(ledger.names_short("0a0b0c0d"), Ok(false));
+}
+
+#[test]
+fn a_release_marker_an_interrupted_prune_left_alone_is_removed_by_the_next() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ledger = Ledger::open(dir.path()).expect("ledger");
+    let released = record(4, 33);
+    ledger.record_assignment(&released).expect("recorded");
+    ledger
+        .record_release(released.bundle, released.generation)
+        .expect("released");
+    let short = released.bundle.short_hex();
+    assert!(ledger.names_short(&short).expect("read"));
+    fs::remove_file(ledger.path(released.bundle, released.generation, "assigned"))
+        .expect("assignment removed");
+    assert_eq!(
+        ledger.prune_released(std::time::Duration::ZERO, &|_| false),
+        Ok(1)
+    );
+    assert_eq!(fs::read_dir(dir.path()).expect("dir").count(), 0);
+    assert!(
+        !ledger.names_short(&short).expect("answered"),
+        "a pruned bundle's short name is free for a new bundle"
     );
 }

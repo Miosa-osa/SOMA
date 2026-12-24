@@ -7,20 +7,17 @@
 //! The ledger's released records are also pruned here, at start and then for as long as the
 //! broker serves.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::Duration,
-};
+use std::{collections::BTreeSet, time::Duration};
 
 use crate::{
-    Broker, BundleNames, Error, PortReservation, Step, link,
+    Broker, BundleNames, Error, Step, ingress, link,
     namespace::NetNamespace,
     nft,
     reconcile::{MAX_REAP_PER_START, ReapPlan, reap_plan},
     recover::{rebind_publications, restore_base_rulesets},
 };
 
-use super::{Slot, State};
+use super::{State, endpoints::Endpoints};
 
 /// How long a released record is kept, so a peer that lost its reply can still replay the
 /// release and be answered from it.
@@ -103,9 +100,13 @@ pub(super) fn reap(broker: &Broker, plan: ReapPlan) {
 /// Binds again the host endpoint of every published port a previous process left translating.
 ///
 /// Without this the endpoint has no owner, and a later claim could reserve the same port and
-/// install a second translation behind the first.
-pub(super) fn rebind(broker: &Broker) -> BTreeMap<Slot, Vec<PortReservation>> {
-    match rebind_publications(broker) {
+/// install a second translation behind the first. An endpoint another process holds cannot be
+/// taken by a later claim either, so it is only reported. One that could not be bound for want
+/// of a socket is free, so publishing claims are refused until it is bound or released; if the
+/// ledger cannot be read at all, the broker does not know what is published and refuses them
+/// the same way until it can.
+pub(super) fn rebind(broker: &Broker) -> Endpoints {
+    match rebind_publications(broker.ledger(), &ingress::reserve_at) {
         Ok(rebound) => {
             if !rebound.failed.is_empty() {
                 eprintln!(
@@ -113,13 +114,19 @@ pub(super) fn rebind(broker: &Broker) -> BTreeMap<Slot, Vec<PortReservation>> {
                     rebound.failed.join(",")
                 );
             }
-            rebound.held
+            if !rebound.starved.is_empty() {
+                eprintln!(
+                    "soma-netd: WARN: {} of them could not be given a socket; claims that publish a port are refused until they are bound or released",
+                    rebound.starved.len()
+                );
+            }
+            rebound.into()
         }
         Err(error) => {
             eprintln!(
                 "soma-netd: WARN: start could not read the ledger to reserve published ports: {error}"
             );
-            BTreeMap::new()
+            Endpoints::unread()
         }
     }
 }
@@ -167,8 +174,13 @@ pub(super) fn raise_descriptor_limit() {
 
 /// Removes released ledger records past their retention, now and then every interval, until
 /// the daemon stops.
+///
+/// Each pass first gives up the recovered host endpoints of bundles that are released or
+/// already pruned, so a release answered incomplete and never replayed does not keep its port
+/// bound for the life of the process.
 pub(super) fn prune_loop(state: &State) {
     loop {
+        state.recovered().settle(state.broker.ledger());
         match prune(&state.broker) {
             Ok(0) => {}
             Ok(removed) => eprintln!("soma-netd: pruned {removed} released ledger record(s)"),
@@ -188,10 +200,62 @@ fn prune(broker: &Broker) -> Result<usize, Error> {
     let links: BTreeSet<String> = link::list_links()?.into_iter().collect();
     let tables: BTreeSet<String> = nft::list_tables()?.into_iter().collect();
     broker.ledger().prune_released(RELEASE_RETENTION, &|short| {
-        let names = BundleNames::new(short);
-        pins.contains(short)
-            || links.contains(&names.host_veth)
-            || tables.contains(&names.host_table)
-            || tables.contains(&names.publication_table)
+        still_named(short, &pins, &links, &tables)
     })
+}
+
+/// Whether a namespace pin, a host veth or either of a bundle's host tables still carries its
+/// short name. A released record is kept while one does, as the evidence reconciliation reports.
+fn still_named(
+    short: &str,
+    pins: &BTreeSet<String>,
+    links: &BTreeSet<String>,
+    tables: &BTreeSet<String>,
+) -> bool {
+    let names = BundleNames::new(short);
+    pins.contains(short)
+        || links.contains(&names.host_veth)
+        || tables.contains(&names.host_table)
+        || tables.contains(&names.publication_table)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A record pruned while a translation of its bundle survives could never be released
+    /// again: the replay would find no record and a table it does not own.
+    #[test]
+    fn a_released_record_is_kept_while_any_object_of_its_bundle_remains() {
+        let names = BundleNames::new("0a0b0c0d");
+        let only = |name: &str| BTreeSet::from([name.to_owned()]);
+        let none = BTreeSet::new();
+        assert!(!still_named("0a0b0c0d", &none, &none, &none));
+        assert!(still_named("0a0b0c0d", &only("0a0b0c0d"), &none, &none));
+        assert!(still_named(
+            "0a0b0c0d",
+            &none,
+            &only(&names.host_veth),
+            &none
+        ));
+        assert!(still_named(
+            "0a0b0c0d",
+            &none,
+            &none,
+            &only(&names.host_table)
+        ));
+        assert!(still_named(
+            "0a0b0c0d",
+            &none,
+            &none,
+            &only(&names.publication_table)
+        ));
+        let other = BundleNames::new("deadbeef");
+        assert!(!still_named(
+            "0a0b0c0d",
+            &only("deadbeef"),
+            &only(&other.host_veth),
+            &BTreeSet::from([other.host_table, other.publication_table])
+        ));
+    }
 }

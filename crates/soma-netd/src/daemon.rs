@@ -62,6 +62,7 @@ mod connect;
 mod custody;
 mod delivery;
 mod egress;
+mod endpoints;
 mod instance_lock;
 mod pacing;
 mod pool;
@@ -71,14 +72,15 @@ mod teardown;
 use claim::claim;
 use connect::connect;
 use delivery::deliver;
+use endpoints::Endpoints;
 use instance_lock::InstanceLock;
 use pacing::{Permits, Traffic};
 use teardown::release_request;
 
 use crate::{
     Accepted, Assigned, Broker, BundleId, Capability, CleanupGeneration, ControlAuthority,
-    ControlListener, Error, InstanceId, MAX_FRAME, OperationId, PeerIdentity, PortReservation,
-    Reply, Request, Step, SterileBundle, error_code,
+    ControlListener, Error, InstanceId, MAX_FRAME, OperationId, PeerIdentity, Reply, Request, Step,
+    SterileBundle, error_code,
 };
 
 /// Connections served at once; one more is closed so a flood cannot exhaust threads.
@@ -132,12 +134,39 @@ struct State {
     /// Bounds the teardowns running at once.
     teardowns: Permits,
     /// Host endpoints bound again at start for assignments a previous process published.
-    recovered: Mutex<BTreeMap<Slot, Vec<PortReservation>>>,
+    recovered: Mutex<Endpoints>,
+    /// How a claim binds an endpoint the start could not; a test stands in a kernel refusal.
+    reserve: endpoints::Bind,
     /// Set when the listener failed, so every background thread ends and `serve` returns.
     stopping: AtomicBool,
 }
 
 impl State {
+    /// A broker's state with nothing claimed, nothing prepared and nothing recovered.
+    fn new(broker: Broker, target: usize) -> Self {
+        Self {
+            broker,
+            maps: Mutex::new(Maps::default()),
+            settled: Condvar::new(),
+            pool: Mutex::new(VecDeque::with_capacity(target)),
+            refill: Condvar::new(),
+            building: AtomicUsize::new(0),
+            target,
+            gate: RwLock::new(()),
+            traffic: Traffic::new(),
+            teardowns: Permits::new(MAX_TEARDOWNS),
+            recovered: Mutex::new(Endpoints::default()),
+            reserve: crate::ingress::reserve_at,
+            stopping: AtomicBool::new(false),
+        }
+    }
+
+    fn recovered(&self) -> MutexGuard<'_, Endpoints> {
+        self.recovered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn maps(&self) -> MutexGuard<'_, Maps> {
         self.maps
             .lock()
@@ -224,30 +253,18 @@ pub fn serve(
     prepared: usize,
     authority: ControlAuthority,
 ) -> Result<(), Error> {
-    let state = State {
-        broker,
-        maps: Mutex::new(Maps::default()),
-        settled: Condvar::new(),
-        pool: Mutex::new(VecDeque::with_capacity(prepared)),
-        refill: Condvar::new(),
-        building: AtomicUsize::new(0),
-        target: prepared,
-        gate: RwLock::new(()),
-        traffic: Traffic::new(),
-        teardowns: Permits::new(MAX_TEARDOWNS),
-        recovered: Mutex::new(BTreeMap::new()),
-        stopping: AtomicBool::new(false),
-    };
+    // First of all: everything below opens descriptors, and the endpoints of published ports
+    // are bound again before anything is served. Under the usual soft limit a host with a few
+    // hundred publishing sandboxes could not bind them all, and each one missed would be a
+    // live translation whose port the next claim could take.
+    startup::raise_descriptor_limit();
+    let state = State::new(broker, prepared);
     // One broker per state root. A second process would see the first one's live pool as unowned
     // and reap it, and would unlink the first one's control socket.
     let _only_broker = InstanceLock::acquire(state_root(&state.broker)?)?;
     let plan = startup::plan_reap(&state.broker);
     startup::restore_bases(&state.broker);
-    *state
-        .recovered
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = startup::rebind(&state.broker);
-    startup::raise_descriptor_limit();
+    *state.recovered() = startup::rebind(&state.broker);
     let listener = ControlListener::bind(socket, authority)?;
     let live = AtomicUsize::new(0);
     std::thread::scope(|scope| {
@@ -424,3 +441,6 @@ fn state_root(broker: &Broker) -> Result<&std::path::Path, Error> {
         errno: libc::EINVAL,
     })
 }
+
+#[cfg(test)]
+mod tests;

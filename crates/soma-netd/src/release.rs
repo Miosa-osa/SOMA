@@ -138,6 +138,12 @@ fn release_bundle(
 pub fn release_record(broker: &Broker, record_entry: &AssignmentRecord) -> ReleaseEvidence {
     let names = BundleNames::new(&record_entry.bundle.short_hex());
     let path = broker.namespace_dir().join(record_entry.bundle.short_hex());
+    // Read first, as `release` does and through the same pin the usage snapshot reads: after a
+    // broker restart every live bundle is released from its record, and its final counters
+    // would otherwise never be reported. A failed read costs the report, never the release.
+    let usage = NetNamespace::open(&path)
+        .and_then(|namespace| crate::usage::read(&namespace, &names.sandbox_veth))
+        .ok();
     let mut evidence = teardown(&names, record_entry.zone, &path, None, Vec::new());
     record(
         broker,
@@ -145,6 +151,7 @@ pub fn release_record(broker: &Broker, record_entry: &AssignmentRecord) -> Relea
         true,
         &mut evidence,
     );
+    evidence.usage = usage;
     evidence
 }
 

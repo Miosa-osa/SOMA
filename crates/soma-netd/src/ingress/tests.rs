@@ -77,3 +77,113 @@ fn ipv6_binds_carry_an_explicit_v6only_value_and_cannot_be_translated_yet() {
         Error::Unimplemented("ingress forwarding for an IPv6 bind")
     );
 }
+
+/// What one rule of a translating chain selects by destination, read back from the ruleset.
+#[derive(Debug, Eq, PartialEq)]
+enum Destination {
+    /// One of the host's own addresses, whichever it is.
+    HostLocal,
+    Address(Ipv4Addr),
+    /// No destination constraint: the rule translates traffic to any host on that port.
+    Any,
+}
+
+fn destination_of(rule: &str) -> Destination {
+    let matches = rule.split(" dnat ").next().unwrap_or_default();
+    let words: Vec<&str> = matches.split_whitespace().collect();
+    for at in 0..words.len() {
+        match words[at..] {
+            ["fib", "daddr", "type", "local", ..] => return Destination::HostLocal,
+            ["ip", "daddr", address, ..] => match address.parse::<Ipv4Addr>() {
+                Ok(address) if !address.is_unspecified() => return Destination::Address(address),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    Destination::Any
+}
+
+/// Every rule of the two chains that translate, with the chain it stands in.
+fn translating_rules(ruleset: &str) -> Vec<(&str, &str)> {
+    let mut chain = "";
+    let mut rules = Vec::new();
+    for line in ruleset.lines().map(str::trim) {
+        if let Some(name) = line.strip_prefix("chain ") {
+            chain = name.trim_end_matches(" {");
+        } else if line == "}" {
+            chain = "";
+        } else if matches!(chain, "prerouting" | "output") && !line.starts_with("type ") {
+            rules.push((chain, line));
+        }
+    }
+    rules
+}
+
+/// A wildcard publication is followed from the socket that reserves it to the rules that
+/// translate it. Matching on its port alone would rewrite every IPv4 connection to that port,
+/// the host's own and other sandboxes' connections to unrelated remote services included.
+#[test]
+fn a_wildcard_publication_translates_only_what_is_addressed_to_the_host() {
+    let wildcard = PortPublication::new(
+        HostBind::Ipv4 {
+            address: Ipv4Addr::UNSPECIFIED,
+        },
+        HostPort::Automatic,
+        80,
+        TransportProtocol::Tcp,
+    )
+    .expect("publication");
+    let held = reserve(&[wildcard, publication(0, TransportProtocol::Udp)]).expect("reserved");
+    let port = held[0].host_port();
+    let mappings = publish_all(&held, GUEST).expect("mappings");
+    assert_eq!(mappings[0].bind(), None, "the wildcard is not an address");
+    assert_eq!(
+        PublishedPort::new(
+            Some(Ipv4Addr::UNSPECIFIED),
+            port,
+            GUEST,
+            80,
+            TransportProtocol::Tcp
+        ),
+        mappings[0],
+        "the unspecified address never becomes a destination that selects nothing"
+    );
+
+    let names = crate::BundleNames::new("0a0b0c0d");
+    let ruleset = crate::PublicationRuleset {
+        names: &names,
+        published: &mappings,
+    }
+    .render();
+    let rules = translating_rules(&ruleset);
+    assert_eq!(rules.len(), 4, "two mappings at two hooks: {ruleset}");
+    for (chain, rule) in &rules {
+        assert_ne!(
+            destination_of(rule),
+            Destination::Any,
+            "a rule in {chain} names no host destination: {rule}"
+        );
+    }
+    let of_wildcard: Vec<Destination> = rules
+        .iter()
+        .filter(|(_, rule)| rule.contains(&format!("tcp dport {port} ")))
+        .map(|(_, rule)| destination_of(rule))
+        .collect();
+    assert_eq!(
+        of_wildcard,
+        [Destination::HostLocal, Destination::HostLocal],
+        "{ruleset}"
+    );
+    // The reading itself tells a port-only rule from a constrained one.
+    assert_eq!(
+        destination_of(&format!("tcp dport {port} dnat ip to 10.200.0.2:80")),
+        Destination::Any
+    );
+    assert_eq!(
+        destination_of(&format!(
+            "ip daddr 0.0.0.0 tcp dport {port} dnat ip to 10.200.0.2:80"
+        )),
+        Destination::Any
+    );
+}

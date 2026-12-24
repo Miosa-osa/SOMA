@@ -9,10 +9,14 @@
 //! A record that is already released is answered from the record alone: its kernel objects were
 //! verified gone when the release was written, so anything carrying those names now is not its.
 //! Only the release that writes the release record recycles the lease and the zone.
+//! The host endpoints a start bound again for a bundle are given up by every release of it that
+//! is answered complete, because the request that wrote the record may have been answered
+//! incomplete when the record could not be made durable.
 //! A bundle the ledger no longer names, because its released record was pruned or because it
 //! never existed, has no owner to check and nothing to recycle; its release is answered as
 //! complete only when a live inspection finds no pin and no kernel object under its name, which
 //! is the condition pruning itself required, and is refused as not assigned otherwise.
+//! Answered complete, it gives up the bundle's recovered host endpoints like any other release.
 
 use std::time::Duration;
 
@@ -92,6 +96,7 @@ fn release_recorded(state: &State, peer: PeerIdentity, slot: Slot) -> Result<boo
         // Nothing in the kernel is touched: names are the short form of the identity, and a
         // lease index or zone this record once held may belong to a newer bundle now.
         state.forget(operation);
+        state.recovered().released(slot);
         return Ok(true);
     }
     let _turn = state.teardowns.acquire();
@@ -99,16 +104,13 @@ fn release_recorded(state: &State, peer: PeerIdentity, slot: Slot) -> Result<boo
     log_release(&entry.record, &evidence);
     if evidence.complete {
         state.forget(operation);
+        // The translations are verified gone, so the endpoints a start bound again for them
+        // have nothing left to stand for, whichever request wrote the release record.
+        state.recovered().released(slot);
     }
     if evidence.recyclable {
-        // This is the release that wrote the record, so it is the one that recycles, and the
-        // host endpoints a start bound again for this bundle are given up with it.
+        // This is the release that wrote the record, so it is the one that recycles.
         state.recycle(&entry.record);
-        let mut recovered = state.recovered.lock();
-        let recovered = recovered
-            .as_mut()
-            .unwrap_or_else(|poisoned| poisoned.get_mut());
-        recovered.remove(&slot);
     }
     Ok(evidence.complete)
 }
@@ -128,6 +130,9 @@ fn release_unrecorded(state: &State, slot: Slot) -> Result<bool, Error> {
         eprintln!(
             "soma-netd: release of bundle {short} has no ledger record and nothing in the kernel; answered complete"
         );
+        // The record may have been pruned after a release that was answered incomplete, and
+        // this is the first answer of complete its endpoints get.
+        state.recovered().released(slot);
         return Ok(true);
     }
     Err(Error::NotAssigned)
@@ -136,6 +141,8 @@ fn release_unrecorded(state: &State, slot: Slot) -> Result<bool, Error> {
 /// Says why a release was not verified complete; reconciliation owns what is left.
 fn log_release(record: &crate::AssignmentRecord, evidence: &crate::ReleaseEvidence) {
     if let Some(usage) = evidence.usage {
+        // The veth the counters lived on is gone, so this is the last time they can be reported.
+        crate::snapshot::note_released(record, usage);
         eprintln!(
             "soma-netd: usage bundle={} bytes_out={} bytes_in={} packets_out={} packets_in={}",
             record.bundle.short_hex(),

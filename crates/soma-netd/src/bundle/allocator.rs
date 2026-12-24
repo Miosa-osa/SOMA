@@ -104,6 +104,34 @@ impl super::Broker {
 }
 
 #[cfg(test)]
+impl super::Broker {
+    /// A broker over `state_dir` for tests that create no kernel object.
+    ///
+    /// [`Broker::open`] proves namespace privilege first, which an ordinary test run does not
+    /// have; everything a test reaches through this one is the ledger and plain bookkeeping.
+    pub(crate) fn for_test(state_dir: &std::path::Path) -> Self {
+        let profile = crate::profile::tests::test_profile();
+        let generation = crate::CleanupGeneration::new(1).expect("generation");
+        let ipam = crate::Ipam::new(
+            profile.leases().clone(),
+            profile.transit().clone(),
+            generation,
+            16,
+        )
+        .expect("ipam");
+        Self {
+            prewarm: crate::NetworkIntent::default_egress(&profile),
+            profile,
+            ns_dir: state_dir.join("ns"),
+            ledger: crate::Ledger::open(&state_dir.join("ledger")).expect("ledger"),
+            generation,
+            allocator: std::sync::Mutex::new(Allocator::new(ipam)),
+            connect_ports: crate::connect::ConnectPorts::default(),
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::net::Ipv4Addr;
 

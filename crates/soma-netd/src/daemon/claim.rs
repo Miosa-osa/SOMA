@@ -37,6 +37,17 @@ pub(super) fn claim(
 ) -> Reply {
     let (instance, operation, vsock_cid, intent) = request;
     let identity = (instance, operation);
+    // A replay of a claim already assigned is answered below from what it holds; only a claim
+    // that would reserve a new host port is stopped here.
+    if !intent.publications().is_empty() && !state.maps().operations.contains_key(&identity) {
+        let admitted = state
+            .recovered()
+            .admit_publishing(state.broker.ledger(), &state.reserve);
+        if let Err(error) = admitted {
+            eprintln!("soma-netd: claim refused: it publishes a port: {error}");
+            return Reply::Failed(error_code(&error));
+        }
+    }
     {
         let mut maps = state.maps();
         // A second copy of a claim still being built must not take a second bundle. It waits

@@ -42,19 +42,14 @@ impl Ledger {
     /// Kernel objects are named by the short form alone, so a new bundle must not share it
     /// with a bundle the ledger still knows.
     ///
+    /// The directory is listed by the first call only; later calls are answered from the names
+    /// this ledger wrote and pruned since.
+    ///
     /// # Errors
     ///
-    /// Returns [`Error::Kernel`] at [`Step::LedgerRead`].
+    /// Returns [`Error::Kernel`] at [`Step::LedgerRead`] when that first listing fails.
     pub(crate) fn names_short(&self, short: &str) -> Result<bool, Error> {
-        for entry in
-            fs::read_dir(&self.root).map_err(|error| Error::io(Step::LedgerRead, &error))?
-        {
-            let entry = entry.map_err(|error| Error::io(Step::LedgerRead, &error))?;
-            if entry.file_name().to_string_lossy().starts_with(short) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        self.names.any_with_short(&self.root, short)
     }
 
     /// Removes every released assignment whose release is older than `retention`, and answers
@@ -102,6 +97,7 @@ impl Ledger {
                     Err(error) => return Err(Error::io(Step::LedgerWrite, &error)),
                 }
             }
+            self.names.removed(stem);
             removed += 1;
         }
         Ok(removed)

@@ -19,12 +19,15 @@ use std::{
 
 use crate::{BundleId, CleanupGeneration, Error, Step};
 
+mod names;
 mod ports;
 mod prune;
 mod record;
 #[cfg(unix)]
 mod sync;
 
+#[cfg(test)]
+pub(crate) use record::tests::record as test_record;
 pub use record::{AssignmentRecord, MAX_RECORD};
 
 /// The result of recording one assignment.
@@ -60,6 +63,8 @@ pub struct Ledger {
     root: PathBuf,
     #[cfg(unix)]
     sync: sync::DirectorySync,
+    /// Every record name, so a new bundle's short name is checked without listing the directory.
+    names: names::Names,
 }
 
 impl Ledger {
@@ -74,6 +79,7 @@ impl Ledger {
             root: root.to_path_buf(),
             #[cfg(unix)]
             sync: sync::DirectorySync::default(),
+            names: names::Names::default(),
         })
     }
 
@@ -204,6 +210,8 @@ impl Ledger {
         let result = write_temp(&temp, bytes).and_then(|()| fs::hard_link(&temp, path));
         let _ = fs::remove_file(&temp);
         result?;
+        // The record exists from here on, whether or not the directory sync below succeeds.
+        self.names.created(path);
         #[cfg(unix)]
         {
             self.sync.commit(&self.root)?;
