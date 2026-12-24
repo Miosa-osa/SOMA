@@ -25,6 +25,8 @@ use soma_vmm::sandbox::PendingActivation;
 
 pub(super) use self::intent::{BrokerConfiguration, serves};
 pub(super) use self::lease::Lease;
+#[cfg(test)]
+pub(super) use self::lease::tests::egress_broker;
 use super::identity::LaunchIdentity;
 
 /// The network one Instance holds.

@@ -26,9 +26,9 @@ use super::super::{channel, wire::Call};
 ///
 /// A client that died between launch and destroy would otherwise leave a machine running for as
 /// long as this host does, which is forever. The ceiling is generous enough that an idle agent
-/// session is not cut off, and finite enough that an abandoned machine is not a permanent leak. It
-/// also exceeds the longest request a host serves, so stamping one when it is accepted is enough
-/// to keep the machine for all of it.
+/// session is not cut off, and finite enough that an abandoned machine is not a permanent leak. A
+/// request can last longer than this, so one is stamped again when it ends, before the loop reads
+/// a shutdown that was asked for meanwhile.
 const CEILING: Duration = Duration::from_mins(30);
 /// How often the idle check runs.
 const TICK: Duration = Duration::from_secs(15);

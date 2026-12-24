@@ -4,16 +4,6 @@ use super::{
     Answer, BackendFailureKind, CONTROL_CEILING, Call, HostFailure, InstanceId, Path, ask,
 };
 
-/// Reports whether a host process is serving this Instance right now.
-///
-/// It connects and does nothing else. What that proves is exactly one thing and it is worth
-/// naming: a process has the Instance's socket bound and accepted a connection on it. It is not
-/// a claim that the guest inside is healthy, which is what an inspection by exact identity
-/// answers; it is the difference between a durable record whose host is running and one whose
-/// host is gone.
-///
-/// A socket nothing answers on is removed by the connect itself, so a host that died leaves no
-/// name behind for a second listing to report.
 /// Sends an attachment or detachment for the owning process to serialize.
 pub(crate) fn workspace(
     directory: &Path,

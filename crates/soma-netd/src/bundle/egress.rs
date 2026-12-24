@@ -12,7 +12,19 @@
 //! asking again repeats the flushes: a close is never reported as done on a retry that skipped
 //! them.
 
+use std::time::Duration;
+
+use soma_supervise::TERMINATION_GRACE;
+
 use crate::{Assigned, Broker, EgressClass, Error, SandboxRuleset, nft};
+
+/// The longest [`Broker::set_egress`] takes.
+///
+/// A close runs three tools in turn, one to apply the ruleset and two to flush, and the first
+/// that has to be ended at its deadline is the last to run.
+pub(crate) const CHANGE_CEILING: Duration = nft::DEADLINE
+    .saturating_mul(3)
+    .saturating_add(TERMINATION_GRACE);
 
 /// What one egress change did.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

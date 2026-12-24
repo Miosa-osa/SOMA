@@ -290,4 +290,4 @@ fn decode_launch(bytes: &[u8; 35]) -> Option<LaunchNetwork> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::backend::kvm) mod tests;

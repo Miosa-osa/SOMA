@@ -1,6 +1,6 @@
 //! One call at a time: reading it, answering it, and the release that ends the host.
 
-use std::{io::BufReader, os::unix::net::UnixStream};
+use std::{net::Shutdown, os::unix::net::UnixStream, time::Duration};
 
 use soma::{BackendFailureKind, InstanceId};
 use soma_guest::GuestCommand;
@@ -9,14 +9,29 @@ use crate::backend::kvm::{KvmBackend, lifecycle::Force};
 
 use super::super::{
     channel,
-    wire::{Answer, Call},
+    wire::{Answer, Call, MAX_LINE_BYTES},
 };
 use super::REQUEST_CEILING;
 
-pub(super) fn receive(stream: &mut UnixStream) -> Option<Call> {
-    stream.set_read_timeout(Some(REQUEST_CEILING)).ok()?;
-    let mut reader = BufReader::new(stream.try_clone().ok()?);
-    channel::read_line::<Call>(&mut reader)
+/// How long the host waits for a caller that takes nothing more of its answer.
+///
+/// The loop writes every answer itself, so a caller that stops reading and stays connected would
+/// otherwise hold it for good, and with it the release of the machine. It is longer than the two
+/// minutes for which the runner waits on its own reader before it drops output (ADR 0112), so a
+/// caller that is only waiting is not given up.
+const ANSWER_STALL: Duration = if cfg!(test) {
+    Duration::from_millis(200)
+} else {
+    Duration::from_secs(150)
+};
+
+/// Hears the request of a caller that has connected, and bounds everything written back to it.
+///
+/// The bound is set here because every connection the loop answers passes through here. A tunnel
+/// takes it off again once the connection carries the guest's stream.
+pub(super) fn receive(stream: &UnixStream) -> Option<Call> {
+    stream.set_write_timeout(Some(ANSWER_STALL)).ok()?;
+    channel::hear(stream, REQUEST_CEILING, MAX_LINE_BYTES)
 }
 
 pub(super) fn perform(backend: &mut KvmBackend, call: Call) -> Answer {
@@ -170,26 +185,28 @@ pub(super) fn stream(backend: &mut KvmBackend, stream: &mut UnixStream, call: Ca
         return;
     };
     let command = (program, arguments, timeout_ms, max_output_bytes);
-    let answer = stream_command(backend, stream, &instance_id, command, &context);
-    let _ignored = channel::write_line(stream, &answer);
+    if let Some(answer) = stream_command(backend, stream, &instance_id, command, &context) {
+        let _ignored = channel::write_line(stream, &answer);
+    }
 }
 
 /// Runs one streaming command, writing each chunk to the caller's connection as it arrives, and
-/// returns the one final answer.
+/// returns the one final answer, or nothing for a caller that did not take every chunk.
 ///
-/// A caller that stops reading cannot abort the guest exchange half way, so the failed write is
-/// remembered, further chunks are dropped, and the command still ends and is recorded.
+/// A caller that leaves or stops reading cannot abort the guest exchange half way, so a write
+/// that failed ends its connection, further chunks are dropped, and the command still ends.
+/// Such a caller is owed no final answer, and waiting to write one would hold the loop again.
 fn stream_command(
     backend: &mut KvmBackend,
     stream: &mut UnixStream,
     instance_id: &InstanceId,
     (program, arguments, timeout_ms, max_output_bytes): (Vec<u8>, Vec<Vec<u8>>, u32, u64),
     context: &crate::backend::kvm::evidence::WireContext,
-) -> Answer {
+) -> Option<Answer> {
     let Ok(command) = GuestCommand::new(program, arguments, timeout_ms, max_output_bytes)
         .and_then(|command| context.clone().apply(command))
     else {
-        return Answer::Refused(BackendFailureKind::WorkloadRejected.into());
+        return Some(Answer::Refused(BackendFailureKind::WorkloadRejected.into()));
     };
     let mut caller_gone = false;
     let mut sink = |channel: soma::OutputChannel, bytes: &[u8]| {
@@ -202,14 +219,22 @@ fn stream_command(
         };
         if channel::write_line(stream, &chunk).is_err() {
             caller_gone = true;
+            let _ignored = stream.shutdown(Shutdown::Both);
         }
     };
-    match backend.execute_resident_streaming(instance_id, command, &mut sink) {
+    let ended = backend.execute_resident_streaming(instance_id, command, &mut sink);
+    if caller_gone {
+        return None;
+    }
+    Some(match ended {
         Ok((status, stdout, stderr)) => Answer::StreamEnded {
             status,
             stdout_bytes: stdout.len() as u64,
             stderr_bytes: stderr.len() as u64,
         },
         Err(kind) => Answer::Refused(kind.into()),
-    }
+    })
 }
+
+#[cfg(test)]
+mod unread_tests;

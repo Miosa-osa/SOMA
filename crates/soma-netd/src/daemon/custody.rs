@@ -3,7 +3,8 @@
 //! Activation, an egress change and release each take the assignment out of the live map and
 //! do their kernel work outside the lock. While one of them holds it the slot is busy, and a
 //! release waits for that instead of concluding that only the ledger names the bundle, tearing
-//! it down underneath the other request and recycling its lease a second time.
+//! it down underneath the other request and recycling its lease a second time. An egress change
+//! waits as well, so a deny is never told that a bundle being opened is not assigned.
 //!
 //! Background work on a bundle a previous process assigned takes the slot the same way, but
 //! never waits for it: a slot a request is working on is left for a later pass.
@@ -39,7 +40,7 @@ impl State {
         Some(owned)
     }
 
-    /// Takes a slot for release by `peer` once no other request is working on it, whether or
+    /// Takes a slot for a release or an egress change by `peer` once no other request is working on it, whether or
     /// not this process holds its assignment.
     ///
     /// Only one request at a time holds a slot, so two releases of one bundle, or a release

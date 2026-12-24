@@ -24,6 +24,7 @@ use crate::{
 
 mod allocator;
 mod egress;
+pub(crate) use egress::CHANGE_CEILING;
 pub use egress::EgressChange;
 mod prepare;
 mod types;

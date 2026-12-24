@@ -87,33 +87,8 @@ fn a_release_the_broker_did_not_confirm_is_asked_for_again() {
             Reply::Released { complete: true },
         ],
     );
-    let generation = CleanupGeneration::new(3).expect("generation");
-    let mut lease = Lease {
-        connection: BrokerClient::connect(&socket).expect("connected"),
-        socket,
-        instance: InstanceId::new([1; 16]).expect("instance"),
-        bundle: BundleId::new([2; 16]).expect("bundle"),
-        generation,
-        launch: LaunchNetwork::new(
-            9,
-            3,
-            [0x02, 1, 2, 3, 4, 5],
-            [10, 200, 0, 6],
-            30,
-            [10, 200, 0, 5],
-            [1, 1, 1, 1],
-            1,
-        )
-        .expect("launch values"),
-        activation: PendingActivation {
-            challenge: soma_guest::ActivationChallenge::generate().expect("challenge"),
-            generation: generation.get(),
-            intent: [0; 32],
-        },
-        tap: None,
-        released: false,
-        settled: std::sync::Arc::default(),
-    };
+    let mut lease = Lease::for_test(&socket);
+    lease.released = false;
 
     assert_eq!(lease.release(), Released::Incomplete);
     assert_eq!(lease.release(), Released::Incomplete);
@@ -122,78 +97,100 @@ fn a_release_the_broker_did_not_confirm_is_asked_for_again() {
     assert_eq!(broker.join().expect("broker"), 3);
 }
 
-/// What shuts a window at its deadline must not need the lease's own connection, which belongs
-/// to the thread that is running the guest's command: it asks the broker on a connection of its
-/// own, and for a deny of exactly this lease's bundle.
-#[test]
-fn the_denier_asks_the_broker_to_deny_this_bundle_on_its_own_connection() {
+impl Lease {
+    /// A lease on a bundle of the broker listening at `socket`, which has nothing left to give
+    /// back, so dropping it asks the broker for nothing.
+    pub(in crate::backend::kvm) fn for_test(socket: &std::path::Path) -> Self {
+        let generation = CleanupGeneration::new(3).expect("generation");
+        Self {
+            connection: BrokerClient::connect(socket).expect("connected"),
+            socket: socket.to_path_buf(),
+            instance: InstanceId::new([1; 16]).expect("instance"),
+            bundle: BundleId::new([2; 16]).expect("bundle"),
+            generation,
+            launch: LaunchNetwork::new(
+                9,
+                3,
+                [0x02, 1, 2, 3, 4, 5],
+                [10, 200, 0, 6],
+                30,
+                [10, 200, 0, 5],
+                [1, 1, 1, 1],
+                1,
+            )
+            .expect("launch values"),
+            activation: PendingActivation {
+                challenge: soma_guest::ActivationChallenge::generate().expect("challenge"),
+                generation: generation.get(),
+                intent: [0; 32],
+            },
+            tap: None,
+            released: true,
+            settled: std::sync::Arc::default(),
+        }
+    }
+}
+
+/// A broker that makes `changes` egress changes for one lease, each asked for on a connection of
+/// its own, and answers what it was asked for. The lease's own connection is never read.
+pub(in crate::backend::kvm) fn egress_broker(
+    socket: &std::path::Path,
+    changes: usize,
+) -> std::thread::JoinHandle<Vec<soma_netd::EgressClass>> {
     use rustix::net::{
         AddressFamily, RecvFlags, SendFlags, SocketAddrUnix, SocketType, accept, bind, listen,
         recv, send, socket as open,
     };
 
+    let listener = open(AddressFamily::UNIX, SocketType::SEQPACKET, None).expect("socket");
+    bind(&listener, &SocketAddrUnix::new(socket).expect("address")).expect("bind");
+    listen(&listener, 4).expect("listen");
+    std::thread::spawn(move || {
+        let _held = accept(&listener).expect("the lease's connection");
+        let change = |_| {
+            let asking = accept(&listener).expect("a connection for one change");
+            let mut frame = [0_u8; 512];
+            let (length, _) = recv(&asking, &mut frame, RecvFlags::empty()).expect("request");
+            let Ok(Request::SetEgress {
+                bundle,
+                generation,
+                egress,
+                dns,
+                ..
+            }) = Request::decode(&frame[..length])
+            else {
+                panic!("not an egress change");
+            };
+            assert_eq!(bundle, BundleId::new([2; 16]).expect("bundle"));
+            let reply = Reply::EgressSet {
+                bundle,
+                generation,
+                open: egress.forwards(),
+                dns,
+                changed: true,
+            };
+            send(&asking, &reply.encode(), SendFlags::NOSIGNAL).expect("reply");
+            egress
+        };
+        (0..changes).map(change).collect()
+    })
+}
+
+/// What shuts a window at its deadline must not need the lease's own connection, which belongs
+/// to the thread that is running the guest's command: it asks the broker on a connection of its
+/// own, and for a deny of exactly this lease's bundle.
+#[test]
+fn the_denier_asks_the_broker_to_deny_this_bundle_on_its_own_connection() {
     let directory = tempfile::tempdir().expect("directory");
     let socket = directory.path().join("broker.sock");
-    let listener = open(AddressFamily::UNIX, SocketType::SEQPACKET, None).expect("socket");
-    bind(&listener, &SocketAddrUnix::new(&socket).expect("address")).expect("bind");
-    listen(&listener, 4).expect("listen");
-    let generation = CleanupGeneration::new(3).expect("generation");
-    let bundle = BundleId::new([2; 16]).expect("bundle");
-    let lease = Lease {
-        connection: BrokerClient::connect(&socket).expect("connected"),
-        socket,
-        instance: InstanceId::new([1; 16]).expect("instance"),
-        bundle,
-        generation,
-        launch: LaunchNetwork::new(
-            9,
-            3,
-            [0x02, 1, 2, 3, 4, 5],
-            [10, 200, 0, 6],
-            30,
-            [10, 200, 0, 5],
-            [1, 1, 1, 1],
-            1,
-        )
-        .expect("launch values"),
-        activation: PendingActivation {
-            challenge: soma_guest::ActivationChallenge::generate().expect("challenge"),
-            generation: generation.get(),
-            intent: [0; 32],
-        },
-        tap: None,
-        // Nothing is left to give back, so dropping the lease asks the broker for nothing.
-        released: true,
-        settled: std::sync::Arc::default(),
-    };
-    let broker = std::thread::spawn(move || {
-        // The lease's own connection is accepted and never read: nothing may be sent on it.
-        let _held = accept(&listener).expect("the lease's connection");
-        let asking = accept(&listener).expect("the denier's connection");
-        let mut frame = [0_u8; 512];
-        let (length, _) = recv(&asking, &mut frame, RecvFlags::empty()).expect("request");
-        let reply = Reply::EgressSet {
-            bundle,
-            generation,
-            open: false,
-            dns: false,
-            changed: true,
-        };
-        send(&asking, &reply.encode(), SendFlags::NOSIGNAL).expect("reply");
-        Request::decode(&frame[..length]).expect("a request")
-    });
+    let broker = egress_broker(&socket, 1);
+    let lease = Lease::for_test(&socket);
 
-    let mut deny = lease.denier();
-    let outcome = deny().expect("the broker confirmed the deny");
+    let outcome = lease.denier()().expect("the broker confirmed the deny");
 
     assert!(!outcome.open && !outcome.dns && outcome.changed);
-    assert!(matches!(
+    assert_eq!(
         broker.join().expect("broker"),
-        Request::SetEgress {
-            bundle: asked,
-            egress: soma_netd::EgressClass::Denied,
-            dns: false,
-            ..
-        } if asked == bundle
-    ));
+        [soma_netd::EgressClass::Denied]
+    );
 }

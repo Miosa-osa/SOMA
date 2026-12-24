@@ -72,6 +72,7 @@ mod teardown;
 use claim::claim;
 use connect::connect;
 use delivery::deliver;
+pub use egress::EGRESS_ANSWER_CEILING;
 use endpoints::Endpoints;
 use instance_lock::InstanceLock;
 use pacing::{Permits, Traffic};
@@ -423,13 +424,7 @@ fn handle_lifecycle(
             peer,
             (instance, bundle, generation, port),
         ),
-        Request::SetEgress {
-            instance,
-            bundle,
-            generation,
-            egress,
-            dns,
-        } => egress::set_egress(state, peer, (instance, bundle, generation, egress, dns)),
+        change @ Request::SetEgress { .. } => egress::set_egress(state, connection, peer, &change),
         Request::Reconcile => Reply::Failed(error_code(&Error::InvalidState("reconcile"))),
     }
 }

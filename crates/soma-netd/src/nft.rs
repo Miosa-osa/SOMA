@@ -42,7 +42,7 @@ const CONNTRACK: &str = "/usr/sbin/conntrack";
 ///
 /// A ruleset transaction or a conntrack zone flush is a bounded kernel operation; anything
 /// slower is a wedged tool rather than a slow one, and cleanup must not wait for it.
-const DEADLINE: Duration = Duration::from_secs(10);
+pub(crate) const DEADLINE: Duration = Duration::from_secs(10);
 
 /// One bounded invocation of one privileged tool.
 struct Invocation<'a> {

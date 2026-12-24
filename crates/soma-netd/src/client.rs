@@ -23,12 +23,14 @@ use std::{
     os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd},
     path::Path,
     ptr,
+    time::Duration,
 };
 
 use crate::{
     BundleId, CleanupGeneration, InstanceId, MAX_FRAME, MAX_HEADER, Reply, Request, TransferHeader,
 };
 
+mod dial;
 mod egress;
 pub use egress::EgressState;
 
@@ -37,7 +39,9 @@ pub use egress::EgressState;
 pub enum ClientError {
     /// No broker is listening at the given path.
     Unreachable,
-    /// The exchange was truncated, malformed, or self-contradictory.
+    /// The exchange was truncated, malformed, self-contradictory, or not answered in time.
+    ///
+    /// The broker may still perform a request it did not answer.
     Protocol,
     /// The broker answered with a typed failure code from [`crate::error_code`].
     Refused(u16),
@@ -50,35 +54,25 @@ pub struct BrokerClient {
 }
 
 impl BrokerClient {
-    /// Connects to the broker socket at `path`.
+    /// Connects to the broker socket at `path`, giving the broker a minute for each step.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::connect_within`].
+    pub fn connect(path: &Path) -> Result<Self, ClientError> {
+        Self::connect_within(path, dial::EXCHANGE)
+    }
+
+    /// Connects to the broker socket at `path`, waiting at most `patience` for the connection and
+    /// then for each packet sent or received on it.
     ///
     /// # Errors
     ///
     /// Returns [`ClientError::Unreachable`] when no broker is listening there, which is the only
-    /// condition a caller may read as "this host has no network broker".
-    pub fn connect(path: &Path) -> Result<Self, ClientError> {
-        let address = sockaddr(path).ok_or(ClientError::Unreachable)?;
-        // SAFETY: `socket` has no memory preconditions and the result is checked before it is
-        // owned.
-        let raw =
-            unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0) };
-        if raw < 0 {
-            return Err(ClientError::Unreachable);
-        }
-        // SAFETY: `raw` is a freshly created descriptor owned by nothing else.
-        let socket = unsafe { OwnedFd::from_raw_fd(raw) };
-        // SAFETY: `address` is a live, fully initialised `sockaddr_un` of the passed length.
-        let connected = unsafe {
-            libc::connect(
-                socket.as_raw_fd(),
-                ptr::from_ref(&address).cast(),
-                mem::size_of::<libc::sockaddr_un>() as libc::socklen_t,
-            )
-        };
-        if connected != 0 {
-            return Err(ClientError::Unreachable);
-        }
-        Ok(Self { socket })
+    /// condition a caller may read as "this host has no network broker", and
+    /// [`ClientError::Protocol`] when one is and does not take the connection in time.
+    pub fn connect_within(path: &Path, patience: Duration) -> Result<Self, ClientError> {
+        dial::dial(path, patience).map(|socket| Self { socket })
     }
 
     /// Sends one request and returns its reply, with any descriptor the broker transferred.
@@ -87,11 +81,23 @@ impl BrokerClient {
     /// blocking descriptor would stall every other device behind one absent frame, and leaving
     /// that to each caller would make the stall a matter of who remembered.
     ///
+    /// An exchange that did not complete ends the connection, so an answer that arrives late is
+    /// never read as the answer to the next request, and the broker sees that nobody waits.
+    ///
     /// # Errors
     ///
     /// Returns [`ClientError::Protocol`] for a truncated or self-contradictory exchange and
     /// [`ClientError::Refused`] carrying the broker's own failure code.
     pub fn call(&self, request: &Request) -> Result<(Reply, Option<OwnedFd>), ClientError> {
+        let answer = self.exchange(request);
+        if matches!(answer, Err(ClientError::Protocol)) {
+            // SAFETY: `shutdown` takes no pointer argument, and the descriptor is open.
+            unsafe { libc::shutdown(self.socket.as_raw_fd(), libc::SHUT_RDWR) };
+        }
+        answer
+    }
+
+    fn exchange(&self, request: &Request) -> Result<(Reply, Option<OwnedFd>), ClientError> {
         let frame = request.encode();
         // SAFETY: `frame` is a valid buffer for its full length; `MSG_NOSIGNAL` keeps a closed
         // broker from raising `SIGPIPE` in the caller's process.
@@ -260,23 +266,6 @@ fn set_nonblocking(descriptor: &OwnedFd, on: bool) -> Result<(), ClientError> {
         return Err(ClientError::Protocol);
     }
     Ok(())
-}
-
-/// Encodes one filesystem socket address, refusing a path the address cannot hold.
-fn sockaddr(path: &Path) -> Option<libc::sockaddr_un> {
-    use std::os::unix::ffi::OsStrExt as _;
-    let bytes = path.as_os_str().as_bytes();
-    // SAFETY: `sockaddr_un` is a plain C aggregate for which all-zero bytes are valid.
-    let mut address: libc::sockaddr_un = unsafe { mem::zeroed() };
-    address.sun_family = libc::AF_UNIX as libc::sa_family_t;
-    // One byte is reserved for the terminator the kernel expects on a filesystem path.
-    if bytes.is_empty() || bytes.len() >= address.sun_path.len() {
-        return None;
-    }
-    for (slot, byte) in address.sun_path.iter_mut().zip(bytes) {
-        *slot = *byte as libc::c_char;
-    }
-    Some(address)
 }
 
 #[cfg(test)]

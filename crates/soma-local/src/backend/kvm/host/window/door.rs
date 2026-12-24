@@ -6,7 +6,7 @@
 //! and served by a thread that holds no machine.
 
 use std::{
-    io::{BufReader, ErrorKind, Read as _},
+    io::{ErrorKind, Read as _},
     net::Shutdown,
     os::{
         fd::OwnedFd,
@@ -30,8 +30,13 @@ use crate::{
     },
 };
 
-/// How long the door waits for a caller that has connected to state its request.
+/// How long the door waits for a caller that has connected to state its request, all of it, and
+/// then to take the answer.
+///
+/// The door serves one caller at a time, so this is how long one can keep the next from it.
 const HEARING: Duration = Duration::from_secs(5);
+/// The longest request the door reads. A deny names an Instance and little else.
+const MAX_REQUEST_BYTES: u64 = 4096;
 /// How long the door waits before it accepts again after an accept that failed.
 const PAUSE: Duration = Duration::from_millis(100);
 
@@ -87,14 +92,10 @@ impl Drop for Door {
 }
 
 fn answer(stream: &mut UnixStream, instance: &InstanceId, shared: &Shared) {
-    let timed = stream
-        .set_read_timeout(Some(HEARING))
-        .and_then(|()| stream.set_write_timeout(Some(HEARING)));
-    let Some(call) = timed
-        .ok()
-        .and_then(|()| stream.try_clone().ok())
-        .and_then(|read| channel::read_line::<Call>(&mut BufReader::new(read)))
-    else {
+    if stream.set_write_timeout(Some(HEARING)).is_err() {
+        return;
+    }
+    let Some(call) = channel::hear::<Call>(stream, HEARING, MAX_REQUEST_BYTES) else {
         return;
     };
     let answer = match call {

@@ -6,13 +6,14 @@
 
 use std::{
     fs::{self, File},
-    io::{BufRead, ErrorKind, Read as _, Write},
+    io::{self, BufRead, BufReader, ErrorKind, Read, Write},
     os::unix::{
         fs::{MetadataExt as _, PermissionsExt as _},
         net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
 };
 
 use serde::{Serialize, de::DeserializeOwned};
@@ -197,11 +198,47 @@ pub(super) fn write_line(writer: &mut impl Write, value: &impl Serialize) -> Res
 
 /// Reads one bounded line, returning nothing when the peer is gone or the line is inadmissible.
 pub(super) fn read_line<T: DeserializeOwned>(reader: &mut impl BufRead) -> Option<T> {
+    read_line_of(reader, MAX_LINE_BYTES)
+}
+
+fn read_line_of<T: DeserializeOwned>(reader: &mut impl BufRead, most: u64) -> Option<T> {
     let mut line = Vec::new();
-    let mut bounded = reader.take(MAX_LINE_BYTES);
+    let mut bounded = reader.take(most);
     bounded.read_until(b'\n', &mut line).ok()?;
     if line.is_empty() {
         return None;
     }
     serde_json::from_slice(&line).ok()
+}
+
+/// Reads the one line a caller that has connected states its request in, of at most `most`
+/// bytes and all of it within `within`.
+///
+/// A read timeout alone bounds each read, so a caller that sends a byte now and then would hold
+/// whoever listens to it for as long as it liked. Here every read is given what is left.
+pub(super) fn hear<T: DeserializeOwned>(
+    stream: &UnixStream,
+    within: Duration,
+    most: u64,
+) -> Option<T> {
+    struct Until<'a>(&'a UnixStream, Instant);
+
+    impl Read for Until<'_> {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            let left = self.1.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(ErrorKind::TimedOut.into());
+            }
+            self.0.set_read_timeout(Some(left))?;
+            self.0.read(bytes)
+        }
+    }
+
+    let heard = read_line_of(
+        &mut BufReader::new(Until(stream, Instant::now() + within)),
+        most,
+    );
+    // What was left for the last read is not a limit for whoever reads the stream next.
+    stream.set_read_timeout(Some(within)).ok()?;
+    heard
 }

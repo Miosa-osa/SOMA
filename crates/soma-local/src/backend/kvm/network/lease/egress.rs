@@ -1,10 +1,31 @@
 //! Changing the egress of the Instance a lease belongs to.
 
-use soma_netd::{BrokerClient, ClientError, EgressClass, Reply, Request};
+use std::{path::Path, time::Duration};
 
-use crate::{EgressSetFailure, EgressSetOutcome, EgressSetRequest};
+use soma_netd::{BrokerClient, ClientError, EGRESS_ANSWER_CEILING, EgressClass, Reply, Request};
+
+use crate::{
+    EgressSetFailure, EgressSetOutcome, EgressSetRequest, backend::kvm::host::CONTROL_CEILING,
+};
 
 use super::{ACTIVATION_PATIENCE, Activation, Lease};
+
+/// How long the broker is given for each step of one egress change.
+///
+/// The change is made in the host's turn at the rules, so while it is waited for no deny can be
+/// asked for. It is longer than the longest the broker takes over one change, so a close that was
+/// made is never read as one that was not, and short enough that a deny behind a change the broker
+/// is slow to answer is answered before the caller of that deny stops waiting.
+const PATIENCE: Duration = EGRESS_ANSWER_CEILING.saturating_add(Duration::from_secs(2));
+
+const _: () = assert!(
+    PATIENCE.as_secs() > EGRESS_ANSWER_CEILING.as_secs(),
+    "a change the broker made must not be read as one it did not confirm"
+);
+const _: () = assert!(
+    ACTIVATION_PATIENCE.as_secs() + 2 * PATIENCE.as_secs() < CONTROL_CEILING.as_secs(),
+    "a deny behind a slow change must be answered before its caller stops waiting"
+);
 
 impl Lease {
     /// Opens or closes this Instance's egress through the broker and reports what is in force.
@@ -12,7 +33,7 @@ impl Lease {
     /// The broker answers only once the rules are in the kernel, and a close has flushed the
     /// tracked flows by then, so an outcome is a statement about the network, not a promise.
     pub(in crate::backend::kvm) fn set_egress(
-        &mut self,
+        &self,
         wanted: EgressSetRequest,
     ) -> Result<EgressSetOutcome, EgressSetFailure> {
         // The rules of a bundle that is not activated cannot be changed, and an activation that
@@ -34,17 +55,7 @@ impl Lease {
             },
             dns: wanted.dns,
         };
-        // A closed idle connection is reconnected once: the request is idempotent under the
-        // bundle and generation, and the broker authenticates the peer by its kernel identity.
-        let answer = match self.connection.call(&request) {
-            Err(ClientError::Unreachable | ClientError::Protocol) => {
-                self.connection = BrokerClient::connect(&self.socket)
-                    .map_err(|_| EgressSetFailure::Unavailable)?;
-                self.connection.call(&request)
-            }
-            other => other,
-        };
-        answered(&answer)
+        ask(&self.socket, &request)
     }
 
     /// Builds what denies this Instance's egress from a thread that does not hold the lease.
@@ -71,11 +82,21 @@ impl Lease {
             ) {
                 return Err(EgressSetFailure::NotActive);
             }
-            let connection =
-                BrokerClient::connect(&socket).map_err(|_| EgressSetFailure::Unavailable)?;
-            answered(&connection.call(&request))
+            ask(&socket, &request)
         })
     }
+}
+
+/// Asks the broker for one egress change over a connection of its own, once.
+///
+/// The lease's own connection is idle for as long as the machine runs, so the broker has closed
+/// it by the time a window is opened. A change the broker did not answer in time is not asked
+/// for again here: the watch owes a deny for it, and the broker does not apply an open it had
+/// not begun when this connection closed.
+fn ask(socket: &Path, request: &Request) -> Result<EgressSetOutcome, EgressSetFailure> {
+    let connection = BrokerClient::connect_within(socket, PATIENCE)
+        .map_err(|_| EgressSetFailure::Unavailable)?;
+    answered(&connection.call(request))
 }
 
 /// Reads the broker's answer to an egress change.

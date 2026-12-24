@@ -29,8 +29,9 @@ use super::{Owned, Slot, State, operation_of};
 
 /// The longest a release waits for the request path to go quiet before it runs anyway.
 const RELEASE_PATIENCE: Duration = Duration::from_millis(500);
-/// The longest a release waits for another request that is working on the same bundle.
-const HOLD_PATIENCE: Duration = Duration::from_secs(10);
+/// The longest a release or an egress change waits for another request that is working on the
+/// same bundle.
+pub(super) const HOLD_PATIENCE: Duration = Duration::from_secs(10);
 
 pub(super) fn release_request(state: &State, peer: PeerIdentity, slot: Slot) -> Reply {
     state.traffic.wait_quiet(RELEASE_PATIENCE);

@@ -27,27 +27,27 @@ use crate::{
     },
 };
 
-const OPEN: EgressSetRequest = EgressSetRequest {
+pub(super) const OPEN: EgressSetRequest = EgressSetRequest {
     open: true,
     dns: true,
 };
-const CLOSED: EgressSetRequest = EgressSetRequest {
+pub(super) const CLOSED: EgressSetRequest = EgressSetRequest {
     open: false,
     dns: false,
 };
-const OPENED: EgressSetOutcome = EgressSetOutcome {
+pub(super) const OPENED: EgressSetOutcome = EgressSetOutcome {
     open: true,
     dns: true,
     changed: true,
 };
-const DENIED: EgressSetOutcome = EgressSetOutcome {
+pub(super) const DENIED: EgressSetOutcome = EgressSetOutcome {
     open: false,
     dns: false,
     changed: true,
 };
 
 /// A broker that counts the denies it is asked for and refuses the first `failing` of them.
-fn broker(failing: usize) -> (Deny, Arc<AtomicUsize>) {
+pub(super) fn broker(failing: usize) -> (Deny, Arc<AtomicUsize>) {
     let asked = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&asked);
     let deny: Deny = Box::new(move || {
@@ -109,6 +109,41 @@ fn a_close_is_answered_while_the_host_serves_a_command() {
     // Once the host is gone so is the door, and the name is free for the next host.
     drop(watch);
     assert!(!window::door_path(&socket).exists());
+}
+
+/// The door serves one caller at a time, so one that never finishes its request must not keep the
+/// next one's close out, however it spaces its bytes and however many it has.
+#[test]
+fn a_caller_that_does_not_finish_its_request_is_not_waited_for() {
+    use std::io::Write as _;
+
+    // More bytes than a deny can have: the door has heard enough and hangs up at once.
+    let directory = tempfile::tempdir().expect("directory");
+    let id = instance(ONE);
+    let socket = channel::socket_path(directory.path(), &id);
+    let (deny, _asked) = broker(0);
+    let _watch = Watch::start(&socket, &id, Some(deny));
+    let mut long = UnixStream::connect(window::door_path(&socket)).expect("the door");
+    let refused = long.write_all(&vec![b' '; 4 << 20]);
+    assert!(refused.is_err(), "the door does not read on");
+    assert_eq!(host::set_egress(directory.path(), &id, CLOSED), Ok(DENIED));
+
+    // A byte now and then: every read succeeds, and all of them together have one limit.
+    let (listening, mut slow) = UnixStream::pair().expect("a connection");
+    let dripping = thread::spawn(move || {
+        while slow.write_all(b" ").is_ok() {
+            thread::sleep(Duration::from_millis(5));
+        }
+    });
+    let (heard, hearing) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let within = Duration::from_millis(100);
+        let call = channel::hear::<Call>(&listening, within, u64::MAX);
+        drop(listening);
+        heard.send(call.is_none())
+    });
+    assert_eq!(hearing.recv_timeout(Duration::from_secs(10)), Ok(true));
+    dripping.join().expect("the slow caller is hung up on");
 }
 
 /// No caller, no request, no serve loop: the host's own deadline shuts the window, and a deny

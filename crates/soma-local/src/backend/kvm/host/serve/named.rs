@@ -11,14 +11,32 @@
 //! listener is shut down, the serve loop's accept fails, and the loop releases the machine on
 //! its way out, as it does for any listener that failed. The release leaves the name and the
 //! jail record alone unless they are still this host's.
+//!
+//! The loop reads its listener only between requests, and a command may run for an hour. So the
+//! machine's jailed worker is killed as well ([`Worker`]): the exchange the loop is waiting in
+//! fails at once, and the machine stops running then rather than when the command would have
+//! ended. The command is lost, and its caller is told that the machine is unavailable. A machine
+//! that is not in a jail has no process of its own to kill, and stays until the request being
+//! served ends, which for a command is at most five minutes
+//! ([`COMMAND_CEILING`](crate::backend::kvm::lifecycle::COMMAND_CEILING)).
+//!
+//! The loop may instead be waiting for a caller that has stopped reading its answer, which
+//! killing the worker does not end. That wait ends by itself: a write no byte of which is taken
+//! for two and a half minutes fails, so one line holds the loop for at most five, since a line
+//! taken in part is tried once more. The machine is released only after that, and for one that
+//! is not in a jail the wait is added to the time its request may take.
 
 use std::{
     net::Shutdown,
     os::{
-        fd::OwnedFd,
+        fd::{AsFd as _, OwnedFd},
         unix::net::{UnixListener, UnixStream},
     },
     path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicI32, Ordering},
+    },
     thread,
     time::Duration,
 };
@@ -28,18 +46,64 @@ use super::super::channel;
 /// How often a host looks at its own name.
 const TICK: Duration = Duration::from_secs(15);
 
-/// Watches `socket`, the name `listener` is a second handle to the socket of.
-pub(super) fn watch(socket: PathBuf, listener: Option<UnixListener>) {
-    watch_every(socket, listener, TICK);
+/// The jailed worker holding this host's machine now, as the serve loop last set it.
+///
+/// Nought is no worker: the machine is not in a jail, or there is none yet.
+#[derive(Default)]
+pub(super) struct Worker(AtomicI32);
+
+impl Worker {
+    /// Records the worker of the machine just launched, in place of any before it.
+    pub(super) fn now(&self, pid: Option<i32>) {
+        self.0.store(pid.unwrap_or(0), Ordering::Release);
+    }
+
+    pub(super) fn pid(&self) -> Option<i32> {
+        Some(self.0.load(Ordering::Acquire)).filter(|pid| *pid > 0)
+    }
+
+    /// Kills the worker, if it still runs, without reaping it: the release does that.
+    ///
+    /// The release may reap it at any moment, after which its number can be another process's.
+    /// So the process is pinned first, and is signalled only when what was pinned is a running
+    /// child of this process, which a stranger given the number is not.
+    fn kill(&self) {
+        use rustix::process::{
+            Pid, PidfdFlags, Signal, WaitId, WaitIdOptions, pidfd_open, pidfd_send_signal, waitid,
+        };
+
+        let Some(pid) = self.pid().and_then(Pid::from_raw) else {
+            return;
+        };
+        let Ok(pinned) = pidfd_open(pid, PidfdFlags::empty()) else {
+            return;
+        };
+        let look = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
+        if matches!(waitid(WaitId::PidFd(pinned.as_fd()), look), Ok(None)) {
+            let _ignored = pidfd_send_signal(&pinned, Signal::KILL);
+        }
+    }
 }
 
-pub(super) fn watch_every(socket: PathBuf, listener: Option<UnixListener>, tick: Duration) {
+/// Watches `socket`, the name `listener` is a second handle to the socket of, for the host whose
+/// machine `worker` holds.
+pub(super) fn watch(socket: PathBuf, listener: Option<UnixListener>, worker: Arc<Worker>) {
+    watch_every(socket, listener, worker, TICK);
+}
+
+fn watch_every(
+    socket: PathBuf,
+    listener: Option<UnixListener>,
+    worker: Arc<Worker>,
+    tick: Duration,
+) {
     let Some(listener) = listener else {
         return;
     };
     let _unwatched = thread::Builder::new()
         .name("soma-machine-name".to_owned())
         .spawn(move || {
+            let mut listener = Some(listener);
             loop {
                 thread::sleep(tick);
                 match channel::alone_in_directory(&socket, || channel::standing(&socket)) {
@@ -48,12 +112,16 @@ pub(super) fn watch_every(socket: PathBuf, listener: Option<UnixListener>, tick:
                     // The host gave the name up itself, on its way out.
                     Ok(None) => return,
                     Ok(Some(false)) => {
-                        eprintln!("soma: this host's socket name was taken from it; ending");
-                        // The standard library offers `shutdown` only on a stream; it is the
-                        // same call on any socket.
-                        let _ignored =
-                            UnixStream::from(OwnedFd::from(listener)).shutdown(Shutdown::Both);
-                        return;
+                        if let Some(listener) = listener.take() {
+                            eprintln!("soma: this host's socket name was taken from it; ending");
+                            // The standard library offers `shutdown` only on a stream; it is the
+                            // same call on any socket.
+                            let _ignored =
+                                UnixStream::from(OwnedFd::from(listener)).shutdown(Shutdown::Both);
+                        }
+                        // On every tick until the host is gone: a restart the guest had already
+                        // asked for may put another worker in the place of the one killed.
+                        worker.kill();
                     }
                 }
             }
@@ -62,7 +130,7 @@ pub(super) fn watch_every(socket: PathBuf, listener: Option<UnixListener>, tick:
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc;
+    use std::{os::unix::process::ExitStatusExt as _, process::Command, sync::mpsc};
 
     use super::*;
 
@@ -77,7 +145,9 @@ mod tests {
             .join("0123456789abcdef0123456789abcdef.sock");
         let listener = channel::bind(&socket).expect("the host binds its name");
         let tick = Duration::from_millis(10);
-        watch_every(socket.clone(), listener.try_clone().ok(), tick);
+        let worker = Arc::new(Worker::default());
+        let handle = listener.try_clone().ok();
+        watch_every(socket.clone(), handle, Arc::clone(&worker), tick);
         thread::sleep(tick * 5);
         let _caller = UnixStream::connect(&socket).expect("a host that holds its name is reached");
         assert!(listener.accept().is_ok(), "and keeps serving");
@@ -100,5 +170,39 @@ mod tests {
             "the newcomer keeps the name the displaced host gave up"
         );
         drop(newcomer);
+    }
+
+    /// The loop is waiting for the machine to answer a command when the name goes, so it does
+    /// not look at its listener. The machine must end all the same, and so must the one a restart
+    /// put in its place.
+    #[test]
+    fn a_displaced_host_ends_a_machine_that_is_running_a_command() {
+        let directory = tempfile::tempdir().expect("directory");
+        let socket = directory
+            .path()
+            .join("0123456789abcdef0123456789abcdef.sock");
+        let listener = channel::bind(&socket).expect("the host binds its name");
+        let worker = Arc::new(Worker::default());
+        let running = || {
+            let child = Command::new("sleep").arg("60").spawn().expect("a worker");
+            worker.now(i32::try_from(child.id()).ok());
+            child
+        };
+        let mut first = running();
+        let tick = Duration::from_millis(10);
+        let handle = listener.try_clone().ok();
+        watch_every(socket.clone(), handle, Arc::clone(&worker), tick);
+        thread::sleep(tick * 5);
+        assert!(
+            matches!(first.try_wait(), Ok(None)),
+            "a host that holds its name keeps its machine"
+        );
+
+        std::fs::remove_file(&socket).expect("the name is unlinked by path");
+        let ended = first.wait().expect("the worker");
+        assert_eq!(ended.signal(), Some(libc::SIGKILL));
+        let ended = running().wait().expect("the worker a restart started");
+        assert_eq!(ended.signal(), Some(libc::SIGKILL));
+        channel::unbind(&socket, &listener);
     }
 }

@@ -274,6 +274,7 @@ fn a_hosted_windowed_launch_is_only_served_attached_to_a_bundle() {
 mod abandoned;
 mod naming;
 mod records;
+mod settle;
 mod streaming;
 mod tuning;
 mod window;

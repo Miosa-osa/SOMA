@@ -157,16 +157,21 @@ fn answer_until_released(
         Arc::clone(&activity),
         started,
     );
-    named::watch(socket.to_path_buf(), listener.try_clone().ok());
-    let mut worker_pid = backend.worker_pid(instance);
-    guest_end::watch(socket.to_path_buf(), worker_pid);
+    let worker = Arc::new(named::Worker::default());
+    named::watch(
+        socket.to_path_buf(),
+        listener.try_clone().ok(),
+        Arc::clone(&worker),
+    );
+    worker.now(backend.worker_pid(instance));
+    guest_end::watch(socket.to_path_buf(), worker.pid());
     // What shuts this machine's egress window without waiting for this loop.
     let watch = window::Watch::start(socket, instance, backend.egress_denier(instance));
     for accepted in listener.incoming() {
         let Ok(mut stream) = accepted else {
             break;
         };
-        let Some(call) = requests::receive(&mut stream) else {
+        let Some(call) = requests::receive(&stream) else {
             continue;
         };
         if matches!(call, Call::Shutdown) {
@@ -192,8 +197,8 @@ fn answer_until_released(
                 let _ignored = std::fs::write(guest_end::shutdown_marker(socket), b"");
             }
             if guest_ended(backend, socket, (request, prepared), reboot) {
-                worker_pid = backend.worker_pid(instance);
-                guest_end::watch(socket.to_path_buf(), worker_pid);
+                worker.now(backend.worker_pid(instance));
+                guest_end::watch(socket.to_path_buf(), worker.pid());
                 watch.rebind(backend.egress_denier(instance));
                 idle::stamp(&activity, started);
                 continue;
@@ -239,7 +244,7 @@ fn answer_until_released(
         let answer = requests::perform(backend, call);
         if is_inspect
             && matches!(answer, Answer::Refused(_))
-            && guest_end::observed_power_off(worker_pid)
+            && guest_end::observed_power_off(worker.pid())
         {
             let _ignored = std::fs::write(guest_end::shutdown_marker(socket), b"");
         }

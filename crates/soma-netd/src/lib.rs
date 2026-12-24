@@ -90,7 +90,7 @@ pub use client::{BrokerClient, ClientError, EgressState};
 #[cfg(target_os = "linux")]
 pub use connect::{ConnectPlan, ConnectPorts};
 #[cfg(target_os = "linux")]
-pub use daemon::serve;
+pub use daemon::{EGRESS_ANSWER_CEILING, serve};
 #[cfg(target_os = "linux")]
 pub use listener::{Accepted, ControlListener, IDLE_TIMEOUT, broker_owner};
 #[cfg(target_os = "linux")]

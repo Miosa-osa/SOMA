@@ -8,10 +8,7 @@
 
 use std::{ffi::OsStr, fs, path::Path};
 
-use soma::{
-    BackendFailureKind, CleanupDisposition, CleanupMethod, DnsPolicy, EffectiveNetwork,
-    EgressPolicy, GenerationId, InstanceId, NetworkAttachment, Observation, PortActivationClass,
-};
+use soma::{BackendFailureKind, CleanupDisposition, CleanupMethod, InstanceId};
 use soma_jail::{ControlSocket, LedgerRecord};
 
 use crate::backend::kvm::{
@@ -20,44 +17,9 @@ use crate::backend::kvm::{
     host::jail_record::{self, Asked},
     jailed::{Anchors, Jailed},
     lifecycle::{Force, Live},
-    network::Egress,
 };
 
 const INSTANCE: &str = "0123456789abcdef0123456789abcdef";
-
-fn held_over(instance: &InstanceId, held: Held) -> Live {
-    Live {
-        instance: instance.clone(),
-        held,
-        workspace_offline: false,
-        paused: false,
-        generation: GenerationId::new(format!("sha256:{}", "1".repeat(64))).expect("digest"),
-        checkpoint_source: soma_vmm::sandbox::CheckpointSource {
-            instance_id: [2; 16],
-            candidate_id: [1; 32],
-            root_digest: soma_kvm::snapshot::Digest::from_bytes([0; 32]),
-            contract: soma_kvm::MachineContract::V7,
-            has_overlay: false,
-            has_volume: false,
-        },
-        egress: Egress::Declined,
-        network: EffectiveNetwork::new(
-            Observation::Observed(NetworkAttachment::Detached),
-            Observation::Observed(EgressPolicy::Denied),
-            Observation::Observed(DnsPolicy::Denied),
-            Observation::Observed(Vec::new()),
-            Observation::Observed(Vec::new()),
-            Observation::Observed(PortActivationClass::NotApplicable),
-        )
-        .expect("network"),
-        vcpus: 1,
-        cpu_limit: 1,
-        dedicated_cpu: false,
-        eco_cpu: false,
-        memory_mib: 512,
-        windowed: false,
-    }
-}
 
 #[test]
 fn a_destroy_sent_again_tries_the_teardown_again_and_releases_only_what_it_proved() {
@@ -77,7 +39,7 @@ fn a_destroy_sent_again_tries_the_teardown_again_and_releases_only_what_it_prove
     let jailed = Jailed::left_unproven_for_test(supervisor, cgroup_root.path(), record.clone());
     let mut backend = KvmBackend::owned_as(Role::MachineHost, None, Some(OsStr::new("off")))
         .expect("a backend that registers nothing");
-    backend.live = Some(held_over(&instance, Held::Jailed(Box::new(jailed))));
+    backend.live = Some(Live::for_test(&instance, Held::Jailed(Box::new(jailed))));
 
     // The machine answers nothing, and is not reported as one that can.
     assert!(backend.live_for(&instance).is_none());
@@ -151,7 +113,7 @@ fn a_destroy_that_finds_no_host_reclaims_the_jail_the_host_left_unproven() {
     let (supervisor, _far) = ControlSocket::pair().expect("pair");
     let jailed = Jailed::left_unproven_for_test(supervisor, cgroup_root.path(), record.clone());
     let mut host = backend(Role::MachineHost);
-    host.live = Some(held_over(&instance, Held::Jailed(Box::new(jailed))));
+    host.live = Some(Live::for_test(&instance, Held::Jailed(Box::new(jailed))));
     jail_record::note(&socket, &host, &instance).expect("the jail is written down");
     assert_eq!(
         jail_record::release(&mut host, &instance, Force::Immediately, &socket).err(),

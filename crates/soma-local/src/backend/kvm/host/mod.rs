@@ -74,7 +74,7 @@ pub(super) enum Role {
 /// still heard rather than reported as broken by the process that asked it.
 const EXECUTE_CEILING: Duration = Duration::from_secs(330);
 /// How long a caller waits for an inspection or a release.
-const CONTROL_CEILING: Duration = Duration::from_secs(120);
+pub(super) const CONTROL_CEILING: Duration = Duration::from_secs(120);
 /// How long a caller waits for one terminal operation.
 ///
 /// A read states the longest it will wait for its first byte, so the ceiling is that bound with

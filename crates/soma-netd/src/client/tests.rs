@@ -1,6 +1,6 @@
 //! What the client must accept, and every shape of answer it must refuse.
 
-use std::os::fd::AsFd as _;
+use std::{os::fd::AsFd as _, time::Duration};
 
 use super::*;
 use crate::{
@@ -120,6 +120,47 @@ fn a_descriptor_from_one_assignment_with_a_reply_from_another_is_refused() {
 fn a_broker_that_answers_nothing_is_a_protocol_failure() {
     let error = exchange(|_| ()).expect_err("no answer");
     assert_eq!(error, ClientError::Protocol);
+}
+
+fn unanswered(client: &BrokerClient) -> ClientError {
+    client.call(&claim()).expect_err("no answer in time")
+}
+
+/// A broker that accepts and never answers must not hold its caller for good, and an answer that
+/// arrives after its caller gave up must not be read as the answer to the next request.
+#[test]
+fn a_broker_that_never_answers_ends_the_exchange_and_the_connection() {
+    use crate::{ControlAuthority, ControlListener};
+
+    let directory = tempfile::tempdir().expect("directory");
+    let path = directory.path().join("control").join("broker.sock");
+    // SAFETY: both calls take no argument and cannot fail.
+    let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+    let authority = ControlAuthority::new(uid, gid, &[uid], &[]).expect("authority");
+    let _silent = ControlListener::bind(&path, authority).expect("a broker that never accepts");
+    let patience = Duration::from_millis(50);
+
+    let client = BrokerClient::connect_within(&path, patience).expect("connected");
+    assert_eq!(unanswered(&client), ClientError::Protocol);
+
+    let (socket, broker) = seqpacket_pair().expect("pair");
+    dial::limit(&socket, patience).expect("limited");
+    let client = BrokerClient { socket };
+    assert_eq!(unanswered(&client), ClientError::Protocol);
+    let late = Reply::Failed(error_code(&crate::Error::PoolExhausted));
+    let bytes = late.encode();
+    // SAFETY: `bytes` is a valid buffer for its full length.
+    let sent = unsafe {
+        let flags = libc::MSG_NOSIGNAL;
+        libc::send(
+            broker.as_raw_fd(),
+            bytes.as_ptr().cast(),
+            bytes.len(),
+            flags,
+        )
+    };
+    assert!(sent < 0, "the broker is told that nobody waits");
+    assert_eq!(unanswered(&client), ClientError::Protocol);
 }
 
 /// A dialed guest socket is pumped with blocking reads, so it must not arrive non-blocking the

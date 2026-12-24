@@ -300,6 +300,8 @@ fn launch_answer(
     }
 }
 
+#[cfg(test)]
+mod live_for_test;
 #[path = "lifecycle/lookup.rs"]
 pub(super) mod lookup;
 mod resident;
