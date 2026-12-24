@@ -1205,9 +1205,11 @@ crates/soma-hostd/src/
   volume/sidecar.rs
   volume/store.rs
   volume/store/checkpoint.rs
+  volume/store/index.rs
   volume/store/reclaim.rs
   volume/store/scan.rs
   volume/store/serve.rs
+  volume/tool.rs
   testing.rs
   testing/broker.rs
   testing/broker/launch.rs

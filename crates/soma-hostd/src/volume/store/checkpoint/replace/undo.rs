@@ -21,7 +21,7 @@ impl DirectoryVolumes {
         request: &WorkspaceRestoreRequest,
     ) -> Result<(), VolumeError> {
         let fingerprint = self.restore_fingerprint(request)?;
-        let state = self.state.lock().map_err(|_| IO_FAILURE)?;
+        let state = self.turn(&[request.volume], &[request.checkpoint.source])?;
         let owner = owned_volume(state.values(), request.checkpoint.source)?;
         if owner.generation != request.checkpoint.generation || owner.volume != request.volume {
             return Err(VolumeError::ChangedIntent);
@@ -72,7 +72,7 @@ impl DirectoryVolumes {
         request: &WorkspaceRestoreRequest,
     ) -> Result<(), VolumeError> {
         let fingerprint = self.restore_fingerprint(request)?;
-        let state = self.state.lock().map_err(|_| IO_FAILURE)?;
+        let state = self.turn(&[request.volume], &[request.checkpoint.source])?;
         let owner = owned_volume(state.values(), request.checkpoint.source)?;
         if owner.generation != request.checkpoint.generation || owner.volume != request.volume {
             return Err(VolumeError::ChangedIntent);

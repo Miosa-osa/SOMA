@@ -4,8 +4,10 @@
 //! The daemon holds the [`Runtime`], which is why an Instance outlives the client that
 //! created it: a client owns nothing but its connection, and closing that connection ends
 //! only the connection.
-//! The skeleton is single-threaded and does not authenticate its peer; the library is the
-//! deliverable and the daemon is the smallest honest composition of it.
+//! Each connection is served on its own thread, one request at a time, so requests of different
+//! clients run at the same time.
+//! The skeleton does not authenticate its peer; the library is the deliverable and the daemon is
+//! the smallest honest composition of it.
 
 #![allow(unsafe_code)]
 // Socket ABI values are fixed-width by definition; the casts below convert `libc` constants

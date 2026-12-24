@@ -51,7 +51,7 @@ impl DirectoryVolumes {
         let path = self.directory(id);
         let intent: [u8; 32] =
             Sha256::digest(Request::VolumeCloneCheckpoint(*request).encode()).into();
-        let state = self.state.lock().map_err(|_| IO_FAILURE)?;
+        let state = self.turn(&[id], &[request.source, request.destination])?;
         if let Some(existing) = state.get(&id) {
             if existing.instance != request.destination
                 || existing.state != VolumeState::Attached
@@ -88,7 +88,7 @@ impl DirectoryVolumes {
         )?;
         pending.write(ORIGIN, &intent)?;
 
-        let mut state = self.state.lock().map_err(|_| IO_FAILURE)?;
+        let mut state = self.turn(&[id], &[request.source, request.destination])?;
         if super::serve::owned_volume(state.values(), request.source)? != &source {
             return Err(VolumeError::ChangedIntent);
         }

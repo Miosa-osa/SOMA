@@ -18,6 +18,7 @@ use super::record::now_nanos;
 use super::repair::{
     CreateError, FORMAT_TOOL, REPAIR_TOOL, RepairOutcome, RepairReceipt, VolumeRepair,
 };
+use super::tool;
 
 /// The ext4 tools one host runs, named by the paths it runs them from.
 pub struct Ext4 {
@@ -123,10 +124,9 @@ fn exit_byte(code: Option<i32>) -> i8 {
 impl VolumeRepair for Ext4 {
     fn create(&self, _volume: VolumeId, file: &Path, size_bytes: u64) -> Result<(), CreateError> {
         Self::size(file, size_bytes)?;
-        let status = Command::new(&self.make)
-            .args(self.make_argv(file))
-            .status()
-            .map_err(|error| tool_error(&error))?;
+        let mut command = Command::new(&self.make);
+        command.args(self.make_argv(file));
+        let status = tool::run(command).map_err(|error| tool_error(&error))?;
         if status.success() {
             Ok(())
         } else {
@@ -137,19 +137,7 @@ impl VolumeRepair for Ext4 {
     fn repair(&self, volume: VolumeId, file: &Path) -> RepairReceipt {
         // A sealed worker holds this same inode lock for the lifetime of its volume.
         // Running e2fsck on a mounted guest filesystem would modify it behind the guest's back.
-        let code = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(file)
-            .ok()
-            .and_then(|volume_file| {
-                volume_file.try_lock().ok()?;
-                Command::new(&self.fsck)
-                    .args(self.fsck_argv(file))
-                    .status()
-                    .ok()
-                    .and_then(|status| status.code())
-            });
+        let code = tool::check(&self.fsck, self.fsck_argv(file), file);
         RepairReceipt::new(
             volume,
             outcome_from_exit(code),

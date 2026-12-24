@@ -11,6 +11,7 @@ mod owner;
 mod takeover;
 
 pub(super) use owner::{owned_volume, refusal};
+pub(super) use takeover::require_unlocked;
 
 use super::{
     AttachOutcome, AttachRequest, DetachOutcome, DetachRequest, DirectoryVolumes, VOLUME_DEVICE,
@@ -93,10 +94,7 @@ impl VolumeStore for DirectoryVolumes {
                 "the volume root is not on this host's encrypted data mount",
             ));
         }
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| VolumeError::Ledger("state lock"))?;
+        let state = self.turn(&[request.volume], &[request.instance])?;
         let current = takeover::current(
             state.get(&request.volume),
             request,
@@ -130,26 +128,22 @@ impl VolumeStore for DirectoryVolumes {
             last_transition_nanos: now_nanos(),
         };
         let file = self.file(request.volume);
-        if existing.is_none() {
+        let exists = existing.is_some();
+        let check = state.check(self, request.volume, request.instance);
+        if !exists {
             self.create_volume(request.volume, &mut sidecar, &file)?;
             // It exists from here on, whatever the rest of this attach answers. One the index did
             // not hold could be neither attached again nor destroyed before a restart.
-            state.insert(
-                request.volume,
-                VolumeSidecar {
-                    state: VolumeState::Detached,
-                    ..sidecar.clone()
-                },
-            );
+            check.record(VolumeSidecar {
+                state: VolumeState::Detached,
+                ..sidecar.clone()
+            })?;
         }
-        let receipt = self.repairs.repair(request.volume, &file);
-        if !receipt.is_usable() {
-            return Err(refusal(receipt.outcome));
-        }
+        let receipt = check.repair(&file)?;
         self.transition(VolumeRecordKind::AttachBegin, request.volume)?;
         self.write_sidecar(&sidecar)?;
         self.transition(VolumeRecordKind::AttachEnd, request.volume)?;
-        state.insert(request.volume, sidecar);
+        check.record(sidecar)?;
         Ok(AttachOutcome {
             volume: request.volume,
             device: VOLUME_DEVICE,
@@ -166,10 +160,7 @@ impl VolumeStore for DirectoryVolumes {
                 "the volume root is not on this host's encrypted data mount",
             ));
         }
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| VolumeError::Ledger("state lock"))?;
+        let state = self.turn(&[], &[instance])?;
         // A start resolves the volume this Instance owns, detached or already attached: a stop
         // leaves it detached, and a start is what reattaches it. A volume a delete is in progress
         // on is not one a machine may be given.
@@ -179,10 +170,8 @@ impl VolumeStore for DirectoryVolumes {
         takeover::require_unlocked(&file)?;
         // The repair runs here rather than in the guest, on a file no machine holds yet: this is
         // the one place a start can check the filesystem without racing a running guest.
-        let repair = self.repairs.repair(sidecar.volume, &file);
-        if !repair.is_usable() {
-            return Err(refusal(repair.outcome));
-        }
+        let check = state.check(self, sidecar.volume, instance);
+        let repair = check.repair(&file)?;
         // The start reattaches: the sidecar says attached before the machine exists, so a start
         // interrupted between here and a running guest leaves a volume the next start finds and
         // attaches again, rather than one no Instance owns.
@@ -194,7 +183,7 @@ impl VolumeStore for DirectoryVolumes {
         self.transition(VolumeRecordKind::AttachBegin, sidecar.volume)?;
         self.write_sidecar(&attached)?;
         self.transition(VolumeRecordKind::AttachEnd, sidecar.volume)?;
-        state.insert(sidecar.volume, attached);
+        check.record(attached)?;
         Ok(VolumeBinding {
             volume: sidecar.volume,
             path: file,
@@ -204,19 +193,13 @@ impl VolumeStore for DirectoryVolumes {
     }
 
     fn owned(&self, instance: InstanceId) -> Result<VolumeSidecar, VolumeError> {
-        let state = self
-            .state
-            .lock()
-            .map_err(|_| VolumeError::Ledger("state lock"))?;
+        let state = self.turn(&[], &[instance])?;
         owned_volume(state.values(), instance).cloned()
     }
 
     fn detach(&self, request: &DetachRequest) -> Result<DetachOutcome, VolumeError> {
         self.check_operation(request.operation, request.fingerprint)?;
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| VolumeError::Ledger("state lock"))?;
+        let mut state = self.turn(&[request.volume], &[])?;
         let Some(existing) = state.get(&request.volume) else {
             return Err(VolumeError::Missing("no sidecar names this volume"));
         };
@@ -263,10 +246,7 @@ impl VolumeStore for DirectoryVolumes {
     }
 
     fn inspect(&self, volume: VolumeId) -> Result<VolumeSidecar, VolumeError> {
-        let state = self
-            .state
-            .lock()
-            .map_err(|_| VolumeError::Ledger("state lock"))?;
+        let state = self.turn(&[volume], &[])?;
         state
             .get(&volume)
             .cloned()

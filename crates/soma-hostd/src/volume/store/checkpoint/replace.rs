@@ -59,7 +59,7 @@ impl DirectoryVolumes {
         archive: impl FnOnce() -> Result<File, VolumeError>,
     ) -> Result<CheckpointVolumeBinding, VolumeError> {
         let fingerprint = self.restore_fingerprint(request)?;
-        let state = self.state.lock().map_err(|_| IO_FAILURE)?;
+        let state = self.turn(&[request.volume], &[request.checkpoint.source])?;
         let owner = owned_volume(state.values(), request.checkpoint.source)?.clone();
         if owner.generation != request.checkpoint.generation || owner.volume != request.volume {
             return Err(VolumeError::ChangedIntent);
@@ -100,7 +100,7 @@ impl DirectoryVolumes {
                 transition: owner.last_transition_nanos,
             };
             pending.write(INTENT, &intent.encode())?;
-            let state = self.state.lock().map_err(|_| IO_FAILURE)?;
+            let state = self.turn(&[request.volume], &[request.checkpoint.source])?;
             if owned_volume(state.values(), request.checkpoint.source)? != &owner {
                 return Err(VolumeError::ChangedIntent);
             }
@@ -159,7 +159,7 @@ impl DirectoryVolumes {
         activate: bool,
     ) -> Result<AttachOutcome, VolumeError> {
         let fingerprint = self.restore_fingerprint(request)?;
-        let mut state = self.state.lock().map_err(|_| IO_FAILURE)?;
+        let mut state = self.turn(&[request.volume], &[request.checkpoint.source])?;
         let owner = owned_volume(state.values(), request.checkpoint.source)?.clone();
         if owner.generation != request.checkpoint.generation || owner.volume != request.volume {
             return Err(VolumeError::ChangedIntent);

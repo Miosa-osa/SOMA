@@ -1,6 +1,6 @@
 //! Create a new volume: seal and record its data key, write its sidecar, then make its file.
 
-use std::path::Path;
+use std::{path::Path, sync::PoisonError};
 
 use super::super::{
     DirectoryVolumes, VolumeError, VolumeRecordKind, VolumeSidecar, VolumeState, scan,
@@ -16,12 +16,18 @@ pub(in crate::volume::store) const VOLUME_ROOT_RESERVE: u64 = GIB;
 
 impl DirectoryVolumes {
     /// Creates a volume the store has never held, under its begin and end records.
+    ///
+    /// One create at a time, from measuring the root's room until the new filesystem has taken its
+    /// part of it: creates side by side would all be admitted on the same free bytes. The index
+    /// stays free meanwhile, so only another create waits.
     pub(super) fn create_volume(
         &self,
         volume: VolumeId,
         sidecar: &mut VolumeSidecar,
         file: &Path,
     ) -> Result<(), VolumeError> {
+        // It guards no data, so a create that panicked under it leaves nothing to refuse.
+        let _creating = self.creating.lock().unwrap_or_else(PoisonError::into_inner);
         self.require_room()?;
         self.begin_create(volume)?;
         let created = self.create_steps(volume, sidecar, file);
@@ -91,10 +97,13 @@ impl DirectoryVolumes {
     ) -> Result<(), VolumeError> {
         // The data key is sealed and recorded before the sidecar names it, so a volume never
         // exists without the key whose destruction is what proves its destruction.
+        // Under the index, because the first seal of a host makes its master key.
+        let index = self.lock_index()?;
         let sealed = self
             .keys
             .seal(volume)
             .map_err(|_| VolumeError::Encryption("the volume's data key could not be sealed"))?;
+        drop(index);
         self.keys
             .record(volume, &sealed)
             .map_err(|_| VolumeError::Encryption("the volume's data key could not be recorded"))?;

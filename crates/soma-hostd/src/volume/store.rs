@@ -12,7 +12,7 @@ use std::{
     fs, io,
     io::Write,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Condvar, Mutex},
 };
 
 use crate::{OperationId, RequestFingerprint, VolumeId};
@@ -46,7 +46,11 @@ pub struct DirectoryVolumes {
     encrypted: bool,
     /// Free bytes the volume root keeps for the volumes it already holds; see `require_room`.
     reserve: u64,
-    state: Mutex<BTreeMap<VolumeId, VolumeSidecar>>,
+    index: Mutex<index::Index>,
+    /// Notified when a volume's check ends; see [`index`].
+    checked: Condvar,
+    /// Held by the one create that measures the root's room and then uses it.
+    creating: Mutex<()>,
     operations: Mutex<BTreeMap<OperationId, RequestFingerprint>>,
 }
 
@@ -134,7 +138,9 @@ impl DirectoryVolumes {
             keys,
             encrypted,
             reserve: serve::create::VOLUME_ROOT_RESERVE,
-            state: Mutex::new(state),
+            index: Mutex::new(index::Index::new(state)),
+            checked: Condvar::new(),
+            creating: Mutex::new(()),
             operations: Mutex::new(BTreeMap::new()),
         };
         store.resume_destroys();
@@ -275,6 +281,7 @@ impl VolumeRepair for CleanRepair {
 
 #[cfg(any(target_os = "linux", all(unix, test)))]
 mod checkpoint;
+mod index;
 mod reclaim;
 mod scan;
 mod serve;

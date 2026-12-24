@@ -19,10 +19,7 @@ impl DirectoryVolumes {
         volume: VolumeId,
         instance: Option<InstanceId>,
     ) -> Result<(), VolumeError> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| VolumeError::Ledger("state lock"))?;
+        let mut state = self.turn(&[volume], &[])?;
         let decided = match state.get(&volume) {
             // A destroy erases the data, so it is refused before anything is recorded unless the
             // caller names the Instance the volume is bound to (SOMA#268).
@@ -86,7 +83,7 @@ impl DirectoryVolumes {
             if !self.destroy_interrupted(volume) {
                 continue;
             }
-            if let Ok(mut state) = self.state.lock()
+            if let Ok(mut state) = self.turn(&[volume], &[])
                 && let Some(sidecar) = state.get_mut(&volume)
             {
                 sidecar.state = VolumeState::Deleting;

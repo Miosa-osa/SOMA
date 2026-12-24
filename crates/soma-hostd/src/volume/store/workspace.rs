@@ -5,13 +5,13 @@ use std::{collections::BTreeMap, fs, io::ErrorKind};
 use super::{
     AttachOutcome, AttachRequest, DetachRequest, DirectoryVolumes, VOLUME_DEVICE, VOLUME_FILE,
     VolumeError, VolumeRecordKind, VolumeSidecar, VolumeState, WORKSPACE_RESTORE_PREFIX, now_nanos,
-    serve::refusal,
+    serve::require_unlocked,
 };
 use crate::{OperationId, VolumeId, volume::VolumeBinding};
 
 impl DirectoryVolumes {
     /// Rejects another mutation while a staged replacement can still be opened by its worker.
-    /// Callers hold the volume store mutex. A published operation has no staged volume file.
+    /// Callers hold the store's index. A published operation has no staged volume file.
     pub(super) fn require_unstaged_workspace(&self, volume: VolumeId) -> Result<(), VolumeError> {
         let unavailable = VolumeError::Ledger("workspace restore staging could not be checked");
         for entry in fs::read_dir(self.directory(volume)).map_err(|_| unavailable.clone())? {
@@ -41,15 +41,15 @@ impl DirectoryVolumes {
         request: &AttachRequest,
     ) -> Result<VolumeBinding, VolumeError> {
         self.check_operation(request.operation, request.fingerprint)?;
-        let state = self.state.lock().map_err(|_| lock_error())?;
-        let existing = exact_workspace(&state, request)?;
+        let state = self.turn(&[request.volume], &[request.instance])?;
+        let existing = exact_workspace(&state, request)?.clone();
         self.require_encrypted()?;
         self.require_unstaged_workspace(existing.volume)?;
         let path = self.file(existing.volume);
-        let repair = self.repairs.repair(existing.volume, &path);
-        if !repair.is_usable() {
-            return Err(refusal(repair.outcome));
-        }
+        require_unlocked(&path)?;
+        let repair = state
+            .check(self, existing.volume, existing.instance)
+            .repair(&path)?;
         Ok(VolumeBinding {
             volume: existing.volume,
             path,
@@ -63,7 +63,7 @@ impl DirectoryVolumes {
         request: &AttachRequest,
     ) -> Result<AttachOutcome, VolumeError> {
         self.check_operation(request.operation, request.fingerprint)?;
-        let mut state = self.state.lock().map_err(|_| lock_error())?;
+        let mut state = self.turn(&[request.volume], &[])?;
         let existing = exact_workspace(&state, request)?;
         self.require_encrypted()?;
         let file = fs::OpenOptions::new()
@@ -99,7 +99,7 @@ impl DirectoryVolumes {
         request: &DetachRequest,
     ) -> Result<VolumeState, VolumeError> {
         self.check_operation(request.operation, request.fingerprint)?;
-        let state = self.state.lock().map_err(|_| lock_error())?;
+        let state = self.turn(&[request.volume], &[])?;
         let existing = state
             .get(&request.volume)
             .ok_or(VolumeError::Missing("the workspace does not exist"))?;
@@ -120,10 +120,6 @@ impl DirectoryVolumes {
             ))
         }
     }
-}
-
-fn lock_error() -> VolumeError {
-    VolumeError::Ledger("state lock")
 }
 
 fn exact_workspace<'a>(

@@ -43,6 +43,7 @@ A block device that exists in the Generation but was never mounted when the snap
      That holds too for one whose directory something other than a destroy removed before the daemon started, and its key file then stays.
      While the root is off the mount, a detach, a read and the question which volume an Instance has still answer that there is none.
      A create or an attach that newly claimed the identity and then fails there therefore forgets the owner of the identity, although a volume on the unmounted disk may be bound to it.
+     So does the service's sweep, within minutes, for every ended sandbox whose record is gone ([ADR 0055](0055-release-terminal-machine-records.md)); the owner of the volume itself stays recorded, and its tenant takes the identity again with its next attach unless another tenant named it first.
      The volume's own record still keeps another tenant from attaching it.
      A stop asks the same question and fails when that is refused, so answering `VolumeEncryption` there would fail every stop on a host without the mount; a way for the host to say that it cannot tell is left for an owner to decide.
      A daemon with `SOMA_HOSTD_ENCRYPTED_MOUNT` set does not start while its root is off that mount.
@@ -123,3 +124,26 @@ This prevents a retry from reaping a worker that is still starting and lets an e
 
 The sealed worker holds an exclusive lock on the volume inode until it closes the device.
 Offline filesystem repair acquires the same lock and refuses a volume held by a live worker.
+
+### Volumes are checked independently of each other
+
+The daemon holds one index of all its volumes, and does not hold it while `mkfs.ext4` or `e2fsck` runs.
+It marks the volume and the Instance the tool runs for, and every other request that names either waits until the tool has ended: an attach, a detach, a destroy, an open, a recovery and a read alike.
+A request for another volume of another Instance does not wait, with one exception: volumes are created one at a time.
+A create holds that turn from the reading of the volume root's free space until its `mkfs.ext4` has ended, so the next create measures what the one before it left.
+Creates that ran together would all be admitted on the same free bytes and could use up the reserve that existing volumes grow into.
+An attach that creates a volume therefore waits for the creates before it, and a request that names its volume or its Instance waits with it.
+The `e2fsck` after a create is outside that turn, and an attach of a volume that exists never waits for a create of another one.
+As first built the index was held during both tools, so a check of one tenant's volume held up every volume request of the host.
+Checks of different volumes now run at the same time, and nothing but the daemon's limit of 1024 connections bounds how many; what that costs a host under many attaches at once was not measured.
+
+`e2fsck` holds the volume's lock itself while it runs.
+When the daemon dies during a check and the tool does not, the volume stays locked, and the next daemon answers `VolumeBusy` to an attach, an open, a detach and a destroy of it until the tool has ended.
+Before, the lock ended with the daemon, and the next one could check the volume a second time or give it to a machine while the first check still wrote to it.
+A live attach of a volume whose file is locked is refused as `VolumeBusy` too, where it was refused as `VolumeFsckFailed`.
+
+`nothing_reads_or_changes_a_volume_while_it_is_checked` in `crates/soma-hostd/src/volume/store/tests/checking.rs` holds a check open and sends a read, an attach, a detach and a destroy.
+`a_create_measures_the_room_only_after_the_create_before_it_has_used_its_part` in the same file holds a create open and sends a second one, with a stub in place of `mkfs.ext4`; no root was filled up to its reserve.
+`a_volume_stays_locked_while_its_tool_outlives_this_process` in `crates/soma-hostd/src/volume/tool.rs` uses a shell script in place of `e2fsck`; no daemon was killed during a real check.
+The daemon also starts no tool while it takes or gives back a volume's lock, because a child that is being started holds a copy of every open file; no test provokes that moment.
+Nothing was run on KVM.

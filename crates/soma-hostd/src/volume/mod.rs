@@ -21,6 +21,7 @@ pub mod repair;
 pub mod service;
 pub mod sidecar;
 pub mod store;
+mod tool;
 
 pub use error::VolumeError;
 pub use ext4::{Ext4, outcome_from_exit};

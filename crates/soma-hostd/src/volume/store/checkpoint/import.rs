@@ -54,7 +54,7 @@ impl DirectoryVolumes {
         )?;
         pending.write(ORIGIN, &intent)?;
 
-        let mut state = self.state.lock().map_err(|_| IO_FAILURE)?;
+        let mut state = self.turn(&[target.volume], &[target.instance])?;
         if let Some(existing) = state.get(&target.volume) {
             return self.confirm_workspace(request, &intent, existing);
         }
@@ -97,7 +97,7 @@ impl DirectoryVolumes {
         request: &WorkspaceImportRequest,
         intent: &[u8; 32],
     ) -> Result<Option<CheckpointVolumeBinding>, VolumeError> {
-        let state = self.state.lock().map_err(|_| IO_FAILURE)?;
+        let state = self.turn(&[request.destination.volume], &[])?;
         state
             .get(&request.destination.volume)
             .map(|existing| self.confirm_workspace(request, intent, existing))
