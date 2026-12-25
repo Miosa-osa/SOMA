@@ -87,6 +87,10 @@ pub(super) struct Jailed {
     /// question about this machine's containment is answered by what it proved rather than by
     /// what its broker assumed.
     attestation: ProbeReport,
+    /// The volume a fork copied for this machine, destroyed with the machine until the launch is
+    /// answered. A field is dropped after [`Drop::drop`] has torn the jail down, and the store
+    /// refuses the destroy while the worker still holds the disk.
+    clone: Option<super::jailed_volume::NewClone>,
     /// Set once an exchange ended without a certain answer.
     pub(super) poisoned: bool,
     /// What a release left behind when it could not prove the jail gone, for the next one.
@@ -198,6 +202,7 @@ impl Jailed {
             instance: VmmInstanceId::new(launching.instance_bytes)
                 .map_err(|_| BackendFailureKind::WorkloadRejected)?,
             attestation: outcome::UNATTESTED,
+            clone: None,
             poisoned: false,
             unproven: None,
             #[cfg(test)]
@@ -218,6 +223,7 @@ impl Jailed {
         jailed.perform_launch(anchors, launching, declared, opened.recovery, activation)?;
         if let Some(workspace) = &mut recovery_volume {
             workspace.publish()?;
+            jailed.clone = workspace.take_clone();
         }
         Ok(jailed)
     }
@@ -250,11 +256,25 @@ impl Jailed {
                     sys_visible: false,
                 },
             },
+            clone: None,
             poisoned: false,
             unproven: None,
             test_pid: pid,
             test_worker_alive: true,
         }
+    }
+
+    /// Leaves the volume a fork copied to this machine, whose launch has been answered.
+    pub(super) fn keep_clone(&mut self) {
+        if let Some(clone) = self.clone.take() {
+            clone.keep();
+        }
+    }
+
+    /// Gives a test's machine the volume a fork copied for it.
+    #[cfg(test)]
+    pub(super) fn hold_clone(&mut self, clone: Option<super::jailed_volume::NewClone>) {
+        self.clone = clone;
     }
 
     pub(super) fn poison(&mut self, kind: BackendFailureKind) -> BackendFailureKind {

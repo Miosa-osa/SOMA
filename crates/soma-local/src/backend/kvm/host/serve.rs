@@ -110,6 +110,7 @@ pub(super) fn serve_machine(
             refuse(BackendFailureKind::Unavailable)
         };
     }
+    backend.launch_answered();
     // The caller still owns a lease until its durable commit. A subsequent retry can now
     // contact this host by Instance socket if the caller exits without committing.
     drop(restore_lease.take());

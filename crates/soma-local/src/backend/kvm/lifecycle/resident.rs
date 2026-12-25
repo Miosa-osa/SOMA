@@ -12,6 +12,16 @@ use super::super::evidence::command_status;
 use super::{Force, Ran, lookup};
 
 impl KvmBackend {
+    /// Ends the launch of the machine this process holds, once its caller has been answered.
+    ///
+    /// Released before that, a machine a fork made takes the volume copied for it along: nobody
+    /// was told of the copy, and the same child would be given it again with the guest's writes.
+    pub(in crate::backend::kvm) fn launch_answered(&mut self) {
+        if let Some(live) = &mut self.live {
+            live.held.keep_clone();
+        }
+    }
+
     /// Runs one bounded command over the authenticated session this process holds.
     pub(in crate::backend::kvm) fn execute_resident(
         &mut self,

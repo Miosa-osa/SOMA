@@ -71,6 +71,13 @@ impl Held {
         host_pid_for(self.worker_pid(), std::process::id())
     }
 
+    /// Leaves the volume a fork copied to the machine, whose launch has been answered.
+    pub(super) fn keep_clone(&mut self) {
+        if let Self::Jailed(jailed) = self {
+            jailed.keep_clone();
+        }
+    }
+
     /// Runs one bounded command on the machine, wherever it is.
     pub(super) fn execute(
         &mut self,

@@ -7,10 +7,10 @@ use soma_hostd::{
     volume::CheckpointVolumeRequest,
 };
 
-/// A copy this launch makes, destroyed when dropped before the machine it is for is Ready.
+/// A copy this launch makes, destroyed when dropped before the launch is answered as Ready.
 ///
 /// Nobody was told of the copy of a fork that failed, so it would stay on the host for good.
-pub(super) struct NewClone {
+pub(in crate::backend::kvm) struct NewClone {
     socket: PathBuf,
     destroy: DetachFrame,
     kept: bool,
@@ -43,7 +43,7 @@ impl NewClone {
     }
 
     /// Leaves the copy to the machine that runs on it.
-    pub(super) fn keep(mut self) {
+    pub(in crate::backend::kvm) fn keep(mut self) {
         self.kept = true;
     }
 }

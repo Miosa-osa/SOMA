@@ -1,6 +1,6 @@
 //! What a launch from a checkpoint fails with when the volume store refuses it its disk.
 
-use std::time::Duration;
+use std::{ffi::OsStr, time::Duration};
 
 use super::*;
 use rustix::net::{
@@ -8,7 +8,12 @@ use rustix::net::{
     send, socket as open_socket,
 };
 
-use crate::backend::kvm::lifecycle::workspace::restart_tests::falls_silent;
+use crate::backend::kvm::{
+    KvmBackend, Role,
+    held::Held,
+    jailed::Jailed,
+    lifecycle::{Force, Live, workspace::restart_tests::falls_silent},
+};
 
 fn checkpoint() -> CheckpointVolumeRequest {
     let id = |byte| soma_hostd::InstanceId::new([byte; 16]).expect("instance");
@@ -59,24 +64,44 @@ fn cloning_store(socket: &Path, bound: bool) -> std::sync::mpsc::Receiver<Volume
     destroyed
 }
 
-/// A fork that failed after its copy left a customer's files on the host under no name.
+/// A fork that failed after its copy left a customer's files on the host under no name, also when
+/// the machine had been Ready: one that cannot be given its shape is released before the answer.
 #[test]
 fn a_fork_that_fails_takes_back_the_copy_it_made_and_no_other() {
+    let instance = soma::InstanceId::new("5".repeat(32)).expect("instance");
     let directory = tempfile::tempdir().expect("directory");
     let clone = Request::VolumeCloneCheckpoint(checkpoint());
     let made = VolumeId::of_fork(checkpoint().destination).expect("volume");
+    // Whether the machine became Ready, and then whether its launch was answered.
     for (name, bound, ready, expected) in [
-        ("failed", false, false, vec![made]),
-        ("ready", false, true, vec![]),
-        ("made before", true, false, vec![]),
+        ("failed", false, None, vec![made]),
+        ("released unanswered", false, Some(false), vec![made]),
+        ("answered", false, Some(true), vec![]),
+        ("made before", true, None, vec![]),
+        ("made before, unanswered", true, Some(false), vec![]),
     ] {
         let socket = directory.path().join(name);
         let destroyed = cloning_store(&socket, bound);
         let mut workspace = copied_workspace(socket, &clone, None, 1).expect("a copy");
-        if ready {
+        if let Some(answered) = ready {
             workspace.publish().expect("published");
+            let (supervisor, _far) = soma_jail::ControlSocket::pair().expect("pair");
+            let mut jailed = Jailed::for_test(supervisor);
+            jailed.hold_clone(workspace.take_clone());
+            drop(workspace);
+            assert_eq!(destroyed.try_iter().next(), None, "{name}: it runs");
+            let mut backend =
+                KvmBackend::owned_as(Role::MachineHost, None, Some(OsStr::new("off")))
+                    .expect("a backend that registers nothing");
+            backend.live = Some(Live::for_test(&instance, Held::Jailed(Box::new(jailed))));
+            if answered {
+                backend.launch_answered();
+            }
+            let released = backend.cleanup_resident(&instance, Force::Immediately);
+            released.expect("released");
+        } else {
+            drop(workspace);
         }
-        drop(workspace);
         assert_eq!(destroyed.try_iter().collect::<Vec<_>>(), expected, "{name}");
     }
 }

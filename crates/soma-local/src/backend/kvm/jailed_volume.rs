@@ -17,6 +17,8 @@ use soma_hostd::{
 mod cloned;
 mod revert;
 
+pub(super) use cloned::NewClone;
+
 use super::jailed::Launching;
 use crate::CheckpointVolumeReceipt;
 
@@ -66,16 +68,13 @@ pub(super) struct RecoveryWorkspace {
     pub(super) attachment: soma::VolumeAttachment,
     staged: Option<(PathBuf, WorkspaceRestoreRequest)>,
     scratch_cleanup: Option<soma::InstanceId>,
-    cloned: Option<cloned::NewClone>,
+    cloned: Option<NewClone>,
 }
 
 impl RecoveryWorkspace {
     pub(super) fn publish(&mut self) -> Result<(), BackendFailureKind> {
         let Some((socket, restore)) = &self.staged else {
             self.scratch_cleanup = None;
-            if let Some(clone) = self.cloned.take() {
-                clone.keep();
-            }
             return Ok(());
         };
         let request = Request::WorkspaceRestorePublish(*restore);
@@ -94,6 +93,11 @@ impl RecoveryWorkspace {
             Ok(refused) => Err(refusal(&refused)),
             Err(_) => Err(BackendFailureKind::Unavailable),
         }
+    }
+
+    /// The copy a fork made, for the machine that runs on it to hold until its launch is answered.
+    pub(super) const fn take_clone(&mut self) -> Option<NewClone> {
+        self.cloned.take()
     }
 }
 
@@ -164,9 +168,7 @@ fn copied_workspace(
     declared_gib: u32,
 ) -> Result<RecoveryWorkspace, BackendFailureKind> {
     let cloned = match request {
-        Request::VolumeCloneCheckpoint(checkpoint) => {
-            cloned::NewClone::expected(&socket, checkpoint)
-        }
+        Request::VolumeCloneCheckpoint(checkpoint) => NewClone::expected(&socket, checkpoint),
         _ => None,
     };
     let reply = HostClient::connect(&socket)

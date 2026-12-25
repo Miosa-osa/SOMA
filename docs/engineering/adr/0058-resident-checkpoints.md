@@ -160,8 +160,12 @@ One recorded as another tenant's is neither taken nor named.
 The volume store finishes a copy whose client has died, so a fork that failed does not say that no copy will come.
 While it makes a copy, the store answers a question about that volume, and its destroy, as busy and not as missing.
 The owner stays recorded until the store says that the volume is not there and is not being made, and then goes together with the owner of the destination, by the rule of [ADR 0055](0055-release-terminal-machine-records.md).
-A fork that fails destroys the copy it made, after its jail is torn down.
-The volume store refuses that while any process still holds the disk, so a copy stays, with its owner, when the machine is not proven gone.
+A fork that fails before the machine host has answered it destroys the copy it made, after its jail is torn down.
+That includes one whose machine was Ready and could not be given its shape; as first built such a copy stayed, and a repeat into the same destination was given it with what the guest had written and was refused for its digest.
+A copy stays, with its owner, in three cases.
+The volume store refuses the destroy while any process still holds the disk, so it stays when the machine is not proven gone.
+It stays when the machine host is killed before it can destroy it.
+It stays when the machine host answered and the service then rolled the launch back, for example because the destination was destroyed meanwhile, as the volume of a sandbox that ran.
 A copy that was there before the fork is never destroyed by it, because the destination may have written to it.
 
 The authenticated runner exposes `POST /api/v1/sandboxes/{source}/fork` on the source host.

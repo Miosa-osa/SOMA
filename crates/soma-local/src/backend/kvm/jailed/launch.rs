@@ -223,6 +223,7 @@ impl Jailed {
             control,
             instance,
             attestation,
+            clone: None,
             poisoned: false,
             unproven: None,
             #[cfg(test)]
