@@ -57,13 +57,26 @@ impl Invocation<'_> {
     ///
     /// A write that the tool refuses is the operation's failure, not a discarded detail.
     fn run(&self, input: &str) -> Result<Output, Error> {
+        self.contained(input, |contained| contained)
+    }
+
+    /// Runs the tool without input and throws its standard output away, however much it is.
+    fn run_silent(&self) -> Result<Output, Error> {
+        self.contained("", Contained::discard_stdout)
+    }
+
+    fn contained(
+        &self,
+        input: &str,
+        configure: impl FnOnce(Contained) -> Contained,
+    ) -> Result<Output, Error> {
         let mut command = Command::new(self.program);
         command.args(self.arguments);
         let refused = Error::Tool {
             tool: self.tool,
             status: None,
         };
-        Contained::new(command, self.deadline)
+        configure(Contained::new(command, self.deadline))
             .run(|stdin| stdin.write_all(input.as_bytes()).map_err(|_| refused))
             .map_err(|failure| match failure {
                 Uncontained::Input(error) => error,
@@ -120,6 +133,9 @@ pub(crate) fn delete_table(name: &str) -> Result<bool, Error> {
 }
 
 /// Flushes entries whose original direction uses the bundle's zone.
+///
+/// The tool prints every entry it deletes and a guest decides how many there are, so its standard
+/// output is not kept.
 pub(crate) fn flush_zone(zone: ConntrackZone) -> Result<(), Error> {
     let zone = zone.get().to_string();
     let output = Invocation {
@@ -128,7 +144,7 @@ pub(crate) fn flush_zone(zone: ConntrackZone) -> Result<(), Error> {
         arguments: &["-D", "--orig-zone", &zone],
         deadline: DEADLINE,
     }
-    .run("")?;
+    .run_silent()?;
     let stderr = String::from_utf8_lossy(&output.stderr);
     if output.succeeded() || stderr.contains("0 flow entries have been deleted") {
         Ok(())

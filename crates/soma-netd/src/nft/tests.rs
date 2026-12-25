@@ -169,6 +169,22 @@ fn a_tool_that_floods_its_output_is_terminated_rather_than_buffered() {
     assert_eq!(CAPTURE_LIMIT, 64 * 1024);
 }
 
+#[test]
+fn a_flush_that_prints_more_than_is_kept_still_succeeds() {
+    let script = format!(
+        "i=0; while [ $i -lt 2000 ]; do echo {}; i=$((i+1)); done; echo done >&2",
+        "x".repeat(150)
+    );
+
+    let output = shell(&["-c", &script], DEADLINE)
+        .run_silent()
+        .expect("the amount of output is not a failure");
+
+    assert!(output.succeeded());
+    assert_eq!(output.stdout, b"");
+    assert_eq!(output.stderr, b"done\n");
+}
+
 /// Whether this platform's process spawn hides a failed exec, asked of `program` with the same
 /// standard streams and process group the contained invocation gives a tool.
 ///

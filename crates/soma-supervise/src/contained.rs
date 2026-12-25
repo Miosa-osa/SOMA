@@ -65,13 +65,28 @@ pub enum Uncontained<E> {
 pub struct Contained {
     command: Command,
     deadline: Duration,
+    discard_stdout: bool,
 }
 
 impl Contained {
     /// Takes one fully configured command; this module owns its standard streams.
     #[must_use]
     pub const fn new(command: Command, deadline: Duration) -> Self {
-        Self { command, deadline }
+        Self {
+            command,
+            deadline,
+            discard_stdout: false,
+        }
+    }
+
+    /// Throws the tool's standard output away instead of retaining it.
+    ///
+    /// For a tool that reports every object it acted on, so the amount it prints is no fault of
+    /// its own and must not end it as a capture overflow.
+    #[must_use]
+    pub const fn discard_stdout(mut self) -> Self {
+        self.discard_stdout = true;
+        self
     }
 
     /// Runs the tool while `feed` writes its standard input from the calling thread.
@@ -91,7 +106,11 @@ impl Contained {
     ) -> Result<Output, Uncontained<E>> {
         self.command
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
+            .stdout(if self.discard_stdout {
+                Stdio::null()
+            } else {
+                Stdio::piped()
+            })
             .stderr(Stdio::piped());
         group::isolate(&mut self.command);
         let mut child = self.command.spawn().map_err(|_| Uncontained::Spawn)?;
