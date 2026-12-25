@@ -146,6 +146,10 @@ As first written, this record named only an active and a stopped source; [ADR 01
 The destination lease covers its own write-ahead record and hosted launch; the source remains untouched.
 A fork request fingerprint binds the ordinary destination launch to the source and checkpoint.
 
+A fork of a checkpoint that includes a durable volume gives the destination a copy of that volume, whose ID follows from the destination Instance ID alone.
+The service records the tenant of the fork as the copy's owner before the launch, and its answer names the copy, because no attach is sent for it.
+As first built, it did neither, so no caller knew which volume the destination owned and its tenant could not detach or destroy it.
+
 The authenticated runner exposes `POST /api/v1/sandboxes/{source}/fork` on the source host.
 The destination ID is derived from the tenant, source, and fork operation ID so a replay addresses the original destination.
 A new destination reserves a tenant slot and a replay of an active destination holds its existing slot.

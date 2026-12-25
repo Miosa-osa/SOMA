@@ -49,7 +49,7 @@ impl DirectoryVolumes {
                 "recovery requires an independent encrypted workspace",
             ));
         }
-        let id = recovery_id(request)?;
+        let id = VolumeId::of_fork(request.destination).map_err(|_| IO_FAILURE)?;
         let path = self.directory(id);
         let intent: [u8; 32] =
             Sha256::digest(Request::VolumeCloneCheckpoint(*request).encode()).into();
@@ -157,17 +157,6 @@ impl DirectoryVolumes {
             size_class_gib: restored.size_class_gib,
         }
     }
-}
-
-#[cfg(target_os = "linux")]
-fn recovery_id(request: &CheckpointVolumeRequest) -> Result<VolumeId, VolumeError> {
-    let mut hash = Sha256::new();
-    hash.update(b"soma.workspace.checkpoint.clone.v1");
-    hash.update(request.destination.as_bytes());
-    let digest = hash.finalize();
-    let mut id = [0; 16];
-    id.copy_from_slice(&digest[..16]);
-    VolumeId::new(id).map_err(|_| IO_FAILURE)
 }
 
 #[cfg(target_os = "linux")]

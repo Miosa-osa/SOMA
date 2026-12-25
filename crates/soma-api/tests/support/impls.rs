@@ -229,6 +229,19 @@ impl SandboxFacade for FakeFacade {
         Ok(self.checkpoints.recorded_shape.clone())
     }
 
+    fn fork(
+        &mut self,
+        request: LaunchMachineRequest,
+        _source: &soma::InstanceId,
+        _checkpoint: &soma::OperationId,
+    ) -> Result<LifecycleOutcome, ManagedFailure> {
+        if let Some(volume) = self.checkpoints.forked_volume.clone() {
+            let state = "attached";
+            self.owned = Some(soma_api::volumes::OwnedVolume { volume, state });
+        }
+        self.launch(request)
+    }
+
     fn restore(
         &mut self,
         request: LaunchMachineRequest,

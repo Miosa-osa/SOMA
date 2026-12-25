@@ -38,7 +38,7 @@ pub struct SandboxReport {
 
 impl SandboxReport {
     /// The report of a sandbox with no durable volume, which is what every route but a create
-    /// that bound one answers with.
+    /// or a fork that bound one answers with.
     #[must_use]
     pub const fn new(instance_id: InstanceId, state: &'static str) -> Self {
         Self {

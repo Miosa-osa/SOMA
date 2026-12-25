@@ -110,6 +110,25 @@ fixed_id!(SuspensionId, "suspension", 16);
 fixed_id!(RequestFingerprint, "fingerprint", 32);
 fixed_id!(LaunchMaterialHandle, "launch-material", 32);
 
+impl VolumeId {
+    /// The volume a fork's child receives when its checkpoint includes a durable volume.
+    ///
+    /// It follows from the child alone, so a caller that lost the answer to a fork can still name
+    /// the disk that fork made.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IdError::Zero`] for the all-zero value, which SHA-256 has no known input for.
+    pub fn of_fork(child: InstanceId) -> Result<Self, IdError> {
+        let mut hash = Sha256::new();
+        hash.update(b"soma.workspace.checkpoint.clone.v1");
+        hash.update(child.as_bytes());
+        let mut id = [0; 16];
+        id.copy_from_slice(&hash.finalize()[..16]);
+        Self::new(id)
+    }
+}
+
 impl RequestFingerprint {
     /// Digests the exact bytes of one request into a fingerprint.
     ///
@@ -184,6 +203,16 @@ mod tests {
     fn fingerprints_are_deterministic_and_input_sensitive() {
         assert_eq!(RequestFingerprint::of(b"a"), RequestFingerprint::of(b"a"));
         assert_ne!(RequestFingerprint::of(b"a"), RequestFingerprint::of(b"b"));
+    }
+
+    /// Callers derive it as well, so it cannot change without them.
+    #[test]
+    fn the_volume_of_a_fork_follows_from_its_child() {
+        let child = InstanceId::new([0xb2; 16]).expect("nonzero");
+        assert_eq!(
+            VolumeId::of_fork(child).expect("nonzero").hex(),
+            "5a17ee897ac441b04062ee9f7c7b2aa7"
+        );
     }
 
     #[test]

@@ -375,6 +375,11 @@ The source must have been created with a tenant name and the child must use the 
 The source can remain running.
 The child's `/etc/hosts` keeps the workload's own lines, and only the line that names the source is replaced ([ADR 0106](../../engineering/adr/0106-a-command-ends-when-its-group-lets-go-of-its-output.md)).
 A successful reply reports ready for the exact child instance.
+When the checkpoint includes a durable volume, the child gets a copy of it, and the reply names that copy as a create does: `result.volume` with `volume_id`, `state` and `device` ([ADR 0058](../../engineering/adr/0058-resident-checkpoints.md)).
+The member has no version gate, and the reply for a child without a durable volume does not have it.
+A reply also leaves it out when the host could not be asked, or when a reboot has cleared the record of who owns the volume.
+The `volume_id` is the first 16 bytes, in lowercase hexadecimal, of the SHA-256 digest of the text `soma.workspace.checkpoint.clone.v1` followed by the 16 bytes of the child's instance ID, so a caller whose reply did not name the volume can work it out.
+A restore keeps the volume and its `volume_id`, and its reply does not name it.
 Retry with the same values to recover the original receipt.
 
 ## A sandbox between two states
@@ -565,6 +570,7 @@ A deployment that wants the volumes only must add the variable to the same unit 
 ## Who may use a durable volume
 
 A volume belongs to the tenant whose attach the host accepted, and that tenant alone may detach, destroy or read it or create a sandbox with it ([ADR 0053](../../engineering/adr/0053-durable-data-volume.md)).
+The volume a fork makes for its child belongs to the tenant that sent the fork, without an attach.
 An attach by another tenant answers `409 VolumeBusy`.
 An attach, a detach, a destroy or a read of a volume waits while that volume is checked, and not while another one is ([ADR 0053](../../engineering/adr/0053-durable-data-volume.md)).
 An attach that creates a volume also waits while the host creates another one, so that each is admitted on the free space the one before it left.
