@@ -7,7 +7,7 @@ use std::sync::{Mutex, PoisonError};
 static AT_WORK: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 /// One sandbox's reading, until dropped.
-pub(super) struct AtWork(pub(super) String);
+pub(in crate::autosize) struct AtWork(pub(super) String);
 
 impl AtWork {
     /// Nothing while the last reading of the same sandbox is not finished.
@@ -15,6 +15,11 @@ impl AtWork {
         at_work()
             .insert(instance.to_owned())
             .then(|| Self(instance.to_owned()))
+    }
+
+    /// Whether a reading of the sandbox is not finished, so that it may still make a change.
+    pub(in crate::autosize) fn is_held(instance: &str) -> bool {
+        at_work().contains(instance)
     }
 }
 

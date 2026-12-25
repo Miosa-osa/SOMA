@@ -1,18 +1,19 @@
 //! The controller: each sandbox read apart from the others, and the
 //! change it calls for.
 
-mod at_work;
+pub(super) mod at_work;
 mod known;
 
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use soma::InstanceId;
 use soma_local::{ResizeFailure, ResizeOutcome, ResizeRequest};
 
 use super::guest::{Reading, measure};
 use super::{Change, HISTORY, Sample, decide, forget, idle, note, sandboxes};
+use super::{forget_ended, unix_now};
 use crate::handler::suspension::at_work::suspending;
 
 use at_work::AtWork;
@@ -64,11 +65,11 @@ pub fn spawn(machines: Arc<dyn Machines>) -> std::io::Result<thread::JoinHandle<
 /// minutes. A sandbox whose last reading is not finished is left out, so it costs one thread, and
 /// one that was found not running is left out for a while, because nothing about it changes.
 pub fn round(machines: &Arc<dyn Machines>) {
+    forget_ended();
     let instances: Vec<String> = sandboxes()
         .iter_mut()
-        .filter(|(_, entry)| entry.policy.is_some())
         .filter_map(|(instance, entry)| {
-            let rested = entry.rounds_at_rest == 0;
+            let rested = entry.policy.is_some() && entry.rounds_at_rest == 0;
             entry.rounds_at_rest = entry.rounds_at_rest.saturating_sub(1);
             rested.then(|| instance.clone())
         })
@@ -249,9 +250,7 @@ pub(crate) fn size_changed(instance: &InstanceId) {
 }
 
 fn record(instance: &InstanceId, due: &Due, outcome: &ResizeOutcome) {
-    let at_unix = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs());
+    let at_unix = unix_now();
     let mut all = sandboxes();
     let Some(entry) = all.get_mut(instance.as_str()) else {
         return;

@@ -101,3 +101,40 @@ fn a_rise_in_memory_is_measured_from_the_first_reading_of_a_command_that_refuses
     assert!(first.is_some());
     assert_eq!(entry.calm.baseline_mb, first);
 }
+
+#[test]
+fn the_history_of_a_sizing_that_ended_is_dropped_an_hour_after_its_last_change() {
+    let changed = |digits: &str, seconds_ago| {
+        let instance = sized(digits);
+        let change = Change {
+            at_unix: unix_now() - seconds_ago,
+            dimension: "cpu",
+            from: 1,
+            to: 2,
+        };
+        let mut all = sandboxes();
+        let entry = all.get_mut(instance.as_str()).expect("entry");
+        entry.history.push_back(change);
+        drop(all);
+        instance
+    };
+    let [on, recent, old, at_work] = [("a7", 7_200), ("b7", 3_000), ("c7", 7_200), ("d7", 7_200)]
+        .map(|(d, ago)| changed(d, ago));
+    for ended in [&recent, &old, &at_work] {
+        set(ended, None);
+    }
+    // A reading that is not finished may still add a change.
+    let reading = AtWork::begin(at_work.as_str()).expect("no other reading");
+    let held = |instance: &InstanceId| sandboxes().contains_key(instance.as_str());
+
+    // Not a whole round, which would read the sandboxes of the other tests here.
+    forget_ended();
+    assert_eq!(
+        [&on, &recent, &old, &at_work].map(held),
+        [true, true, false, true]
+    );
+
+    drop(reading);
+    forget_ended();
+    assert!(!held(&at_work));
+}

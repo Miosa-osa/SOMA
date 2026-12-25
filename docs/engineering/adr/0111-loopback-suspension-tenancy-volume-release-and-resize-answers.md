@@ -86,6 +86,7 @@ A change that was already on its way to the machine is added to the history when
 One that was decided and not sent is dropped.
 The history stays readable because an answer can be lost: the caller sends the same request again, or reads, and misses nothing.
 It ends when a range is set again, when the sandbox is destroyed or suspended, and when the service restarts, because it is held in memory.
+It also ends one hour after the newest change in it, so that a sandbox that ended by itself does not hold it for good.
 `policy`, `usage` and `problem` are `null` while sizing is off, as before.
 
 ### How automatic sizing reads and changes a sandbox
@@ -163,6 +164,7 @@ The authors of the changes reported these tests as passing against a route doubl
 
 `a_hung_sandbox_holds_up_no_other_and_a_busy_one_is_changed_once_it_is_free` in `crates/soma-api/tests/autosize_controller.rs` covers the readings beside a busy, a hung and a stopped host, against scripted machines.
 `turning_sizing_off_keeps_the_changes_it_made_until_it_is_turned_on_again` and `a_change_still_on_its_way_when_sizing_is_turned_off_is_in_the_history` in `crates/soma-api/tests/autosize_history.rs` cover the history after a turn-off, against a scripted machine.
+`the_history_of_a_sizing_that_ended_is_dropped_an_hour_after_its_last_change` covers its end.
 `the_size_read_right_after_a_change_is_not_the_one_before_it` in the same file covers `usage` beside a change.
 `a_guest_that_was_shrunk_until_it_was_full_grows_for_its_next_build`, `a_full_guest_at_work_that_needs_no_more_is_grown_one_step_and_no_further` and `a_range_that_ends_between_two_blocks_is_served_up_to_the_last_whole_one` cover the decision over simulated readings.
 `nothing_is_decided_from_a_size_its_owner_changed_while_the_host_is_busy` in `crates/soma-api/tests/autosize_owners_size.rs` covers a `PATCH` before, beside and after what automatic sizing asks and a suspension refused between two readings, `a_change_is_not_asked_for_once_the_size_changed_after_it_was_decided` one between its decision and its request, and `a_rise_in_memory_is_measured_from_the_first_reading_of_a_command_that_refuses_a_change` the rise.

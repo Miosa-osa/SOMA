@@ -16,11 +16,13 @@ mod saved;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{LazyLock, Mutex, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use soma::InstanceId;
 
 use control::Known;
+use control::at_work::AtWork;
 use guest::Reading;
 
 pub(crate) use control::size_changed;
@@ -31,6 +33,9 @@ pub use saved::{FILE as SAVED_FILE, adopt_legacy, remember_in};
 
 /// How many changes a sandbox's history keeps.
 const HISTORY: usize = 200;
+
+/// How long after its last change the history of a sizing that was turned off is kept.
+const ENDED_HISTORY_SECONDS: u64 = 60 * 60;
 
 /// One change of size.
 #[derive(Clone, Debug, Serialize)]
@@ -81,6 +86,24 @@ pub fn forget(instance: &InstanceId) {
     if held {
         saved::save();
     }
+}
+
+/// Drops each sizing that was turned off and has no change its caller may still ask for. A sandbox
+/// can end by itself, and then nothing else would drop it.
+fn forget_ended() {
+    let now = unix_now();
+    sandboxes().retain(|instance, entry| {
+        let newest = entry.history.back().map(|change| change.at_unix);
+        entry.policy.is_some()
+            || newest.is_some_and(|at| now.saturating_sub(at) <= ENDED_HISTORY_SECONDS)
+            || AtWork::is_held(instance)
+    });
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
 }
 
 /// [`set`] without saving, for restoring what was saved.
