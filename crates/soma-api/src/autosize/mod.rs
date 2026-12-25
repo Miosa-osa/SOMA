@@ -43,9 +43,11 @@ pub struct Change {
 }
 
 /// What the controller holds for one sandbox.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct Entry {
-    policy: Policy,
+    /// Nothing once sizing was turned off. The entry stays for its history, so the last changes
+    /// can still be read by a caller that never received the answer to the turn-off.
+    policy: Option<Policy>,
     calm: decide::Calm,
     /// The size, unless it was never stated or may have been changed since.
     known: Option<Known>,
@@ -86,22 +88,22 @@ fn set_quiet(instance: &InstanceId, policy: Option<Policy>) {
     let mut all = sandboxes();
     match policy {
         Some(policy) => {
-            let entry = all.entry(instance.as_str().to_owned()).or_insert(Entry {
-                policy,
-                calm: decide::Calm::default(),
-                known: None,
-                changes: 0,
-                last_reading: None,
-                rounds_at_rest: 0,
-                last: None,
-                history: VecDeque::new(),
-                problem: None,
-            });
-            entry.policy = policy;
+            let entry = all.entry(instance.as_str().to_owned()).or_default();
+            if entry.policy.is_none() {
+                entry.history.clear();
+            }
+            entry.policy = Some(policy);
             entry.rounds_at_rest = 0;
         }
         None => {
-            all.remove(instance.as_str());
+            if let Some(entry) = all.get_mut(instance.as_str()) {
+                *entry = Entry {
+                    // Another count, so a change decided before is not made after.
+                    changes: entry.changes.wrapping_add(1),
+                    history: std::mem::take(&mut entry.history),
+                    ..Entry::default()
+                };
+            }
         }
     }
 }
@@ -128,11 +130,11 @@ pub fn view(instance: &InstanceId) -> View {
             problem: None,
         },
         |entry| View {
-            enabled: true,
-            policy: Some(entry.policy),
+            enabled: entry.policy.is_some(),
+            policy: entry.policy,
             usage: entry.last,
             history: entry.history.iter().rev().cloned().collect(),
-            problem: entry.problem.clone(),
+            problem: entry.policy.and_then(|_| entry.problem.clone()),
         },
     )
 }

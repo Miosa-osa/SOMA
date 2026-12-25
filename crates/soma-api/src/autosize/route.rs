@@ -4,7 +4,7 @@
 use serde::Deserialize;
 use soma::InstanceId;
 
-use super::{Policy, set, view};
+use super::{Policy, set, size_changed, view};
 use crate::envelope::{ApiError, Envelope, render};
 use crate::facade::SandboxFacade;
 use crate::http::response::Response;
@@ -43,6 +43,12 @@ pub fn serve<F: SandboxFacade + ?Sized>(
     change: bool,
     body: &[u8],
 ) -> Result<Response, ApiError> {
+    let body = change.then(|| serde_json::from_slice::<AutosizeBody>(body));
+    if matches!(&body, Some(Ok(body)) if body.enabled == Some(false)) {
+        // Before the host is asked: it answers callers in order, so a change decided meanwhile
+        // would follow this question and be made after sizing was turned off.
+        size_changed(instance);
+    }
     let current = match facade.resize(instance, soma_local::ResizeRequest::default()) {
         Ok(current) => Some(current),
         // No machine, but the host still holds the sandbox: stopped, not gone.
@@ -51,8 +57,8 @@ pub fn serve<F: SandboxFacade + ?Sized>(
         }
         Err(failure) => return Err(resize_refusal(failure)),
     };
-    if change {
-        let body: AutosizeBody = serde_json::from_slice(body)
+    if let Some(body) = body {
+        let body = body
             .map_err(|_| ApiError::invalid("the request body is not a valid autosize document"))?;
         if body.enabled == Some(false) {
             set(instance, None);

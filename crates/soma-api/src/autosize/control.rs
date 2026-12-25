@@ -66,6 +66,7 @@ pub fn spawn(machines: Arc<dyn Machines>) -> std::io::Result<thread::JoinHandle<
 pub fn round(machines: &Arc<dyn Machines>) {
     let instances: Vec<String> = sandboxes()
         .iter_mut()
+        .filter(|(_, entry)| entry.policy.is_some())
         .filter_map(|(instance, entry)| {
             let rested = entry.rounds_at_rest == 0;
             entry.rounds_at_rest = entry.rounds_at_rest.saturating_sub(1);
@@ -100,6 +101,7 @@ pub fn round(machines: &Arc<dyn Machines>) {
 pub fn tick<M: Machines + ?Sized>(machines: &M, instance: &InstanceId) {
     let Some((known, changes)) = sandboxes()
         .get(instance.as_str())
+        .filter(|entry| entry.policy.is_some())
         .map(|entry| (entry.known, entry.changes))
     else {
         return;
@@ -138,6 +140,7 @@ fn due(instance: &InstanceId, known: Known, reading: Reading, changes: u64) -> O
     let entry = all
         .get_mut(instance.as_str())
         .filter(|entry| entry.changes == changes)?;
+    let policy = entry.policy?;
     entry.known = Some(known);
     let previous = entry.last_reading.replace(reading);
     let Some(previous) = previous.filter(|previous| previous.process == reading.process) else {
@@ -157,7 +160,7 @@ fn due(instance: &InstanceId, known: Known, reading: Reading, changes: u64) -> O
     // from the latest reading each time and never be seen.
     entry.calm.baseline_mb.get_or_insert(sample.memory_used_mb);
     let mut calm = entry.calm;
-    let (cpu_count, memory_mb) = decide::next(&entry.policy, &size, &sample, &mut calm);
+    let (cpu_count, memory_mb) = decide::next(&policy, &size, &sample, &mut calm);
     if cpu_count.is_none() && memory_mb.is_none() {
         entry.calm = calm;
         return None;

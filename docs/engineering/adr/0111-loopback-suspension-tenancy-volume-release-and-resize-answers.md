@@ -78,6 +78,16 @@ For a stopped sandbox the host still holds, `GET /v1/sandboxes/{instance}/autosi
 `PUT` with a range answers `409 sandbox_not_running`, because a range is checked and defaulted against the running machine.
 A sandbox the host does not hold is still `404 machine_not_found`, and one that could not be reached is still `503 resize_unavailable`.
 
+### The history after automatic sizing is turned off
+
+`PUT` with `{"enabled":false}` removes the range and keeps the history of changes, which its answer and every later `GET` still carry.
+Before, the history went with the range, so a caller could not learn of a change made since it last read, although the sandbox keeps the size that change gave it.
+A change that was already on its way to the machine is added to the history when it is made.
+One that was decided and not sent is dropped.
+The history stays readable because an answer can be lost: the caller sends the same request again, or reads, and misses nothing.
+It ends when a range is set again, when the sandbox is destroyed or suspended, and when the service restarts, because it is held in memory.
+`policy`, `usage` and `problem` are `null` while sizing is off, as before.
+
 ### How automatic sizing reads and changes a sandbox
 
 `crates/soma-api/src/autosize` holds the rules.
@@ -119,6 +129,7 @@ A guest that goes on reading new files fills added memory with page cache and ma
 `resize_not_applied` and `sandbox_not_running` are new error codes on existing routes.
 They were added in the round that made the API minor 1.18, and `docs/product/reference/api-surface.md` describes them.
 The narrowing of who may resume or discard a Suspension is a narrowing under that document's compatibility rule, made within major 1 for the same reason as the gates of [ADR 0115](0115-platform-only-host-routes-and-admission-refusals.md): the listener is reached only through a trusted caller that states the tenant.
+A `history` that is not empty while `enabled` is `false` adds no field and is sent whatever version the request states, because the field was always a list of the changes made.
 That automatic sizing no longer keeps an unused sandbox alive changes no route, field or code, and holds for every API version, because the idle ceiling was always documented and `keep_alive` is the way past it.
 The surface digest covers routes and request fields and not error codes, so it is unchanged by them.
 The `429 sandbox_busy` to a keyed change sent beside another is sent whatever version the request states: it is a retryable refusal the route's admission already used, where the request waited before.
@@ -149,6 +160,7 @@ The authors of the changes reported these tests as passing against a route doubl
 `a_failed_attach_keeps_the_owner_another_attached_volume_relies_on` in the same file covers an attach that fails beside another attach for the same identity, or after one: the identity keeps its owner while a volume of that tenant is bound to it, or while the host does not say.
 
 `a_hung_sandbox_holds_up_no_other_and_a_busy_one_is_changed_once_it_is_free` in `crates/soma-api/tests/autosize_controller.rs` covers the readings beside a busy, a hung and a stopped host, against scripted machines.
+`turning_sizing_off_keeps_the_changes_it_made_until_it_is_turned_on_again` and `a_change_still_on_its_way_when_sizing_is_turned_off_is_in_the_history` in `crates/soma-api/tests/autosize_history.rs` cover the history after a turn-off, against a scripted machine.
 `a_guest_that_was_shrunk_until_it_was_full_grows_for_its_next_build`, `a_full_guest_at_work_that_needs_no_more_is_grown_one_step_and_no_further` and `a_range_that_ends_between_two_blocks_is_served_up_to_the_last_whole_one` cover the decision over simulated readings.
 `nothing_is_decided_from_a_size_its_owner_changed_while_the_host_is_busy` in `crates/soma-api/tests/autosize_owners_size.rs` covers a `PATCH` before, beside and after what automatic sizing asks and a suspension refused between two readings, `a_change_is_not_asked_for_once_the_size_changed_after_it_was_decided` one between its decision and its request, and `a_rise_in_memory_is_measured_from_the_first_reading_of_a_command_that_refuses_a_change` the rise.
 `reading_a_size_and_sizing_by_itself_are_no_use_of_a_machine` covers what counts as use.

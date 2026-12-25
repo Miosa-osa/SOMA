@@ -92,7 +92,7 @@ pub fn save() {
     let saved = Saved {
         sized: sandboxes()
             .iter()
-            .map(|(instance, entry)| (instance.clone(), entry.policy))
+            .filter_map(|(instance, entry)| Some((instance.clone(), entry.policy?)))
             .collect(),
     };
     if let Err(error) = write(path, &saved) {
