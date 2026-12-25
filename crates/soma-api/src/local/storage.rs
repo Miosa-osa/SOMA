@@ -136,8 +136,12 @@ impl SandboxStorage for LocalFacade {
         self.volumes.owned(instance, limit)
     }
 
-    fn volume_gone(&mut self, volume: &str) -> Result<bool, VolumeFailure> {
-        self.volumes.gone(volume)
+    fn volume_gone(
+        &mut self,
+        volume: &str,
+        limit: std::time::Duration,
+    ) -> Result<bool, VolumeFailure> {
+        self.volumes.gone(volume, limit)
     }
 
     fn volume(

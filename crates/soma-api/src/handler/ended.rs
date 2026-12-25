@@ -138,7 +138,7 @@ fn forget_copy<F: SandboxFacade + ?Sized>(
     let Ok(Some(_alone)) = owners::volume(facade.owners(), &volume, Duration::ZERO) else {
         return Err(BUSY);
     };
-    if facade.volume_gone(&volume)? {
+    if facade.volume_gone(&volume, READ_LIMIT)? {
         release(facade, Resource::Volume, &volume);
     }
     Ok(())

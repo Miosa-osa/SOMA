@@ -191,7 +191,7 @@ fn a_failed_fork_keeps_its_owner_until_no_copy_can_come_any_more() {
         facade
             .checkpoints
             .owned_answers
-            .extend([Ok(None), copying()]);
+            .extend([Ok(None), Ok(None), copying()]);
         assert_eq!(fork(&mut facade, CHILD).0, 503);
         assert_eq!(owners(&facade, CHILD), ours(), "still copying");
         facade
@@ -211,6 +211,31 @@ fn a_failed_fork_keeps_its_owner_until_no_copy_can_come_any_more() {
         [None, None],
         "nothing is left on file"
     );
+}
+
+/// After a reboot the owner records are gone and the volumes are not, and any tenant can name the
+/// child of another tenant's earlier fork.
+#[test]
+fn a_fork_never_takes_a_volume_that_was_there_for_somebody_else() {
+    const CHILD: &str = "66666666666666666666666666666666";
+    let mut bound = service(Owners::in_memory(), CHILD);
+    assert_eq!(fork(&mut bound, CHILD).0, 200);
+
+    // This checkpoint has no volume, so nothing compared the child's volume with the fork.
+    let mut diskless = service(Owners::in_memory(), CHILD);
+    diskless.checkpoints.forked_volume = None;
+    diskless.owned = bound.owned.clone();
+    let (status, answer) = fork(&mut diskless, CHILD);
+    assert_eq!(status, 200, "{answer}");
+    assert!(answer["result"].get("volume").is_none(), "{answer}");
+    assert_eq!(owners(&diskless, CHILD), [Some(TENANT.to_owned()), None]);
+
+    // The volume was moved to another sandbox, so the child has none and the name is taken.
+    let mut moved = service(Owners::in_memory(), CHILD);
+    moved.checkpoints.gone = Some(false);
+    assert_eq!(fork(&mut moved, CHILD).0, 409);
+    assert!(!moved.calls.contains(&Call::Launch), "it was launched");
+    assert_eq!(owners(&moved, CHILD)[1], None);
 }
 
 /// Two forks sent at once: the one that is refused had recorded the owner the other relies on.
@@ -240,7 +265,7 @@ fn a_repeat_that_is_refused_leaves_the_fork_at_work_the_owner_of_its_volume() {
     refused
         .checkpoints
         .owned_answers
-        .extend([Ok(None), Ok(None)]);
+        .extend([Ok(None), Ok(None), Ok(None)]);
     assert_ne!(fork(&mut refused, CHILD).0, 200);
     assert_eq!(owners(&refused, CHILD), ours());
 

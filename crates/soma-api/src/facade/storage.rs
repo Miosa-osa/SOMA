@@ -237,13 +237,18 @@ pub trait SandboxStorage {
 
     /// Whether the host is sure that `volume` is not there and that it is not making it.
     ///
-    /// The default is not sure, so a caller keeps what it knows of the volume.
+    /// The default is not sure, so a caller keeps what it knows of the volume. `limit` is how long
+    /// the host may take to say what it knows of the volume.
     ///
     /// # Errors
     ///
     /// Returns the typed volume failure when the host cannot say: it is copying or deleting the
     /// volume, its volume root is not mounted, or it did not answer.
-    fn volume_gone(&mut self, _volume: &str) -> Result<bool, VolumeFailure> {
+    fn volume_gone(
+        &mut self,
+        _volume: &str,
+        _limit: std::time::Duration,
+    ) -> Result<bool, VolumeFailure> {
         Ok(false)
     }
 

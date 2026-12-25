@@ -19,6 +19,8 @@ pub struct CheckpointFake {
     pub capture_refusal: Option<soma_local::CheckpointFailure>,
     /// A restore of the sandbox was cut off after it replaced its volume's disk.
     pub unfinished_restore: bool,
+    /// What the host says to whether a volume is gone, when not by which one the sandbox owns.
+    pub gone: Option<bool>,
     /// The durable volume a fork copies for its child, when its checkpoint has one.
     pub forked_volume: Option<String>,
     /// What the host daemon answers the next questions which volume an Instance owns with, before

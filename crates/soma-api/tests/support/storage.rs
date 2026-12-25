@@ -155,7 +155,14 @@ impl SandboxStorage for FakeFacade {
         Ok(self.owned.clone())
     }
 
-    fn volume_gone(&mut self, volume: &str) -> Result<bool, VolumeFailure> {
+    fn volume_gone(
+        &mut self,
+        volume: &str,
+        _limit: std::time::Duration,
+    ) -> Result<bool, VolumeFailure> {
+        if let Some(gone) = self.checkpoints.gone {
+            return Ok(gone);
+        }
         match self.volume_owned(volume, None)? {
             Some(owned) => Ok(owned.volume != volume),
             None => Ok(true),

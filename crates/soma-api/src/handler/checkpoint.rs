@@ -174,13 +174,15 @@ pub(super) fn fork<F: SandboxFacade + ?Sized>(
             .with_name(name)
             .with_keep_alive(body.keep_alive);
     let checkpoint = &body.checkpoint_id;
-    let forked = cloned::claim(facade, (source, checkpoint), &destination, tenant).and_then(|()| {
-        facade
-            .fork(request, source, checkpoint)
-            .map_err(|failure| super::managed_error(&failure))
-    });
-    let result = match forked {
-        Ok(result) => result,
+    let forked =
+        cloned::claim(facade, (source, checkpoint), &destination, tenant).and_then(|copies| {
+            facade
+                .fork(request, source, checkpoint)
+                .map(|forked| (forked, copies))
+                .map_err(|failure| super::managed_error(&failure))
+        });
+    let (result, copies) = match forked {
+        Ok(forked) => forked,
         Err(refusal) => {
             drop(held);
             if claimed {
@@ -189,7 +191,7 @@ pub(super) fn fork<F: SandboxFacade + ?Sized>(
             return Err(refusal);
         }
     };
-    let volume = cloned::bound(facade, &destination, tenant);
+    let volume = cloned::bound(facade, &destination, copies, tenant);
     Ok(super::success(
         200,
         "sandbox.fork",
