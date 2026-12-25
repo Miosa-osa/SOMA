@@ -100,6 +100,21 @@ fn sealed(key: &DataKey, plain: &[u8]) -> (Vec<u8>, MemberRecord) {
     (out, record)
 }
 
+/// Hosts hold Suspensions sealed by earlier builds, so the bytes of the format are pinned here.
+/// They were computed with another implementation of RFC 8439.
+#[test]
+fn the_sealed_form_of_a_member_never_changes() {
+    let frozen = [
+        0x00, 0x41, 0xb5, 0xe7, 0x37, 0xb5, 0x9d, 0x3a, 0x72, 0x89, 0x78, 0x6f, 0x70, 0x05, 0xb4,
+        0x30, 0x09, 0xfd, 0x8c, 0x02, 0x4f, 0x66, 0x0b, 0x84, 0x02, 0xe5, 0xe6, 0xb6, 0x90,
+    ];
+    let key = DataKey::from_bytes([0x42; 32]);
+    let (bytes, record) = sealed(&key, b"guest memory");
+    assert_eq!(bytes, frozen);
+    let opened = open(&key, Member::Memory, 1, &record, &frozen).expect("opens");
+    assert_eq!(opened, b"guest memory");
+}
+
 fn open(
     key: &DataKey,
     member: Member,

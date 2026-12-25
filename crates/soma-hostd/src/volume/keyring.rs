@@ -187,7 +187,7 @@ fn unseal_under(master: &Path, key: &SealedKey) -> Result<[u8; KEY_LEN], KeyErro
     let master = master::read(master)?;
     let cipher = ChaCha20Poly1305::new((&master).into());
     let opened = cipher
-        .decrypt(Nonce::from_slice(&key.nonce), key.sealed.as_slice())
+        .decrypt(&Nonce::from(key.nonce), key.sealed.as_slice())
         .map_err(|_| KeyError::Seal)?;
     if opened.len() != KEY_LEN {
         return Err(KeyError::Seal);
@@ -206,7 +206,7 @@ impl VolumeKeys for HostKeyring {
         random(&mut nonce)?;
         let cipher = ChaCha20Poly1305::new((&master).into());
         let sealed = cipher
-            .encrypt(Nonce::from_slice(&nonce), dek.as_slice())
+            .encrypt(&Nonce::from(nonce), dek.as_slice())
             .map_err(|_| KeyError::Seal)?;
         if sealed.len() != SEALED_LEN {
             return Err(KeyError::Seal);

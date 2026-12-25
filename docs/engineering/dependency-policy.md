@@ -22,10 +22,10 @@ Direct registry dependencies are pinned exactly:
 | `rmcp` | 3.1.4 | Model Context Protocol server and test client |
 | `schemars` | 1.2.2 | MCP tool input schemas |
 | `semver` | 1.0.28 | Apple runtime compatibility policy |
-| `serde` | 1.0.229 | Stable structured values and receipts |
-| `serde_json` | 1.0.151 | CLI envelopes, Apple runtime documents, and test fixtures |
+| `serde` | 1.0.230 | Stable structured values and receipts |
+| `serde_json` | 1.0.157 | CLI envelopes, Apple runtime documents, and test fixtures |
 | `sha2` | 0.11.0 | Canonical request fingerprints, network profile and intent digests, sterile template digests, module and Template content digests, and the Template Lock identity |
-| `snow` | 0.10.0 | Fixed Noise guest-session handshake and transport implementation |
+| `snow` | 0.10.3 | Fixed Noise guest-session handshake and transport implementation |
 | `tar` | 0.4.46 | Streaming structural validation of expanded OCI layer archives |
 | `tempfile` | 3.27.0 | Isolated OCI importer content stores and network broker ledger directories in tests |
 | `tokio` | 1.53.1 | Bounded asynchronous MCP runtime |

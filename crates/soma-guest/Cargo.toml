@@ -9,7 +9,7 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
-snow = { version = "=0.10.0", default-features = false, features = [
+snow = { version = "=0.10.3", default-features = false, features = [
     "use-blake2",
     "use-chacha20poly1305",
     "use-curve25519",

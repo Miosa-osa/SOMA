@@ -39,6 +39,30 @@ fn the_master_key_is_created_root_only_and_reused_rather_than_replaced() {
     assert_eq!(keys.unseal(&first).expect("unseals").len(), KEY_LEN);
 }
 
+/// Hosts hold data keys sealed by earlier builds, so the bytes of the format are pinned here.
+/// They were computed with another implementation of RFC 8439.
+#[test]
+fn a_key_an_earlier_build_sealed_still_opens() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let master = directory.path().join("volume-master.key");
+    fs::write(&master, [0x42; KEY_LEN]).expect("the host key");
+    let keys = keyring(directory.path());
+    let mut body = vec![7; NONCE_LEN];
+    body.extend_from_slice(&[
+        0xd0, 0x6a, 0xf7, 0xa7, 0xa5, 0x34, 0x48, 0x9f, 0x4c, 0x44, 0x6a, 0xa0, 0xa3, 0xb2, 0xda,
+        0x30, 0xe1, 0x9f, 0xee, 0x89, 0x9c, 0x00, 0xb9, 0x39, 0x71, 0xbd, 0x5b, 0x47, 0xbf, 0x9c,
+        0xa2, 0xb5, 0xb0, 0xef, 0x51, 0xad, 0x18, 0x03, 0x15, 0x56, 0xe0, 0xc9, 0xd5, 0x63, 0x5a,
+        0x6e, 0x38, 0xab,
+    ]);
+    let path = keys.sealed_path(volume());
+    fs::create_dir_all(path.parent().expect("a directory")).expect("the key's directory");
+    fs::write(&path, body).expect("the sealed key");
+
+    let dek = keys.unseal(&keys.read(volume()).expect("reads"));
+    let expected: [u8; KEY_LEN] = std::array::from_fn(|byte| u8::try_from(byte).expect("fits"));
+    assert_eq!(dek, Ok(expected));
+}
+
 #[test]
 fn a_sealed_key_opens_under_its_master_key_and_a_tampered_one_does_not() {
     let directory = tempfile::tempdir().expect("temp dir");

@@ -194,7 +194,7 @@ pub fn seal_member(
             aad: &aad(id, member, index, last, kind, current_len),
         };
         let ciphertext = cipher
-            .encrypt(Nonce::from_slice(&nonce(member, index)), payload)
+            .encrypt(&Nonce::from(nonce(member, index)), payload)
             .map_err(|_| SealError::Corrupt)?;
         sealed.write_all(&[kind])?;
         sealed.write_all(&ciphertext)?;
@@ -259,7 +259,7 @@ pub fn open_member(
             aad: &aad(id, member, index, last, kind, len),
         };
         let chunk = cipher
-            .decrypt(Nonce::from_slice(&nonce(member, index)), payload)
+            .decrypt(&Nonce::from(nonce(member, index)), payload)
             .map_err(|_| SealError::Corrupt)?;
         digest_chunk(&mut digest, kind, index, len, &chunk);
         if kind == DATA {

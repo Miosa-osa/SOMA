@@ -23,11 +23,11 @@ soma = { path = "../soma", version = "=1.0.0-alpha.6" }
 soma-guest = { path = "../soma-guest", version = "=1.0.0-alpha.6" }
 soma-jail = { path = "../soma-jail", version = "=1.0.0-alpha.6" }
 soma-kvm = { path = "../soma-kvm", version = "=1.0.0-alpha.6" }
-serde_json = "=1.0.151"
+serde_json = "=1.0.157"
 soma-supervise = { path = "../soma-supervise", version = "=1.0.0-alpha.6" }
 
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dev-dependencies]
-serde_json = "=1.0.151"
+serde_json = "=1.0.157"
 # Already in the lockfile for the host daemon and the machine tests; a volume test needs a file
 # the launch can open and one it cannot.
 tempfile = "=3.27.0"

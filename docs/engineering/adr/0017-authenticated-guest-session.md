@@ -77,14 +77,14 @@ That integration must use a parallel authenticated device profile or explicit pr
 
 ## Dependency and secret handling
 
-The crate pins `snow` 0.10.0 with default features disabled and enables only Curve25519, ChaCha20-Poly1305, BLAKE2, and operating-system randomness.
+The crate pins `snow` 0.10.3 with default features disabled and enables only Curve25519, ChaCha20-Poly1305, BLAKE2, and operating-system randomness.
 It pins `zeroize` 1.9.0 for owned private-key and PSK wrappers.
 Secret types do not implement `Clone` or `Copy`, and their `Debug` output is redacted.
 The private-key `Vec` returned by Snow and the crate-owned destination array are placed in `Zeroizing` wrappers while this crate owns them.
 This statement does not cover optimizer-created copies, caller-created copies, or Snow's internal key storage.
 The explicit provisioning callback warns that any caller-created copy leaves this crate's erasure boundary.
 
-Snow 0.10.0 does not implement `Zeroize` or a zeroizing `Drop` for all internal DH, handshake, cipher, and transport key copies.
+Snow 0.10.3 does not implement `Zeroize` or a zeroizing `Drop` for all internal DH, handshake, cipher, and transport key copies.
 This crate therefore cannot claim complete key erasure even though its caller-owned wrappers zeroize their storage.
 Production admission requires an independently reviewed resolver or upstream erasure guarantee, plus process-lifetime containment that destroys residual state after one Machine.
 
