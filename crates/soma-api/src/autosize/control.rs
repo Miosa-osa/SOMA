@@ -239,10 +239,11 @@ fn ask<M: Machines + ?Sized>(
 }
 
 /// Notes that something other than the controller changes the size of `instance`, or may have. The
-/// size is then not known, and nothing is decided, until the host has been asked again.
+/// size is then not known, nor what is used of it, and nothing is decided, until the host has been asked again.
 pub(crate) fn size_changed(instance: &InstanceId) {
     if let Some(entry) = sandboxes().get_mut(instance.as_str()) {
         entry.known = None;
+        entry.last = None;
         entry.changes = entry.changes.wrapping_add(1);
     }
 }
@@ -260,6 +261,11 @@ fn record(instance: &InstanceId, due: &Due, outcome: &ResizeOutcome) {
     entry.known = entry
         .known
         .and_then(|known| Known::new(known.process, outcome));
+    // What was sampled before the change would name the size it replaced beside the history.
+    if let Some(last) = &mut entry.last {
+        last.cpu_limit = outcome.cpu.applied;
+        last.memory_total_mb = outcome.memory.total_mb;
+    }
     let mut push = |dimension, from: u64, to: u64| {
         if from != to {
             entry.history.push_back(Change {

@@ -1,5 +1,5 @@
 //! What a caller that reads the size history learns: every change that was made, also once sizing
-//! was turned off.
+//! was turned off, and a size beside it that is not from before the last change.
 #![cfg(target_os = "linux")]
 
 #[allow(
@@ -148,4 +148,21 @@ fn a_change_still_on_its_way_when_sizing_is_turned_off_is_in_the_history() {
         [4],
         "one change, and none after sizing was turned off"
     );
+}
+
+#[test]
+fn the_size_read_right_after_a_change_is_not_the_one_before_it() {
+    let (machine, instance) = changed("b3");
+    let limit = |instance| view(instance).usage.map(|usage| usage.cpu_limit);
+    assert_eq!(limit(&instance), Some(4));
+
+    // A size its owner sets is not in the history, so the one before it is no longer stated.
+    let path = format!("/v1/sandboxes/{}/resources", instance.as_str());
+    machine.0.lock().expect("one at a time").set(2);
+    let request = identified("PATCH", &path, r#"{"cpu_count":2}"#);
+    let (status, body) = call(&mut machine.facade(), &request);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(limit(&instance), None);
+    tick(&machine, &instance);
+    assert_eq!(limit(&instance), Some(2));
 }

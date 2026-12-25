@@ -869,6 +869,7 @@ Before that change all three answered `404 machine_not_found` ([ADR 0111](../../
 A range for a sandbox whose size can never change while it runs receives `501 unsupported_backend`.
 A sandbox with a range is read every two seconds and changed between its commands, not while one runs, so memory that one long command needs has to be there when it begins.
 What a `PATCH .../resources` sets is not undone by a change decided from the size before it, unless that change was already on its way to the machine's host when the `PATCH` arrived ([ADR 0111](../../engineering/adr/0111-loopback-suspension-tenancy-volume-release-and-resize-answers.md)).
+The limit and the total in `usage` are never from before the last change in `history`, and `usage` is `null` after a `PATCH .../resources` or a refused suspension until the sandbox has been read again.
 A guest that has used nearly all its memory and is at work is given more, one step at a time, and no more once it leaves a step untouched.
 A `max_memory_mb` that is not a whole number of 2 MiB blocks above what the sandbox started with is reached up to the last whole block.
 Reading a sandbox's size or its range, and what automatic sizing itself reads and changes, does not count as use of the sandbox, whatever API version a request states: one that nobody uses ends after 30 minutes unless it was created with `keep_alive`.
