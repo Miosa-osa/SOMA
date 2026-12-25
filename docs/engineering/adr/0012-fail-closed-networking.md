@@ -224,8 +224,9 @@ It accepts structured intent only and contains no raw shell, netlink, nftables, 
 Host qualification installs and verifies a small constant default-deny nftables topology.
 Machine lifecycle mutates bounded set and map elements transactionally instead of constructing per-request shell programs.
 Anti-spoofing binds source addresses and interfaces to the owning lease.
-Each guest may have at most 16,384 tracked connections outward and as many on its published ports, because its flows also stand in the host's one connection table, and a full table refuses new connections to every sandbox and to the host.
-A new connection past the limit is dropped, established ones go on, and a closed one counts until the kernel forgets it, two minutes later for TCP.
+Each guest may have at most 16,384 open connections outward and as many on its published ports, because its flows also stand in the host's one connection table, and a full table refuses new connections to every sandbox and to the host.
+The kernel leaves a closed TCP connection out of that count and keeps it in the table for up to two minutes, so a guest may also open at most 200 connections outward each second after a burst of 2,000.
+A new connection past a limit is dropped and the ones already open go on.
 Peer-to-peer forwarding is denied unless a named profile explicitly permits an admitted route.
 
 Each Machine receives its own assigned addresses, namespace, TAP, veth path, and conntrack zone.

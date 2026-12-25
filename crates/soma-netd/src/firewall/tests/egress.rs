@@ -85,5 +85,11 @@ fn every_accept_that_opens_a_connection_stands_behind_its_limit() {
             .collect::<Vec<_>>();
         assert!(!opens.is_empty(), "{interface} opens connections");
         assert!(opens.iter().all(|at| limit < *at), "{forward}");
+        if interface == "tap0" {
+            let rate = forward
+                .find("iifname \"tap0\" ct state new ct mark 0 limit rate over 200/second burst 2000 packets drop\n\t\tiifname \"tap0\" ct state new ct mark set 1")
+                .expect("the rate of new connections");
+            assert!(opens.iter().all(|at| rate < *at), "{forward}");
+        }
     }
 }

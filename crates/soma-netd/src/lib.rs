@@ -71,8 +71,8 @@ pub use cidr::Cidr;
 pub use dns::DnsPlan;
 pub use error::{Drift, Error, IntentRejection, Step, Tool, TransferRejection};
 pub use firewall::{
-    BundleNames, SandboxRuleset, TRACKED_CONNECTIONS, host::HostRuleset, mac_text,
-    publish::PublicationRuleset,
+    BundleNames, NEW_CONNECTION_BURST, NEW_CONNECTIONS_PER_SECOND, SandboxRuleset,
+    TRACKED_CONNECTIONS, host::HostRuleset, mac_text, publish::PublicationRuleset,
 };
 pub use ids::{BundleId, CleanupGeneration, ConntrackZone, InstanceId, OperationId};
 pub use ingress::{

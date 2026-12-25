@@ -10,15 +10,10 @@ use std::{fmt::Write as _, ops::RangeInclusive};
 use crate::{NetworkIntent, ProtectedSet, ingress::PublishedPort, ipam::Lease};
 
 pub mod host;
+mod limits;
 pub mod publish;
 
-/// The connections one guest may have tracked at once in each direction.
-///
-/// Every guest's flows also stand in the host's one connection table, and a full table refuses
-/// new connections to every sandbox and to the host itself. The usual maximum of that table is
-/// 262,144 entries, so one guest can hold a sixteenth of it outward and as much on its published
-/// ports. A closed connection stays tracked for two minutes and counts until then.
-pub const TRACKED_CONNECTIONS: u32 = 16_384;
+pub use limits::{NEW_CONNECTION_BURST, NEW_CONNECTIONS_PER_SECOND, TRACKED_CONNECTIONS};
 
 /// The kernel-facing names of one bundle.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -157,19 +152,6 @@ impl SandboxRuleset<'_> {
             "\t\toifname \"{tap}\" ip daddr {guest} tcp dport {{ {} }} ct state new accept",
             port_set(self.connect_ports)
         );
-    }
-
-    /// The forward rules that refuse a new connection once a direction holds
-    /// [`TRACKED_CONNECTIONS`]. They stand ahead of every accept that can open one.
-    fn render_connection_limits(&self, out: &mut String) {
-        let outward = self.intent.egress().forwards().then_some(&self.names.tap);
-        let inward = (!self.published.is_empty()).then_some(&self.names.sandbox_veth);
-        for interface in outward.into_iter().chain(inward) {
-            let _ = writeln!(
-                out,
-                "\t\tiifname \"{interface}\" ct state new ct count over {TRACKED_CONNECTIONS} drop"
-            );
-        }
     }
 
     /// Renders the complete `nft -f` text, starting with a flush of the same table.
