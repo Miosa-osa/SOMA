@@ -1,8 +1,12 @@
 #![no_main]
 
+#[path = "application_codec/seeds.rs"]
+mod seeds;
+
 use std::sync::{Once, OnceLock};
 
 use libfuzzer_sys::fuzz_target;
+use seeds::{guest_seeds, host_seeds};
 use soma_guest::{
     GuestCommand, GuestMessage, HostMessage, MAX_RECORD_PAYLOAD, OperationId, OutputChunk,
     TerminalReport, TerminalStatus,
@@ -52,7 +56,7 @@ fn canonical_messages() -> &'static [Vec<u8>] {
         )
         .expect("command");
         let maximum = maximum_command(operation);
-        vec![
+        let mut messages = vec![
             HostMessage::prepare(operation).encode().expect("Prepare"),
             HostMessage::execute(operation, command)
                 .encode()
@@ -84,8 +88,54 @@ fn canonical_messages() -> &'static [Vec<u8>] {
                 .encode()
                 .expect("ShutdownAck"),
             maximum,
-        ]
+        ];
+        messages.extend(
+            host_seeds(operation)
+                .iter()
+                .map(|message| message.encode().expect("host seed")),
+        );
+        messages.extend(
+            guest_seeds(operation)
+                .iter()
+                .map(|message| message.encode().expect("guest seed")),
+        );
+        assert_every_kind(&messages);
+        messages
     })
+}
+
+/// Stops the run when a message kind has no seed. A new kind does not compile until it is named
+/// here.
+fn assert_every_kind(messages: &[Vec<u8>]) {
+    let mut host = [false; 7];
+    let mut guest = [false; 9];
+    for message in messages {
+        if let Ok(message) = HostMessage::decode(message) {
+            host[match message {
+                HostMessage::Prepare { .. } => 0,
+                HostMessage::Execute { .. } => 1,
+                HostMessage::File { .. } => 2,
+                HostMessage::Pty { .. } => 3,
+                HostMessage::Workspace { .. } => 4,
+                HostMessage::Shutdown { .. } => 5,
+                HostMessage::Suspend { .. } => 6,
+            }] = true;
+        } else {
+            guest[match GuestMessage::decode(message).expect("a seed decodes") {
+                GuestMessage::RepairComplete { .. } => 0,
+                GuestMessage::Stdout { .. } => 1,
+                GuestMessage::Stderr { .. } => 2,
+                GuestMessage::Terminal { .. } => 3,
+                GuestMessage::FileOutcome { .. } => 4,
+                GuestMessage::PtyOutcome { .. } => 5,
+                GuestMessage::WorkspaceOutcome { .. } => 6,
+                GuestMessage::ShutdownAck { .. } => 7,
+                GuestMessage::SuspendAck { .. } => 8,
+            }] = true;
+        }
+    }
+    assert_eq!(host, [true; 7], "a host message kind has no seed");
+    assert_eq!(guest, [true; 9], "a guest message kind has no seed");
 }
 
 fn maximum_command(operation: OperationId) -> Vec<u8> {
