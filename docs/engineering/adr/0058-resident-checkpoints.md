@@ -149,6 +149,9 @@ A fork request fingerprint binds the ordinary destination launch to the source a
 A fork of a checkpoint that includes a durable volume gives the destination a copy of that volume, whose ID follows from the destination Instance ID alone.
 The service records the tenant of the fork as the copy's owner before the launch, and its answer names the copy, because no attach is sent for it.
 As first built, it did neither, so no caller knew which volume the destination owned and its tenant could not detach or destroy it.
+A fork that fails destroys the copy it made, after its jail is torn down.
+The volume store refuses that while any process still holds the disk, so a copy stays, with its owner, when the machine is not proven gone.
+A copy that was there before the fork is never destroyed by it, because the destination may have written to it.
 
 The authenticated runner exposes `POST /api/v1/sandboxes/{source}/fork` on the source host.
 The destination ID is derived from the tenant, source, and fork operation ID so a replay addresses the original destination.

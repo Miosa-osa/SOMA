@@ -14,6 +14,7 @@ use soma_hostd::{
     volume::{CheckpointVolumeRequest, VolumeState, WorkspaceRestoreRequest},
 };
 
+mod cloned;
 mod revert;
 
 use super::jailed::Launching;
@@ -65,12 +66,16 @@ pub(super) struct RecoveryWorkspace {
     pub(super) attachment: soma::VolumeAttachment,
     staged: Option<(PathBuf, WorkspaceRestoreRequest)>,
     scratch_cleanup: Option<soma::InstanceId>,
+    cloned: Option<cloned::NewClone>,
 }
 
 impl RecoveryWorkspace {
     pub(super) fn publish(&mut self) -> Result<(), BackendFailureKind> {
         let Some((socket, restore)) = &self.staged else {
             self.scratch_cleanup = None;
+            if let Some(clone) = self.cloned.take() {
+                clone.keep();
+            }
             return Ok(());
         };
         let request = Request::WorkspaceRestorePublish(*restore);
@@ -125,6 +130,7 @@ pub(super) fn recover(
             attachment,
             staged: None,
             scratch_cleanup: Some(launch.instance.clone()),
+            cloned: None,
         });
     }
     let unavailable = BackendFailureKind::Unavailable;
@@ -157,6 +163,12 @@ fn copied_workspace(
     restore: Option<WorkspaceRestoreRequest>,
     declared_gib: u32,
 ) -> Result<RecoveryWorkspace, BackendFailureKind> {
+    let cloned = match request {
+        Request::VolumeCloneCheckpoint(checkpoint) => {
+            cloned::NewClone::expected(&socket, checkpoint)
+        }
+        _ => None,
+    };
     let reply = HostClient::connect(&socket)
         .and_then(|client| client.call(request))
         .map_err(|_| BackendFailureKind::Unavailable)?;
@@ -173,6 +185,7 @@ fn copied_workspace(
                 attachment: soma::VolumeAttachment::new(*volume.as_bytes(), PathBuf::from(path)),
                 staged: restore.map(|restore| (socket, restore)),
                 scratch_cleanup: None,
+                cloned,
             })
         }
         refused => Err(refusal(&refused)),

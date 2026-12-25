@@ -3,24 +3,92 @@
 use std::time::Duration;
 
 use super::*;
+use rustix::net::{
+    AddressFamily, RecvFlags, SendFlags, SocketAddrUnix, SocketType, accept, bind, listen, recv,
+    send, socket as open_socket,
+};
+
 use crate::backend::kvm::lifecycle::workspace::restart_tests::falls_silent;
+
+fn checkpoint() -> CheckpointVolumeRequest {
+    let id = |byte| soma_hostd::InstanceId::new([byte; 16]).expect("instance");
+    CheckpointVolumeRequest {
+        source: id(1),
+        destination: id(2),
+        checkpoint: soma_hostd::OperationId::new([3; 16]).expect("operation"),
+        generation: soma_hostd::GenerationId::new([4; 32]).expect("generation"),
+        digest: soma_hostd::RequestFingerprint::new([5; 32]).expect("digest"),
+    }
+}
+
+/// A store whose clones succeed; the volumes it was told to destroy arrive on the channel.
+fn cloning_store(socket: &Path, bound: bool) -> std::sync::mpsc::Receiver<VolumeId> {
+    let listener = open_socket(AddressFamily::UNIX, SocketType::SEQPACKET, None).expect("socket");
+    bind(&listener, &SocketAddrUnix::new(socket).expect("address")).expect("bind");
+    listen(&listener, 4).expect("listen");
+    let (told, destroyed) = std::sync::mpsc::channel();
+    let volume = VolumeId::of_fork(checkpoint().destination).expect("volume");
+    std::thread::spawn(move || {
+        while let Ok(connection) = accept(&listener) {
+            let mut frame = [0_u8; 512];
+            let (read, _) = recv(&connection, &mut frame, RecvFlags::empty()).expect("read");
+            let reply = match Request::decode(&frame[..read]).expect("request") {
+                Request::VolumeOwned { .. } if bound => Reply::VolumeOwned {
+                    volume,
+                    state: VolumeState::Attached.code(),
+                },
+                Request::VolumeCloneCheckpoint(_) => Reply::VolumeOpened {
+                    volume,
+                    size_class_gib: 1,
+                    repair: 0,
+                    exit_code: 0,
+                    path: "/volume.img".to_owned(),
+                },
+                Request::VolumeDestroy(frame) => {
+                    let _ended = told.send(frame.volume);
+                    Reply::VolumeDestroyed {
+                        volume,
+                        state: VolumeState::Deleting.code(),
+                    }
+                }
+                _ => Reply::Failed(FailureCode::VolumeMissing as u16),
+            };
+            send(&connection, &reply.encode(), SendFlags::empty()).expect("answered");
+        }
+    });
+    destroyed
+}
+
+/// A fork that failed after its copy left a customer's files on the host under no name.
+#[test]
+fn a_fork_that_fails_takes_back_the_copy_it_made_and_no_other() {
+    let directory = tempfile::tempdir().expect("directory");
+    let clone = Request::VolumeCloneCheckpoint(checkpoint());
+    let made = VolumeId::of_fork(checkpoint().destination).expect("volume");
+    for (name, bound, ready, expected) in [
+        ("failed", false, false, vec![made]),
+        ("ready", false, true, vec![]),
+        ("made before", true, false, vec![]),
+    ] {
+        let socket = directory.path().join(name);
+        let destroyed = cloning_store(&socket, bound);
+        let mut workspace = copied_workspace(socket, &clone, None, 1).expect("a copy");
+        if ready {
+            workspace.publish().expect("published");
+        }
+        drop(workspace);
+        assert_eq!(destroyed.try_iter().collect::<Vec<_>>(), expected, "{name}");
+    }
+}
 
 /// A clone and a restore that the store refuses for want of room, or because it is busy, were
 /// answered as a host that can never serve them.
 #[test]
 fn a_copy_the_store_refuses_says_whether_the_host_is_full_or_busy() {
-    let id = |byte| soma_hostd::InstanceId::new([byte; 16]).expect("instance");
-    let operation = |byte| soma_hostd::OperationId::new([byte; 16]).expect("operation");
-    let checkpoint = CheckpointVolumeRequest {
-        source: id(1),
-        destination: id(2),
-        checkpoint: operation(3),
-        generation: soma_hostd::GenerationId::new([4; 32]).expect("generation"),
-        digest: soma_hostd::RequestFingerprint::new([5; 32]).expect("digest"),
-    };
+    let checkpoint = checkpoint();
     let restore = WorkspaceRestoreRequest {
         checkpoint,
-        operation: operation(6),
+        operation: soma_hostd::OperationId::new([6; 16]).expect("operation"),
         volume: VolumeId::new([7; 16]).expect("volume"),
     };
     let directory = tempfile::tempdir().expect("directory");
@@ -30,7 +98,8 @@ fn a_copy_the_store_refuses_says_whether_the_host_is_full_or_busy() {
         (FailureCode::Ledger, BackendFailureKind::Unavailable),
     ] {
         let socket = directory.path().join(format!("{}.sock", code as u16));
-        falls_silent(&socket, vec![Reply::Failed(code as u16); 2], Duration::ZERO);
+        // A clone first asks whether its destination owns a volume, so it is two requests.
+        falls_silent(&socket, vec![Reply::Failed(code as u16); 3], Duration::ZERO);
         let clone = Request::VolumeCloneCheckpoint(checkpoint);
         let cloned = copied_workspace(socket.clone(), &clone, None, 1);
         assert_eq!(cloned.err(), Some(kind));
