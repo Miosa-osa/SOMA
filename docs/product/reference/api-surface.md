@@ -901,6 +901,7 @@ Every staged entry is checked for symbolic links, independently re-verified thro
 A newly installed entry answers `201` with its `PreparedSummary`, an identical repeat answers `200`, and a conflicting `generation_id` for an already-claimed reference fails closed with `409 reference_conflict`.
 
 A compile request (`oci_layout_path` or `rootfs_tar_path`) runs inside the request and can take minutes, so a caller needs a timeout longer than the compile or repeats the request (ADR 0094).
+A compile request with `disk_mib` 0 is refused with `422 invalid_source` before anything is built, because the machine is certified by a snapshot and a snapshot needs a writable disk.
 `rootfs_tar_sha256` states the SHA-256 of the archive file's bytes as `sha256:` and 64 lowercase hexadecimal digits, and is accepted only with `rootfs_tar_path`.
 An archive with another digest is refused with `422 verification_failed` before anything is built.
 A digest pin in `reference` must equal the digest of the OCI manifest the Generation is certified from, which for a rootfs archive is a manifest SOMA generates and not the digest of the archive.

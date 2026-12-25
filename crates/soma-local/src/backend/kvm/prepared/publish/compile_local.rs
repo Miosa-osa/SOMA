@@ -138,6 +138,13 @@ pub(super) fn compile_and_publish(
     request: &PublishPreparedRequest,
     expected_id: Option<&GenerationId>,
 ) -> Result<PreparedPublishOutcome, PublishPreparedError> {
+    // Every Generation is certified by capturing its machine, and a capture needs the disk.
+    if request.disk_mib == Some(0) {
+        return Err(PublishPreparedError::InvalidSource(
+            "disk_mib must be at least 1: a Generation without a writable disk cannot be captured"
+                .to_owned(),
+        ));
+    }
     let paths = HostCompilePaths::from_environment()?;
     let stage = CompileStage::create(root)?;
     let input = if let Some(path) = request.oci_layout_path.as_deref() {

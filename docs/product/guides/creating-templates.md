@@ -172,6 +172,8 @@ Nothing checks that `working_directory` exists or that `user` exists in the imag
 
 `writable_storage_mib = 0` is a sandbox with no writable disk, whose root is read-only.
 It always starts by booting, because a snapshot of a prepared Generation needs a writable disk.
+A host that runs its machines in jails starts them only from a snapshot, so it answers every launch of such a Template with `501 unsupported_backend`.
+Such a Template therefore runs only on a host without jails, from a Generation prepared on that host, because `POST /v1/prepared/generations` does not compile one.
 It is refused in a Template whose `[network]` allows any egress or ingress, because the guest agent writes the resolver and hosts files of a sandbox with a network, and every launch would fail.
 The whole table may be omitted, and so may any field in it.
 The defaults are read from the `soma` crate's `MachineShape` constants, which are the same constants the `--vcpus`, `--memory-mib`, and `--storage-mib` flags default to, so a Template and a command line cannot mean two different things by an unstated shape.

@@ -185,3 +185,21 @@ fn an_entry_replaced_on_disk_is_read_again_instead_of_served_from_the_admitted_c
         Some(PreparedError::NotPrepared)
     );
 }
+
+/// The whole compile ran, for minutes, before the capture that cannot work refused it.
+#[test]
+fn a_compile_without_a_writable_disk_is_refused_before_it_begins() {
+    let root = tempfile::tempdir().expect("store root");
+    let request = PublishPreparedRequest {
+        reference: "custom/diskless:v1".to_owned(),
+        rootfs_tar_path: Some("/nonexistent/rootfs.tar".to_owned()),
+        disk_mib: Some(0),
+        ..PublishPreparedRequest::default()
+    };
+    let refused = publish_in(root.path(), &request).expect_err("no disk to capture");
+    assert!(
+        matches!(&refused, PublishPreparedError::InvalidSource(reason) if reason.contains("disk_mib")),
+        "{refused:?}"
+    );
+    assert!(!root.path().join(INCOMING).exists(), "nothing was staged");
+}
