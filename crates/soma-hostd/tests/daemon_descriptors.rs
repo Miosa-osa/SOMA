@@ -9,7 +9,10 @@ mod support;
 
 use std::{fs::File, iter, thread, time::Duration};
 
-use soma_hostd::Request;
+use soma_hostd::{
+    Request,
+    client::{ClientError, HostClient},
+};
 
 use support::{client, harness, limits};
 
@@ -30,9 +33,17 @@ fn a_daemon_out_of_descriptors_serves_again_once_it_has_some() {
         0
     );
     let mut taken: Vec<File> = iter::from_fn(|| File::open("/dev/null").ok()).collect();
-    // The one descriptor left becomes this client's, so the daemon has none for the next accept.
-    drop(taken.pop().expect("a descriptor was free"));
-    let waiting = client::connect(&socket);
+    // Only the client gets a descriptor, so the daemon has none for the next accept.
+    // A waiting `accept4` reserves its descriptor before a client arrives and may take the first
+    // one given back, so descriptors are given back until the client has one.
+    let waiting = loop {
+        drop(taken.pop().expect("a descriptor was free"));
+        match HostClient::connect(&socket) {
+            Ok(client) => break client,
+            Err(ClientError::Socket(libc::EMFILE)) => {}
+            Err(error) => panic!("the client never connected: {error}"),
+        }
+    };
     thread::sleep(Duration::from_millis(300));
     drop(taken);
 
