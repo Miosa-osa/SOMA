@@ -2,7 +2,8 @@
 
 use std::{
     ffi::OsString,
-    fs::OpenOptions,
+    fs::{File, OpenOptions},
+    io::{Read as _, Seek as _, SeekFrom},
     path::Path,
     process::{Command, ExitStatus, Stdio},
     sync::{Mutex, MutexGuard, PoisonError},
@@ -32,10 +33,28 @@ pub(super) fn run(mut command: Command) -> std::io::Result<ExitStatus> {
     child.wait()
 }
 
+/// Whether the ext4 filesystem in `volume` asks for multiple mount protection.
+///
+/// `e2fsck` then sleeps before it checks anything, for a time the filesystem names, which a guest
+/// can set to days on its own volume. No host tool sets this feature. Only the first superblock
+/// counts: under `-p` the tool reports a bad one and does not go on to a copy.
+fn waits_before_it_checks(mut volume: &File) -> bool {
+    const SUPERBLOCK: u64 = 1024;
+    const MMP: u8 = 0x01;
+    let mut fields = [0_u8; 0x64];
+    volume.seek(SeekFrom::Start(SUPERBLOCK)).is_ok()
+        && volume.read_exact(&mut fields).is_ok()
+        && fields[0x38..0x3a] == [0x53, 0xef]
+        && fields[0x61] & MMP != 0
+}
+
 /// Checks `file` with `fsck` under the volume's lock, or answers `None` when that did not run.
 pub(super) fn check(fsck: &Path, argv: Vec<OsString>, file: &Path) -> Option<i32> {
     let volume = OpenOptions::new().read(true).write(true).open(file).ok()?;
     volume.try_lock().ok()?;
+    if waits_before_it_checks(&volume) {
+        return None;
+    }
     // The tool holds the lock as its standard input, which it does not read, so the volume stays
     // locked until the tool is gone, also when this process is not there to wait for it.
     let mut command = Command::new(fsck);
@@ -72,5 +91,26 @@ mod tests {
         assert_eq!(tools.repair(checked, &free).outcome, RepairOutcome::Clean);
         let free = std::fs::File::open(&free).expect("open");
         free.try_lock().expect("a check that ended holds nothing");
+    }
+
+    /// The feature is the 0x0100 bit of the incompatible features, so of their second byte.
+    #[test]
+    fn a_volume_that_would_make_the_tool_sleep_is_refused_without_running_it() {
+        let checked = VolumeId::new([9; 16]).expect("nonzero");
+        let directory = tempfile::tempdir().expect("temp dir");
+        let file = directory.path().join("volume.img");
+        let tools = Ext4::at("/bin/true", "/bin/true");
+        let mut image = vec![0_u8; 4096];
+        image[1024 + 0x38..1024 + 0x3a].copy_from_slice(&[0x53, 0xef]);
+        // What `mkfs.ext4` sets: filetype, extents, 64bit, flex_bg and the checksum seed.
+        image[1024 + 0x60..1024 + 0x64].copy_from_slice(&0x22c2_u32.to_le_bytes());
+        std::fs::write(&file, &image).expect("write");
+        assert_eq!(tools.repair(checked, &file).outcome, RepairOutcome::Clean);
+
+        image[1024 + 0x61] |= 0x01;
+        std::fs::write(&file, &image).expect("write");
+        assert_eq!(tools.repair(checked, &file).outcome, RepairOutcome::Failed);
+        let file = std::fs::File::open(&file).expect("open");
+        file.try_lock().expect("a refused check holds nothing");
     }
 }
