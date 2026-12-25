@@ -3,12 +3,12 @@
 //! A caller that asks for a mode means that mode. The kernel applies the process umask to the
 //! mode an `open` requests, so a file created with the mode alone can only ever come out narrower
 //! than asked for, and the umask is an inherited setting no caller of this protocol can see. The
-//! creation therefore sets the mode explicitly on the descriptor it just made, which is not a
-//! widening of anything: the file was created exclusively, so between the two calls only this
-//! process holds it, and the mode it briefly had was at most the mode that was asked for.
+//! creation therefore asks for the mode when it opens the file, so that nobody else can open it
+//! before the mode holds, and then sets it on the descriptor, which undoes only what the umask
+//! took away.
 
 use std::fs::{OpenOptions, Permissions, set_permissions};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::Path;
 
 use soma_guest::FileOutcome;
@@ -21,7 +21,12 @@ use super::failure;
 /// own it, and silently adopting whatever was already at the path would hand it a file whose
 /// mode, owner, and link target someone else chose.
 pub(super) fn create(path: &Path, mode: u32) -> FileOutcome {
-    let file = match OpenOptions::new().write(true).create_new(true).open(path) {
+    let created = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(path);
+    let file = match created {
         Ok(file) => file,
         Err(error) => return failure::failed(&error),
     };

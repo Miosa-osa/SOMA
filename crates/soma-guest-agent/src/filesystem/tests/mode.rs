@@ -6,6 +6,7 @@
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use soma_guest::{FileFailure, FileOutcome, FileRequest};
 use tempfile::TempDir;
@@ -50,6 +51,39 @@ fn a_created_file_is_not_widened_or_narrowed_by_the_ambient_mask() {
 
     assert_eq!(outcome, FileOutcome::Done);
     assert_eq!(mode_of(&path), 0o666);
+}
+
+/// A file that is open to others for a moment stays readable through a descriptor taken then, so
+/// one thread watches the path while the files come into being.
+#[test]
+fn a_created_file_is_never_open_to_more_than_was_asked_for() {
+    let directory = TempDir::new().expect("temporary directory");
+    let path = directory.path().join("token");
+    let done = AtomicBool::new(false);
+
+    let widest = std::thread::scope(|scope| {
+        let watcher = scope.spawn(|| {
+            let mut seen = 0;
+            while !done.load(Ordering::Relaxed) {
+                if let Ok(metadata) = fs::symlink_metadata(&path) {
+                    seen |= metadata.permissions().mode() & 0o7777;
+                }
+            }
+            seen
+        });
+        for _ in 0..5_000 {
+            let created = perform(&FileRequest::Create {
+                path: at(&path),
+                mode: 0o600,
+            });
+            assert_eq!(created, FileOutcome::Done);
+            fs::remove_file(&path).expect("the file just made");
+        }
+        done.store(true, Ordering::Relaxed);
+        watcher.join().expect("watcher")
+    });
+
+    assert_eq!(widest & !0o600, 0);
 }
 
 #[test]
