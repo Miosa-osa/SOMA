@@ -1,14 +1,15 @@
-//! An HTTP/3 client that gives up on a save it has sent whole.
+//! An HTTP/3 client that leaves: one that gives up on a save it has sent whole, and one that
+//! takes its last answer.
 
 use std::{
     sync::{Arc, mpsc},
     time::Duration,
 };
 
-use bytes::Bytes;
+use bytes::{Buf as _, Bytes};
 
 use crate::{
-    clients::{h3_request, quic},
+    clients::{client_tls, h3_request, quic},
     files::sandbox,
     support::{TOKEN, eventually},
 };
@@ -62,4 +63,48 @@ async fn a_save_its_http3_client_gave_up_on_does_not_land_on_a_newer_one() {
             "closes the connection: {closes_the_connection}"
         );
     }
+}
+
+/// The runner closed the connection once it had written the answer, and the client lost what was
+/// still on its way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_that_makes_no_more_requests_still_gets_the_whole_answer() {
+    const SIZE: usize = 6 * 1024 * 1024;
+    let (engine, address, id) = sandbox().await;
+    engine
+        .files
+        .lock()
+        .expect("files")
+        .insert(b"/tmp/big".to_vec(), vec![7; SIZE]);
+    // Room for the whole answer, so that the runner writes it all at once and much of it is still
+    // to be sent.
+    let mut transport = quinn::TransportConfig::default();
+    let room = quinn::VarInt::from_u32(16 * 1024 * 1024);
+    transport.stream_receive_window(room).receive_window(room);
+    let crypto = quinn::crypto::rustls::QuicClientConfig::try_from(client_tls(&[b"h3"]));
+    let mut config = quinn::ClientConfig::new(Arc::new(crypto.expect("QUIC TLS")));
+    config.transport_config(Arc::new(transport));
+    let (endpoint, _first) = quic(address).await;
+    let connecting = endpoint.connect_with(config, address, "localhost");
+    let connection = connecting.expect("connect").await.expect("QUIC handshake");
+    let (mut driver, mut sender) = h3::client::new(h3_quinn::Connection::new(connection))
+        .await
+        .expect("h3 handshake");
+    let request = http::Request::get(format!(
+        "https://localhost/api/v1/sandboxes/{id}/fs/download?path=/tmp/big"
+    ))
+    .header(http::header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+    .body(())
+    .expect("request");
+    let mut stream = sender.send_request(request).await.expect("send");
+    stream.finish().await.expect("finish");
+    driver.shutdown(0).await.expect("goaway");
+    let answer = stream.recv_response().await.expect("response");
+    assert_eq!(answer.status(), 200);
+
+    let mut received = 0;
+    while let Some(chunk) = stream.recv_data().await.expect("the rest of the answer") {
+        received += chunk.remaining();
+    }
+    assert_eq!(received, SIZE);
 }

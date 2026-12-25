@@ -807,6 +807,7 @@ A connection on which 1,024 streams ended without a request takes no more reques
 A file part that gives its name only as `filename*=utf-8''<percent-encoded>` is stored under that name; before, it was stored as `upload`.
 One that also has a plain `filename` is stored under that one, and its `filename*` is not looked at.
 A multipart upload of more than 128 parts is refused `400 INVALID_BODY` ([ADR 0056](../../engineering/adr/0056-runner-serves-the-platform-file-contract.md)).
+An HTTP/3 client that sends a GOAWAY still receives the answers to the requests it made; it closes the connection when it has them, and the runner closes one that is still open 240 seconds after the last answer was written.
 HTTP/1.1 and HTTP/2 requests are held to their `Content-Length` by the HTTP library.
 An HTTP/2 body whose stream is reset, with `NO_ERROR` too, is not taken for a whole one, whether or not its length was declared: a streamed upload is then discarded and the file it names stays as it was.
 

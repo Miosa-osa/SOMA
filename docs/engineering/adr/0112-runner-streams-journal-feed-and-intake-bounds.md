@@ -235,6 +235,9 @@ These figures are bounds by design and by a reading of the source of the librari
   The runner leaves it to the client to close the connection, as RFC 9114 section 5.2 has it do, and the idle limit ends one that carries nothing: closing it would discard answers that have not reached the client.
   A client that disregards the GOAWAY keeps its one place under the connection limits, as any open connection does, and is served nothing on it.
   A request whose headers arrived whole and are malformed or too large does not count, because `h3` forgets its stream.
+- A client that sends a GOAWAY keeps its connection, and its place under the connection limits, until it closes the connection, and for at most the 240 seconds an answer may stall.
+  `h3` reports the end of such a connection once the last answer is written, when up to 8 MiB of it may not have reached the client, and the runner used to close it then.
+  The bound is shorter than the 300 seconds an idle connection may stay open.
 - HTTP/1.1 and HTTP/2 needed no such change.
   By a reading of the source of `hyper` 1.11.1 and `h2` 0.4.19, header blocks, continuation frames, chunk framing and trailers are bounded there, and no test here covers that.
 - The bounds on a multipart body, which every transport shares, are in [ADR 0056](0056-runner-serves-the-platform-file-contract.md).

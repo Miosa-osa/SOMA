@@ -14,8 +14,8 @@ use h3::quic::SendStream as _;
 use crate::runner::{
     body::{self, StreamedBody},
     limits::{
-        BODY_READ_TIMEOUT, IDLE_TIMEOUT, MAX_CLIENT_STREAMS_PER_CONNECTION, MAX_HEADER_BYTES,
-        MAX_STREAMS_PER_CONNECTION, MAX_STREAMS_WITHOUT_A_REQUEST, PerIp, Place,
+        ANSWER_STALL_TIMEOUT, BODY_READ_TIMEOUT, IDLE_TIMEOUT, MAX_CLIENT_STREAMS_PER_CONNECTION,
+        MAX_HEADER_BYTES, MAX_STREAMS_PER_CONNECTION, MAX_STREAMS_WITHOUT_A_REQUEST, PerIp, Place,
         QUIC_CONNECTION_WINDOW_BYTES, QUIC_STREAM_WINDOW_BYTES, QUIC_WINDOW_WITHOUT_A_KEY_BYTES,
         TLS_HANDSHAKE_TIMEOUT,
     },
@@ -145,6 +145,11 @@ pub async fn serve_quic(
                     }
                 });
             }
+            // A client that sent a GOAWAY gets here once its last answer is written, not once it has
+            // it, and dropping `connection` closes it. The client closes it when it is done; until
+            // then what is on its way has as long as an answer nobody takes. After an error the
+            // connection is closed already.
+            let _closed = tokio::time::timeout(ANSWER_STALL_TIMEOUT, quic.closed()).await;
         });
     }
 }
