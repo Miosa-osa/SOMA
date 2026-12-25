@@ -218,8 +218,9 @@ fn ended() -> PtyOutcome {
 /// A session that goes away for any reason takes its shell with it and leaves no zombie.
 ///
 /// Closing the master hangs the terminal up, which is what tells the jobs; only a close asked
-/// for by the caller kills them (see [`Session::end`]), so a suspended Instance keeps the
-/// processes a caller left running in its terminal.
+/// for by the caller kills them (see [`Session::end`]). A suspension drops the session this way: the
+/// shell ends, and the program in the foreground with it unless it ignores the hangup, while jobs
+/// running in the background live on in the resumed Instance.
 impl Drop for Session {
     fn drop(&mut self) {
         pidfd::signal(&self.shell, libc::SIGKILL);

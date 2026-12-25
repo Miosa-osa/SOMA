@@ -7,7 +7,8 @@
 //!   runtime places limits with, and
 //! * bind the engine's data root onto the private ext4 head. `overlay2` refuses to sit on an
 //!   `OverlayFS`, and the composed root is one, so `/var/lib/docker` has to be a directory of the
-//!   head itself, not a path inside the overlay.
+//!   head itself, not a path inside the overlay. A launch that names a durable volume replaces the
+//!   bind with the volume's own directory.
 //!
 //! Starting the engine is a lazy, on-demand step in the image (`soma-docker-ensure`), not boot
 //! work, so a guest that never touches Docker pays for nothing beyond these two mounts.
@@ -21,8 +22,12 @@ use std::path::Path;
 
 use crate::mounts;
 
+use super::Declared;
+
 /// Where the engine's data lives on the head, beside `upper` and `work`.
 pub(super) const DATA_DIR_NAME: &str = "docker";
+/// Where the engine looks for its data in the composed root.
+pub(super) const DATA_ROOT: &str = "/var/lib/docker";
 /// The cgroup v2 mount point.
 const CGROUP_MOUNT: &str = "/sys/fs/cgroup";
 /// The controllers a container runtime places limits with: CPU shares and bandwidth, memory,
@@ -33,6 +38,15 @@ const CONTROLLERS: [&str; 5] = ["cpu", "memory", "io", "pids", "cpuset"];
 /// True when the immutable lower carries a container engine.
 pub(super) fn image_has_engine(lower: &str) -> bool {
     Path::new(lower).join("usr/bin/dockerd").is_file()
+}
+
+/// Whether the engine's data root is bound onto the private head at early init.
+///
+/// Every machine with an engine and a head needs it, a declared volume included: whether the
+/// launch names a volume is known only after the capture, and one that names none gets a blank
+/// disk, which carries no data root.
+pub(super) const fn data_root_on_head(engine: bool, declared: Declared) -> bool {
+    engine && declared.overlay
 }
 
 /// Mounts cgroup v2 and delegates the container controllers from the root cgroup.
@@ -63,7 +77,7 @@ pub(super) fn mount_cgroups() {
 /// The bind is a child of the composed root, so the move that makes the root `/` carries it.
 pub(super) fn bind_data_root(head: &str, root: &str) {
     let source = format!("{head}/{DATA_DIR_NAME}");
-    let target = format!("{root}/var/lib/docker");
+    let target = format!("{root}{DATA_ROOT}");
     if fs::create_dir_all(&source).is_err() || fs::create_dir_all(&target).is_err() {
         return;
     }
@@ -84,6 +98,24 @@ mod tests {
         fs::write(dir.join("usr/bin/dockerd"), b"").expect("file");
         assert!(image_has_engine(lower));
         fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn an_engine_gets_its_data_root_on_the_head_whether_or_not_a_volume_is_declared() {
+        for volume in [false, true] {
+            let declared = Declared {
+                overlay: true,
+                volume,
+                ..Declared::default()
+            };
+            assert!(data_root_on_head(true, declared), "volume {volume}");
+            assert!(!data_root_on_head(false, declared));
+        }
+        let headless = Declared {
+            overlay: false,
+            ..Declared::default()
+        };
+        assert!(!data_root_on_head(true, headless));
     }
 
     #[test]

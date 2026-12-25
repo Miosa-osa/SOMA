@@ -38,9 +38,9 @@ const MS_LAZYTIME: libc::c_ulong = 1 << 25;
 /// whether this Instance has a volume at all.
 ///
 /// A device whose superblock region is all zeros is the host's empty scratch disk for a launch
-/// that named no volume: the persistent paths then stay on the private overlay. Anything else
-/// that is not a valid ext4 filesystem still fails the boot, so a damaged volume is never
-/// served as an empty one (SOMA#262).
+/// that named no volume: the persistent paths then stay on the private head, a container engine's
+/// data root on the directory early init bound there. Anything else that is not a valid ext4
+/// filesystem still fails the boot, so a damaged volume is never served as an empty one (SOMA#262).
 ///
 /// # Errors
 ///
@@ -57,6 +57,11 @@ pub(super) fn compose() -> Result<bool, BootFailure> {
         return Ok(false);
     }
     mount_device()?;
+    // The head's data root must not stay under the volume's: while the volume is detached it would
+    // show again, and an engine started then would write to the ephemeral head and keep doing so
+    // after the volume is back. An image without an engine has no such mount, hence the ignored
+    // error.
+    let _ = mounts::unmount(super::docker::DATA_ROOT);
     for path in PERSISTENCE_PATHS {
         bind_path(path)?;
     }

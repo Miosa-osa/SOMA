@@ -236,6 +236,9 @@ Where this cut differs from the decision and the gates below, stated so nobody r
 
 - A Suspension resumes once and is destroyed when its resume is Ready. The two-concurrent-resumes gate does not apply to it yet; a second resume is refused as unknown.
 - A resumed machine keeps its hostname, machine id, `/run`, `/tmp` and shared memory, because those hold the state the suspension exists to keep; it gets a fresh Instance identity, CID, launch material, session and network.
+- A suspension ends the open terminal: its shell is killed, and the kernel hangs up the program in its foreground, which ends unless it ignores that.
+  Jobs running in its background and every other process are kept, the resumed sandbox has no terminal until one is opened, and the caller is not told what ended.
+  Whether a suspension should keep the terminal is an open decision in the [pending list](README-pending-decisions.md).
 - A machine whose memory has been grown, or has been offered memory its guest has not plugged yet, is refused before the guest is told anything, because plugged memory is not part of a capture.
 - A machine that serves a volume is refused the same way and runs on, because a capture carries no volume data.
   Every launch of a Generation that declares a volume serves one: a launch that names none gets a scratch disk.

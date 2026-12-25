@@ -19,8 +19,10 @@
 //! speed as well as coverage. A `pre_exec` hook in the child is what used to drop the policy, and
 //! any `pre_exec` forces the standard library onto `fork()` rather than `posix_spawn`, so every
 //! command paid a copy of the agent's page tables and copy-on-write faults on its next writes
-//! (issue #128). The flag reaches threads too: the agent creates none, and a helper thread that
-//! ever had to outrank the workload would have to raise itself.
+//! (issue #128). The flag reaches threads too. The agent creates two, and both run at the default
+//! policy: the one that removes a directory tree, because of the flag, and the one that watches for
+//! a shutdown asked for inside the guest, because it starts before the band is asked for. A thread
+//! that ever had to outrank the workload would have to raise itself.
 
 #![allow(unsafe_code)]
 

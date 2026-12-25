@@ -240,6 +240,8 @@ A Generation built before that default without `SOMA_PREPARE_PERSISTENCE=1` has 
 A create that names a volume against one of them is refused.
 Rebuild each under a new reference with `scripts/prepare-generation.sh`, capture it again, and move callers to the new reference before releasing the old one.
 A Generation that declares the device and is launched without a volume gets an empty scratch disk for that launch, so one rebuilt Generation serves both kinds of create.
+In such a launch Docker keeps its data on the sandbox's own disk.
+A Generation that declares the device, has Docker in its image and was built before the guest agent did this refuses to start Docker without a volume, and must be rebuilt.
 The volume's size is the class the Generation declares, 10 GiB unless `SOMA_PREPARE_VOLUME_GIB` names 20 or 40, and a volume of another size is refused.
 
 ## Releasing Generations a host no longer needs

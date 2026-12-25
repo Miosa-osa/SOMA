@@ -140,8 +140,9 @@ pub(crate) fn prepare_before<I: ControlIo>(
 pub enum Served {
     /// A fault poisoned the guest.
     Poisoned(Controller<Poisoned>),
-    /// The host suspended the Instance: the session is retired and acknowledged, every process
-    /// is kept, and the caller parks the guest at the suspension point.
+    /// The host suspended the Instance: the session is retired and acknowledged, and the caller
+    /// parks the guest at the suspension point. Every process is kept except those of an open
+    /// terminal that end with it, its shell and the program in its foreground.
     Suspended(Controller<Suspending>),
 }
 

@@ -150,9 +150,9 @@ pub fn early_init(deadline: Instant) -> Result<Declared, BootFailure> {
     }
     let root = if declared.overlay {
         upper::compose()?;
-        // A declared volume owns `/var/lib/docker`, so the engine's data root is bound from the
-        // durable device below rather than from the ephemeral head.
-        if engine && !declared.volume {
+        // Bound with a declared volume too: a launch may name none, and then nothing else gives
+        // the engine a data root. One that names a volume takes this bind away again.
+        if docker::data_root_on_head(engine, declared) {
             docker::bind_data_root(upper::UPPER_MOUNT, ROOT_MOUNT);
         }
         ROOT_MOUNT
