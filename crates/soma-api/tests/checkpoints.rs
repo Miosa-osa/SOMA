@@ -7,8 +7,7 @@
 )]
 mod support;
 
-use soma_api::owners::Resource;
-use support::{Call, FIXTURE_INSTANCE_ID, FakeFacade, Mode, as_tenant, call, identified, stating};
+use support::{Call, FIXTURE_INSTANCE_ID, FakeFacade, Mode, call, identified, stating};
 
 const CHECKPOINT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const OTHER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -99,63 +98,6 @@ fn a_fork_or_capture_of_a_sandbox_that_is_not_here_names_the_sandbox_as_missing(
         assert_eq!(status, 404, "{route}: {answer}");
         assert_eq!(answer["error"]["code"], "machine_not_found", "{route}");
     }
-}
-
-/// Nobody was told which volume the child has, and nobody owned it, so no route could name it.
-#[test]
-fn a_fork_names_the_volume_its_child_owns_and_records_whose_it_is() {
-    // The volume of a fork into `OTHER`.
-    let volume = "681727964193bb032c8ebfc25bdc6975";
-    let path = format!("/v1/sandboxes/{FIXTURE_INSTANCE_ID}/fork");
-    let body = format!(
-        r#"{{"operation_id":"{OPERATION}","checkpoint_id":"{CHECKPOINT}","instance_id":"{OTHER}","image":"node:22","name":"child"}}"#
-    );
-    let facade = |copies: bool| {
-        let mut facade = FakeFacade::new(Mode::Succeed);
-        facade.checkpoints.recorded_shape = Some(shape(2));
-        facade.checkpoints.forked_volume = copies.then(|| volume.to_owned());
-        facade
-            .owners
-            .claim(Resource::Sandbox, FIXTURE_INSTANCE_ID, "tenant-a")
-            .expect("the source's owner");
-        facade
-    };
-    let fork = as_tenant("tenant-a", "POST", &path, &body);
-    let owner = |facade: &FakeFacade| facade.owners.owner(Resource::Volume, volume).expect("read");
-
-    let mut durable = facade(true);
-    for sent in ["first", "again"] {
-        let (status, answer) = call(&mut durable, &fork);
-        assert_eq!(status, 200, "{sent}: {answer}");
-        assert_eq!(
-            answer["result"]["volume"],
-            serde_json::json!({"volume_id": volume, "state": "attached", "device": "vdc"}),
-            "{sent}"
-        );
-    }
-    assert_eq!(owner(&durable).as_deref(), Some("tenant-a"));
-
-    // After a reboot nothing says whose the volume of an earlier fork is.
-    let mut forgotten = facade(true);
-    forgotten.owned = durable.owned.clone();
-    let (status, answer) = call(&mut forgotten, &fork);
-    assert_eq!(status, 200, "{answer}");
-    assert!(answer["result"].get("volume").is_none(), "{answer}");
-    assert_eq!(owner(&forgotten), None);
-
-    let mut without = facade(false);
-    let (status, answer) = call(&mut without, &fork);
-    assert_eq!(status, 200, "{answer}");
-    assert!(answer["result"].get("volume").is_none(), "{answer}");
-    assert_eq!(owner(&without), None);
-
-    // The host could not prove the machine gone, so it kept the copy, and the tenant can end it.
-    let mut failed = facade(true);
-    let failure = soma::ManagedFailure::Backend(soma::BackendFailureKind::Unavailable);
-    failed.launch_meanwhile = Some(Box::new(|| Some(failure)));
-    let (status, answer) = call(&mut failed, &fork);
-    assert_ne!(status, 200, "{answer}");
-    assert_eq!(owner(&failed).as_deref(), Some("tenant-a"));
 }
 
 #[test]

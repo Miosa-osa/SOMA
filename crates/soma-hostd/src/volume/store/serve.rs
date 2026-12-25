@@ -212,7 +212,13 @@ impl VolumeStore for DirectoryVolumes {
 
     fn owned(&self, instance: InstanceId) -> Result<VolumeSidecar, VolumeError> {
         let state = self.turn(&[], &[instance])?;
-        owned_volume(state.values(), instance).cloned()
+        match owned_volume(state.values(), instance) {
+            Err(missing @ VolumeError::Missing(_)) => {
+                state.none_is_coming(|_, child| child == instance)?;
+                Err(missing)
+            }
+            owned => owned.cloned(),
+        }
     }
 
     fn detach(&self, request: &DetachRequest) -> Result<DetachOutcome, VolumeError> {
@@ -275,9 +281,10 @@ impl VolumeStore for DirectoryVolumes {
 
     fn inspect(&self, volume: VolumeId) -> Result<VolumeSidecar, VolumeError> {
         let state = self.turn(&[volume], &[])?;
-        state
-            .get(&volume)
-            .cloned()
-            .ok_or(VolumeError::Missing("no sidecar names this volume"))
+        let Some(sidecar) = state.get(&volume) else {
+            state.none_is_coming(|coming, _| coming == volume)?;
+            return Err(VolumeError::Missing("no sidecar names this volume"));
+        };
+        Ok(sidecar.clone())
     }
 }

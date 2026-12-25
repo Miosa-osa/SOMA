@@ -5,9 +5,12 @@
 
 use std::{path::PathBuf, time::Duration};
 
-use soma_hostd::{FailureCode, InstanceId as HostInstance, Reply, Request};
+use soma_hostd::{
+    FailureCode, InstanceId as HostInstance, Reply, Request, VolumeId as HostVolume,
+    volume::VolumeState,
+};
 
-use super::{FsckReport, VolumeClient, VolumeFailure, exchange, refusal};
+use super::{FsckReport, READ_LIMIT, VolumeClient, VolumeFailure, exchange, refusal};
 
 /// The volume one Instance owns, as a read rather than a start.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -120,5 +123,46 @@ impl VolumeClient {
             Ok(_) => Err(VolumeFailure::Malformed),
             Err(error) => Err(error),
         }
+    }
+
+    /// Whether the daemon is sure that `volume` is not on this host and that it is not making it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a failure when it cannot be told: the daemon is copying or deleting the volume, its
+    /// root is off its data mount and shows no volume at all, or it did not answer in time.
+    pub fn gone(&self, volume: &str) -> Result<bool, VolumeFailure> {
+        let Some(socket) = self.socket.as_deref() else {
+            return Err(VolumeFailure::Unconfigured);
+        };
+        let volume = HostVolume::from_hex(volume).map_err(|_| VolumeFailure::Malformed)?;
+        let read = exchange(socket, &Request::VolumeRead { volume }, Some(READ_LIMIT))?;
+        says_gone(&read, || Ok(self.store_readiness()?.encrypted))
+    }
+}
+
+/// Whether `read`, the answer to a read of one volume, says that the volume is gone, where
+/// `mounted` says whether the volume root is on its data mount.
+pub(super) fn says_gone(
+    read: &Reply,
+    mounted: impl FnOnce() -> Result<bool, VolumeFailure>,
+) -> Result<bool, VolumeFailure> {
+    let refused = |code: FailureCode| Err(VolumeFailure::Refused(code as u16));
+    match read {
+        Reply::VolumeInspected { state, .. } if *state == VolumeState::Deleting.code() => {
+            refused(FailureCode::VolumeBusy)
+        }
+        Reply::VolumeInspected { .. } => Ok(false),
+        Reply::Failed(code)
+            if FailureCode::from_wire(*code) == Some(FailureCode::VolumeMissing) =>
+        {
+            if mounted()? {
+                Ok(true)
+            } else {
+                refused(FailureCode::VolumeEncryption)
+            }
+        }
+        Reply::Failed(code) => Err(VolumeFailure::Refused(*code)),
+        _ => Err(VolumeFailure::Malformed),
     }
 }

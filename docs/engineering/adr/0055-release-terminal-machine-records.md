@@ -48,10 +48,12 @@ The loopback service accepts a caller's operation and Instance identities, so a 
    Another tenant that names such an identity is refused for as long as the record stays, where before the owner of a failed launch was given back at once although its record stayed.
    A bound volume keeps it because another tenant that took the identity would shut the volume's owner out of it.
    Only a volume that this service has recorded as the same tenant's counts, so an attach that was carried out and never answered keeps no owner until the tenant repeats it.
+   With the owner goes the owner that a fork into the identity recorded for its volume, if the host daemon says that this volume is not there ([ADR 0058](0058-resident-checkpoints.md)).
+   Both stay while the daemon still copies or deletes that volume, has its volume root off the data mount, or does not answer.
    A failed create, resume, fork, import or attach, and the destroy of a volume, apply the rule at once.
    What they cannot decide, because something holds the identity or the host daemon does not answer, is left to the sweep, which applies the same rule to every recorded owner.
    It reads the owner records themselves and keeps no list of its own, so it also gives back an owner whose volume was attached to another sandbox, and one that an earlier process left.
-   Each sweep looks at owners for one second, plus at most one more for the last read, and the next sweep goes on where it stopped; one unanswered read of the host daemon ends the looking for that sweep.
+   Each sweep looks at owners for one second, plus at most a few more for the last owner, and the next sweep goes on where it stopped; one unanswered read of the host daemon ends the looking for that sweep.
    The sweep looks at the owners before it releases records, so the owner of a released record goes about a minute after it, or later on a host whose owners take more than one sweep to look at.
    A record is released without asking the host daemon, so records no longer pile up while it is down; the owners of ended sandboxes then stay until it answers.
    A request holds the identity from before it records the owner until it is answered, and the sweep passes over an identity that is held.

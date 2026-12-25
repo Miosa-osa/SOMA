@@ -4,7 +4,7 @@ use crate::{
     envelope::ApiError, facade::SandboxFacade, http::response::Response, report::SandboxReport,
 };
 
-mod cloned;
+pub(super) mod cloned;
 mod launched;
 mod published;
 pub(crate) mod refusal;
@@ -169,20 +169,27 @@ pub(super) fn fork<F: SandboxFacade + ?Sized>(
     let destination = body.instance_id.clone();
     let held = super::scope::launching(facade, &destination)?;
     let claimed = super::scope::claim_launch(facade, &destination, tenant)?;
-    let clone = cloned::Clone::claim(facade, &destination, tenant);
     let request =
         soma::LaunchMachineRequest::new(body.operation_id, body.instance_id, image, shape)
             .with_name(name)
             .with_keep_alive(body.keep_alive);
-    let forked = facade.fork(request, source, &body.checkpoint_id);
-    let volume = clone.settle(facade, &destination, tenant);
-    let result = forked.map_err(|failure| {
-        drop(held);
-        if claimed {
-            super::ended::give_back(facade, &destination);
+    let checkpoint = &body.checkpoint_id;
+    let forked = cloned::claim(facade, (source, checkpoint), &destination, tenant).and_then(|()| {
+        facade
+            .fork(request, source, checkpoint)
+            .map_err(|failure| super::managed_error(&failure))
+    });
+    let result = match forked {
+        Ok(result) => result,
+        Err(refusal) => {
+            drop(held);
+            if claimed {
+                super::ended::give_back(facade, &destination);
+            }
+            return Err(refusal);
         }
-        super::managed_error(&failure)
-    })?;
+    };
+    let volume = cloned::bound(facade, &destination, tenant);
     Ok(super::success(
         200,
         "sandbox.fork",

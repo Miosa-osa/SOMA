@@ -153,6 +153,13 @@ A fork request fingerprint binds the ordinary destination launch to the source a
 A fork of a checkpoint that includes a durable volume gives the destination a copy of that volume, whose ID follows from the destination Instance ID alone.
 The service records the tenant of the fork as the copy's owner before the launch, and its answer names the copy, because no attach is sent for it.
 As first built, it did neither, so no caller knew which volume the destination owned and its tenant could not detach or destroy it.
+A fork whose owner cannot be recorded, because the volume store does not answer within 30 seconds or because the volume is recorded as another tenant's, is refused before it is launched.
+As built after that, such a fork was launched all the same, and its copy could stay without an owner.
+A volume the destination already has when the fork begins is recorded as the tenant's only once the fork has succeeded, because the store gives the same copy only to the same fork and the owner records may have been lost in a reboot.
+One recorded as another tenant's is neither taken nor named.
+The volume store finishes a copy whose client has died, so a fork that failed does not say that no copy will come.
+While it makes a copy, the store answers a question about that volume, and its destroy, as busy and not as missing.
+The owner stays recorded until the store says that the volume is not there and is not being made, and then goes together with the owner of the destination, by the rule of [ADR 0055](0055-release-terminal-machine-records.md).
 A fork that fails destroys the copy it made, after its jail is torn down.
 The volume store refuses that while any process still holds the disk, so a copy stays, with its owner, when the machine is not proven gone.
 A copy that was there before the fork is never destroyed by it, because the destination may have written to it.

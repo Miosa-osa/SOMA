@@ -32,7 +32,17 @@ impl SandboxStorage for FakeFacade {
         if self.checkpoints.unlisted {
             return checkpoints::Inherited.checkpoints(instance);
         }
-        Ok(self.checkpoints.published.clone())
+        let mut published = self.checkpoints.published.clone();
+        for receipt in &mut published {
+            receipt.volume = self.checkpoints.forked_volume.as_ref().map(|_| {
+                soma_local::CheckpointVolumeReceipt {
+                    bytes: 1 << 30,
+                    digest: format!("sha256:{}", "4".repeat(64)),
+                    volume_id: Some("5".repeat(32)),
+                }
+            });
+        }
+        Ok(published)
     }
 
     fn discard_checkpoint(
@@ -136,10 +146,20 @@ impl SandboxStorage for FakeFacade {
         instance: &str,
         limit: Option<std::time::Duration>,
     ) -> Result<Option<soma_api::volumes::OwnedVolume>, soma_api::volumes::VolumeFailure> {
+        if let Some(answer) = self.checkpoints.owned_answers.pop_front() {
+            return answer;
+        }
         if let Some(daemon) = &self.volume_daemon {
             return daemon.owned(instance, limit);
         }
         Ok(self.owned.clone())
+    }
+
+    fn volume_gone(&mut self, volume: &str) -> Result<bool, VolumeFailure> {
+        match self.volume_owned(volume, None)? {
+            Some(owned) => Ok(owned.volume != volume),
+            None => Ok(true),
+        }
     }
 
     fn volume(

@@ -127,6 +127,10 @@ impl<F: SandboxFacade> SandboxStorage for FacadeLease<F> {
         self.deref_mut().volume_owned(instance, limit)
     }
 
+    fn volume_gone(&mut self, volume: &str) -> Result<bool, crate::volumes::VolumeFailure> {
+        self.deref_mut().volume_gone(volume)
+    }
+
     fn unfinished_restore(
         &mut self,
         instance: &soma::InstanceId,

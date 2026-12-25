@@ -43,7 +43,8 @@ impl DirectoryVolumes {
             }
             // Destroying a volume that is already gone reaches the same terminal state, so a
             // replay after a lost answer succeeds rather than reporting a volume nobody owns.
-            None => return Ok(()),
+            // One that a checkpoint is still being copied to is not gone.
+            None => return state.none_is_coming(|coming, _| coming == volume),
         };
         if !decided {
             self.require_unstaged_workspace(volume)?;

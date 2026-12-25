@@ -53,6 +53,8 @@ impl DirectoryVolumes {
         let path = self.directory(id);
         let intent: [u8; 32] =
             Sha256::digest(Request::VolumeCloneCheckpoint(*request).encode()).into();
+        // Dropped after the index is let go, once the copy is in it or will not be.
+        let _copying = self.copying(id, request.destination)?;
         let state = self.turn(&[id], &[request.source, request.destination])?;
         if let Some(existing) = state.get(&id) {
             if existing.instance != request.destination

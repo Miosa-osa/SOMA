@@ -136,6 +136,10 @@ impl SandboxStorage for LocalFacade {
         self.volumes.owned(instance, limit)
     }
 
+    fn volume_gone(&mut self, volume: &str) -> Result<bool, VolumeFailure> {
+        self.volumes.gone(volume)
+    }
+
     fn volume(
         &mut self,
         operation: VolumeOperation,

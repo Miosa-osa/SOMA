@@ -571,7 +571,10 @@ A deployment that wants the volumes only must add the variable to the same unit 
 
 A volume belongs to the tenant whose attach the host accepted, and that tenant alone may detach, destroy or read it or create a sandbox with it ([ADR 0053](../../engineering/adr/0053-durable-data-volume.md)).
 The volume a fork makes for its child belongs to the tenant that sent the fork, without an attach.
+A fork that cannot record that tenant is refused before it begins: with the retryable `503 volume_transport` when the volume store does not answer within 30 seconds, with the retryable `503 ownership_unavailable` when the record cannot be written, and with `409 VolumeBusy` when the volume is recorded as another tenant's.
+A fork into a child whose volume another fork is still copying is refused as busy too, as described below.
 A fork that fails removes that volume once its machine is gone, and otherwise the volume stays and its tenant can destroy it.
+A copy whose fork was cut off can still be under way after the fork has failed, and a destroy or a read of it is answered `409 VolumeBusy` until it has ended.
 An attach by another tenant answers `409 VolumeBusy`.
 An attach, a detach, a destroy or a read of a volume waits while that volume is checked, and not while another one is ([ADR 0053](../../engineering/adr/0053-durable-data-volume.md)).
 An attach that creates a volume also waits while the host creates another one, so that each is admitted on the free space the one before it left.

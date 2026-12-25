@@ -48,6 +48,7 @@ A block device that exists in the Generation but was never mounted when the snap
      So does the service's sweep, within minutes, for every ended sandbox whose record is gone ([ADR 0055](0055-release-terminal-machine-records.md)); the owner of the volume itself stays recorded, and its tenant takes the identity again with its next attach unless another tenant named it first.
      The volume's own record still keeps another tenant from attaching it.
      A stop asks the same question and fails when that is refused, so answering `VolumeEncryption` there would fail every stop on a host without the mount; a way for the host to say that it cannot tell is left for an owner to decide.
+     The owner of a volume that a fork makes goes with that of its sandbox, so the service forgets it only when the daemon also says that its root is on the mount ([ADR 0055](0055-release-terminal-machine-records.md)).
      A daemon with `SOMA_HOSTD_ENCRYPTED_MOUNT` set does not start while its root is off that mount.
    - A volume whose create ended and whose first repair failed is known to the daemon from then on, so it can be attached again or destroyed without a restart.
    - A volume whose `volume.json` cannot be read, or names another volume, is kept and served to nobody, because nothing else on the host says whose it is.

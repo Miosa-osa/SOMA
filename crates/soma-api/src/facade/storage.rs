@@ -235,6 +235,18 @@ pub trait SandboxStorage {
         Ok(None)
     }
 
+    /// Whether the host is sure that `volume` is not there and that it is not making it.
+    ///
+    /// The default is not sure, so a caller keeps what it knows of the volume.
+    ///
+    /// # Errors
+    ///
+    /// Returns the typed volume failure when the host cannot say: it is copying or deleting the
+    /// volume, its volume root is not mounted, or it did not answer.
+    fn volume_gone(&mut self, _volume: &str) -> Result<bool, VolumeFailure> {
+        Ok(false)
+    }
+
     /// Whether an unfinished restore of `instance` may have replaced the disk of `volume`, asked
     /// before the volume is opened: opening it makes that restore impossible to undo.
     ///

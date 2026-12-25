@@ -184,3 +184,32 @@ fn the_store_readiness_reply_is_reported_as_the_daemon_decided_it() {
         VolumeFailure::Unconfigured
     );
 }
+
+/// Who owns a volume is forgotten on this answer, so nothing short of it may read as one.
+#[test]
+fn a_volume_is_gone_only_when_a_mounted_store_does_not_have_it() {
+    let failed = |code: FailureCode| Reply::Failed(failure_code_of(code));
+    let there = |state| Reply::VolumeInspected {
+        volume: HostVolume::new([7; 16]).expect("volume"),
+        size_class_gib: 1,
+        state,
+    };
+    let refused = |code: FailureCode| Err(VolumeFailure::Refused(code as u16));
+    for (read, mounted, gone) in [
+        (failed(FailureCode::VolumeMissing), true, Ok(true)),
+        (
+            failed(FailureCode::VolumeMissing),
+            false,
+            refused(FailureCode::VolumeEncryption),
+        ),
+        (
+            failed(FailureCode::VolumeBusy),
+            true,
+            refused(FailureCode::VolumeBusy),
+        ),
+        (there(2), true, Ok(false)),
+        (there(3), true, refused(FailureCode::VolumeBusy)),
+    ] {
+        assert_eq!(binding::says_gone(&read, || Ok(mounted)), gone, "{read:?}");
+    }
+}

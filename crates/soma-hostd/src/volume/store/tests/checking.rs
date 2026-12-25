@@ -191,3 +191,53 @@ fn a_request_that_waited_too_long_for_a_tool_is_refused_as_busy_and_the_tool_goe
         volumes.attach(&attach(3, 3, 2, 10)).expect("asked again");
     }
 }
+
+/// The service forgets the owner of a volume it is told is not there, and a copy whose client died
+/// goes on and is attached to its child all the same.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_volume_a_checkpoint_is_being_copied_to_is_busy_and_not_missing() {
+    fn made() -> VolumeId {
+        VolumeId::of_fork(instance(5)).expect("volume")
+    }
+    let (_work, volumes, begun, end) = slow();
+    let attaching = asked(&volumes, |volumes| volumes.attach(&attach(2, 2, 1, 10)));
+    begun.recv_timeout(ANSWERED).expect("the check began");
+    // The copy waits for the check of its source, as it would for the disk.
+    let copying = asked(&volumes, |volumes| {
+        volumes.clone_checkpoint(&crate::volume::CheckpointVolumeRequest {
+            source: instance(2),
+            destination: instance(5),
+            checkpoint: operation(6),
+            generation: GenerationId::new([7; 32]).expect("nonzero"),
+            digest: fingerprint(8),
+        })
+    });
+    let requests: [Request; 3] = [
+        |volumes| volumes.owned(instance(5)).map(|_| ()),
+        |volumes| volumes.inspect(made()).map(|_| ()),
+        |volumes| volumes.destroy(made(), instance(5)),
+    ];
+    let started = std::time::Instant::now();
+    while !matches!(requests[0](&volumes), Err(VolumeError::Busy(_))) {
+        assert!(started.elapsed() < ANSWERED, "the copy is not known");
+        std::thread::yield_now();
+    }
+    for request in requests {
+        assert!(matches!(request(&volumes), Err(VolumeError::Busy(_))));
+    }
+
+    end.send(()).expect("ends");
+    let attached = attaching.recv_timeout(ANSWERED).expect("answered");
+    attached.expect("attaches");
+    // Its checkpoint is of another Generation than the source, so there will be no copy.
+    let copied = copying.recv_timeout(ANSWERED).expect("answered");
+    assert_eq!(copied.err(), Some(VolumeError::ChangedIntent));
+    assert!(matches!(
+        volumes.owned(instance(5)),
+        Err(VolumeError::Missing(_))
+    ));
+    volumes
+        .destroy(made(), instance(5))
+        .expect("nothing is there");
+}

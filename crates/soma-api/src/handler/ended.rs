@@ -11,18 +11,23 @@ use std::{
 };
 
 use soma::InstanceId;
+use soma_hostd::FailureCode;
 
-use super::scope::release;
+use super::{checkpoint::cloned, scope::release};
 use crate::{
     facade::SandboxFacade,
-    owners::{Access, Resource, releasing},
+    owners::{self, Access, Resource, releasing},
     volumes::{READ_LIMIT, VolumeFailure},
 };
 
 /// How long one sweep goes on looking at owners before it leaves the rest to the next.
 ///
-/// The sweep holds a pooled facade meanwhile. The last read may outlast this by [`READ_LIMIT`].
+/// The sweep holds a pooled facade meanwhile. What it asks about the last owner may outlast this by
+/// a few times [`READ_LIMIT`].
 const RECONCILE_LIMIT: Duration = Duration::from_secs(1);
+
+/// What cannot be decided about a volume now, as the host itself says it.
+const BUSY: VolumeFailure = VolumeFailure::Refused(FailureCode::VolumeBusy as u16);
 
 /// Applies the rule to the recorded owners that follow `after`, and around to it again, until all
 /// have been looked at, [`RECONCILE_LIMIT`] is over or the host daemon does not answer.
@@ -69,6 +74,8 @@ pub(crate) fn reconcile<F: SandboxFacade + ?Sized>(facade: &mut F, after: &mut O
 /// A caller lets go of its own hold on the identity ([`crate::owners::launching`]) first. A hold in
 /// another service on this state root leaves the owner alone too.
 ///
+/// The owner of the volume that a fork into `identity` was to make goes first ([`forget_copy`]).
+///
 /// Answers `false` when the host daemon did not answer, which costs the whole of [`READ_LIMIT`].
 pub(super) fn give_back<F: SandboxFacade + ?Sized>(facade: &mut F, identity: &InstanceId) -> bool {
     if facade.owners().is_none() {
@@ -93,15 +100,48 @@ pub(super) fn give_back<F: SandboxFacade + ?Sized>(facade: &mut F, identity: &In
         return true;
     }
     match facade.volume_owned(identity.as_str(), Some(READ_LIMIT)) {
-        Ok(bound) => {
-            let relied_on = bound.map(|bound| owned_together(facade, identity, &bound.volume));
-            if matches!(relied_on, None | Some(Ok(false))) {
+        Ok(None) => match forget_copy(facade, identity) {
+            Ok(()) => {
+                release(facade, Resource::Sandbox, identity.as_str());
+                true
+            }
+            Err(failure) => failure != VolumeFailure::Transport,
+        },
+        Ok(Some(bound)) => {
+            if matches!(owned_together(facade, identity, &bound.volume), Ok(false)) {
                 release(facade, Resource::Sandbox, identity.as_str());
             }
             true
         }
         Err(failure) => failure != VolumeFailure::Transport,
     }
+}
+
+/// Forgets the owner a fork into `identity` recorded for a volume that is not on this host.
+///
+/// The host answers that it cannot say while it still copies the volume, whose client may be gone.
+/// Both owners then stay for the next [`reconcile`], which looks for them by `identity`. A volume
+/// that has moved to another sandbox keeps its owner, and its destroy forgets it.
+fn forget_copy<F: SandboxFacade + ?Sized>(
+    facade: &mut F,
+    identity: &InstanceId,
+) -> Result<(), VolumeFailure> {
+    let Some(volume) = cloned::volume_of(identity) else {
+        return Ok(());
+    };
+    match owned_together(facade, identity, &volume) {
+        Ok(false) => return Ok(()),
+        Ok(true) => {}
+        Err(_) => return Err(BUSY),
+    }
+    // Its tenant may be attaching a volume of the same name.
+    let Ok(Some(_alone)) = owners::volume(facade.owners(), &volume, Duration::ZERO) else {
+        return Err(BUSY);
+    };
+    if facade.volume_gone(&volume)? {
+        release(facade, Resource::Volume, &volume);
+    }
+    Ok(())
 }
 
 /// Whether the tenant that owns `identity` also owns `volume`, which is bound to it: another tenant

@@ -21,6 +21,11 @@ pub struct CheckpointFake {
     pub unfinished_restore: bool,
     /// The durable volume a fork copies for its child, when its checkpoint has one.
     pub forked_volume: Option<String>,
+    /// What the host daemon answers the next questions which volume an Instance owns with, before
+    /// it answers as it otherwise does.
+    pub owned_answers: std::collections::VecDeque<
+        Result<Option<soma_api::volumes::OwnedVolume>, soma_api::volumes::VolumeFailure>,
+    >,
     /// Leaves the listing as the storage trait gives it, as a facade with no store does.
     pub unlisted: bool,
 }
