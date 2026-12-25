@@ -11,6 +11,8 @@
 //! A caller that cannot reach a trustworthy result gets [`Uncontained`] naming which bound was
 //! reached, never a partial success.
 
+#[cfg(target_os = "linux")]
+mod byte_lock;
 mod capture;
 mod contained;
 mod group;
@@ -18,6 +20,8 @@ mod group;
 mod handoff;
 mod supervise;
 
+#[cfg(target_os = "linux")]
+pub use byte_lock::try_lock_byte;
 pub use capture::CAPTURE_LIMIT;
 pub use contained::{Contained, Output, TERMINATION_GRACE, Uncontained};
 #[cfg(target_os = "linux")]

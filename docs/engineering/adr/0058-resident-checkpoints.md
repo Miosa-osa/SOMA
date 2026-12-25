@@ -109,6 +109,10 @@ The operating rule of [ADR 0108](0108-local-suspension-custody-sealed-checkpoint
 A restore holds an exclusive host-local lease from admission through durable Ready publication.
 The launcher gives the same lease to the new host process with the checkpoint handoff so the lease cannot disappear if the API exits before that host binds its Instance socket.
 The host releases its copy only after reporting Ready or completing cleanup.
+Instances share 4,096 lease files, so their number stays bounded, and each Instance locks its own byte of one of them with an open file description lock.
+As first built, a restore locked the whole file, and two unrelated Instances whose IDs share three digits refused each other.
+A restore now also takes the whole-file lock shared, so that it and a process of the older build, which takes that lock exclusively, still refuse each other during an upgrade.
+The kernel releases both locks when the last holder ends, so a crash leaves nothing to clean up.
 Once a new caller holds the lease, an exact retry may reap the abandoned host and restore from the same checkpoint and stopped record.
 A different operation cannot replay or take over an interrupted restore.
 
