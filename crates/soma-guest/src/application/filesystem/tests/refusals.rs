@@ -31,7 +31,7 @@ fn an_inadmissible_path_is_refused() {
 /// caller did not ask about, so the decoder rejects the shape rather than trusting the guest.
 #[test]
 fn an_entry_name_that_is_not_one_component_is_refused() {
-    for name in [b"..\0".to_vec(), b"nested/name".to_vec(), b"".to_vec()] {
+    for name in [&b".."[..], b".", b"nul\0", b"nested/name", b""] {
         let outcome = FileOutcome::Listed {
             entries: vec![DirectoryEntry {
                 name: name.into(),
@@ -210,6 +210,8 @@ fn a_hostile_detailed_listing_is_refused() {
     for (name, mode) in [
         (&b"a/b"[..], 0o644),
         (&b""[..], 0o644),
+        (&b"."[..], 0o644),
+        (&b".."[..], 0o644),
         (&b"a\0b"[..], 0o644),
         (&b"ok"[..], 0o4755),
     ] {

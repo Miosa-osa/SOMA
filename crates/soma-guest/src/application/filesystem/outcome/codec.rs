@@ -113,12 +113,7 @@ impl FileOutcome {
                 let mut entries = Vec::with_capacity(count);
                 for _ in 0..count {
                     let kind = EntryKind::parse(reader.u8()?)?;
-                    let name: Box<[u8]> = reader.field(MAX_PATH_BYTES)?.into();
-                    // A name is one component: empty or separator-bearing names would let a
-                    // listing describe a path outside the directory it claims to describe.
-                    if name.is_empty() || name.contains(&b'/') || name.contains(&0) {
-                        return Err(Error::ApplicationMessageRejected);
-                    }
+                    let name = entry_name(&mut reader)?;
                     entries.push(DirectoryEntry { name, kind });
                 }
                 Self::Listed { entries, more }
@@ -134,10 +129,7 @@ impl FileOutcome {
                 let mut entries = Vec::with_capacity(count);
                 for _ in 0..count {
                     let kind = EntryKind::parse(reader.u8()?)?;
-                    let name: Box<[u8]> = reader.field(MAX_PATH_BYTES)?.into();
-                    if name.is_empty() || name.contains(&b'/') || name.contains(&0) {
-                        return Err(Error::ApplicationMessageRejected);
-                    }
+                    let name = entry_name(&mut reader)?;
                     let size = reader.u64()?;
                     let permission = reader.u32()?;
                     check_mode(permission)?;
@@ -206,4 +198,14 @@ fn put_field(out: &mut Vec<u8>, bytes: &[u8]) {
     let length = u16::try_from(bytes.len()).expect("a bounded field length");
     out.extend_from_slice(&length.to_be_bytes());
     out.extend_from_slice(bytes);
+}
+
+/// Reads the name of one entry, which is one component. An empty name, `.`, `..` or one with a
+/// separator would let a listing describe a path outside the directory it claims to describe.
+fn entry_name(reader: &mut Reader<'_>) -> Result<Box<[u8]>, Error> {
+    let name = reader.field(MAX_PATH_BYTES)?;
+    if matches!(name, b"" | b"." | b"..") || name.contains(&b'/') || name.contains(&0) {
+        return Err(Error::ApplicationMessageRejected);
+    }
+    Ok(name.into())
 }
