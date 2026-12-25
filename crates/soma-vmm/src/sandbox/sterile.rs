@@ -1,7 +1,7 @@
 //! The body of a sandbox thread that restores a machine before any Instance exists.
 //!
 //! A restore pays for mapping the captured memory, creating the VM, restoring the vCPU and the
-//! five device models, routing interrupts, and starting the event loop. None of that work
+//! seven device models, routing interrupts, and starting the event loop. None of that work
 //! depends on which Instance the machine will serve, so all of it can be paid before a request
 //! arrives. What remains on the request path is the private disk head, the context identifier,
 //! and the leased frame path, which are the authorities that belong to one Instance.

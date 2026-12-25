@@ -32,7 +32,7 @@ pub const FORK_LAUNCH_PAGE_SCHEMA_VERSION: u16 = wire::FORK_SCHEMA_VERSION;
 
 /// Fixed guest-physical address of the dedicated launch-page memory slot.
 ///
-/// The address lies above the 3 GiB RAM ceiling and above the five fixed virtio-mmio pages of
+/// The address lies above the 3 GiB RAM ceiling and above the seven fixed virtio-mmio pages of
 /// machine contract v1, so it never overlaps RAM, MMIO, or any boot structure.
 /// The VMM maps one fresh 4 KiB anonymous slot here after restore and before vCPU resume.
 /// The trusted guest agent maps the same address through `/dev/mem`, consumes the page once,

@@ -24,6 +24,61 @@ fn the_commands_are_installed_once_and_an_image_s_own_is_kept() {
     let _ignored = std::fs::remove_dir_all(&directory);
 }
 
+/// Each of these ends the machine at once, so a request for help, a delay or a cancel must not.
+#[test]
+fn the_commands_act_only_on_what_asks_for_a_shutdown_now() {
+    let directory = tempfile::tempdir().expect("directory");
+    let power = directory.path().join("asked");
+    std::fs::write(&power, "echo \"$1\"\n").expect("stand-in");
+    let script = include_str!("command.sh").replace(
+        "exec /usr/local/sbin/miosa-power",
+        &format!("exec /bin/sh {}", power.display()),
+    );
+    let run = |line: &str| {
+        let mut words = line.split(' ');
+        let command = directory.path().join(words.next().expect("a command"));
+        std::fs::write(&command, &script).expect("command");
+        let output = std::process::Command::new("/bin/sh")
+            .arg(&command)
+            .args(words)
+            .output()
+            .expect("run");
+        let asked = String::from_utf8(output.stdout).expect("text");
+        (output.status.code(), asked.trim_end().to_owned())
+    };
+
+    for (line, action) in [
+        ("poweroff", "poweroff"),
+        ("poweroff -f", "poweroff"),
+        ("reboot", "reboot"),
+        ("reboot --force", "reboot"),
+        ("halt", "halt"),
+        ("halt -p", "poweroff"),
+        ("shutdown", "poweroff"),
+        ("shutdown -h now", "poweroff"),
+        ("shutdown -P +0", "poweroff"),
+        ("shutdown now -r is a message", "poweroff"),
+        ("shutdown -r now", "reboot"),
+        ("shutdown -H now", "halt"),
+    ] {
+        assert_eq!(run(line), (Some(0), action.to_owned()), "{line}");
+    }
+    for line in [
+        "shutdown -c",
+        "shutdown -k now",
+        "shutdown -r +60",
+        "shutdown 23:00",
+        "poweroff -w",
+        "reboot --unknown",
+    ] {
+        assert_eq!(run(line), (Some(1), String::new()), "{line}");
+    }
+    for line in ["shutdown --help", "reboot --help"] {
+        let (code, told) = run(line);
+        assert!(code == Some(0) && told.starts_with("usage"), "{line}");
+    }
+}
+
 /// Every guest has kernel threads, so every shutdown waited out the whole grace for them.
 #[test]
 fn only_a_process_that_can_still_exit_is_waited_for() {
