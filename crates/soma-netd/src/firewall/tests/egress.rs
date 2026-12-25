@@ -2,8 +2,8 @@
 
 use std::net::Ipv4Addr;
 
-use super::{chain, every_protected_is_dropped_before_any_accept, render};
-use crate::EgressClass;
+use super::{chain, every_protected_is_dropped_before_any_accept, render, render_with};
+use crate::{EgressClass, ingress::PublishedPort};
 
 #[test]
 fn an_intent_that_denies_dns_closes_port_53_before_egress() {
@@ -55,5 +55,35 @@ fn a_change_of_egress_keeps_the_protected_set_and_the_published_ports_rendering(
     let closed = render(EgressClass::Denied, Vec::new());
     for ruleset in [&open, &closed] {
         every_protected_is_dropped_before_any_accept(ruleset);
+    }
+}
+
+/// One guest cannot fill the connection table it shares with the host: every accept that opens a
+/// connection, name resolution included, stands behind the limit of its direction.
+#[test]
+fn every_accept_that_opens_a_connection_stands_behind_its_limit() {
+    let published = [PublishedPort::new(
+        Some(Ipv4Addr::LOCALHOST),
+        40_000,
+        Ipv4Addr::new(10, 200, 0, 22),
+        80,
+        soma::TransportProtocol::Tcp,
+    )];
+    let resolvers = vec![Ipv4Addr::new(1, 1, 1, 1)];
+    let ruleset = render_with(EgressClass::PublicInternet, resolvers, &published);
+    let forward = chain(&ruleset, "forward");
+    for interface in ["tap0", "vs0"] {
+        let limit = format!("iifname \"{interface}\" ct state new ct count over 16384 drop");
+        let limit = forward.find(&limit).expect("the limit of the direction");
+        let opens = forward
+            .match_indices(&format!("iifname \"{interface}\""))
+            .filter(|(at, _)| {
+                let rule = forward[*at..].lines().next().unwrap_or_default();
+                rule.ends_with("accept") && !rule.contains("ct state established")
+            })
+            .map(|(at, _)| at)
+            .collect::<Vec<_>>();
+        assert!(!opens.is_empty(), "{interface} opens connections");
+        assert!(opens.iter().all(|at| limit < *at), "{forward}");
     }
 }

@@ -328,3 +328,6 @@ These were found while the records above were written and are not yet fixed.
 - A guest that restarts itself is started again by its host from its Generation alone, so a machine that was restored, forked or resumed, or whose volume was detached meanwhile, is ended and reads as lost instead (ADR 0090).
   Decide whether such a machine should be started again on the disk it had.
 - A Docker container created for the `eco` tier was never started, so the weight the kernel gives it was not observed (ADR 0092).
+- The limit of 16,384 tracked connections for each direction of a guest is the same on every host and is not compared with the host's `nf_conntrack_max`, so with the usual 262,144 entries sixteen guests at their limit can still fill the table (ADR 0012).
+  Opening egress again with another DNS state counts from zero while the earlier flows stay tracked.
+  Decide the limit, whether the network profile should carry it, and what maximum a host must have.
