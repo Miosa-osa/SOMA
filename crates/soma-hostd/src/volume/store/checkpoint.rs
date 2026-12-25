@@ -87,7 +87,8 @@ impl DirectoryVolumes {
         pending.write(ORIGIN, &intent)?;
 
         let mut state = self.turn(&[id], &[request.source, request.destination])?;
-        if super::serve::owned_volume(state.values(), request.source)? != &source {
+        let now_owned = super::serve::owned_volume(state.values(), request.source)?;
+        if !same_disk(&source, now_owned) {
             return Err(VolumeError::ChangedIntent);
         }
         if state.contains_key(&id)
@@ -161,6 +162,19 @@ impl DirectoryVolumes {
     }
 }
 
+/// Whether both sidecars describe one disk of one Generation.
+///
+/// The source may stop or start during the copy: its saved disk does not change with that.
+#[cfg(target_os = "linux")]
+fn same_disk(before: &VolumeSidecar, now: &VolumeSidecar) -> bool {
+    let unattached = |sidecar: &VolumeSidecar| VolumeSidecar {
+        state: VolumeState::Detached,
+        last_transition_nanos: 0,
+        ..sidecar.clone()
+    };
+    unattached(before) == unattached(now)
+}
+
 #[cfg(target_os = "linux")]
 fn open_archive(
     source: crate::InstanceId,
@@ -193,5 +207,7 @@ fn open_archive(
         .map_err(|_| VolumeError::Missing("the checkpoint disk is unavailable"))
 }
 
+#[cfg(all(test, target_os = "linux"))]
+mod source_tests;
 #[cfg(test)]
 mod tests;
