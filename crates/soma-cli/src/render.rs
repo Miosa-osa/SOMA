@@ -5,7 +5,7 @@ use serde::Serialize;
 use crate::{
     cli::OutputFormat,
     model::{
-        CapabilityState, DoctorStatus, ENVELOPE_SCHEMA, FailureBody, FileReport,
+        CapabilityState, CommandReport, DoctorStatus, ENVELOPE_SCHEMA, FailureBody, FileReport,
         MAX_OUTPUT_BYTES_USIZE, PtyReport, Response, ResultBody,
     },
 };
@@ -66,7 +66,8 @@ fn render_human(
     match response.result() {
         Some(ResultBody::Command(report)) => {
             stdout.write_all(report.stdout.as_bytes())?;
-            stderr.write_all(report.stderr.as_bytes())
+            stderr.write_all(report.stderr.as_bytes())?;
+            render_left_behind(response, report, stderr)
         }
         Some(ResultBody::Version(report)) => {
             writeln!(stdout, "soma {}", report.version)?;
@@ -195,6 +196,33 @@ fn render_pty(
     writeln!(stdout, "closed")
 }
 
+/// Says after a command's own output that its sandbox may still be there, and which one.
+///
+/// Every other outcome of a command leaves standard error exactly as the guest wrote it, and the
+/// exit code tells it.
+fn render_left_behind(
+    response: &Response,
+    report: &CommandReport,
+    stderr: &mut impl Write,
+) -> io::Result<()> {
+    let Some(error) = response
+        .error()
+        .filter(|error| error.code == "cleanup_incomplete")
+    else {
+        return Ok(());
+    };
+    if !matches!(report.stderr.as_bytes().last(), None | Some(b'\n')) {
+        writeln!(stderr)?;
+    }
+    writeln!(
+        stderr,
+        "soma: {}: {} (instance {})",
+        error.code,
+        error.message,
+        report.instance_id.as_str()
+    )
+}
+
 fn render_failure(response: &Response, stderr: &mut impl Write) -> io::Result<()> {
     let error = response
         .error()
@@ -245,27 +273,4 @@ fn render_resize(report: &crate::model::ResizeReport, stdout: &mut impl Write) -
 }
 
 #[cfg(test)]
-mod tests {
-    use super::render;
-    use crate::{
-        cli::OutputFormat,
-        model::{FailureBody, Response},
-    };
-
-    #[test]
-    fn json_failure_has_a_stable_null_receipt() {
-        let response = Response::failure(
-            "run",
-            FailureBody::new("backend_failure", "sandbox backend operation failed", true),
-        );
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-
-        render(&response, OutputFormat::Json, &mut stdout, &mut stderr).expect("render JSON");
-
-        let value: serde_json::Value = serde_json::from_slice(&stdout).expect("JSON");
-        assert_eq!(value["schema"], "soma.cli.v1");
-        assert_eq!(value["receipt"], serde_json::Value::Null);
-        assert!(stderr.is_empty());
-    }
-}
+mod tests;
