@@ -140,6 +140,7 @@ It marks the volume and the Instance the tool runs for, and every other request 
 It waits at most 60 seconds, and is then answered `VolumeBusy` and has changed nothing in the store, so it can be sent again.
 Neither tool has a deadline, because an `e2fsck` stopped half way through a repair can leave the filesystem worse than it found it.
 A guest can ask `e2fsck` to sleep for days with the ext4 feature `mmp` on its own volume, so a volume that carries this feature is refused before the tool runs.
+The guest's journal can set the same feature while `e2fsck` replays it, so the daemon also reads the feature while the tool runs, and ends the tool when it appears: it is then asleep and has not begun to repair.
 A tool that never ends therefore keeps its volume busy, and the connection of the request it runs for, until it is ended by hand; a hung `mkfs.ext4` keeps every create and every copy of a saved disk on the host busy as well.
 As first built the waits had no limit either, so each request that met such a tool kept its connection, also after its client had left.
 The HTTP service lets one attach or destroy of a volume at a time through to the daemon, also between two services on the same state root, until the daemon has answered it.
