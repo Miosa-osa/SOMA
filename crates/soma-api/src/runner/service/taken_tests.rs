@@ -261,10 +261,12 @@ async fn an_answer_whose_headers_nobody_takes_is_given_up_over_http3() {
     // Room for the settings the runner sends, and not for an answer's headers.
     transport.stream_receive_window(40_u32.into());
     transport.max_idle_timeout(None);
+    transport.keep_alive_interval(Some(Duration::from_secs(10)));
     config.transport_config(Arc::new(transport));
     endpoint.set_default_client_config(config);
     let connection = endpoint.connect(address, "localhost").expect("connect");
-    let connection = h3_quinn::Connection::new(connection.await.expect("a handshake"));
+    let quic = connection.await.expect("a handshake");
+    let connection = h3_quinn::Connection::new(quic.clone());
     let (mut driver, mut requests) = h3::client::new(connection).await.expect("HTTP/3");
     tokio::spawn(async move { std::future::poll_fn(|context| driver.poll_close(context)).await });
     let path = format!("{sandbox}/fs/read?path=/tmp/a");
@@ -274,20 +276,24 @@ async fn an_answer_whose_headers_nobody_takes_is_given_up_over_http3() {
         .expect("sent");
     stream.finish().await.expect("finished");
 
-    let settled = async |held: bool| {
-        for _ in 0..500 {
-            if (unread.held() > 0) == held {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+    while unread.held() == 0 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // The runner starts to send once a thread the test's clock does not move has read the file, so
+    // that clock goes on in steps until the runner gives up. The connection is kept in use, or its own idle timeout would drop the answer.
+    let (began, mut waited) = (std::time::Instant::now(), Duration::ZERO);
+    while unread.held() > 0 {
+        assert!(began.elapsed().as_secs() < 30, "it is still held");
+        let heard = quic.stats().frame_rx.acks;
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(30)).await;
+        tokio::time::resume();
+        waited += Duration::from_secs(30);
+        while quic.stats().frame_rx.acks == heard {
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        panic!("held {} bytes, waiting for {held}", unread.held());
-    };
-    settled(true).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    tokio::time::pause();
-    tokio::time::advance(ANSWER_STALL_TIMEOUT + Duration::from_secs(1)).await;
-    tokio::time::resume();
-    settled(false).await;
+    }
+    assert!(waited >= ANSWER_STALL_TIMEOUT, "{waited:?}");
+    assert_eq!(quic.close_reason(), None);
     assert!(stream.recv_response().await.is_err(), "it is reset");
 }
