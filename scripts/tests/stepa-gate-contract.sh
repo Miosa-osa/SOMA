@@ -114,7 +114,7 @@ sequence_against() {
         SOMA_BUILD_HOST=build SOMA_PROTECTED_HOSTS=other "$TEST_REPO_ROOT/scripts/stepa-gate.sh" \
         --reference stub:1 --gate 1 --report-dir "$WORK/$1" 2>&1
 }
-digest="$(sha256sum "/proc/$STUB_PID/exe" | cut -d' ' -f1)"
+digest="$(sha256sum <"$(command -v sleep)" | cut -d' ' -f1)" # /proc may still show the shell here
 said="$(sequence_against running "$STUB_PID")" && fail 'gate 1 passed against a stub that keeps no file'
 grep -qx -- "- runtime digest: $digest" "$WORK"/running/*.md ||
     fail "the report does not name the binary of the running service: $said"
@@ -281,10 +281,8 @@ for gate in 2 3; do
         >"$WORK/gate.out" 2>&1; then
         fail "gate $gate passed for a binary that no longer serves"
     fi
-    if [[ "$(grep -c '^FAIL:' "$WORK/gate.out")" -ne 1 ]] ||
-        ! grep -q 'runs from binary e after' "$WORK/gate.out"; then
+    [[ "$(grep -c '^FAIL:' "$WORK/gate.out")" == 1 && "$(<"$WORK/gate.out")" == *'runs from binary e after'* ]] ||
         fail "gate $gate is red for another reason than its binary: $(cat "$WORK/gate.out")"
-    fi
 done
 
 # A red gate still leaves its report, and its status still reaches the caller.
