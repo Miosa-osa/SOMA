@@ -36,6 +36,23 @@ fn a_context_round_trips_including_empty_values_and_spaces() {
 }
 
 #[test]
+fn an_empty_argument_survives_without_a_context() {
+    let request = Request::Execute(
+        crate::Execute::new(
+            operation(),
+            instance(),
+            crate::Program::new(b"/bin/grep".to_vec()).expect("program"),
+            [&b""[..], b"a", b""]
+                .map(|argument| crate::Argument::new(argument.to_vec()).expect("argument"))
+                .to_vec(),
+            execute().limits(),
+        )
+        .expect("execute"),
+    );
+    assert_eq!(Request::decode(&request.encode()), Ok(request));
+}
+
+#[test]
 fn an_optional_user_and_directory_round_trip_when_present_and_absent() {
     for (directory, user) in [
         (None, None),

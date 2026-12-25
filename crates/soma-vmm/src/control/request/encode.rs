@@ -71,7 +71,13 @@ pub(super) fn encode_claim(launch: &Launch, has_network: bool) -> String {
 }
 
 pub(super) fn encode_execute(execute: &Execute) -> String {
-    if !execute.context().is_empty() {
+    // The plain form writes an argument as bare hexadecimal, so an empty one would vanish between
+    // two spaces and the guest would run another command.
+    let empty_argument = execute
+        .arguments()
+        .iter()
+        .any(|argument| argument.as_bytes().is_empty());
+    if empty_argument || !execute.context().is_empty() {
         return encode_execute_in("execute_in", execute);
     }
     let limits = execute.limits();
@@ -90,11 +96,11 @@ pub(super) fn encode_execute(execute: &Execute) -> String {
     text
 }
 
-/// A command with a context, in a form of its own.
+/// A command with a context or an empty argument, in a form of its own.
 ///
 /// A worker built before contexts existed knows only `execute`, so it refuses this word and the
-/// command never runs without the environment the caller asked for. The plain form above is
-/// untouched, so an older worker keeps serving every command that has no context.
+/// command never runs without the environment the caller asked for, or without an argument. The
+/// plain form above is untouched, so an older worker keeps serving every other command.
 ///
 /// Layout: operation, instance, timeout, output, program, argument count and arguments,
 /// environment count and name/value pairs, working directory, user, standard input. Every byte
