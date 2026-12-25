@@ -104,6 +104,7 @@ The full config is the artifact; `soma-v1.fragment` documents every intended del
 Symbols the fragment cannot disable in Linux 6.12 because Kconfig forces them: `CONFIG_MICROCODE` (`def_bool y`), `CONFIG_HOTPLUG_CPU` (`def_bool y` when `SMP`), `CONFIG_HPET_TIMER` (`def_bool X86_64`), `CONFIG_PERF_EVENTS` (selected by `X86`), `CONFIG_DEBUG_KERNEL` (selected by `EXPERT`, gates only the debug menu), and `CONFIG_NET_FAILOVER` (selected by `VIRTIO_NET`).
 `CONFIG_RANDOM_TRUST_CPU` no longer exists in 6.12; the kernel trusts the CPU by default and the machine-contract command line disables that with `random.trust_cpu=off`.
 `CONFIG_SMP=y` remains so a later machine-contract version can add vCPUs without a different kernel; version 1 boots one vCPU and the SMP kernel does not require an MP table for that.
+`CONFIG_NR_CPUS=8` in this configuration and in both variants, so a Generation of more than 8 vCPUs cannot be compiled with any of these kernels.
 
 ## What this does not claim
 

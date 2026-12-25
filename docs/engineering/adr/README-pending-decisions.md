@@ -162,6 +162,14 @@ The MIOSA control plane wants one session for each browser tab, and wants to sta
 Both are new guest protocol, and neither was built in the round that proposed [ADR 0095](0095-terminal-turn-wait-and-stopped-command-output.md).
 Decide whether to build them, and how a session is named on the wire.
 
+### Keep the open terminal across a suspension
+
+A suspension keeps the sandbox's processes except the shell of its open terminal and the program in the foreground there, a development server for example ([ADR 0034](0034-per-sandbox-state-and-suspension.md)).
+The guest agent drops the terminal once it has acknowledged the suspension, and nothing tells the caller that a program ended with it.
+Decide whether a suspension should keep the terminal.
+Keeping it means that `terminal/open` after a resume answers `already_open` where it opens a new terminal today, and that whoever resumes the sandbox can read the output from before the suspension.
+Ending it, as today, loses the program a user most likely suspended the sandbox to keep.
+
 ### Add a resizable machine contract above 16 GiB
 
 A Generation with the memory device is machine contract version 3, whose ceiling of boot memory plus the hotplug region is 16 GiB, and whose vCPU limit is 8.
@@ -170,6 +178,15 @@ This needs a new machine contract with the memory device and a 32 GiB ceiling, a
 The placement code already admits it: `memory_layout::HotplugRegion` places a region of up to 64 GiB above the RAM.
 What only a KVM host can show is that the guest kernel of that contract onlines blocks in a region that starts above 4 GiB and spans up to 28 GiB, that an unplugged region costs nothing in dirty tracking and in a snapshot, and that a grow to the ceiling, a checkpoint and a resume all hold.
 Decide the contract's vCPU limit, whether it also carries the cache geometry and network offloads of contracts 6 and 7, and whether a grow is admitted against host memory, which nothing does for a start today.
+
+### Build a guest kernel for more than 8 vCPUs
+
+Compiler policies 5 to 9 admit up to 16 vCPUs, and every kernel configuration in `kernel/` sets `CONFIG_NR_CPUS=8`.
+A Generation of up to 8 vCPUs compiles with those kernels, and one of 9 to 16 is refused as unsupported until its kernel is built for as many.
+Decide which kernel a wide Generation uses.
+Raising the limit in `soma-large.fragment` alone leaves the version 1 kernel and its digest as they are, and raising it in `soma-v1.fragment` changes the digest of every kernel.
+Either needs a boot of 16 vCPUs on a KVM host first.
+If production already uses a kernel built elsewhere for this, say which one, and commit its configuration here.
 
 ### Take a volume's size from the instance
 

@@ -205,11 +205,11 @@ fn a_live_resize_policy_requires_the_memory_device_driver() {
         "{good}CONFIG_MEMORY_HOTPLUG=y\nCONFIG_MEMORY_HOTREMOVE=y\nCONFIG_MIGRATION=y\nCONFIG_VIRTIO_MEM=y\n"
     );
     // Policies 3 and 4 describe a machine with the memory device.
-    assert!(verify_kernel_config_for(3, resize.as_bytes()).is_ok());
-    assert!(verify_kernel_config_for(4, resize.as_bytes()).is_ok());
+    assert!(verify_kernel_config_for(3, 1, resize.as_bytes()).is_ok());
+    assert!(verify_kernel_config_for(4, 1, resize.as_bytes()).is_ok());
     for policy in [3_u16, 4] {
         assert_eq!(
-            verify_kernel_config_for(policy, good.as_bytes())
+            verify_kernel_config_for(policy, 1, good.as_bytes())
                 .unwrap_err()
                 .kind(),
             CompileErrorKind::Unsupported,
@@ -224,7 +224,7 @@ fn a_live_resize_policy_requires_the_memory_device_driver() {
     ] {
         let partial = resize.replace(&format!("{missing}=y\n"), "");
         assert_eq!(
-            verify_kernel_config_for(3, partial.as_bytes())
+            verify_kernel_config_for(3, 1, partial.as_bytes())
                 .unwrap_err()
                 .kind(),
             CompileErrorKind::Unsupported,
@@ -234,8 +234,8 @@ fn a_live_resize_policy_requires_the_memory_device_driver() {
     // Earlier policies are unchanged: a kernel with no hotplug still verifies, and one with the
     // live-resize facilities does too.
     for policy in [0_u16, 1, 2] {
-        assert!(verify_kernel_config_for(policy, good.as_bytes()).is_ok());
-        assert!(verify_kernel_config_for(policy, resize.as_bytes()).is_ok());
+        assert!(verify_kernel_config_for(policy, 1, good.as_bytes()).is_ok());
+        assert!(verify_kernel_config_for(policy, 1, resize.as_bytes()).is_ok());
     }
     assert!(verify_kernel_config(good.as_bytes()).is_ok());
 }
@@ -245,14 +245,20 @@ fn a_sixteen_processor_machine_requires_a_wide_kernel() {
     let good = kernel_config();
     let legacy = format!("{good}CONFIG_NR_CPUS=8\n");
     let wide = format!("{good}CONFIG_NR_CPUS=16\n");
-    assert!(verify_kernel_config_for(2, legacy.as_bytes()).is_ok());
-    assert_eq!(
-        verify_kernel_config_for(5, legacy.as_bytes())
-            .unwrap_err()
-            .kind(),
-        CompileErrorKind::Unsupported,
-    );
-    assert!(verify_kernel_config_for(5, wide.as_bytes()).is_ok());
+    assert!(verify_kernel_config_for(2, 1, legacy.as_bytes()).is_ok());
+    for policy in 5..=9 {
+        // The rule follows the machine: a kernel for eight processors runs up to eight.
+        assert!(verify_kernel_config_for(policy, 8, legacy.as_bytes()).is_ok());
+        for (vcpus, config) in [(9, &legacy), (16, &legacy), (1, &good)] {
+            assert_eq!(
+                verify_kernel_config_for(policy, vcpus, config.as_bytes())
+                    .unwrap_err()
+                    .kind(),
+                CompileErrorKind::Unsupported,
+            );
+        }
+        assert!(verify_kernel_config_for(policy, 16, wide.as_bytes()).is_ok());
+    }
 }
 
 #[test]

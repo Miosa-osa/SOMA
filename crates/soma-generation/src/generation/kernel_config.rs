@@ -114,29 +114,35 @@ pub struct VerifiedKernelConfig {
 /// [`CompileErrorKind::Unsupported`] when a required facility is missing, an excluded facility
 /// is enabled, or `CONFIG_PHYSICAL_START` is not `0x1000000`.
 pub fn verify_kernel_config(text: &[u8]) -> Result<VerifiedKernelConfig, CompileError> {
-    verify_kernel_config_for(0, text)
+    verify_kernel_config_for(0, 0, text)
 }
 
 /// The first compiler-policy version whose machine carries the virtio-mem device.
 ///
-/// From this version on a Generation is a live-resize Generation: its machine has the memory
-/// device, so its kernel must have the driver and the hotplug path that device needs. Earlier
-/// versions are checked exactly as they always were.
+/// Versions 3 and 4 build live-resize Generations: their machine has the memory device, so their
+/// kernel must have the driver and the hotplug path that device needs. Earlier versions, and
+/// versions 5 to 9, have a fixed memory size and no such device.
 pub const LIVE_RESIZE_POLICY_VERSION: u16 = 3;
 
-/// Verifies a Linux `.config` text for the compiler-policy version that will build from it.
+/// Verifies a Linux `.config` text for the compiler-policy version and the `vcpus` of the machine
+/// that will be built from it.
 ///
-/// This is [`verify_kernel_config`] plus one rule: at [`LIVE_RESIZE_POLICY_VERSION`] and later the
-/// kernel must enable `CONFIG_MEMORY_HOTPLUG` and everything in [`LIVE_RESIZE_REQUIRED`], so a
-/// Generation whose machine has the memory device cannot compile with a kernel that has no
-/// driver for it.
+/// This is [`verify_kernel_config`] plus two rules:
+///
+/// - At versions 3 and 4 ([`LIVE_RESIZE_POLICY_VERSION`]) the kernel must enable
+///   `CONFIG_MEMORY_HOTPLUG` and everything in [`LIVE_RESIZE_REQUIRED`], so a Generation whose
+///   machine has the memory device cannot compile with a kernel that has no driver for it.
+/// - At versions 5 to 9 `CONFIG_NR_CPUS` must be at least `vcpus`, because those admit more vCPUs
+///   than a kernel may be built for, and such a kernel leaves the rest of them unused.
 ///
 /// # Errors
 ///
 /// As [`verify_kernel_config`], and [`CompileErrorKind::Unsupported`] when the policy version
-/// needs the live-resize facilities and the kernel lacks any of them.
+/// needs the live-resize facilities and the kernel lacks any of them, or needs a kernel for
+/// `vcpus` processors and this one is built for fewer.
 pub fn verify_kernel_config_for(
     policy_version: u16,
+    vcpus: u16,
     text: &[u8],
 ) -> Result<VerifiedKernelConfig, CompileError> {
     if text.len() > MAX_CONFIG_BYTES {
@@ -193,7 +199,7 @@ pub fn verify_kernel_config_for(
             | super::request::LARGE_DISK_POLICY_VERSION
             | super::request::GUEST_CACHE_POLICY_VERSION
             | super::request::NET_OFFLOAD_POLICY_VERSION
-    ) && nr_cpus.unwrap_or(0) < soma_kvm::V4_MAX_VCPUS
+    ) && nr_cpus.unwrap_or(0) < vcpus
     {
         return Err(unsupported());
     }

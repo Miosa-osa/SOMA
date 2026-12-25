@@ -41,6 +41,7 @@ impl MachineArtifacts {
         let config_limit = u64::try_from(MAX_CONFIG_BYTES).unwrap_or(u64::MAX);
         let config = verify_kernel_config_for(
             profile.policy_version,
+            request.template.shape().vcpu_count(),
             &read_bounded(
                 inputs.kernel_config,
                 config_limit,
