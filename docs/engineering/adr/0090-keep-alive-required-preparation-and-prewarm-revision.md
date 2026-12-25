@@ -103,6 +103,8 @@ The agent prints its line for a restart a second time just before the reset, bec
 As first built the worker exited with status 10 for a reboot and for a shutdown that an operation met, and the end was noticed only when no request arrived in the 250 ms between two looks.
 The operation itself still fails, and a failed command makes the engine release the sandbox, so a command that reboots its own guest ends that sandbox and not only its machine.
 As first built a triple fault was not an end of the guest at all, so its sandbox read as running until the next request failed.
+A virtual processor that cannot go on ends the guest in the same way: an error KVM reports, an exit SOMA does not accept, or an access to a physical address that neither memory nor a device answers, which root inside the guest can make through `/dev/mem`.
+It is a lost machine too, also when the guest has other processors that still run, and as first built it was not recorded, so an idle sandbox read as running until the next request.
 A request to stop or destroy a guest that has already ended is answered without asking the guest.
 
 As first built the worker process stayed after its machine was gone, so a host that looked at the process took a dead machine for a running one.

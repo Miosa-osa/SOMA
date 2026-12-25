@@ -25,7 +25,7 @@ pub enum Milestone {
     RegisterSlots,
     /// TSS window, in-kernel irqchip, and PIT exist.
     Platform,
-    /// The five device models are bound to the bus.
+    /// The device models are bound to the bus.
     Devices,
     /// The launch page slot is mapped and registered.
     LaunchPageMapped,

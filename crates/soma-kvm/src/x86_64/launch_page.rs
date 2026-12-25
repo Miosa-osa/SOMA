@@ -17,7 +17,7 @@ use super::{
     memory::RamMapping,
 };
 
-/// Guest-physical address of the launch page; above RAM and the five MMIO pages.
+/// Guest-physical address of the launch page; above RAM and the seven MMIO pages.
 ///
 /// This restates `soma_guest::LAUNCH_PAGE_GUEST_ADDRESS`; the live test binds the two values.
 pub const LAUNCH_PAGE_GPA: u64 = 0xd010_0000;

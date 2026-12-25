@@ -1,4 +1,4 @@
-//! Per-device snapshot state for the six fixed virtio-mmio devices.
+//! Per-device snapshot state for the seven fixed virtio-mmio devices.
 //!
 //! A device state carries transport status, negotiated features, queue geometry and
 //! cursors, interrupt status, configuration generation, and the device-specific fields

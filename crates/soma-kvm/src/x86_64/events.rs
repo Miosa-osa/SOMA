@@ -14,7 +14,7 @@ use crate::virtio::{
     DeviceSet, FIRST_GSI, GuestAddress, IrqSink, MmioBus, NotifySource, SLOT_COUNT, Slot,
 };
 
-/// One edge-triggered irqfd per present device slot, on GSIs 5 through 9.
+/// One edge-triggered irqfd per present device slot, on GSIs 5 through 11.
 ///
 /// KVM's in-kernel irqchip creates default routing for GSIs 0 through 23 (PIC and IOAPIC
 /// for 0 through 15), so no `KVM_SET_GSI_ROUTING` call is needed for these lines; the

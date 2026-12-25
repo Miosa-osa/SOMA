@@ -2,11 +2,12 @@
 //! Every address, interrupt, identifier, and the kernel command-line fragment derive from this
 //! single table.
 //!
-//! The six slots are the maximum a machine may expose, not the minimum it must. Three of them
+//! The seven slots are the maximum a machine may expose, not the minimum it must. Four of them
 //! carry a capability rather than the ability to run at all: a sandbox that never writes needs
-//! no private overlay, a sandbox that may not reach the network needs no network device, and a
-//! machine that is never resized needs no memory device. A [`DeviceSet`] says which of those
-//! three a Generation declared, and everything downstream,
+//! no private overlay, a sandbox that may not reach the network needs no network device, a
+//! machine that is never resized needs no memory device, and one that keeps no durable data needs
+//! no volume. A [`DeviceSet`] says which of those four a Generation declared, and everything
+//! downstream,
 //! meaning which device models are built, which pages the guest is told about, and which
 //! contract digest the snapshot binds, is derived from it.
 
@@ -19,7 +20,7 @@ pub const SLOT_COUNT: usize = 7;
 /// GSI of slot 0; slots use consecutive edge-triggered routes.
 pub const FIRST_GSI: u32 = 5;
 
-/// One of the six fixed device slots.
+/// One of the seven fixed device slots.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, PartialOrd, Ord)]
 pub enum Slot {
     /// Immutable EROFS root block device.

@@ -86,7 +86,7 @@ pub enum MachineErrorKind {
     Timeout,
     /// The vCPU thread panicked or disconnected without a result.
     WorkerLost,
-    /// The five device models could not be bound to the bus.
+    /// The device models could not be bound to the bus.
     Bus(BusConfigError),
     /// A block device rejected its backend or geometry.
     Block(BlockConfigError),
@@ -94,7 +94,7 @@ pub enum MachineErrorKind {
     Vsock(VsockConfigError),
     /// The host entropy source is unavailable.
     Entropy(EntropyError),
-    /// The guest touched a guest-physical address outside RAM and the five MMIO pages.
+    /// The guest touched a guest-physical address outside RAM and the seven MMIO pages.
     UnmappedMmio { address: u64 },
     /// The guest issued an MMIO access of a width the transport cannot represent.
     MmioWidth { bytes: usize },

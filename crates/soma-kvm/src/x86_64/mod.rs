@@ -2,7 +2,7 @@
 //!
 //! This module owns the machine-contract floor on a real `/dev/kvm`: memory registration, the
 //! in-kernel interrupt controller, bootstrap register state, port I/O dispatch to a diagnostic
-//! 16550 model, MMIO dispatch to the five fixed virtio transports, queue-notify ioeventfds,
+//! 16550 model, MMIO dispatch to the seven fixed virtio transports, queue-notify ioeventfds,
 //! per-slot irqfds, one bounded device thread, deadline enforcement, and ordered cleanup. It
 //! proves a raw halt guest, a PVH cold boot to a challenge-bound serial sentinel, and the
 //! test-only sandbox machine that boots a compiled Generation for an authenticated guest

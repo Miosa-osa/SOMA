@@ -22,7 +22,7 @@ use crate::x86_64::{
     kick::{self, RunMaskGuard},
     mmio::MmioDispatch,
     ports::PortBusHandle,
-    run::{self, GuestExit},
+    run::{self, GuestEnd, GuestExit},
 };
 
 const JOIN_POLL: Duration = Duration::from_millis(1);
@@ -55,8 +55,8 @@ pub(super) fn worker_main(
             let result = if sender.send(WorkerEvent::Ready).is_ok() {
                 let result = run::run(&mut vcpu, bus, mmio.as_deref_mut(), sentinel, pause, ledger);
                 // Recorded here, before the thread reports, so a supervisor that only polls sees
-                // the guest's own end of the machine without waiting for anyone to join this one.
-                if let Some(end) = result.as_ref().ok().and_then(|exit| exit.guest_end()) {
+                // the end of the machine without waiting for anyone to join this one.
+                if let Some(end) = guest_end_of(&result) {
                     ledger.record_guest_end(end);
                 }
                 result
@@ -80,6 +80,19 @@ pub(super) fn worker_main(
         dispatch.finish();
     }
     let _ignored = sender.send(WorkerEvent::Finished(mmio, result, carried));
+}
+
+/// The end of the guest that a finished run loop is, when it is one.
+///
+/// A loop that failed has left the machine without that vCPU for good, so the machine is lost and
+/// whoever only polls the ledger has to see it. `Timeout` is left out because the loop returns it
+/// only when SOMA cancelled the run itself.
+fn guest_end_of(result: &Result<GuestExit, MachineError>) -> Option<GuestEnd> {
+    match result {
+        Ok(exit) => exit.guest_end(),
+        Err(error) if *error.kind() == MachineErrorKind::Timeout => None,
+        Err(_) => Some(GuestEnd::Lost),
+    }
 }
 
 pub(super) fn cancel(
@@ -131,4 +144,30 @@ pub(super) fn join_then(worker: JoinHandle<()>, report: RunReport) -> RunReport 
         };
     }
     report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_run_loop_is_a_lost_machine_unless_soma_cancelled_it() {
+        for kind in [
+            MachineErrorKind::UnmappedMmio {
+                address: 0xe000_0000,
+            },
+            MachineErrorKind::UnexpectedExit("internal error".to_owned()),
+            MachineErrorKind::Os(libc::EFAULT),
+        ] {
+            let failed = Err(MachineError::new(Phase::Run, kind));
+            assert_eq!(guest_end_of(&failed), Some(GuestEnd::Lost));
+        }
+        let cancelled = Err(MachineError::new(Phase::Run, MachineErrorKind::Timeout));
+        assert_eq!(guest_end_of(&cancelled), None);
+        assert_eq!(guest_end_of(&Ok(GuestExit::Paused)), None);
+        assert_eq!(
+            guest_end_of(&Ok(GuestExit::PowerOff)),
+            Some(GuestEnd::PowerOff)
+        );
+    }
 }

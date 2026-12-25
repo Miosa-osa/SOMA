@@ -279,7 +279,9 @@ const _: () = {
     // The fixed device window must be inside the hole, or a device page would sit inside RAM.
     assert!(
         crate::virtio::MMIO_WINDOW_BASE >= LOW_RAM_END
-            && crate::virtio::MMIO_WINDOW_BASE + crate::virtio::MMIO_PAGE_SIZE * 5 <= MMIO_HOLE_END
+            && crate::virtio::MMIO_WINDOW_BASE
+                + crate::virtio::MMIO_PAGE_SIZE * crate::virtio::SLOT_COUNT as u64
+                <= MMIO_HOLE_END
     );
 };
 

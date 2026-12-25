@@ -68,7 +68,7 @@ pub const IOAPIC_ADDRESS: u32 = 0xfec0_0000;
 pub const ISA_BUS_ID: u8 = 0;
 /// Identifier of the single I/O APIC entry.
 pub const IOAPIC_ID: u8 = 0;
-/// ISA interrupt lines the table maps, so the timer, the console, and the five device GSIs
+/// ISA interrupt lines the table maps, so the timer, the console, and the seven device GSIs
 /// all have an explicit route through the I/O APIC.
 pub const ISA_INTERRUPT_COUNT: u8 = 16;
 
@@ -135,7 +135,7 @@ impl std::error::Error for MpTableError {}
 /// The processors are listed with local APIC identifiers `0..vcpus`, which is the identifier
 /// KVM assigns each vCPU in creation order, and only processor zero carries the bootstrap
 /// flag. Every ISA interrupt line is mapped to the matching I/O APIC input, so the in-kernel
-/// timer on line 0, the console on line 4, and the five device GSIs on lines 5 through 9 all
+/// timer on line 0, the console on line 4, and the seven device GSIs on lines 5 through 11 all
 /// have an explicit route once the guest stops servicing interrupts through the PIC.
 ///
 /// # Errors

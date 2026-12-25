@@ -1,8 +1,9 @@
 //! Unlocked batch execution for file-backed virtio-blk devices.
 //!
 //! Pops and validates a bounded batch of descriptor chains while holding `Mutex<MmioBus>`,
-//! executes blocking disk I/O with the bus lock released so vCPU MMIO exits and vsock/net
-//! traffic never stall on disk I/O, and re-acquires the lock only to record completions.
+//! executes blocking disk I/O with the bus lock released so vCPU MMIO exits never stall on it,
+//! and re-acquires the lock only to record completions. One device thread serves every device, so
+//! vsock and network traffic does wait for the batch, and for a flush as long as the disk takes.
 
 #[cfg(unix)]
 mod io;

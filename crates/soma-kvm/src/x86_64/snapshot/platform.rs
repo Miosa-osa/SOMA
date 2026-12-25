@@ -145,7 +145,7 @@ pub(super) fn write_clock(vm: &VmFd, state: ClockState) -> Result<(), SnapshotEr
 ///
 /// KVM has no routing read ioctl, so the section records the overrides SOMA installed rather
 /// than a table read back from the kernel. The machine installs none: the in-kernel irqchip
-/// creates default routes for GSIs 0 through 23 and the five device lines use them, so an
+/// creates default routes for GSIs 0 through 23 and the seven device lines use them, so an
 /// empty section means "the certified default routing" and any future override becomes a
 /// visible, compared difference.
 #[must_use]

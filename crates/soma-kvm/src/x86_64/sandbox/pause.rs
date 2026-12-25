@@ -38,7 +38,7 @@ pub(in crate::x86_64) struct PausedMachine<'a> {
     pub(in crate::x86_64) ram_bytes: u64,
     /// The checked device view of that RAM.
     pub(in crate::x86_64) memory: SharedRam,
-    /// The five device models, with no other thread servicing them.
+    /// The device models, with no other thread servicing them.
     pub(in crate::x86_64) bus: MutexGuard<'a, MmioBus>,
 }
 
@@ -155,7 +155,7 @@ impl SandboxMachine {
         let _ignored = self.host_work.write(1);
     }
 
-    /// The five device models, whether the machine is running or paused.
+    /// The device models, whether the machine is running or paused.
     pub(in crate::x86_64) fn bus(&self) -> MutexGuard<'_, MmioBus> {
         self.shared.lock()
     }

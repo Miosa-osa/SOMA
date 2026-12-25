@@ -111,6 +111,38 @@ fn mrg_rxbuf_short_ring_holds_the_frame_until_the_driver_posts_more() {
 }
 
 #[test]
+fn a_frame_the_merge_limit_can_never_place_is_dropped_and_the_next_one_is_delivered() {
+    let (mut rig, mut t, host) = boot_offload(true, NET_OFFLOAD_FEATURES);
+    let hdr = VirtioNetHdr {
+        flags: VIRTIO_NET_HDR_F_NEEDS_CSUM,
+        gso_type: VIRTIO_NET_HDR_GSO_TCPV4,
+        hdr_len: 54,
+        gso_size: 1448,
+        csum_start: 34,
+        csum_offset: 16,
+        num_buffers: 0,
+    };
+    let mut big = hdr.to_bytes().to_vec();
+    big.extend_from_slice(&frame(10_000, 0xaa));
+    host.push_inbound(&big);
+    let small_payload = frame(60, 0x77);
+    let mut small = [0u8; VIRTIO_NET_HDR_LEN].to_vec();
+    small.extend_from_slice(&small_payload);
+    host.push_inbound(&small);
+
+    // One buffer more than a frame may be merged over, so the limit ends the search and not an
+    // empty ring, which would be a reason to hold the frame.
+    let buffers: Vec<u64> = (0..65).map(|_| post_rx(&mut rig, 100)).collect();
+    let report = deliver_rx(&mut t, &rig.mem, 8).expect("deliver");
+    assert!(!report.rx_starved);
+    assert_eq!(report.completed, 1);
+    assert_eq!(t.device().counters().rx_dropped, 1);
+    assert_eq!(t.device().counters().rx_ok, 1);
+    assert_eq!(rig.used_elem(NET_RX_QUEUE, 0).1, 72);
+    assert_eq!(rig.read(buffers[0] + 12, 60), small_payload);
+}
+
+#[test]
 fn a_held_frame_discarded_by_a_lowered_link_is_counted_as_dropped() {
     let (mut rig, mut t, host) = boot_offload(true, NET_OFFLOAD_FEATURES);
     let hdr = VirtioNetHdr {

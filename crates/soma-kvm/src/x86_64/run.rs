@@ -47,8 +47,8 @@ pub enum GuestEnd {
     /// The guest reset its machine because a shutdown was asked for inside it.
     PowerOff,
     /// The machine was reset and nobody inside had asked, or it triple-faulted: a guest kernel that
-    /// crashed, or an agent that gave its session up. It is lost, and never a reason to boot the
-    /// guest again.
+    /// crashed, or an agent that gave its session up. A vCPU that could not go on is this end too.
+    /// It is lost, and never a reason to boot the guest again.
     Lost,
 }
 

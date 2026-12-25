@@ -1,6 +1,6 @@
 //! Dispatch of `KVM_EXIT_MMIO` to the shared virtio bus on the vCPU thread.
 //!
-//! Only the five fixed transport pages are answerable. An access outside them is a typed
+//! Only the seven fixed transport pages are answerable. An access outside them is a typed
 //! fatal exit because nothing else is mapped there; a transport-level violation inside them
 //! is counted and observed by the guest as a zero read or a dropped write, exactly as the bus
 //! documents, so a hostile driver cannot stop the machine by poking its own device.
