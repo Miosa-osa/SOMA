@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Tell whether kernel/out holds the kernel this checkout describes.
 
-Usage: check-build.py [--image] [KERNEL_DIRECTORY]
+Usage: check-build.py [--image [--variant NAME]] [KERNEL_DIRECTORY]
 
 build.sh records the digest of every input in out/manifest.json. This compares
 them with the files in the checkout, and the kernel with its recorded digest.
 Prints each difference and exits 1 when the kernel must be rebuilt.
 With --image it only prints the path of the kernel source.json names, built or
 not. A kernel of another version may lie beside it, so every script that needs
-the built kernel asks here instead of matching file names.
+the built kernel asks here instead of matching file names. --variant names a
+kernel of build-variant.sh, which writes to out-NAME.
 """
 
 import hashlib
@@ -28,8 +29,9 @@ def digest(path):
     return found.hexdigest()
 
 
-def image(kernel, version):
-    return kernel / "out" / f"vmlinux-{version}-soma-v1"
+def image(kernel, version, variant=None):
+    out = f"out-{variant}" if variant else "out"
+    return kernel / out / f"vmlinux-{version}-soma-{variant or 'v1'}"
 
 
 def differences(kernel):
@@ -66,12 +68,18 @@ def differences(kernel):
 def main():
     arguments = sys.argv[1:]
     only_image = arguments[:1] == ["--image"]
+    variant = None
     if only_image:
         arguments.pop(0)
+        if arguments[:1] == ["--variant"]:
+            if len(arguments) < 2:
+                sys.exit("check-build.py: --variant needs a name")
+            variant = arguments[1]
+            del arguments[:2]
     kernel = Path(arguments[0]) if arguments else Path(__file__).resolve().parent
     if only_image:
         source = json.loads((kernel / "source.json").read_text(encoding="utf-8"))
-        print(image(kernel, source["kernel_version"]))
+        print(image(kernel, source["kernel_version"], variant))
         return 0
     found = differences(kernel)
     for line in found:

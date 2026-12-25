@@ -110,6 +110,7 @@ build() {
 # One store per image and shape, because a snapshot restores exactly the memory it was captured
 # with. Sharing a store across shapes is the mistake that reports zero successes and no reason.
 prepare() {
+    require_prepared_store
     STORE_DIR="${STORE_OVERRIDE:-$(store_path)}"
     mkdir -p "$STORE_DIR"
     STORE_DIR="$(cd "$STORE_DIR" && pwd -P)"
@@ -117,7 +118,7 @@ prepare() {
         log "reusing the prepared store at $STORE_DIR"
         return
     fi
-    if compgen -G "$STORE_DIR/ref-*" >/dev/null; then
+    if [[ -n "$STORE_OVERRIDE" ]] || compgen -G "$STORE_DIR/ref-*" >/dev/null; then
         # Someone else's store. Preparing over it would destroy it, and measuring it blind is
         # what this script exists to prevent, so hand it to verify_store to refuse.
         return

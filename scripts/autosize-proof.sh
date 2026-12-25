@@ -79,7 +79,7 @@ API_PID=$!
 INSTANCE=""
 cleanup() {
     [[ -n "$INSTANCE" ]] && curl -sS -m 120 -X DELETE "http://$SOMA_PROOF_API/v1/sandboxes/$INSTANCE" \
-        -H "x-soma-tenant: $SOMA_PROOF_TENANT" >/dev/null 2>&1
+        -H "x-soma-tenant: $SOMA_PROOF_TENANT" >/dev/null 2>&1 || true
     kill "$API_PID" 2>/dev/null || true
     wait "$API_PID" 2>/dev/null || true
 }

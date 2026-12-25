@@ -66,7 +66,16 @@ preflight() {
     for positive in MEM_MIB DISK_MIB VCPUS SAMPLES CONCURRENCY; do
         [[ "${!positive}" =~ ^[1-9][0-9]*$ ]] || die "--${positive,,} must be a positive integer, found ${!positive}"
     done
+    require_prepared_store
     printf '  host ok, kernel %s\n' "$KERNEL"
+}
+
+# Preparing replaces the whole directory, so one the caller named is measured or refused, and
+# never prepared.
+require_prepared_store() {
+    [[ -n "$STORE_OVERRIDE" && ! -f "$STORE_OVERRIDE/$STAMP_NAME" ]] || return 0
+    compgen -G "$STORE_OVERRIDE/ref-*" >/dev/null || \
+        die "$STORE_OVERRIDE is not a prepared store: it has no $STAMP_NAME and no ref-* entry; name a prepared one, or leave --store out to prepare one under --root"
 }
 
 store_path() {

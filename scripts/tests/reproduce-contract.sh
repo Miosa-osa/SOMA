@@ -65,4 +65,19 @@ expect_refusal 'could not digest' verify_store
 expect_refusal 'could not digest' write_stamp
 cmp -s stamp.old "$stamp" || fail 'a stamp was written without the agent digest'
 
+# A directory the caller names is measured or refused: preparing one would first empty it.
+mkdir named
+printf 'mine' >named/file
+STORE_OVERRIDE="$FIXTURE_WORK/named"
+expect_refusal 'is not a prepared store' prepare
+[[ "$(cat named/file)" == mine ]] || fail 'the directory given with --store was emptied'
+STORE_OVERRIDE="$FIXTURE_WORK/missing"
+expect_refusal 'is not a prepared store' prepare
+[[ ! -e missing ]] || fail 'a store that does not exist was made'
+mkdir named/ref-stub
+STORE_OVERRIDE="$FIXTURE_WORK/named"
+prepare
+expect_refusal 'has no .soma-reproduce-stamp' verify_store
+[[ "$(cat named/file)" == mine ]] || fail 'the store given with --store was emptied'
+
 printf 'reproduce contract passed\n'

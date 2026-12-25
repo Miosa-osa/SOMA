@@ -97,4 +97,15 @@ fi
     exit 1
 }
 
+# The same holds for a variant, whose image build-variant.sh leaves in a directory of its own.
+mkdir "$WORK/kernel/out-desktop"
+for older in 0.0.1 "$version"; do
+    printf '%s' "$older" >"$WORK/kernel/out-desktop/vmlinux-$older-soma-desktop"
+done
+chosen="$(python3 "$TEST_REPO_ROOT/kernel/check-build.py" --image --variant desktop "$WORK/kernel")"
+[[ "$(cat "$chosen")" == "$version" ]] || {
+    printf 'the desktop kernel is %s, not the version source.json names\n' "$chosen" >&2
+    exit 1
+}
+
 printf 'kernel build check contract passed\n'
