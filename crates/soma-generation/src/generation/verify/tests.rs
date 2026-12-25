@@ -7,7 +7,7 @@ mod legacy_clocksource;
 mod v2;
 
 use crate::generation::{
-    artifacts::Sha256Digest, manifest::GenerationManifest, manifest::fixture,
+    artifacts::Sha256Digest, contracts, manifest::GenerationManifest, manifest::fixture,
     request::CompilerProfile,
 };
 
@@ -111,6 +111,26 @@ fn root_binding_fields_are_validated_against_the_tree_and_the_profile() {
     let mut manifest = fixture::profile_v1();
     manifest.root.descriptor.size = 4096;
     accepted(&manifest);
+}
+
+#[test]
+fn a_machine_without_a_writable_disk_has_no_overlay_template() {
+    let mut manifest = fixture::profile_v1();
+    manifest.overlay.templates.clear();
+    manifest.overlay.minimum_capacity = 0;
+    manifest.overlay.maximum_capacity = 0;
+    manifest.template.writable_storage_bytes = 0;
+    let devices = manifest.device_set();
+    manifest.command_line = contracts::kernel_command_line_v1(devices);
+    manifest.device_contract = contracts::device_contract_v1(devices);
+    accepted(&manifest);
+
+    manifest.overlay.maximum_capacity = 256 * MIB;
+    let error = require_profile(&manifest, &profile()).expect_err("a capacity of no template");
+    assert_eq!(
+        error.incompatibility(),
+        Some(Incompatibility::OverlayBounds)
+    );
 }
 
 #[test]

@@ -97,7 +97,15 @@ fn require_overlay(
         Incompatibility::OverlayProfile,
     )?;
     let (Some(first), Some(last)) = (overlay.templates.first(), overlay.templates.last()) else {
-        return Err(CompileError::incompatible(Incompatibility::OverlayCapacity));
+        // A machine with no writable disk has no template (`require_template`), and no capacity.
+        require(
+            manifest.template.writable_storage_bytes == 0,
+            Incompatibility::OverlayCapacity,
+        )?;
+        return require(
+            overlay.minimum_capacity == 0 && overlay.maximum_capacity == 0,
+            Incompatibility::OverlayBounds,
+        );
     };
     for template in &overlay.templates {
         require(

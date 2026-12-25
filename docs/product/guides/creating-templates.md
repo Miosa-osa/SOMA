@@ -171,6 +171,7 @@ Nothing checks that `working_directory` exists or that `user` exists in the imag
 | `writable_storage_mib` | No | At most the Backend maximum, and zero only without a network | `MachineShape::DEFAULT_STORAGE_MIB`, which is `10240` |
 
 `writable_storage_mib = 0` is a sandbox with no writable disk, whose root is read-only.
+It always starts by booting, because a snapshot of a prepared Generation needs a writable disk.
 It is refused in a Template whose `[network]` allows any egress or ingress, because the guest agent writes the resolver and hosts files of a sandbox with a network, and every launch would fail.
 The whole table may be omitted, and so may any field in it.
 The defaults are read from the `soma` crate's `MachineShape` constants, which are the same constants the `--vcpus`, `--memory-mib`, and `--storage-mib` flags default to, so a Template and a command line cannot mean two different things by an unstated shape.
