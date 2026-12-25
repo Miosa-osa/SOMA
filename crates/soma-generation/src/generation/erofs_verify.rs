@@ -50,7 +50,7 @@ pub(crate) fn verify_root_image(
     }
     let mut decoder = TreeDecoder::new(manifest, bounds)?;
     let max_entries = usize::try_from(decoder.declared_entries()).map_err(|_| limit())?;
-    let nodes = collect_nodes(&mut image, superblock.root_nid, max_entries)?;
+    let nodes = collect_nodes(&mut image, superblock.root_nid, max_entries, manifest.len())?;
     if nodes.len() != max_entries {
         return Err(integrity());
     }
@@ -119,10 +119,14 @@ pub(crate) fn verify_root_image(
     })
 }
 
+/// Collects every node under its path. The tree spells every path out, so an image whose paths take
+/// more than the tree's `path_room` bytes, as one with a directory inside itself does, is not its
+/// image and is refused before the paths are held.
 fn collect_nodes(
     image: &mut ErofsImage,
     root_nid: u64,
     max_entries: usize,
+    mut path_room: usize,
 ) -> Result<BTreeMap<Vec<u8>, Inode>, CompileError> {
     let mut nodes = BTreeMap::new();
     let root = image.inode(root_nid)?;
@@ -167,6 +171,7 @@ fn collect_nodes(
                 child.push(b'/');
             }
             child.extend_from_slice(&dirent.name);
+            path_room = path_room.checked_sub(child.len()).ok_or_else(integrity)?;
             if nodes.insert(child.clone(), inode).is_some() {
                 return Err(integrity());
             }
@@ -200,3 +205,6 @@ const fn unsupported() -> CompileError {
 const fn limit() -> CompileError {
     CompileError::new(CompilePhase::VerifyRoot, CompileErrorKind::LimitExceeded)
 }
+
+#[cfg(test)]
+mod tests;
