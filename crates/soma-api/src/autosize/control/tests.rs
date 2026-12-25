@@ -1,4 +1,4 @@
-use soma_local::{CpuResize, DimensionState, MemoryResize};
+use soma_local::{CpuResize, MemoryResize};
 
 use super::*;
 use crate::autosize::{Policy, set};
@@ -137,4 +137,33 @@ fn the_history_of_a_sizing_that_ended_is_dropped_an_hour_after_its_last_change()
     drop(reading);
     forget_ended();
     assert!(!held(&at_work));
+}
+
+#[test]
+fn a_dimension_that_failed_to_change_is_not_recorded_as_changed() {
+    let instance = sized("e5");
+    let host = Commanded::default();
+    tick(&host, &instance);
+    let (known, reading) = ask(&host, &instance, None).expect("the host answers");
+    let changes = sandboxes()[instance.as_str()].changes;
+    let due = due(&instance, known, reading, changes).expect("more processors are due");
+
+    let mut outcome = host
+        .resize(&instance, ResizeRequest::default())
+        .expect("an answer");
+    outcome.cpu.applied = 2;
+    outcome.memory.state = DimensionState::Failed;
+    outcome.memory.total_mb = 1024;
+    record(&instance, &due, &outcome);
+
+    let all = sandboxes();
+    let entry = all.get(instance.as_str()).expect("entry");
+    let dimensions: Vec<_> = entry
+        .history
+        .iter()
+        .map(|change| change.dimension)
+        .collect();
+    assert_eq!(dimensions, ["cpu"]);
+    let last = entry.last.expect("a sample");
+    assert_eq!((last.cpu_limit, last.memory_total_mb), (2, 1 << 20));
 }

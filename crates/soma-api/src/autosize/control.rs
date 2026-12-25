@@ -9,7 +9,7 @@ use std::thread;
 use std::time::Duration;
 
 use soma::InstanceId;
-use soma_local::{ResizeFailure, ResizeOutcome, ResizeRequest};
+use soma_local::{DimensionState, ResizeFailure, ResizeOutcome, ResizeRequest};
 
 use super::guest::{Reading, measure};
 use super::{Change, HISTORY, Sample, decide, forget, idle, note, sandboxes};
@@ -260,13 +260,17 @@ fn record(instance: &InstanceId, due: &Due, outcome: &ResizeOutcome) {
     entry.known = entry
         .known
         .and_then(|known| Known::new(known.process, outcome));
+    // A failed dimension reports what could still be said, not a size it changed to.
+    let cpu = (outcome.cpu.state != DimensionState::Failed).then_some(outcome.cpu.applied);
+    let memory_mb =
+        (outcome.memory.state != DimensionState::Failed).then_some(outcome.memory.total_mb);
     // What was sampled before the change would name the size it replaced beside the history.
     if let Some(last) = &mut entry.last {
-        last.cpu_limit = outcome.cpu.applied;
-        last.memory_total_mb = outcome.memory.total_mb;
+        last.cpu_limit = cpu.unwrap_or(last.cpu_limit);
+        last.memory_total_mb = memory_mb.unwrap_or(last.memory_total_mb);
     }
-    let mut push = |dimension, from: u64, to: u64| {
-        if from != to {
+    let mut push = |dimension, from: u64, to: Option<u64>| {
+        if let Some(to) = to.filter(|to| *to != from) {
             entry.history.push_back(Change {
                 at_unix,
                 dimension,
@@ -278,16 +282,8 @@ fn record(instance: &InstanceId, due: &Due, outcome: &ResizeOutcome) {
             }
         }
     };
-    push(
-        "cpu",
-        u64::from(due.sample.cpu_limit),
-        u64::from(outcome.cpu.applied),
-    );
-    push(
-        "memory",
-        due.sample.memory_total_mb,
-        outcome.memory.total_mb,
-    );
+    push("cpu", u64::from(due.sample.cpu_limit), cpu.map(u64::from));
+    push("memory", due.sample.memory_total_mb, memory_mb);
     entry.problem = outcome
         .memory
         .reason
