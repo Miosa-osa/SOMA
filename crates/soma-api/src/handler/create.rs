@@ -76,11 +76,14 @@ fn launch<F: SandboxFacade + ?Sized>(
         return Err(MissingCapability::DurableMachineHosting.error());
     }
     let outcome = facade.launch(request).map_err(|f| managed_error(&f))?;
-    // Recorded only now: the launch is what proves the network, and a create replayed for a
-    // sandbox that is up keeps the window this service still has to close.
-    if let Some(named) = network {
-        crate::egress::created(instance_id, named.egress.word(), named.windowed);
-    }
+    // Recorded only now: the launch is what proves the network. A create replayed for a sandbox
+    // that is up keeps the window this service still has to close, and one that names no network
+    // is told too, because it may have replaced a lost machine that had a window open.
+    crate::egress::launched(
+        instance_id,
+        outcome.receipt.operation_id(),
+        network.map(|named| (named.egress.word(), named.windowed)),
+    );
     // A created sandbox answers 201, matching what a provider contract expects of a create call
     // that produced a new addressable resource.
     Ok(Response::new(

@@ -78,7 +78,26 @@ fn a_restore_with_no_shape_stated_or_recorded_never_reaches_the_engine() {
     let (status, answer) = call(&mut facade, &identified("POST", &path, &body));
 
     assert_eq!(status, 404, "{answer}");
+    assert_eq!(answer["error"]["code"], "machine_not_found");
     assert!(facade.checkpoints.restored.is_empty());
+}
+
+/// The routes exist, so a sandbox that does not is never answered as a route that does not.
+#[test]
+fn a_fork_or_capture_of_a_sandbox_that_is_not_here_names_the_sandbox_as_missing() {
+    let mut facade = FakeFacade::new(Mode::Succeed);
+    facade.checkpoints.capture_refusal = Some(soma_local::CheckpointFailure::NotFound);
+    let fork = format!(
+        r#"{{"operation_id":"{OPERATION}","checkpoint_id":"{CHECKPOINT}","instance_id":"{OTHER}","image":"node:22"}}"#
+    );
+    let capture = format!(r#"{{"operation_id":"{OPERATION}"}}"#);
+
+    for (route, body) in [("fork", fork), ("checkpoints", capture)] {
+        let path = format!("/v1/sandboxes/{FIXTURE_INSTANCE_ID}/{route}");
+        let (status, answer) = call(&mut facade, &identified("POST", &path, &body));
+        assert_eq!(status, 404, "{route}: {answer}");
+        assert_eq!(answer["error"]["code"], "machine_not_found", "{route}");
+    }
 }
 
 #[test]

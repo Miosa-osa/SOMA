@@ -264,6 +264,10 @@ The moment is as long as the guest takes to answer, at most two minutes, and lon
 A successful response reports `running` for the same instance, and repeat resume has the same result.
 The runner applies its tenant ownership check before forwarding a resume request.
 
+A pause, a resume or a checkpoint capture answers `404 machine_not_found` when no machine is running for the sandbox on this host, which includes a stopped sandbox.
+A restore or a fork that states no `shape` answers it when this host has no record of the source sandbox.
+Before, the loopback routes answered `404 route_not_found` in these cases.
+
 ## Restore a stopped sandbox
 
 `POST /v1/sandboxes/{instance}/restore` accepts `operation_id`, `checkpoint_id`, `image`, and optional `shape` and `name`.
@@ -386,7 +390,7 @@ A create or a restore of an identity that another operation holds while the serv
 So does a create, a restore or a start of a sandbox that has ended while another request still holds it: the launch waits up to 2 seconds for that request, which is reading or replacing the record or asking the host for a release that is still owed, and answers this code when it has not let go by then.
 A command, a filesystem call and a terminal call sent during a launch are answered this way at once and do not wait for the launch.
 The code does not say that a process is still working: a record a dead process left behind answers the same way.
-Only `404 machine_not_found` means that the sandbox is absent.
+On a create, a launch, a read or a `DELETE`, only `404 machine_not_found` means that the sandbox is absent.
 A caller that gives up on a launch sends `DELETE /v1/sandboxes/{instance}`, which rolls back a launch that never finished and answers `404 machine_not_found` when there is nothing to destroy.
 A `DELETE`, a stop or a suspension sent while the launch is still running waits for it, and is answered `429 turn_busy` when the launch has not answered within the 30 seconds a termination waits.
 A request that does not state `soma-api-version` 1.18 or later is answered the retryable `500 state_store_failure` in its place.
@@ -509,6 +513,7 @@ A close that is not answered `200` leaves the egress possibly open, and the serv
 `GET /v1/sandboxes/{instance}/network` answers `instance_id`, `base`, `current`, `window_id` and `expires_at`.
 `base` is the `egress` and `windowed` the create named, and is null for a sandbox whose create named no network or that this process did not create and found holding no bundle after a restart.
 It is the service's record and not a reading of the kernel, so a null `base` proves nothing about the sandbox's egress.
+A create that replaces a machine that was lost makes a window of the old machine due at once, and this read can show that window for about a second more.
 A suspension that ends the sandbox ends its record too, also when the suspension store then refuses it, and leaves the record of a sandbox created under the same identity meanwhile ([ADR 0096](../../engineering/adr/0096-egress-windows-on-the-loopback-listener.md)).
 
 The service asks the host to close a window when its `ttl_ms` runs out, whether or not the caller returns, and keeps the window on record and keeps asking until the host confirms.
@@ -621,6 +626,8 @@ Its owner can discard it when only the key is damaged, and it is destroyed when 
 One whose header is damaged never expires, answers its owner's `DELETE` with the same code, and only the platform can discard it.
 A discard of a Suspension that is still being sealed is refused with `409 resource_conflict`.
 A discard answered `500 suspension_store_failed` is sent again until it answers `200`, or `404 suspension_not_found`, after which nothing opens the Suspension any more; until then it may still be there, and a resume of it answers the same `500` once its key is removed.
+The resumed sandbox has no open terminal: a suspension ends the shell of the one that was open, and the program in its foreground unless that ignores a hangup, while what runs in its background and every other process goes on ([ADR 0034](../../engineering/adr/0034-per-sandbox-state-and-suspension.md)).
+A terminal call after the resume needs a new `terminal/open`, and output the old terminal had not delivered is lost.
 The resumed sandbox's `/etc/hosts` keeps the workload's own lines, and only the line that names the suspended sandbox is replaced ([ADR 0106](../../engineering/adr/0106-a-command-ends-when-its-group-lets-go-of-its-output.md)).
 A resume that answered has spent its Suspension, so the same request sent again answers `404 suspension_not_found`.
 A resume whose answer was lost while the Suspension is still held is sent again with the same `operation_id` and `instance_id`.

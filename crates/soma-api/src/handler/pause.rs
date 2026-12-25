@@ -1,5 +1,8 @@
+use soma::{ManagedFailure, ManagedStateError};
+
 use crate::{
-    envelope::ApiError, facade::SandboxFacade, http::response::Response, report::SandboxReport,
+    envelope::ApiError, facade::SandboxFacade, failure::managed_error, http::response::Response,
+    report::SandboxReport,
 };
 
 #[derive(serde::Deserialize)]
@@ -38,7 +41,9 @@ pub(super) fn serve<F: SandboxFacade + ?Sized>(
         ),
     };
     result.map_err(|failure| match failure {
-        soma_local::PauseFailure::NotFound => ApiError::not_found(),
+        soma_local::PauseFailure::NotFound => {
+            managed_error(&ManagedFailure::State(ManagedStateError::MachineNotFound))
+        }
         soma_local::PauseFailure::Unavailable => ApiError::new(503, code, message, true),
     })?;
     Ok(super::success(

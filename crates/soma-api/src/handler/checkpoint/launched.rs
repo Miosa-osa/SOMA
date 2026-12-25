@@ -5,7 +5,7 @@
 //! configuration had moved since the launch, so a request may now leave either out and get what
 //! the record holds. A request that states one is still held to it exactly.
 
-use soma::{InstanceId, MachineName, MachineShape};
+use soma::{InstanceId, MachineName, MachineShape, ManagedFailure, ManagedStateError};
 
 use crate::{envelope::ApiError, facade::SandboxFacade, failure::managed_error};
 
@@ -35,7 +35,9 @@ pub(super) fn shape<F: SandboxFacade + ?Sized>(
             false,
         ))
     } else {
-        Err(ApiError::not_found())
+        Err(managed_error(&ManagedFailure::State(
+            ManagedStateError::MachineNotFound,
+        )))
     }
 }
 

@@ -10,14 +10,15 @@
 use std::{
     collections::HashMap,
     hash::Hash,
-    sync::{
-        Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Mutex, MutexGuard, PoisonError, atomic::AtomicU64},
     time::{Duration, Instant},
 };
 
+use soma::OperationId;
+
 use super::ids::SandboxId;
+
+mod created;
 
 /// The longest a window may stay open. A caller that needs longer opens another.
 ///
@@ -71,6 +72,8 @@ struct Entry {
     window: Option<Window>,
     /// Which of this record's creates wrote the entry, or none for one no create has written.
     creation: Option<u64>,
+    /// The operation that launched the machine the entry describes, where a create stated it.
+    launch: Option<OperationId>,
 }
 
 /// The windows of one service, by the identity it knows a sandbox by: the runner's sandbox id,
@@ -93,18 +96,6 @@ impl<K> Default for Windows<K> {
 impl<K: Clone + Eq + Hash> Windows<K> {
     fn lock(&self) -> MutexGuard<'_, HashMap<K, Entry>> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Records the network a sandbox was created with, when the create named one.
-    ///
-    /// A window already recorded for the identity is kept: a create replayed for a sandbox that
-    /// is up must not lose the window the service still has to close.
-    pub fn created(&self, id: &K, base: &'static str, windowed: bool) {
-        let mut windows = self.lock();
-        let entry = windows.entry(id.clone()).or_default();
-        entry.base = Some(base);
-        entry.windowed = windowed;
-        entry.creation = Some(self.creations.fetch_add(1, Ordering::Relaxed));
     }
 
     /// Which create the record of a sandbox is of, for [`Self::forget_creation`].

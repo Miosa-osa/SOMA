@@ -2,9 +2,9 @@
 //!
 //! The repair runs on the host, on the detached file, under the volume lock, before any machine
 //! can hold the volume, so a guest that is already running can never race a live repair.
-//! The receipt is durable: it is appended to the write-ahead records and returned in the attach
-//! and start answers, so a customer can be told when their data was repaired and why, in the
-//! same spirit as ADR 0034's durable expiry receipts.
+//! The receipt is returned in the attach and start answers, so a customer can be told when their
+//! data was repaired and why. It is written nowhere on the host: when an answer is lost, the next
+//! check finds the filesystem clean and nothing says that it was repaired.
 
 use std::fmt;
 use std::path::Path;

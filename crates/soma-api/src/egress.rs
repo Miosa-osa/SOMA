@@ -27,7 +27,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use soma::InstanceId;
+use soma::{InstanceId, OperationId};
 use soma_local::{EgressSetFailure, EgressSetOutcome, EgressSetRequest};
 
 use crate::{
@@ -189,6 +189,15 @@ pub(crate) fn windows() -> &'static Windows<InstanceId> {
 /// Records the network a create named, once its launch proved it.
 pub fn created(instance_id: &InstanceId, egress: &'static str, windowed: bool) {
     WINDOWS.created(instance_id, egress, windowed);
+}
+
+/// Records what the create `launch` launched: see [`Windows::launched`].
+pub(crate) fn launched(
+    instance_id: &InstanceId,
+    launch: &OperationId,
+    network: Option<(&'static str, bool)>,
+) {
+    WINDOWS.launched(instance_id, launch, network);
 }
 
 /// Forgets a sandbox whose machine is gone: its bundle, and any window on it, went with it.

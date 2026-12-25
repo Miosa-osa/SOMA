@@ -68,7 +68,22 @@ impl SandboxFacade for FakeFacade {
         {
             return Err(failure);
         }
-        self.lifecycle(Call::Launch)
+        let mut outcome = self.lifecycle(Call::Launch)?;
+        if let Some(receipt) = &self.egress.launch_receipt {
+            outcome.receipt = receipt.clone();
+        }
+        Ok(outcome)
+    }
+
+    fn pause(&mut self, _instance: &soma::InstanceId) -> Result<(), soma_local::PauseFailure> {
+        Err(match self.mode {
+            Mode::NotFound => soma_local::PauseFailure::NotFound,
+            _ => soma_local::PauseFailure::Unavailable,
+        })
+    }
+
+    fn resume(&mut self, instance: &soma::InstanceId) -> Result<(), soma_local::ResumeFailure> {
+        self.pause(instance)
     }
 
     fn inspect(

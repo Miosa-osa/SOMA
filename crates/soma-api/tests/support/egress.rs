@@ -5,6 +5,15 @@ use std::{collections::VecDeque, sync::Arc};
 use soma::InstanceId;
 use soma_local::{EgressSetFailure, EgressSetOutcome, EgressSetRequest};
 
+/// The retained receipt as the operation `operation` would have earned it. The operation of a
+/// launch's receipt is what tells a replayed create from one that replaced a lost machine.
+#[must_use]
+pub fn receipt_of(operation: &soma::OperationId) -> soma::ExecutionReceipt {
+    let mut document = serde_json::to_value(super::receipt()).expect("a document");
+    document["operation_id"] = operation.as_str().into();
+    serde_json::from_value(document).expect("the receipt is valid under another operation")
+}
+
 /// Whether the host's backend can hold an egress window.
 #[derive(Default, PartialEq, Eq)]
 pub enum Windows {
@@ -27,6 +36,8 @@ pub struct EgressFake {
     pub windows: Windows,
     /// Whether the last launch asked for a network whose egress can be opened later.
     pub windowed: bool,
+    /// The receipt the next launches answer with in place of the retained one.
+    pub launch_receipt: Option<soma::ExecutionReceipt>,
     /// Whether the rules now permit egress.
     pub open: bool,
     /// What the next changes answer instead of applying, in order.

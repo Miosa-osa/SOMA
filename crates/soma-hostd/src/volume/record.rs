@@ -44,7 +44,8 @@ pub enum VolumeRecordKind {
     DestroyBegin = 7,
     /// The file is unlinked and the data key is destroyed.
     DestroyEnd = 8,
-    /// An offline repair ran; `detail` is the fsck outcome code.
+    /// An offline repair ran; `detail` is the fsck outcome code. Reserved: this build writes no
+    /// such record, and decodes one so that the code is given to nothing else.
     Repair = 9,
     /// An orphan whose owner no longer exists was reclaimed.
     Reaped = 10,

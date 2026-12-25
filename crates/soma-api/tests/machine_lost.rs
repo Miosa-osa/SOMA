@@ -88,3 +88,14 @@ fn capacity_does_not_count_sandboxes_whose_machine_host_is_absent() {
         "a durable record whose machine host vanished must not be counted as running"
     );
 }
+
+#[test]
+fn pausing_or_resuming_a_sandbox_that_is_not_running_names_the_sandbox_as_missing() {
+    let mut facade = FakeFacade::new(Mode::NotFound);
+    for transition in ["pause", "resume"] {
+        let path = format!("/v1/sandboxes/{FIXTURE_INSTANCE_ID}/{transition}");
+        let (status, body) = call(&mut facade, &identified("POST", &path, ""));
+        assert_eq!(status, 404, "{transition}: {body}");
+        assert_eq!(body["error"]["code"], "machine_not_found", "{transition}");
+    }
+}

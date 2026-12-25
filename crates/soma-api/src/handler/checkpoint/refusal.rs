@@ -1,8 +1,12 @@
 //! What a checkpoint failure answers on each route that can meet one (ADR 0093).
 
+use soma::{ManagedFailure, ManagedStateError};
 use soma_local::CheckpointFailure;
 
-use crate::{envelope::ApiError, failure::named_codes_known};
+use crate::{
+    envelope::ApiError,
+    failure::{managed_error, named_codes_known},
+};
 
 const PAUSED: &str = "the sandbox is paused; resume it before capturing a checkpoint";
 const MEMORY_PLUGGED: &str =
@@ -22,7 +26,9 @@ const VOLUME_NOT_ATTACHED: &str =
 /// before they had codes, with the cause in the message.
 pub(super) fn capture(failure: CheckpointFailure) -> ApiError {
     match failure {
-        CheckpointFailure::NotFound => ApiError::not_found(),
+        CheckpointFailure::NotFound => {
+            managed_error(&ManagedFailure::State(ManagedStateError::MachineNotFound))
+        }
         CheckpointFailure::Unsupported => ApiError::new(
             409,
             "checkpoint_unsupported",

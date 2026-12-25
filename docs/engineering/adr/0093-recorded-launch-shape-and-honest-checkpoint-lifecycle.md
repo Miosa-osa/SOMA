@@ -32,6 +32,8 @@ An earlier revision of this decision called all four additions and sent the new 
 A field left out is read from the source's durable record: `Engine::recorded_shape` returns the shape of the launch receipt, and `Engine::restore_owner` the name.
 A field that is stated is held to the record exactly as before, so no admission rule is weaker.
 A request that states no shape for a sandbox whose record holds none, which is the case for a checkpoint imported onto a replacement host, is answered `409 shape_not_recorded`.
+One for a sandbox this host has no record of is answered `404 machine_not_found`, as the engine answers a request that states the shape, and so is a capture of a sandbox with no running machine.
+Both answered `404 route_not_found` before, which reads as a service that lacks the route.
 A fork that states no name from a source launched without one is answered `400 invalid_input`.
 
 `image` stays required.

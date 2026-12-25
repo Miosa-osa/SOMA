@@ -136,6 +136,12 @@ A sandbox with no running machine answers `404 machine_not_found`, the code the 
 - `Windows::created` now keeps a window that is already recorded.
   A create replayed for a running sandbox would otherwise drop the record of an open window, and nothing would close it.
   The runner mints a new id for every create, so its behavior is unchanged.
+- A create under another operation than the one on record launched a new machine in place of a lost one, and `Windows::launched` tells the two apart by the operation id of the launch receipt.
+  The record then takes the network the new create named, or none, and a window on it is due at once: the next open asks the host to deny first, and the sweep closes the window within about a second.
+  The window is not dropped, because an open can reach the new machine before the create is recorded.
+  Such an open is closed early, which errs towards denied.
+  Until the sweep has run, `GET .../network` still shows the window.
+  An entry whose launch is unknown, as after a service restart, keeps its window as for a replay: a window opened on it before the machine was lost is still answered as open on the machine that replaced it, until its time runs out.
 - Between the end of one `soma-api` process and the start of the next, no window is closed at its own `ttl_ms`.
   The broker holds no timer.
   The machine host holds one: every open arms a deadline of fifteen minutes in the host process, the longest `ttl_ms` a caller may state, and the host asks the broker to deny when it passes, with no request from anyone.

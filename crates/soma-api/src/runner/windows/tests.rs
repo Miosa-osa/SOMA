@@ -172,3 +172,42 @@ fn a_close_that_was_not_asked_makes_only_its_own_open_window_due() {
     windows.close_owed(&id, "w1");
     assert_eq!(windows.expired(Instant::now()), vec![id]);
 }
+
+/// A create under another operation replaced a lost machine, so its window is due and what the
+/// old machine was created with is gone. The same operation is a replay and changes nothing.
+#[test]
+fn a_create_that_replaced_the_machine_makes_its_window_due() {
+    let launch = |digit: &str| soma::OperationId::new(digit.repeat(32)).expect("an operation");
+    for network in [Some(("denied", true)), None] {
+        let windows = Windows::default();
+        let id = sandbox();
+        windows.launched(&id, &launch("a"), Some(("denied", true)));
+        windows.begin_open(&id, window("w1", Duration::from_mins(15)));
+        windows.opened(&id, "w1");
+
+        windows.launched(&id, &launch("a"), Some(("denied", true)));
+        assert!(matches!(
+            windows.begin_open(&id, window("w1", Duration::from_mins(15))),
+            Opening::Already(_)
+        ));
+
+        windows.launched(&id, &launch("b"), network);
+        assert_eq!(windows.expired(Instant::now()), vec![id.clone()]);
+        assert!(matches!(
+            windows.begin_open(&id, window("w1", Duration::from_mins(15))),
+            Opening::Lapsed(_)
+        ));
+        assert_eq!(windows.base(&id), network.map(|(base, _)| base));
+        assert_eq!(windows.is_windowed(&id), network.is_some());
+    }
+}
+
+/// A create that names no network leaves no record of a sandbox that had none.
+#[test]
+fn a_create_that_names_no_network_records_nothing_new() {
+    let windows = Windows::default();
+    let id = sandbox();
+    let launch = soma::OperationId::new("a".repeat(32)).expect("an operation");
+    windows.launched(&id, &launch, None);
+    assert!(windows.known().is_empty());
+}

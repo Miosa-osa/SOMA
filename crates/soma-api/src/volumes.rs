@@ -84,8 +84,8 @@ pub struct VolumeBody {
 
 /// The repair receipt one attach or one start carries.
 ///
-/// The durable receipt's own identifier is host-side and is not on the wire yet, so it is null
-/// rather than invented.
+/// The host keeps no record of a repair, so there is no identifier to name one by: `receipt_id`
+/// is null rather than invented, and a lost answer loses what it said.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct FsckReport {
     pub ran: bool,
