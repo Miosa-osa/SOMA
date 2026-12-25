@@ -213,8 +213,10 @@ impl Jailed {
 
     /// Records a teardown that was not proven, and stops the handle answering anything else.
     ///
-    /// Whatever ends the jail later does it by force, so a guest that left when asked is
-    /// reported as asked and then forced, never as a forced end nobody asked before.
+    /// Whatever ends the jail later does it by force, so a guest that was asked to leave is kept
+    /// as asked and then forced. The release that proves the jail gone may have been requested
+    /// for another reason than this one, so `KvmBackend::release_for` names the method its
+    /// caller is told.
     pub(super) fn leave_unproven(
         &mut self,
         asked: Option<CleanupMethod>,
@@ -245,14 +247,15 @@ impl Jailed {
 #[cfg(test)]
 impl Jailed {
     /// A handle as [`Self::release`] leaves it when a first attempt could not prove its jail
-    /// gone, over a socket whose far end a test plays.
+    /// gone, over a socket whose far end a test plays. `asked` is what the guest answered.
     pub(in super::super) fn left_unproven_for_test(
         socket: soma_jail::ControlSocket,
         cgroup_root: &std::path::Path,
         record: LedgerRecord,
+        asked: Option<CleanupMethod>,
     ) -> Self {
         let mut jailed = Self::for_test(socket);
-        jailed.leave_unproven(None, Some((cgroup_root.to_path_buf(), record)));
+        jailed.leave_unproven(asked, Some((cgroup_root.to_path_buf(), record)));
         jailed
     }
 }

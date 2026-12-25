@@ -1,8 +1,8 @@
 //! The resident operations a process performs against the machine it holds.
 
 use soma::{
-    BackendFailureKind, CleanupDisposition, CleanupEvidence, EffectiveNetwork, InstanceId,
-    MachineState, NetworkCleanupEvidence, SandboxLiveness,
+    BackendFailureKind, CleanupDisposition, CleanupEvidence, CleanupMethod, CleanupReason,
+    EffectiveNetwork, InstanceId, MachineState, NetworkCleanupEvidence, SandboxLiveness,
 };
 use soma_guest::GuestCommand;
 
@@ -181,6 +181,42 @@ impl KvmBackend {
             CleanupDisposition::Complete,
         )
         .with_method(method))
+    }
+
+    /// Releases the machine as `reason` calls for, wherever it is held.
+    pub(in crate::backend::kvm) fn release_for(
+        &mut self,
+        instance: &InstanceId,
+        reason: CleanupReason,
+    ) -> Result<CleanupEvidence, BackendFailureKind> {
+        // Rollback and uncertain command cleanup require a forced receipt, even if this
+        // particular guest would answer a graceful shutdown request.
+        let force = match reason {
+            CleanupReason::ForcedDestroy
+            | CleanupReason::Suspended
+            | CleanupReason::Rollback
+            | CleanupReason::UncertainCommandTermination => Force::Immediately,
+            CleanupReason::RunCompleted | CleanupReason::GracefulStop => {
+                Force::OnlyIfTheGuestWillNotLeave
+            }
+        };
+        let forced = matches!(force, Force::Immediately);
+        let evidence = match self.hosted_directory() {
+            None => self.cleanup_resident(instance, force),
+            Some(directory) => self.release_hosted(&directory, instance, forced),
+        }?;
+        // The machine's holder names how the machine ended, which can have been decided by an
+        // earlier request, and a machine host can be of an older build than this process. The
+        // record of a destroy can only be read back with a forced end, and a stop that had to
+        // use force is one that asked first, so the method is named here for this request.
+        let method = match (reason, evidence.method()) {
+            (_, CleanupMethod::GracefulThenForced) if forced => CleanupMethod::Forced,
+            (CleanupReason::GracefulStop, CleanupMethod::Forced) => {
+                CleanupMethod::GracefulThenForced
+            }
+            (_, method) => method,
+        };
+        Ok(evidence.with_method(method))
     }
 
     /// Releases an Instance through the machine host that serves it, or without one.

@@ -1,4 +1,7 @@
-use crate::{BackendError, CreateMachine, ExecutionStatus, ImageReference, MachineShape};
+use crate::{
+    BackendError, CommandFailure, CommandFailureReason, CreateMachine, ExecutionStatus,
+    ImageReference, MachineShape, Operation,
+};
 
 use super::{
     super::fixtures::{
@@ -34,6 +37,39 @@ fn failed_create_attempts_force_cleanup() {
     assert_eq!(runner.calls().len(), 3);
     assert_eq!(runner.calls()[1].arguments[0], "inspect");
     assert_eq!(runner.calls()[2].arguments[0], "delete");
+}
+
+#[test]
+fn a_refused_create_that_made_no_container_reports_its_own_failure() {
+    for (status, refused) in [
+        (ExecutionStatus::Exited { code: 125 }, true),
+        // The runtime may still be making the container the inspection did not find.
+        (ExecutionStatus::TimedOut, false),
+    ] {
+        let (backend, runner) = backend([
+            Ok(output(status, Vec::new(), Vec::new())),
+            Ok(success(b"[]".to_vec())),
+        ]);
+
+        let error = backend
+            .create(&create_request())
+            .expect_err("no container was made");
+
+        if refused {
+            assert_eq!(
+                error,
+                BackendError::Command {
+                    failure: CommandFailure::new(
+                        Operation::Create,
+                        CommandFailureReason::Status(status),
+                    ),
+                }
+            );
+        } else {
+            assert!(matches!(error, BackendError::CleanupFailed { .. }));
+        }
+        assert_eq!(runner.calls().len(), 2);
+    }
 }
 
 #[test]

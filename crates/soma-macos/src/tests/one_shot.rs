@@ -174,6 +174,26 @@ fn one_shot_fails_when_cleanup_cannot_be_proven() {
 }
 
 #[test]
+fn a_refused_one_shot_that_made_no_container_reports_its_own_failure() {
+    let refused = ExecutionStatus::Exited { code: 125 };
+    let (backend, _) = backend([
+        Ok(output(refused, Vec::new(), Vec::new())),
+        Ok(success(b"[]".to_vec())),
+    ]);
+
+    let failure = backend
+        .run(&one_shot(65_536))
+        .expect_err("a run the runtime refused");
+
+    assert_eq!(
+        failure,
+        BackendError::Command {
+            failure: CommandFailure::new(Operation::Run, CommandFailureReason::Status(refused)),
+        }
+    );
+}
+
+#[test]
 fn one_shot_defensively_bounds_combined_output_from_any_runner() {
     let (backend, _) = backend([
         Ok(output(

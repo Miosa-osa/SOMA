@@ -1,11 +1,11 @@
 use std::ffi::OsString;
 
 use crate::{
-    BackendError, CleanupState, ExecutionResult, ExecutionStatus, OneShotRun, Operation,
-    process::ProcessOutput,
+    BackendError, CleanupState, CommandFailure, CommandFailureReason, ExecutionResult,
+    ExecutionStatus, OneShotRun, Operation, process::ProcessOutput,
 };
 
-use super::{MacOsBackend, network::append_network};
+use super::{MacOsBackend, network::append_network, ownership::nothing_was_made};
 
 impl MacOsBackend {
     /// Runs one bounded command from an OCI image and proves force-deletion before returning.
@@ -29,6 +29,15 @@ impl MacOsBackend {
         let cleanup = match cleanup {
             Ok(cleanup) => cleanup,
             Err(cleanup) => {
+                if let Ok(output) = &primary {
+                    let reason = CommandFailureReason::Status(output.status());
+                    if nothing_was_made(reason, cleanup) {
+                        return Err(BackendError::command(CommandFailure::new(
+                            Operation::Run,
+                            reason,
+                        )));
+                    }
+                }
                 return Err(BackendError::CleanupFailed {
                     instance_id,
                     primary_failed: primary

@@ -8,10 +8,10 @@
 use std::{any::Any, fs::File, path::PathBuf};
 
 use soma::{
-    BackendFailure, BackendFailureKind, CleanupObservation, CleanupReason, CleanupRequest,
-    CleanupTimes, CommandObservation, CommandTimes, DigestBinding, ExecutionRequest,
-    InspectionObservation, InspectionRequest, InstanceId, IsolationClass, LaunchObservation,
-    LaunchRequest, LaunchTimes, SandboxLiveness,
+    BackendFailure, BackendFailureKind, CleanupObservation, CleanupRequest, CleanupTimes,
+    CommandObservation, CommandTimes, DigestBinding, ExecutionRequest, InspectionObservation,
+    InspectionRequest, InstanceId, IsolationClass, LaunchObservation, LaunchRequest, LaunchTimes,
+    SandboxLiveness,
 };
 use soma_guest::GuestCommand;
 
@@ -19,7 +19,7 @@ use super::{
     KvmBackend,
     evidence::{command_parts, effective_shape, observation},
     host::{self, HostFailure, Role},
-    lifecycle::{Force, LaunchExtras, LaunchTuning},
+    lifecycle::{LaunchExtras, LaunchTuning},
     prepared::PreparedGeneration,
 };
 
@@ -227,24 +227,9 @@ impl KvmBackend {
         let operation = request.operation_id();
         let started = self.clocks.elapsed_ns(operation);
         let instance = request.instance_id().clone();
-        // Rollback and uncertain command cleanup require a forced receipt, even if this
-        // particular guest would answer a graceful shutdown request.
-        let force = match request.reason() {
-            CleanupReason::ForcedDestroy
-            | CleanupReason::Suspended
-            | CleanupReason::Rollback
-            | CleanupReason::UncertainCommandTermination => Force::Immediately,
-            CleanupReason::RunCompleted | CleanupReason::GracefulStop => {
-                Force::OnlyIfTheGuestWillNotLeave
-            }
-        };
-        let outcome = match self.hosted_directory() {
-            None => self.cleanup_resident(&instance, force),
-            Some(directory) => {
-                self.release_hosted(&directory, &instance, matches!(force, Force::Immediately))
-            }
-        };
-        let evidence = outcome.map_err(|kind| self.fail(operation, kind))?;
+        let evidence = self
+            .release_for(&instance, request.reason())
+            .map_err(|kind| self.fail(operation, kind))?;
         let finished = self.clocks.elapsed_ns(operation);
         Ok(CleanupObservation::new(
             operation.clone(),

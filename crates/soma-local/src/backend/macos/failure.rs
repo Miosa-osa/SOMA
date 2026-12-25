@@ -32,6 +32,10 @@ impl MacBackend {
                 self.already_cleaned.insert(key.to_owned());
                 self.failure(operation, kind)
             }
+            // Nothing is left to remove, and the release that follows says so for itself.
+            Err(error) if proves_absent(&error) && verify_released(publications).is_ok() => {
+                self.failure(operation, kind)
+            }
             Ok(_) | Err(_) => self.failure(operation, BackendFailureKind::CleanupFailure),
         }
     }
@@ -60,10 +64,6 @@ impl MacBackend {
     pub(crate) fn unsupported(&mut self, operation: &OperationId) -> BackendFailure {
         self.failure(operation, BackendFailureKind::Unsupported)
     }
-}
-
-pub(super) fn create_failure_proved_cleanup(error: &BackendError) -> bool {
-    matches!(error, BackendError::Command { .. })
 }
 
 pub(super) fn error_proved_invalidation(error: &BackendError) -> bool {

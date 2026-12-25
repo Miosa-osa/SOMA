@@ -8,7 +8,7 @@
 
 use std::{ffi::OsStr, fs, path::Path};
 
-use soma::{BackendFailureKind, CleanupDisposition, CleanupMethod, InstanceId};
+use soma::{BackendFailureKind, CleanupDisposition, CleanupMethod, CleanupReason, InstanceId};
 use soma_jail::{ControlSocket, LedgerRecord};
 
 use crate::backend::kvm::{
@@ -37,7 +37,8 @@ fn a_destroy_sent_again_tries_the_teardown_again_and_releases_only_what_it_prove
 
     let instance = InstanceId::new(INSTANCE).expect("instance");
     let (supervisor, _far) = ControlSocket::pair().expect("pair");
-    let jailed = Jailed::left_unproven_for_test(supervisor, cgroup_root.path(), record.clone());
+    let jailed =
+        Jailed::left_unproven_for_test(supervisor, cgroup_root.path(), record.clone(), None);
     let mut backend = KvmBackend::owned_as(Role::MachineHost, None, Some(OsStr::new("off")))
         .expect("a backend that registers nothing");
     backend.live = Some(Live::for_test(&instance, Held::Jailed(Box::new(jailed))));
@@ -72,6 +73,51 @@ fn a_destroy_sent_again_tries_the_teardown_again_and_releases_only_what_it_prove
         .cleanup_resident(&instance, Force::Immediately)
         .expect("an Instance this Backend no longer holds");
     assert_eq!(nothing.machine(), CleanupDisposition::NotOwned);
+}
+
+/// The engine refuses a stop that answers a forced end, and writes a destroy that answers a
+/// graceful attempt into a record nothing can read back.
+#[test]
+fn a_release_names_its_method_for_the_request_that_proved_the_jail_gone() {
+    // Its own, because the scratch disks of every test are in one directory.
+    let instance = InstanceId::new("00112233445566778899aabbccddeeff").expect("instance");
+    let cgroup_root = tempfile::tempdir().expect("cgroup root");
+    let settled = |asked| {
+        let (supervisor, _far) = ControlSocket::pair().expect("pair");
+        let record = LedgerRecord {
+            leaf: "soma-0011".to_owned(),
+            jail_root: cgroup_root.path().join("gone"),
+            pid: None,
+        };
+        Jailed::left_unproven_for_test(supervisor, cgroup_root.path(), record, asked)
+    };
+    let unresponsive = {
+        let (supervisor, _far) = ControlSocket::pair().expect("pair");
+        Jailed::for_test(supervisor)
+    };
+    for (jailed, reason, expected) in [
+        (
+            settled(Some(CleanupMethod::Graceful)),
+            CleanupReason::ForcedDestroy,
+            CleanupMethod::Forced,
+        ),
+        (
+            settled(None),
+            CleanupReason::GracefulStop,
+            CleanupMethod::GracefulThenForced,
+        ),
+        (
+            unresponsive,
+            CleanupReason::GracefulStop,
+            CleanupMethod::GracefulThenForced,
+        ),
+    ] {
+        let mut backend = backend(Role::MachineHost);
+        backend.live = Some(Live::for_test(&instance, Held::Jailed(Box::new(jailed))));
+        let evidence = backend.release_for(&instance, reason).expect("released");
+        assert_eq!(evidence.method(), expected, "{reason:?}");
+        assert_eq!(evidence.machine(), CleanupDisposition::Complete);
+    }
 }
 
 /// A backend that registers nothing with a daemon, in `role`.
@@ -114,7 +160,8 @@ fn a_destroy_that_finds_no_host_reclaims_the_jail_the_host_left_unproven() {
     // The host: it wrote the jail down when it launched, and no release of its own proves the
     // jail gone, which is every way it has of leaving.
     let (supervisor, _far) = ControlSocket::pair().expect("pair");
-    let jailed = Jailed::left_unproven_for_test(supervisor, cgroup_root.path(), record.clone());
+    let jailed =
+        Jailed::left_unproven_for_test(supervisor, cgroup_root.path(), record.clone(), None);
     let mut host = backend(Role::MachineHost);
     host.live = Some(Live::for_test(&instance, Held::Jailed(Box::new(jailed))));
     jail_record::note(&socket, &host, &instance).expect("the jail is written down");

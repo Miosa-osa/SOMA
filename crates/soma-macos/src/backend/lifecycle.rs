@@ -5,7 +5,7 @@ use crate::{
     CreateMachine, CreatedMachine, InspectedMachine, InstanceId, Operation, StopOptions,
 };
 
-use super::{MacOsBackend, network::append_network};
+use super::{MacOsBackend, network::append_network, ownership::nothing_was_made};
 
 impl MacOsBackend {
     /// Creates a stopped OCI-backed virtual machine with a caller-selected init command.
@@ -142,6 +142,9 @@ impl MacOsBackend {
     ) -> Result<CreatedMachine, BackendError> {
         match self.force_delete_owned(instance_id) {
             Ok(_) => Err(BackendError::command(primary)),
+            Err(cleanup) if nothing_was_made(primary.reason(), cleanup) => {
+                Err(BackendError::command(primary))
+            }
             Err(cleanup) => Err(BackendError::CleanupFailed {
                 instance_id: instance_id.clone(),
                 primary_failed: true,

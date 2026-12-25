@@ -10,7 +10,7 @@ use super::{
     adapter::{MacBackend, MacPreparedWorkload},
     config::{STOP_GRACE_SECONDS, control_limits, mac_instance},
     evidence::{effective_network, inspection_state, launch_evidence},
-    failure::{create_failure_proved_cleanup, proves_absent},
+    failure::proves_absent,
     network::{configured_publications, prepare, verify_active, verify_released},
 };
 
@@ -46,10 +46,8 @@ impl MacBackend {
         )
         .with_network(prepared_network.configuration().clone());
         if let Err(error) = self.backend.create(&create) {
-            if create_failure_proved_cleanup(&error) {
-                self.already_cleaned
-                    .insert(request.instance_id().as_str().to_owned());
-            }
+            // Whether a container was made is left for the release that follows to find out, so
+            // it does not say that one was removed when there was none.
             return Err(self.map_error(operation, &error));
         }
         let network_expectation = prepared_network.begin_activation();

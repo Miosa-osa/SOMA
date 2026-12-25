@@ -214,6 +214,9 @@ The rules are in `crates/soma-local/src/backend/macos`.
   Before, it was answered with a status, and its record stayed active over a machine that was gone.
 - A release of a container the runtime does not hold answers that nothing was owned, where it failed.
   A release that deleted the container and then could not verify its published ports fails, and the same release sent again gets that answer too, with the ports still unverified.
+- A create that the CLI refused, and after which the runtime holds no such container, fails with the create's own reason, where it failed as an incomplete cleanup.
+  One that was cut short still fails as an incomplete cleanup, because the runtime may still be making the container.
+  The release that follows a failed create looks for the container itself, so it answers that nothing was owned when there is none.
 - A launch that names a durable volume, asks for a windowed egress or resumes a Suspension is refused as unsupported, by the same rule as on Docker.
 - A non-zero exit of the `container` CLI counts as the command's only while the container is still running to have run it, as on Docker.
   A container that stopped, or was gone before the command or after it, is reported as a lost sandbox.
@@ -307,6 +310,7 @@ The authors of the changes reported these tests as passing.
 - `the_largest_admitted_output_is_read_whole` in the same file covers the longest answer, over a socket in the place of a host.
 - `a_command_stopped_with_its_machine_is_a_failure_that_names_why` covers the macOS status mapping.
 - `a_failed_command_is_the_commands_only_while_its_machine_runs` and `a_pipe_held_open_by_a_stranger_does_not_outlast_the_timeout` in `crates/soma-macos/src/tests` cover the macOS check after a failed command and the bound on its output.
+- `a_refused_create_that_made_no_container_reports_its_own_failure` and `a_refused_one_shot_that_made_no_container_reports_its_own_failure`, in the same tests, cover a container that was never made.
 - `a_command_for_a_machine_that_is_already_gone_is_not_sent_and_says_so`, beside them, covers a container that is gone before the command.
 - `a_launch_that_asks_for_what_a_container_cannot_have_is_refused_before_one_is_created` in `crates/soma-local/src/backend/docker/launch.rs` covers the refusal, and asks no daemon.
 

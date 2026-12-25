@@ -41,7 +41,7 @@ fn a_destroy_sent_again_finds_the_host_until_the_broker_confirms_the_release() {
         jail_root: cgroups.path().join("soma-0123"),
         pid: None,
     };
-    let jailed = Jailed::left_unproven_for_test(supervisor, cgroups.path(), gone);
+    let jailed = Jailed::left_unproven_for_test(supervisor, cgroups.path(), gone, None);
     let mut live = Live::for_test(&instance, held::Held::Jailed(Box::new(jailed)));
     live.egress = Egress::Leased(Box::new(Lease::for_test(&broker_socket).unreleased()));
 

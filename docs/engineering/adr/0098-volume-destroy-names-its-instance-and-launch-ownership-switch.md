@@ -84,7 +84,9 @@ The backend keeps the Instance and what names its jail, and the machine answers 
 A repeated destroy tries the teardown again, and ends that ownership only once the jail's leaf has drained and its leaf and root are removed.
 As first built, the first failed attempt spent the handle to the jail and kept nothing of it, so the repeat found no machine, released the Host's ownership and answered a complete cleanup in which nothing was owned; a comment in the code said the Host kept its record, and it did not.
 While the jail is unproven the backend refuses another launch in the same process with a resource conflict, and the release of the network lease is tried again with the teardown.
-The repeat that succeeds reports its dispositions as complete, with the method forced, or graceful then forced when the guest had been asked to leave, where it used to report that nothing was owned.
+The repeat that succeeds reports its dispositions as complete, where it used to report that nothing was owned.
+Its method is the one of the request that is answered, and not of the attempt that failed: forced for a destroy, and graceful then forced for a stop that had to use force.
+The process that answers the caller names it, so it also holds for a machine whose host is of an older build.
 A cleanup of an Instance this backend holds no machine for now fails as a cleanup failure when the Host Runtime answers that its release of the ownership is incomplete; that answer used to be ignored.
 The repeat cannot reap the dead worker, because no handle to it outlives the first attempt, so a zombie can remain until the process that launched it exits.
 
@@ -175,7 +177,8 @@ The reclamation above would replace all of this.
 `a_destroy_for_another_instance_is_a_conflict_that_keeps_the_volume_claimed` in `crates/soma-api/tests/volume_destroy.rs` drives both destroys through the route handler against a test facade that refuses as the daemon does.
 It checks that the refused destroy answers `409 VolumeInstanceMismatch` and leaves the volume's tenant claim, and that the bound Instance's destroy answers 200 and ends the claim.
 `a_destroy_sent_again_tries_the_teardown_again_and_releases_only_what_it_proved` in the same file as the next test starts from a jail recorded as unproven, through the function the release itself calls, because the first failed attempt needs a real jail handle and so root.
-What it leaves in the way is a file in the jail root, since a plain directory cannot stand in for a cgroup leaf that has not drained.
+`a_release_names_its_method_for_the_request_that_proved_the_jail_gone` in the same file covers a destroy after an unproven stop, a stop after an unproven destroy, and a stop the worker does not answer.
+What the first of them leaves in the way is a file in the jail root, since a plain directory cannot stand in for a cgroup leaf that has not drained.
 `a_destroy_that_finds_no_host_reclaims_the_jail_the_host_left_unproven` in `crates/soma-local/src/backend/kvm/lifecycle/resident/unproven_tests.rs` plays a host that recorded its jail, failed its own release and left, then drives the cleanup of an Instance no host answers for: it fails while the jail root cannot be removed and with no jail configuration, and completes once the root is empty.
 It also checks that the scratch disk of that machine stays while the cleanup fails and is gone when it completes.
 `a_record_that_is_not_whole_proves_nothing` covers a damaged record.

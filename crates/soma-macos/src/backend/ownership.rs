@@ -80,6 +80,23 @@ impl MacOsBackend {
     }
 }
 
+/// Whether the runtime refused the command that was to make a container, and made none.
+///
+/// Only a command that ended by itself can say so: after one that was cut short the runtime may
+/// still be making the container the inspection did not find.
+pub(super) const fn nothing_was_made(
+    primary: CommandFailureReason,
+    cleanup: CommandFailure,
+) -> bool {
+    matches!(
+        primary,
+        CommandFailureReason::Status(ExecutionStatus::Exited { code }) if code != 0
+    ) && matches!(
+        cleanup.reason(),
+        CommandFailureReason::Ownership(OwnershipFailure::MissingRecord)
+    )
+}
+
 fn verify_document(
     document: &[u8],
     instance_id: &InstanceId,
