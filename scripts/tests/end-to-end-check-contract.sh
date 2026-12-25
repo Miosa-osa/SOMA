@@ -191,6 +191,7 @@ if [[ "$(uname -s)" == Linux ]]; then
     # again without end, so each gets ten seconds and no more.
     for option in --accept-unverified --image --work --fs-tools --expect; do
         status=0
+        # shellcheck disable=SC2016 # the inner shell expands these
         timeout 10 bash -c 'source "$1"; shift; parse_args "$@"' _ \
             "$TEST_REPO_ROOT/scripts/end-to-end-check.sh" --purge "$option" 2>/dev/null || status=$?
         [[ "$status" -eq 2 ]] || {

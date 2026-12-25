@@ -107,13 +107,13 @@ run_gate fail 1 "$WORK/lost" 0 --adapter /bin/true --sandbox sb-1 \
 # shown, and not as a file that changed: an adapter with no read call looked like data loss.
 FAKE_UNREADABLE=1 run_gate fail 1 "$WORK/unreadable" 0 --adapter "$WORK/adapter" --sandbox sb-1 \
     --runtime-digest deadbeef --host host-11 --gate 1
-grep -q 'FAIL: gate 1 the adapter could not read the file back' "$WORK/out.txt" &&
-    grep -q 'the fake cannot read' "$WORK/out.txt" &&
-    ! grep -q 'content changed' "$WORK/out.txt" || {
+if ! grep -q 'FAIL: gate 1 the adapter could not read the file back' "$WORK/out.txt" ||
+    ! grep -q 'the fake cannot read' "$WORK/out.txt" ||
+    grep -q 'content changed' "$WORK/out.txt"; then
     printf 'a failed read was not reported as one:\n' >&2
     cat "$WORK/out.txt" >&2
     exit 1
-}
+fi
 
 # A survivor check the adapter cannot make turns gate 1 red even though it names no process, and
 # here one did survive.
@@ -158,13 +158,13 @@ done
 mkdir "$WORK/replaced"
 FAKE_REPLACED=1 run_gate fail 0 "$WORK/replaced" 0 --adapter "$WORK/adapter" --sandbox sb-1 \
     --runtime-digest deadbeef --host host-11 --gate 0 --evidence "$WORK/replaced"
-grep -q '^result=fail$' "$WORK/replaced/persistence-gate-0.txt" &&
-    grep -q '^first_failure=soma-api runs from binary cafe after the gates' \
-        "$WORK/replaced/persistence-gate-0.txt" || {
+if ! grep -q '^result=fail$' "$WORK/replaced/persistence-gate-0.txt" ||
+    ! grep -q '^first_failure=soma-api runs from binary cafe after the gates' \
+        "$WORK/replaced/persistence-gate-0.txt"; then
     printf 'a binary replaced during the gates was not recorded as the failure:\n' >&2
     cat "$WORK/out.txt" >&2
     exit 1
-}
+fi
 
 # A missing adapter is a usage error, not a red gate.
 status=0

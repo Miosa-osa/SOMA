@@ -281,8 +281,10 @@ for gate in 2 3; do
         >"$WORK/gate.out" 2>&1; then
         fail "gate $gate passed for a binary that no longer serves"
     fi
-    [[ "$(grep -c '^FAIL:' "$WORK/gate.out")" -eq 1 ]] && grep -q 'runs from binary e after' "$WORK/gate.out" ||
+    if [[ "$(grep -c '^FAIL:' "$WORK/gate.out")" -ne 1 ]] ||
+        ! grep -q 'runs from binary e after' "$WORK/gate.out"; then
         fail "gate $gate is red for another reason than its binary: $(cat "$WORK/gate.out")"
+    fi
 done
 
 # A red gate still leaves its report, and its status still reaches the caller.

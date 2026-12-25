@@ -4,6 +4,8 @@
 #
 # Each case is the repository's own workflows with one change, so a case that fails to be refused
 # shows the check would pass the regression it exists to stop.
+#
+# shellcheck disable=SC2016 # the dollar signs belong to awk
 
 set -euo pipefail
 

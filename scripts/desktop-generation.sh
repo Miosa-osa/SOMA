@@ -70,11 +70,13 @@ esac
 # contract a desktop is built under (8 vCPUs and 16384 MiB with the memory device).
 BOOT_VCPUS="${SOMA_PREPARE_VCPUS:-$VCPUS}"
 CEILING_MIB="${SOMA_PREPARE_CEILING_MIB:-}"
-[[ "$BOOT_VCPUS" =~ ^[0-9]+$ ]] && (( BOOT_VCPUS >= VCPUS && BOOT_VCPUS <= 8 )) ||
+if ! [[ "$BOOT_VCPUS" =~ ^[0-9]+$ ]] || (( BOOT_VCPUS < VCPUS || BOOT_VCPUS > 8 )); then
     die "SOMA_PREPARE_VCPUS must be between $VCPUS (the $SHAPE shape) and 8, got '$BOOT_VCPUS'"
+fi
 if [[ -n "$CEILING_MIB" ]]; then
-    [[ "$CEILING_MIB" =~ ^[0-9]+$ ]] && (( CEILING_MIB > MEMORY_MIB && CEILING_MIB <= 16384 )) ||
+    if ! [[ "$CEILING_MIB" =~ ^[0-9]+$ ]] || (( CEILING_MIB <= MEMORY_MIB || CEILING_MIB > 16384 )); then
         die "SOMA_PREPARE_CEILING_MIB must be above $MEMORY_MIB and at most 16384, got '$CEILING_MIB'"
+    fi
 fi
 
 readonly CAPTURE_BIN="$REPO_ROOT/target/release/examples/capture_snapshot"
