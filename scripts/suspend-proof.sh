@@ -11,7 +11,9 @@
 # gone once resumed. Every request and response is kept under <work>/results.
 #
 # Run it as root from the repository root on the KVM host, after build-soma.sh,
-# `cargo build --release -p soma-api` and scripts/prepare-generation.sh for the reference.
+# `cargo build --release -p soma-api` and scripts/prepare-generation.sh for the reference. Prepare
+# it with SOMA_PREPARE_PERSISTENCE=0: a Generation that declares the data volume, which is the
+# default, cannot be suspended (ADR 0034).
 #
 # Usage:
 #   scripts/suspend-proof.sh --store DIR --reference REF --work DIR [--port PORT]
@@ -107,6 +109,9 @@ COUNT_BEFORE="$(sed -n 2p "$GUEST_OUT")"
 log "suspending"
 api suspend POST "/v1/sandboxes/$INSTANCE/suspend" "$(printf '{"image":"%s"}' "$REFERENCE")"
 check "suspend answered 200" "$STATUS" 200
+if grep -qs 'the durable volume is not backed by its placeholder' "$OUT/machine-host.log"; then
+    die "$REFERENCE declares a data volume, so it cannot be suspended; prepare it again with SOMA_PREPARE_PERSISTENCE=0"
+fi
 [[ "$STATUS" == 200 ]] || die "suspend answered $STATUS: $(cat "$LAST")"
 SUSPENSION="$(field 'd["result"]["suspension_id"]')"
 record suspend_s "$SECONDS_TAKEN"
