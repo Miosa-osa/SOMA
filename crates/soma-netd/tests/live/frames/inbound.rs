@@ -41,6 +41,21 @@ impl Guest {
         None
     }
 
+    /// Waits for a data segment on `port` that carries `payload`.
+    pub fn receive_data(&mut self, port: u16, payload: &[u8], timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        while let Some(frame) = self.recv_until(deadline) {
+            if let Some((_, 6, segment)) = self.ip_payload(&frame)
+                && segment.len() >= 20
+                && u16::from_be_bytes([segment[2], segment[3]]) == port
+                && segment.ends_with(payload)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     fn send_syn_ack(&mut self, client: Ipv4Addr, port: u16, client_port: u16, ack: u32) {
         let mut tcp = Vec::with_capacity(20);
         tcp.extend_from_slice(&port.to_be_bytes());

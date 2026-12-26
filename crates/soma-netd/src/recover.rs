@@ -127,7 +127,7 @@ fn restore_one(broker: &Broker, record: &AssignmentRecord) -> Result<(), Error> 
     }
     .render();
     namespace.within(move || nft::apply(&ruleset))?;
-    namespace.within(nft::flush_all)?;
+    namespace.within(move || nft::flush_opened_by(lease.guest()))?;
     nft::flush_zone(record.zone)
 }
 

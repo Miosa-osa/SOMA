@@ -153,7 +153,10 @@ impl Broker {
         rules.namespace.within(move || nft::apply(&ruleset))?;
         *current = next;
         if closing {
-            rules.namespace.within(nft::flush_all)?;
+            let guest = rules.lease.guest();
+            rules
+                .namespace
+                .within(move || nft::flush_opened_by(guest))?;
             nft::flush_zone(rules.zone)?;
         }
         Ok(EgressChange {

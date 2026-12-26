@@ -6,12 +6,16 @@
 //! level and a connection that the sandbox ruleset would drop never completes.
 
 use std::{
+    io::Write as _,
     net::{IpAddr, TcpStream},
     thread,
     time::{Duration, Instant},
 };
 
-use soma_netd::{ConnectPorts, Error, NetworkIntent, Step, activate, broker_owner, release};
+use soma_netd::{
+    ConnectPorts, EgressClass, Error, NetworkIntent, Step, activate, broker_owner, release,
+    restore_base_rulesets,
+};
 
 use super::{
     checks::{public_intent, transfer_tap},
@@ -176,4 +180,53 @@ fn a_plan_outliving_its_bundle_never_reaches_the_bundle_that_reuses_its_address(
     );
     drop(second.guest);
     assert!(release(&broker, second.assigned).complete);
+}
+
+/// A tunnel is open while egress windows close and while a restarted broker restores the base.
+/// Neither is about the tunnel, so it must keep carrying bytes.
+#[test]
+#[ignore = "requires CAP_NET_ADMIN inside the pinned privileged container"]
+#[allow(clippy::single_range_in_vec_init)]
+fn a_connection_to_the_guest_outlives_an_egress_close_and_a_broker_restart() {
+    super::require_privilege();
+    let state = tempfile::tempdir().expect("state dir");
+    let ports = || ConnectPorts::new(&[SERVICE..=SERVICE]).expect("ports");
+    let mut broker = super::broker(state.path(), 16).with_connect_ports(ports());
+    let intent = NetworkIntent::denied(broker.profile());
+    let mut held = bring_up(&mut broker, &intent, 0xd3, true);
+
+    let socket = thread::scope(|scope| {
+        let dial = scope.spawn(|| broker.connect_guest(&held.assigned, SERVICE));
+        assert!(held.guest.accept_syn(SERVICE, CONNECT).is_some());
+        dial.join().expect("dial thread")
+    })
+    .expect("the connection to the guest completes");
+    let mut stream = TcpStream::from(socket);
+    stream.write_all(b"before").expect("write");
+    assert!(held.guest.receive_data(SERVICE, b"before", CONNECT));
+
+    broker
+        .set_egress(&mut held.assigned, EgressClass::PublicInternet, false)
+        .expect("open");
+    broker
+        .set_egress(&mut held.assigned, EgressClass::Denied, false)
+        .expect("close");
+    stream.write_all(b"closed").expect("write");
+    assert!(
+        held.guest.receive_data(SERVICE, b"closed", CONNECT),
+        "closing egress must not cut a connection the guest did not open"
+    );
+
+    let restarted = super::broker(state.path(), 16).with_connect_ports(ports());
+    let report = restore_base_rulesets(&restarted).expect("restore");
+    assert_eq!(report.restored.len(), 1);
+    stream.write_all(b"restarted").expect("write");
+    assert!(
+        held.guest.receive_data(SERVICE, b"restarted", CONNECT),
+        "a restarted broker must not cut a connection the guest did not open"
+    );
+
+    drop(stream);
+    drop(held.guest);
+    assert!(release(&broker, held.assigned).complete);
 }

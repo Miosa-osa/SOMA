@@ -2,7 +2,8 @@
 //!
 //! The broker never composes shell; it executes `/usr/sbin/nft -f -` with the generated
 //! ruleset on standard input inside the calling thread's namespace, and
-//! `/usr/sbin/conntrack -D -w <zone>` in the host namespace.
+//! `/usr/sbin/conntrack -D`, selecting the entries by zone in the host namespace and by the guest's
+//! address in the sandbox namespace.
 //!
 //! The read-only questions do not go through a tool at all. Presence and listing are asked
 //! over `nf_tables` netlink by [`netlink`], because a read carries no transaction and so pays
@@ -27,7 +28,7 @@
 //! The single-threaded broker therefore always regains control, so release and reconciliation
 //! stay available even when a tool wedges.
 
-use std::{process::Command, time::Duration};
+use std::{net::Ipv4Addr, process::Command, time::Duration};
 
 use soma_supervise::{Contained, Output, Uncontained};
 
@@ -133,15 +134,28 @@ pub(crate) fn delete_table(name: &str) -> Result<bool, Error> {
 }
 
 /// Flushes entries whose original direction uses the bundle's zone.
+pub(crate) fn flush_zone(zone: ConntrackZone) -> Result<(), Error> {
+    flush_matching("--orig-zone", &zone.get().to_string())
+}
+
+/// Flushes the entries of the calling thread's namespace that `guest` opened.
+///
+/// Used inside a bundle's sandbox namespace when its egress is closed. The namespace also tracks
+/// connections that came in, to a published port or from the broker. Those stay: their entries
+/// admit only the guest's replies, and without them, with loose tracking off, they would hang.
+pub(crate) fn flush_opened_by(guest: Ipv4Addr) -> Result<(), Error> {
+    flush_matching("--orig-src", &guest.to_string())
+}
+
+/// Deletes the entries one option selects; none is success.
 ///
 /// The tool prints every entry it deletes and a guest decides how many there are, so its standard
 /// output is not kept.
-pub(crate) fn flush_zone(zone: ConntrackZone) -> Result<(), Error> {
-    let zone = zone.get().to_string();
+fn flush_matching(option: &str, value: &str) -> Result<(), Error> {
     let output = Invocation {
         tool: Tool::Conntrack,
         program: CONNTRACK,
-        arguments: &["-D", "--orig-zone", &zone],
+        arguments: &["-D", option, value],
         deadline: DEADLINE,
     }
     .run_silent()?;
@@ -188,28 +202,6 @@ pub(crate) fn chain_forwards(text: &str, tap: &str) -> bool {
                     .any(|state| state == "new")
             })
     })
-}
-
-/// Flushes every conntrack entry of the calling thread's namespace.
-///
-/// Used inside a bundle's sandbox namespace when its egress is closed: the namespace holds only
-/// that one guest's flows, so nothing else is touched.
-pub(crate) fn flush_all() -> Result<(), Error> {
-    let output = Invocation {
-        tool: Tool::Conntrack,
-        program: CONNTRACK,
-        arguments: &["-F"],
-        deadline: DEADLINE,
-    }
-    .run("")?;
-    if output.succeeded() {
-        Ok(())
-    } else {
-        Err(Error::Tool {
-            tool: Tool::Conntrack,
-            status: output.exit_code,
-        })
-    }
 }
 
 #[cfg(test)]
