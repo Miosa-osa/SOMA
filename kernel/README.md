@@ -25,9 +25,9 @@ All pins live in `source.json`, which `build.sh` reads and enforces.
 Linux 6.12 is the current longest-supported LTS line that predates the project's verification date and is the same major line Firecracker validates its own x86_64 guest configurations against, while 6.6 would give up two years of virtio, EROFS, and OverlayFS fixes for no contract benefit.
 `6.12.107` was the newest 6.12.y tarball published on kernel.org on 2026-08-29.
 
-The toolchain pin is a base-image digest plus verified package versions rather than an `apt` snapshot.
-Ubuntu's `snapshot.ubuntu.com` service did not honour the snapshot request from this image during setup, so `build.sh` instead fails closed when `gcc -dumpfullversion`, `ld --version`, or `make --version` differ from `source.json`.
-If Ubuntu publishes a newer gcc-13 or binutils build the pinned image must be re-reviewed and the kernel rebuilt as a new Generation input, not silently accepted.
+The toolchain pin is a base-image digest plus one day of Ubuntu's snapshot service, `APT_SNAPSHOT` in `Dockerfile`, so the packages stay the same after Ubuntu publishes newer ones.
+`build.sh` also fails closed when `gcc -dumpfullversion`, `ld --version`, or `make --version` differ from `source.json`, and `verify-config.py` fails when the compiler's full version text differs from the pinned configuration.
+To take a newer gcc-13 or binutils, move `APT_SNAPSHOT`, re-review the toolchain, and rebuild the kernel as a new Generation input.
 
 ## Build
 
@@ -112,7 +112,7 @@ Symbols the fragment cannot disable in Linux 6.12 because Kconfig forces them: `
   The [PVH kernel boot](../docs/engineering/evidence/2026-08-29-x86_64-pvh-kernel-boot.md) and the [first sandbox command](../docs/engineering/evidence/2026-08-29-x86_64-first-sandbox-command.md) entered `f1af3a142fa39916cfac425a01b16b5f328279823533421c9eec3f192c05b746` through KVM, which predates the Docker, live memory resize, and huge page symbols.
   Later live runs, such as the [runner file contract](../docs/engineering/evidence/2026-11-20-runner-file-contract-live.md), do not record the digest of the kernel they booted.
 - `verify-pvh.py` proves ELF layout and note presence, not that the PVH entry code executes correctly under SOMA's initial vCPU state.
-- The toolchain is pinned by base-image digest and verified package versions, not by an immutable apt snapshot, so a future rebuild can fail closed if Ubuntu updates gcc-13 or binutils.
+- The toolchain is pinned by base-image digest and a dated apt snapshot, so a rebuild needs `snapshot.ubuntu.com` to answer and to keep serving that date.
 - Reproducibility evidence is for that same earlier configuration, covers two builds on one host on one date and is recorded in `docs/engineering/evidence/`; it is not a cross-host reproducibility claim.
 - No size, boot-time, or restore-time target is claimed.
 
