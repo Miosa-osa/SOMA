@@ -60,8 +60,8 @@ fn run() -> i32 {
     };
     // A machine host is not a command that produces an envelope: it becomes the process that
     // holds one sandbox, so it takes the binary over before any response exists.
-    if let RootCommand::MachineHost(arguments) = &cli.command {
-        return soma_local::host_machine(Some(&arguments.socket));
+    if matches!(cli.command, RootCommand::MachineHost) {
+        return soma_local::host_machine();
     }
     if matches!(
         cli.command,

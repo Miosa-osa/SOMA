@@ -31,7 +31,7 @@ fn main() {
     // anything else in it exists: without this the runtime would spawn a copy of this program
     // that measures instead of hosting, and every launch would fail.
     if std::env::args().nth(1).as_deref() == Some("machine-host") {
-        std::process::exit(soma_local::host_machine(None));
+        std::process::exit(soma_local::host_machine());
     }
     bench();
 }

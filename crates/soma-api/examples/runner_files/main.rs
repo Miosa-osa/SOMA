@@ -30,7 +30,7 @@ fn main() -> ExitCode {
     // A hosted launch starts its machine host by re-entering this executable with
     // `machine-host`, so that has to be answered before anything else exists.
     if std::env::args().nth(1).as_deref() == Some("machine-host") {
-        std::process::exit(soma_local::host_machine(None));
+        std::process::exit(soma_local::host_machine());
     }
     prove()
 }

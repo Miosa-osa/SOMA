@@ -33,6 +33,18 @@ fn version_reports_the_alpha_contract_and_names_the_lifecycles_this_binary_carri
     assert!(response["receipt"].is_null());
 }
 
+/// The runtime starts a machine host by running this binary with the one word `machine-host`.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn the_binary_becomes_a_machine_host_the_way_the_runtime_starts_one() {
+    let output = soma(&["machine-host"]);
+
+    // It got as far as reading its launch, which this input does not carry, and printed no usage.
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert!(output.stderr.is_empty());
+}
+
 #[test]
 fn parser_failures_are_machine_readable_without_echoing_values() {
     let secret = "private-image-that-must-not-echo";

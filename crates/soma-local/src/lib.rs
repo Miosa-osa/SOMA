@@ -54,8 +54,8 @@ pub use tunnel::TunnelFailure;
 /// operation: a caller drives the machine it serves through [`LocalRuntime`], never through this.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[must_use]
-pub fn host_machine(expected_socket: Option<&std::path::Path>) -> i32 {
-    backend::host_machine(expected_socket)
+pub fn host_machine() -> i32 {
+    backend::host_machine()
 }
 
 /// Records the build of the binary that holds machines in this process.
@@ -235,7 +235,7 @@ pub fn prune_prepared(
 /// A durable machine host is a Linux `x86_64` capability, and no other target can serve one.
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 #[must_use]
-pub const fn host_machine(_expected_socket: Option<&std::path::Path>) -> i32 {
+pub const fn host_machine() -> i32 {
     1
 }
 pub use config::LocalRuntimeConfig;

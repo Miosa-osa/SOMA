@@ -96,7 +96,7 @@ fn run() -> i32 {
             eprintln!("soma-api: usage: soma-api {MACHINE_HOST}");
             return 64;
         }
-        return soma_local::host_machine(None);
+        return soma_local::host_machine();
     }
     let Some(options) = Options::parse(env::args().skip(1)) else {
         eprintln!(

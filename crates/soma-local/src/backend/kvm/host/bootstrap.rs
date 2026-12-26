@@ -3,7 +3,6 @@
 use std::{
     io::{self, BufReader},
     os::fd::{AsFd as _, OwnedFd},
-    path::Path,
 };
 
 use soma::BackendFailureKind;
@@ -18,7 +17,7 @@ use crate::backend::kvm::{KvmBackend, prepared};
 const REFUSED: i32 = 1;
 
 /// Waits for one launch capability, serves its machine until release, and returns process status.
-pub(crate) fn host_machine(expected_socket: Option<&Path>) -> i32 {
+pub(crate) fn host_machine() -> i32 {
     let input = io::stdin();
     let Ok(descriptors) = soma_supervise::receive_descriptors(input.as_fd()) else {
         return REFUSED;
@@ -28,19 +27,12 @@ pub(crate) fn host_machine(expected_socket: Option<&Path>) -> i32 {
         return REFUSED;
     };
     match initial {
-        InitialWire::Launch(request) => serve_on_demand(expected_socket, &request, descriptors),
-        InitialWire::Prewarm(plan) => serve_primed(expected_socket, plan, descriptors, &mut input),
+        InitialWire::Launch(request) => serve_on_demand(&request, descriptors),
+        InitialWire::Prewarm(plan) => serve_primed(plan, descriptors, &mut input),
     }
 }
 
-fn serve_on_demand(
-    expected_socket: Option<&Path>,
-    request: &LaunchWire,
-    mut descriptors: Vec<OwnedFd>,
-) -> i32 {
-    if expected_socket.is_some_and(|expected| expected != request.socket) {
-        return REFUSED;
-    }
+fn serve_on_demand(request: &LaunchWire, mut descriptors: Vec<OwnedFd>) -> i32 {
     if request
         .fork_source
         .as_ref()
@@ -88,14 +80,10 @@ fn serve_on_demand(
 }
 
 fn serve_primed(
-    expected_socket: Option<&Path>,
     plan: super::wire::PrewarmWire,
     descriptors: Vec<std::os::fd::OwnedFd>,
     input: &mut BufReader<io::Stdin>,
 ) -> i32 {
-    if expected_socket.is_some() {
-        return REFUSED;
-    }
     let Ok(prepared) = prepared::from_handoff(
         plan.reference,
         &plan.generation_id,

@@ -73,13 +73,7 @@ pub enum RootCommand {
     /// This is not a user-facing operation. A managed launch re-enters this executable here so
     /// that the machine it builds belongs to a process which outlives the launching command.
     #[command(hide = true)]
-    MachineHost(MachineHostArgs),
-}
-
-#[derive(Args)]
-pub struct MachineHostArgs {
-    /// The socket this host binds before it builds anything.
-    pub socket: PathBuf,
+    MachineHost,
 }
 
 #[derive(Args)]

@@ -41,7 +41,7 @@ pub fn execute(cli: Cli) -> Execution {
         ),
         // The binary takes this over before any response is built, so reaching it here means it
         // was reached some other way, and there is no envelope that describes serving a machine.
-        RootCommand::MachineHost(_) => Execution {
+        RootCommand::MachineHost => Execution {
             response: Response::failure("machine-host", crate::model::FailureBody::usage()),
             exit: ProcessExit::Usage,
         },
