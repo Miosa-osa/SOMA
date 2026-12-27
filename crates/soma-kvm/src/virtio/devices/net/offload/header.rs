@@ -70,6 +70,10 @@ impl VirtioNetHdr {
 
 /// Validates a guest-supplied transmit header against `frame_len` and `negotiated` features.
 ///
+/// `num_buffers` has no meaning on transmit and is returned as zero whatever the guest wrote.
+/// Linux clears it only when it negotiated `MRG_RXBUF`; without that the two bytes are whatever
+/// was in the packet's headroom, which is not zero while the guest's neighbour entry is stale.
+///
 /// # Errors
 /// Returns [`FrameError::HeaderNonZero`] when a header field violates the negotiated contract
 /// or checksum/GSO bounds exceed `frame_len`.
@@ -79,13 +83,16 @@ pub fn validate_tx_header(
     negotiated: u64,
 ) -> Result<VirtioNetHdr, FrameError> {
     if negotiated & TX_OFFLOAD_BITS == 0 {
-        if raw != [0u8; VIRTIO_NET_HDR_LEN] {
+        if raw[..10] != [0u8; 10] {
             return Err(FrameError::HeaderNonZero);
         }
         return Ok(VirtioNetHdr::default());
     }
-    let hdr = VirtioNetHdr::from_bytes(raw);
-    if hdr.num_buffers != 0 || hdr.flags & !VIRTIO_NET_HDR_F_NEEDS_CSUM != 0 {
+    let hdr = VirtioNetHdr {
+        num_buffers: 0,
+        ..VirtioNetHdr::from_bytes(raw)
+    };
+    if hdr.flags & !VIRTIO_NET_HDR_F_NEEDS_CSUM != 0 {
         return Err(FrameError::HeaderNonZero);
     }
     let needs_csum = hdr.flags & VIRTIO_NET_HDR_F_NEEDS_CSUM != 0;

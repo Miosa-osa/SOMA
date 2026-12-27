@@ -92,9 +92,9 @@ fn transmit_rejects_nonzero_headers_bad_lengths_and_writable_segments() {
     flags[0] = 1;
     let mut gso = [0u8; 12];
     gso[1] = 1;
-    let mut num_buffers = [0u8; 12];
-    num_buffers[10] = 1;
-    for header in [flags, gso, num_buffers] {
+    let mut csum_start = [0u8; 12];
+    csum_start[6] = 1;
+    for header in [flags, gso, csum_start] {
         transmit(&mut rig, &mut t, &header, &good).expect("service");
     }
     transmit(&mut rig, &mut t, &[0; 12], &frame(13, 0)).expect("service");
@@ -121,6 +121,17 @@ fn transmit_rejects_nonzero_headers_bad_lengths_and_writable_segments() {
         "the 1515-byte frame is rejected by the chain walker"
     );
     assert!(t.is_active());
+}
+
+/// A Linux driver without `MRG_RXBUF` leaves the last two header bytes as they were.
+#[test]
+fn transmit_ignores_what_a_driver_left_in_num_buffers() {
+    let (mut rig, mut t, host) = boot(false, true);
+    let frame = frame(64, 0x33);
+    let mut header = [0u8; 12];
+    header[10..].copy_from_slice(&[0xa5, 0x5a]);
+    assert_eq!(transmit(&mut rig, &mut t, &header, &frame), Ok(true));
+    assert_eq!(host.take_sent(), vec![frame]);
 }
 
 #[test]

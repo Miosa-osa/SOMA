@@ -1,6 +1,7 @@
 //! The 12-byte `virtio_net_hdr_v1` and Ethernet frame bounds.
 //!
-//! When no offload feature is negotiated, every header field the guest sends must be zero and
+//! When no offload feature is negotiated, every header field the guest sends must be zero, except
+//! `num_buffers`, which means nothing on transmit and is ignored, and
 //! every frame is one complete Ethernet frame within 14..=1514 bytes. When checksum or TSO
 //! offloads are negotiated, header fields are validated against the frame length and the
 //! negotiated feature mask before any byte reaches the backend.

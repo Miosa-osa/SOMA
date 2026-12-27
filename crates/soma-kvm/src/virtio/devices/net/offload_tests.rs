@@ -101,7 +101,7 @@ fn tx_rejects_hostile_offload_headers_and_bounds_overflows() {
     let pkt = frame(100, 0x55);
     let bad_headers = [
         VirtioNetHdr {
-            num_buffers: 1,
+            csum_start: 1,
             ..VirtioNetHdr::default()
         },
         VirtioNetHdr {
