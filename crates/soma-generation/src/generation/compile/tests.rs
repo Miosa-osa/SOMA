@@ -178,6 +178,22 @@ fn a_fixed_memory_compile_satisfies_the_profile_it_was_built_under() {
     assert_eq!(verdict(&manifest, &profile), None);
 }
 
+#[test]
+fn a_fixed_memory_compile_with_a_volume_satisfies_the_profile_it_was_built_under() {
+    for profile in [
+        CompilerProfile::v5(),
+        CompilerProfile::v8(),
+        CompilerProfile::v9(),
+    ] {
+        let profile = profile.with_persistence();
+        let (revision, workload) = inputs(&profile);
+        let manifest = build(&revision, &workload, &profile);
+
+        assert!(String::from_utf8_lossy(&manifest.command_line).contains(VOLUME_TOKEN));
+        assert_eq!(verdict(&manifest, &profile), None);
+    }
+}
+
 /// The guest agent writes a network's resolver and hosts files into the root, which is read-only
 /// without writable storage, so the pair compiled and then failed every launch.
 #[test]

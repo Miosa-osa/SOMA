@@ -170,6 +170,11 @@ impl ManifestParts<'_> {
     fn build(self) -> Result<GenerationManifest, CompileError> {
         let template = self.template;
         let profile = self.profile;
+        // A fixed-memory profile declares the volume without a policy of its own, so the revision's
+        // policy version alone cannot say whether this machine has one.
+        let devices = template
+            .device_set()
+            .with_volume(profile.persistence.enabled);
         Ok(GenerationManifest {
             compiler_policy_version: profile.policy_version,
             source: SourceBinding {
@@ -203,7 +208,7 @@ impl ManifestParts<'_> {
                 handshake_protocol_version: profile.handshake_protocol_version,
             },
             command_line: contracts::kernel_command_line_for(
-                template.device_set(),
+                devices,
                 profile.machine_contract.version(),
             )
             .ok_or_else(|| {
@@ -213,7 +218,7 @@ impl ManifestParts<'_> {
                 .ok_or_else(|| {
                 CompileError::new(CompilePhase::ResolveInputs, CompileErrorKind::Unsupported)
             })?,
-            device_contract: contracts::device_contract_v1(template.device_set()),
+            device_contract: contracts::device_contract_v1(devices),
             cpu_template: contracts::cpu_template_v1(),
             shape: MachineShapeBinding {
                 memory_bytes: template.memory_bytes(),
