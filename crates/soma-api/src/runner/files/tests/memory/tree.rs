@@ -5,6 +5,18 @@ use soma::{FileAnswer, FileEntry, FileKind, FileMetadata, FileRefusal};
 use super::{MODIFIED, MemoryGuest, Node};
 
 impl MemoryGuest {
+    /// The path an open or a change of mode reaches from `path`, as the kernel follows links.
+    pub(super) fn follow(&self, path: &str) -> Result<String, FileRefusal> {
+        let mut path = path;
+        for _link in 0..40 {
+            let Some(Node::Link { to }) = self.nodes.get(path) else {
+                return Ok(path.to_owned());
+            };
+            path = to;
+        }
+        Err(FileRefusal::Failed)
+    }
+
     pub(super) fn write(
         &mut self,
         path: &str,
@@ -13,6 +25,7 @@ impl MemoryGuest {
         shorten: bool,
         bytes: &[u8],
     ) -> Result<(), FileRefusal> {
+        let path = &self.follow(path)?;
         match self.nodes.get(path) {
             Some(Node::Directory { .. }) => return Err(FileRefusal::WrongKind),
             None if !create => return Err(FileRefusal::NotFound),
@@ -26,7 +39,7 @@ impl MemoryGuest {
                     },
                 );
             }
-            Some(Node::File { .. }) => {}
+            Some(Node::File { .. } | Node::Link { .. }) => {}
         }
         let refusal = self.refuse_bytes.filter(|_| !bytes.is_empty());
         let bytes = match refusal {
@@ -58,8 +71,8 @@ impl MemoryGuest {
             match self.nodes.get(&built) {
                 Some(Node::Directory { .. }) => {}
                 // `create_dir_all` meets a file: `EEXIST` at the end, `ENOTDIR` on the way.
-                Some(Node::File { .. }) if built == path => return Err(FileRefusal::Exists),
-                Some(Node::File { .. }) => return Err(FileRefusal::WrongKind),
+                Some(_) if built == path => return Err(FileRefusal::Exists),
+                Some(_) => return Err(FileRefusal::WrongKind),
                 None => {
                     self.nodes
                         .insert(built.clone(), Node::Directory { mode: 0o755 });
@@ -82,6 +95,7 @@ impl MemoryGuest {
                 let (kind, size, mode) = match node {
                     Node::Directory { mode } => (FileKind::Directory, 0, *mode),
                     Node::File { bytes, mode } => (FileKind::File, bytes.len() as u64, *mode),
+                    Node::Link { .. } => (FileKind::Other, 0, 0o777),
                 };
                 FileEntry {
                     name: name.into_bytes(),

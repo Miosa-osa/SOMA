@@ -5,23 +5,41 @@
 //! made with its mode, filled, and renamed over the target, so a reader sees the old file or the
 //! new one, and a write that stops part way leaves the target as it was once its sibling is
 //! discarded.
+//!
+//! A target that is a symbolic link is the exception, because a rename would replace the link and
+//! leave the file it names as it was. The sibling is then copied into that file, which is not
+//! atomic, but starts only once the whole content is in the guest.
 
-use soma::{FileKind, FileRefusal};
+use soma::{FileAnswer, FileKind, FileOperation, FileRefusal};
 
 use super::{
-    GuestFiles, Stat, Stop, make_directory, remove, rename, set_mode, stat,
-    transfer::{temporary_name, write_ranges},
+    GuestFiles, Stop, ask, bytes, make_directory, remove, rename, set_mode, stat,
+    transfer::{TRANSFER, read_range, temporary_name, write_ranges},
 };
 use crate::runner::files::path::GuestPath;
 
 /// The mode a file gets when the call names none and there is no file to take it from.
 const DEFAULT_FILE_MODE: u32 = 0o644;
 
+/// The mode of a sibling that is copied through a link and never published itself. The guest does
+/// not say what mode the file behind the link has.
+const COPIED_MODE: u32 = 0o600;
+
+/// How the sibling's bytes come to the target.
+#[derive(Clone, Copy, Debug)]
+enum Publish {
+    /// The sibling is renamed over it.
+    Rename,
+    /// They are copied into the file the target names, which gets this mode if one was asked for.
+    Through(Option<u32>),
+}
+
 /// One sibling being filled.
 #[derive(Clone, Debug)]
 pub(crate) struct Staged {
     temporary: GuestPath,
     target: GuestPath,
+    publish: Publish,
     mode: u32,
     /// Whether the sibling is there, empty and with its mode.
     made: bool,
@@ -32,26 +50,32 @@ pub(crate) struct Staged {
 impl Staged {
     /// Makes the target's directory and names the sibling the bytes will fill.
     ///
-    /// The file gets `mode`, or else the one of the file it replaces.
+    /// The file gets `mode`, or else the one of the file it replaces. A link has to name a file that
+    /// can be written to.
     pub(crate) fn begin(
         guest: &mut dyn GuestFiles,
         target: GuestPath,
         mode: Option<u32>,
     ) -> Result<Self, Stop> {
-        let replaced = match stat(guest, &target) {
-            Ok(Stat {
-                kind: FileKind::Directory,
-                ..
-            }) => return Err(Stop::Refused(FileRefusal::WrongKind)),
-            Ok(found) => (found.kind == FileKind::File).then_some(found.mode),
-            Err(Stop::Refused(FileRefusal::NotFound)) => None,
+        let (publish, usual) = match stat(guest, &target) {
+            Ok(found) => match found.kind {
+                FileKind::File => (Publish::Rename, found.mode),
+                FileKind::Directory => return Err(Stop::Refused(FileRefusal::WrongKind)),
+                // A link, or a device or the like, which the guest refuses to open as a file.
+                FileKind::Other => {
+                    open_for_writing(guest, &target)?;
+                    (Publish::Through(mode), COPIED_MODE)
+                }
+            },
+            Err(Stop::Refused(FileRefusal::NotFound)) => (Publish::Rename, DEFAULT_FILE_MODE),
             Err(stop) => return Err(stop),
         };
         make_directory(guest, &target.parent())?;
         Ok(Self {
             temporary: target.sibling(&temporary_name()),
             target,
-            mode: mode.or(replaced).unwrap_or(DEFAULT_FILE_MODE),
+            publish,
+            mode: mode.unwrap_or(usual),
             made: false,
             written: 0,
         })
@@ -78,10 +102,50 @@ impl Staged {
         Ok(())
     }
 
-    /// Renames the sibling over the target, the one step that changes it; returns the file's size.
+    /// Renames the sibling over the target, the one step that changes it, or copies it through the
+    /// link there; returns the file's size.
     pub(crate) fn publish(&self, guest: &mut dyn GuestFiles) -> Result<u64, Stop> {
-        rename(guest, &self.temporary, &self.target)?;
+        match self.publish {
+            Publish::Rename => rename(guest, &self.temporary, &self.target)?,
+            Publish::Through(mode) => self.copy_through(guest, mode)?,
+        }
         Ok(self.written)
+    }
+
+    fn copy_through(&self, guest: &mut dyn GuestFiles, mode: Option<u32>) -> Result<(), Stop> {
+        open_for_writing(guest, &self.target)?;
+        if let Some(mode) = mode {
+            set_mode(guest, &self.target, mode)?;
+        }
+        // Begun, it is finished, also for a client that went away: half a file is worse than one.
+        guest.to_the_end();
+        let mut copied = 0;
+        loop {
+            let left = usize::try_from(self.written - copied).unwrap_or(usize::MAX);
+            let (part, _end) = read_range(guest, &self.temporary, copied, left.min(TRANSFER))?;
+            // Another process may have changed the sibling, so what it gives is not trusted to add
+            // up: each part is within what is left, and a part of nothing ends the copy.
+            if part.len() > left || (part.is_empty() && left > 0) {
+                return Err(Stop::Unexpected);
+            }
+            let offset = copied;
+            copied += part.len() as u64;
+            let through = FileOperation::WriteRange {
+                path: bytes(&self.target),
+                offset,
+                create: false,
+                shorten: part.len() == left,
+                bytes: part,
+            };
+            let FileAnswer::Written { .. } = ask(guest, through)? else {
+                return Err(Stop::Unexpected);
+            };
+            if copied >= self.written {
+                break;
+            }
+        }
+        self.discard(guest);
+        Ok(())
     }
 
     /// Removes the sibling, as best it can: its removal failing changes nothing about why the
@@ -93,4 +157,10 @@ impl Staged {
         guest.to_the_end();
         let _removed = remove(guest, &self.temporary, false);
     }
+}
+
+/// Opens the file at `path` as every write does and writes nothing, so that one that is not there or
+/// cannot be written to is refused with its cause and unchanged.
+fn open_for_writing(guest: &mut dyn GuestFiles, path: &GuestPath) -> Result<(), Stop> {
+    write_ranges(guest, path, &mut 0, &[], false)
 }

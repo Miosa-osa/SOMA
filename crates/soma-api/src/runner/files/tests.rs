@@ -6,12 +6,13 @@
 //! it are proved through `Runner::handle` in the service's own tests.
 
 mod appends;
+mod links;
 mod memory;
 mod moves;
 mod reads;
 mod writes;
 
-pub(crate) use memory::MemoryGuest;
+pub(crate) use memory::{MemoryGuest, Node};
 
 use serde_json::Value;
 

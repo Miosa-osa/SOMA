@@ -22,12 +22,19 @@ What was missing was the platform's contract on the runner, and a way to move a 
    A path longer than 4,096 bytes, as sent or as normalized, is refused `400 INVALID_PATH`, because an answer repeats the path as it was sent.
    A mode of `chmod` longer than 256 bytes is refused `400 INVALID_MODE` for the same reason; `write` answers a mode that is not three or four octal digits `400 INVALID_BODY`.
    The check is on the text, as on the platform; the sandbox boundary remains the machine, and a symbolic link inside it reaches nothing a command in it could not.
-3. Every write but an append to an existing file is published atomically, as the platform's guest daemon publishes one: the bytes fill a temporary sibling (`.soma-write-<random>`), the sibling is made with its mode, and one rename puts it over the target.
+3. Every write but an append to an existing file and a write to a symbolic link is published atomically, as the platform's guest daemon publishes one: the bytes fill a temporary sibling (`.soma-write-<random>`), the sibling is made with its mode, and one rename puts it over the target.
    The mode is the one the write asks for, or else the one of the file it replaces, or else `0644`.
    It is set while the sibling is empty, so a private file is never readable half way.
    The guest creates the sibling at its default mode and is asked for the final one in a second request, so a process that opens the sibling between the two keeps a file it can read; closing that needs a create with a mode in the facade, which is not built.
    As first built, a file that was replaced ended at `0644` whatever mode it had and whatever mode was asked for, so a script lost its execute bit and a secret became readable.
    This record gave as the reason that the platform's daemon does the same, which is wrong: the daemon applies a requested mode to an existing file too.
+   A write to a symbolic link changes the file the link names, and the link stays, as every program in the sandbox would have it.
+   The whole content still arrives in a sibling first, so an upload that breaks off changes nothing, and is then copied through the link, which is not atomic: a reader can see part of it, and a sandbox that is lost or out of space during the copy leaves the file part old and part new.
+   Such a write can be sent again, because it writes the file from its start.
+   The file keeps its mode and its owner unless the write asks for a mode.
+   A link to a missing path is refused `404 NOT_FOUND`, and one that names a directory or leads back to itself `422 FS_OPERATION_FAILED`, before any content is taken.
+   The missing file is not created: made before the content arrives it would be left empty by an upload that breaks off, and a link that leads nowhere is more often a mistake.
+   As first built, the rename put a regular file in the place of the link and left the file it named as it was.
    A write that stops part way removes its sibling and leaves the target as it was, also an upload whose client went away.
    Once the request is gone no further transfer is sent and nothing is published, also when the whole body had arrived, and the upload's task goes on only to remove the sibling.
    A rename that was already on its way to the guest when the client left still publishes the file.
@@ -90,6 +97,7 @@ What was missing was the platform's contract on the runner, and a way to move a 
   The control plane's routing (Caddy and the route shim) still has to send those calls to the runner; that work is outside this repository.
 - Known differences from a Firecracker sandbox, each deliberate or forced by what the guest reports: a download is `application/octet-stream` rather than a type guessed from the name; a directory's size is reported as 0; `is_symlink` is always false, because the guest reports a link as neither file nor directory without naming it; a listing that the guest stopped early carries `"truncated": true`; a listing that leaves names out carries `omitted`; set-user, set-group, and sticky bits are refused rather than set; a replaced file belongs to the guest agent's user afterwards, and has lost those three bits, because the guest reports no owner and only the permission bits.
 - `a_written_file_has_the_requested_mode_or_the_one_it_had` and `a_private_file_is_private_before_it_holds_a_byte` cover the mode of a written file against a fake guest.
+- `a_write_to_a_link_changes_the_file_it_names_and_keeps_the_link`, `a_link_that_names_no_file_is_refused_and_nothing_is_changed` and `an_upload_to_a_link_changes_the_file_it_names_and_keeps_the_link` cover symbolic links against a fake guest that follows them as the guest agent does; nothing was run on KVM.
 - A listing leaves out an entry whose name is not UTF-8, because JSON cannot carry the name exactly and a changed one names a file that is not there.
   It says how many it left out in `omitted`, which is absent when there are none.
   As first built it left them out without a word, so a directory could be listed as empty and still not be removed as one.

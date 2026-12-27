@@ -20,6 +20,7 @@ pub(crate) const MODIFIED: u64 = 1_790_960_645;
 pub(crate) enum Node {
     Directory { mode: u32 },
     File { bytes: Vec<u8>, mode: u32 },
+    Link { to: String },
 }
 
 /// The guest's tree, by absolute path; `/` always exists.
@@ -63,14 +64,14 @@ impl MemoryGuest {
     pub(crate) fn mode(&self, path: &str) -> Option<u32> {
         match self.nodes.get(path) {
             Some(Node::File { mode, .. } | Node::Directory { mode }) => Some(*mode),
-            None => None,
+            Some(Node::Link { .. }) | None => None,
         }
     }
 
     pub(crate) fn set_mode(&mut self, path: &str, to: u32) {
         match self.nodes.get_mut(path) {
             Some(Node::File { mode, .. } | Node::Directory { mode }) => *mode = to,
-            None => panic!("nothing is at {path}"),
+            Some(Node::Link { .. }) | None => panic!("no mode is at {path}"),
         }
     }
 
@@ -103,6 +104,7 @@ impl MemoryGuest {
         self.nodes.get(path).map(|node| match node {
             Node::Directory { .. } => FileKind::Directory,
             Node::File { .. } => FileKind::File,
+            Node::Link { .. } => FileKind::Other,
         })
     }
 
@@ -188,15 +190,19 @@ impl MemoryGuest {
             FileOperation::Stat { .. } => match self.nodes.get(&path) {
                 Some(Node::File { bytes, mode }) => Ok(stat(FileKind::File, bytes.len(), *mode)),
                 Some(Node::Directory { mode }) => Ok(stat(FileKind::Directory, 0, *mode)),
+                Some(Node::Link { .. }) => Ok(stat(FileKind::Other, 0, 0o777)),
                 None => Err(FileRefusal::NotFound),
             },
-            FileOperation::SetMode { mode, .. } => match self.nodes.get_mut(&path) {
-                Some(Node::File { mode: set, .. } | Node::Directory { mode: set }) => {
-                    *set = *mode;
-                    Ok(FileAnswer::Done)
+            FileOperation::SetMode { mode, .. } => {
+                let path = self.follow(&path)?;
+                match self.nodes.get_mut(&path) {
+                    Some(Node::File { mode: set, .. } | Node::Directory { mode: set }) => {
+                        *set = *mode;
+                        Ok(FileAnswer::Done)
+                    }
+                    Some(Node::Link { .. }) | None => Err(FileRefusal::NotFound),
                 }
-                None => Err(FileRefusal::NotFound),
-            },
+            }
             FileOperation::Remove { recursive, .. } => self.remove(&path, *recursive),
             FileOperation::Rename { to, .. } => self.rename(&path, &text(to)),
             // The runner's own file routes never send the ADR 0087 operations.
@@ -207,10 +213,10 @@ impl MemoryGuest {
     }
 
     fn readable(&self, path: &str) -> Result<&[u8], FileRefusal> {
-        match self.nodes.get(path) {
+        match self.nodes.get(&self.follow(path)?) {
             Some(Node::File { bytes, .. }) => Ok(bytes),
             Some(Node::Directory { .. }) => Err(FileRefusal::WrongKind),
-            None => Err(FileRefusal::NotFound),
+            Some(Node::Link { .. }) | None => Err(FileRefusal::NotFound),
         }
     }
 }

@@ -81,6 +81,8 @@ mod unread_tests;
 mod upload;
 #[cfg(test)]
 mod upload_dropped_tests;
+#[cfg(test)]
+mod upload_link_tests;
 mod waiting_read;
 
 use std::{sync::Arc, time::Instant};
