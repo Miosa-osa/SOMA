@@ -1,6 +1,6 @@
 //! `GET fs/download`: a file's raw bytes, streamed out of the guest as the client reads them.
 //!
-//! The file is stat'ed first, so a missing path or a directory is refused before any byte is
+//! The size of the file is asked first, so a missing path or a directory is refused before any byte is
 //! sent and the answer can state its length. The bytes then move one transfer at a time, each on
 //! a facade lease of its own, so a slow reader holds no lease while it reads: what it holds is
 //! the sandbox, which is not reaped for being idle while the download runs. A reader slower than
@@ -19,7 +19,7 @@ use std::sync::{
 };
 
 use bytes::Bytes;
-use soma::{FileKind, FileRefusal, InstanceId};
+use soma::InstanceId;
 
 use crate::runner::{
     backend::Backend,
@@ -27,7 +27,7 @@ use crate::runner::{
         FileCall, OnFacade, Params, Stop,
         answer::attachment,
         error::FileError,
-        guest::{beginning, read_range, stat, still_begins_with},
+        guest::{beginning, file_size, read_range, still_begins_with},
         path::GuestPath,
         plan::required,
     },
@@ -64,7 +64,7 @@ impl Runner {
         let size = match held
             .backend
             .call(move |facade| {
-                stat(
+                file_size(
                     &mut OnFacade {
                         facade,
                         instance_id: &instance_id,
@@ -76,12 +76,9 @@ impl Runner {
             })
             .await
         {
-            Ok((Ok(found), call)) if found.kind == FileKind::File => {
+            Ok((Ok(size), call)) => {
                 timing.call = call;
-                found.size
-            }
-            Ok((Ok(_), _)) => {
-                return stopped(FileCall::Download, Stop::Refused(FileRefusal::WrongKind));
+                size
             }
             Ok((Err(stop), _)) => return stopped(FileCall::Download, stop),
             Err(_busy) => return RunnerResponse::runtime_busy(),

@@ -8,6 +8,7 @@
 //! drive.
 
 mod append;
+mod size;
 mod staged;
 mod transfer;
 mod unchanged;
@@ -21,6 +22,7 @@ use crate::{facade::SandboxFacade, runner::unread::Room};
 
 use super::path::GuestPath;
 
+pub(crate) use size::file_size;
 pub(crate) use staged::Staged;
 pub(crate) use transfer::{Slice, Written, read_range, read_slice, read_whole, write};
 pub(crate) use unchanged::{beginning, still_begins_with};

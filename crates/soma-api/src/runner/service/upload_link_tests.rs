@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::{
     flow_tests::{Engine, call, runner},
-    transfer_tests::{FORM, created, form, upload},
+    transfer_tests::{FORM, created, form, header, upload},
 };
 use crate::runner::files::tests::Node;
 
@@ -30,6 +30,12 @@ async fn an_upload_to_a_link_changes_the_file_it_names_and_keeps_the_link() {
             call(&runner, http::Method::PUT, &path, "newer").await
         };
         assert_eq!(answer.status, 201);
+        let path = format!("/api/v1/sandboxes/{id}/fs/download?path=/tmp/link");
+        let back = call(&runner, http::Method::GET, &path, "").await;
+        assert_eq!(
+            (back.status, header(&back, "content-length")),
+            (200, Some("5"))
+        );
         let guest = engine.guest.lock().expect("guest");
         assert_eq!(guest.nodes["/tmp/link"], link);
         assert_eq!(guest.file("/tmp/real"), Some(&b"newer"[..]));

@@ -17,8 +17,8 @@ use super::{
     GuestFiles, Stop,
     append::{append, never_asked},
     ask,
+    size::file_size,
     staged::Staged,
-    stat,
     unchanged::{RECORD, beginning, still_begins_with},
 };
 use crate::runner::files::path::GuestPath;
@@ -121,7 +121,7 @@ pub(crate) fn read_slice(
     path: &GuestPath,
     slice: Slice,
 ) -> Result<SliceRead, Stop> {
-    let size = stat(guest, path)?.size;
+    let size = file_size(guest, path)?;
     let (start, length) = match slice {
         Slice::Tail(count) => (size.saturating_sub(count), count.min(size)),
         Slice::Range { offset, length } => (offset.min(size), length),
@@ -154,8 +154,8 @@ pub(crate) fn write(
     how: Written,
 ) -> Result<u64, Stop> {
     if how.append {
-        match stat(guest, path) {
-            Ok(found) => return append(guest, path, found.size, contents),
+        match file_size(guest, path) {
+            Ok(size) => return append(guest, path, size, contents),
             Err(Stop::Refused(FileRefusal::NotFound)) => {}
             Err(stop) => return Err(stop),
         }

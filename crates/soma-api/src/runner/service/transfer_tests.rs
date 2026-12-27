@@ -95,7 +95,7 @@ pub(super) async fn drained(mut response: RunnerResponse) -> (Vec<u8>, bool) {
     (bytes, complete)
 }
 
-fn header<'a>(response: &'a RunnerResponse, name: &str) -> Option<&'a str> {
+pub(super) fn header<'a>(response: &'a RunnerResponse, name: &str) -> Option<&'a str> {
     response
         .headers
         .iter()

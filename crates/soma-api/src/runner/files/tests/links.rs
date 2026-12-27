@@ -63,3 +63,33 @@ fn a_link_that_names_no_file_is_refused_and_nothing_is_changed() {
         assert_eq!(guest.nodes, before, "{path}");
     }
 }
+
+#[test]
+fn an_append_to_a_link_adds_at_the_end_of_the_file_it_names() {
+    for length in [0, 1, 2, 3, 1000, soma::MAX_FILE_BYTES + 5] {
+        let mut guest = MemoryGuest::default();
+        guest.seed_file("/workspace/real", &vec![b'o'; length]);
+        link(&mut guest, "/workspace/link", "/workspace/real");
+        let body = r#"{"path":"/workspace/link","content":"new","append":true}"#;
+        let (status, answer) = perform(&mut guest, FileCall::Write, None, body);
+
+        assert_eq!(status, 201, "{answer}");
+        assert_eq!(answer["file"]["size_bytes"], length + 3);
+        let mut whole = vec![b'o'; length];
+        whole.extend_from_slice(b"new");
+        assert!(guest.file("/workspace/real") == Some(&whole), "{length}");
+    }
+}
+
+#[test]
+fn a_part_read_through_a_link_is_of_the_file_it_names() {
+    let mut guest = MemoryGuest::default();
+    guest.seed_file("/workspace/real", b"0123456789");
+    link(&mut guest, "/workspace/link", "/workspace/real");
+    for (part, content) in [("tail_bytes=3", "789"), ("offset=2&length=3", "234")] {
+        let query = format!("path=/workspace/link&{part}");
+        let (status, answer) = perform(&mut guest, FileCall::Read, Some(&query), "");
+        assert_eq!((status, &answer["content"]), (200, &json!(content)));
+        assert_eq!(answer["size"], 10);
+    }
+}

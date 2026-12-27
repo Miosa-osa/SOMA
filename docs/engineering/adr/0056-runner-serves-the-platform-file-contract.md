@@ -48,7 +48,8 @@ What was missing was the platform's contract on the runner, and a way to move a 
    As first built they did not: of two at once to one file, the later could overwrite the earlier, or replace the file it had just created.
    An append is not safe beside any other writer: a process in the sandbox, a plain write or an upload through the runner, or a call through the loopback listener.
    The guest's write names an offset, so the append writes from the size the file had when it began, and overwrites what another process adds after that, for as far as the append reaches.
-   The size is that of the path itself, which the guest reports as 0 for a symbolic link, so an append to a link writes over the start of the file it names.
+   The guest reports the size of a symbolic link as 0, so an append, a read of a part and a download find the end of the file it names with reads of one byte, at most about 130 of them.
+   As first built they took the 0, so an append to a link wrote over the start of the file, a read of a part returned nothing, and a download was refused.
    Adding at the end whatever the end then is needs an append mode in the guest's write request, which is not built.
    An append that stops where part of its content may be in the file is answered `422 FS_OPERATION_FAILED`, which is not a refusal to retry, with a message that says to read the file first.
    That covers every failure after the first transfer, and every failure of the first one but a call that was never sent to the guest.
