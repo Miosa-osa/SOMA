@@ -130,9 +130,8 @@ impl Runner {
         if let Some(egress) = params.egress {
             self.windows.created(&id, egress.word(), params.windowed);
         }
-        // The tenant slot belongs to the sandbox once there is one, and to this request until
-        // then. Held for the rest of the request so that however it ends - including being
-        // dropped because the client reset the stream - the slot goes back.
+        // The tenant slot belongs to the sandbox once there is one, and to the launch until then,
+        // which is given this. A request that ends before its launch began gives the slot back.
         let mut reservation = Reservation::new(std::sync::Arc::clone(&self.sandboxes), id.clone());
         let Some(launch) = self.launch_request(&id, &principal.key.tenant_id, &params) else {
             self.sandboxes.abandon(&id);
@@ -150,10 +149,8 @@ impl Runner {
             project,
         };
         if prepared.params.wait_ready {
-            // Nothing else holds this record until the launch settles it, so the reservation
-            // stays armed: if this request is dropped mid-launch, its slot goes back. Dropped
-            // later, it finds a record that is the sandbox's and leaves it alone.
-            self.create_and_wait(principal, &prepared, timing).await
+            self.create_and_wait(principal, &prepared, timing, reservation)
+                .await
         } else {
             // The answer hands the record to the launch, which owns its lifecycle from here.
             self.create_before_ready(principal, &prepared, timing, &mut reservation)

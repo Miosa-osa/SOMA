@@ -58,8 +58,10 @@ impl Runner {
     ///
     /// A request that goes away does not stop that call, so the create's journal line is written
     /// when the call ends whether or not anyone is left to answer (see [`detached`]). The
-    /// reservation stays the request's: dropped before the launch confirms the sandbox, it is
-    /// abandoned at once, and the line says that no sandbox was created.
+    /// reservation is that call's too: a tenant whose client goes away has its slot back only when
+    /// the launch has ended and what it built is gone, so going away buys it no further launch. A
+    /// launch that ends with nobody left to answer takes its machine down, and the line says that
+    /// no sandbox was created.
     #[expect(
         clippy::too_many_lines,
         reason = "one create: the launch, the command it may carry, and every way it answers. Its                   pieces are named rather than split further, because the alternative is passing \
@@ -70,6 +72,7 @@ impl Runner {
         principal: &Principal,
         prepared: &PreparedCreate,
         timing: &mut Timing,
+        reservation: Reservation,
     ) -> RunnerResponse {
         let id = &prepared.id;
         let request = match prepared
@@ -93,16 +96,18 @@ impl Runner {
         };
         let launch = prepared.launch.clone();
         // The machine this builds belongs to the record, so the launch settles the record itself,
-        // before the command runs and in one step with finding it still there. From then on the
-        // sandbox exists whether or not this request does; a record that has gone leaves the
-        // machine to be taken down here: see `abandoned_launch`.
+        // before the command runs. From then on the sandbox exists whether or not this request
+        // does. Before that, a request that has gone leaves the machine to be taken down here: see
+        // `abandoned_launch`.
+        let asked = Arc::new(());
+        let request_is = Arc::downgrade(&asked);
         let sandboxes = std::sync::Arc::clone(&self.sandboxes);
         let owned = prepared.id.clone();
         let backend = prepared.backend.clone();
         let produced = self.owing(&principal.key.tenant_id, Length::Open);
         let before = produced.clone();
         let work = async move {
-            backend
+            let launched = backend
                 .call(move |facade| {
                     if !facade.hosts_addressable_sandboxes() {
                         return Err("durable_machine_hosting_missing");
@@ -120,6 +125,9 @@ impl Runner {
                         .launch(launch)
                         .map(|launched| launched.receipt)
                         .map_err(|failure| failure::launch_failed(&owned, started, &failure))?;
+                    if request_is.strong_count() == 0 {
+                        return Err(abandoned_launch(facade, &owned));
+                    }
                     let Some(request) = request else {
                         return if sandboxes.confirm(&owned) {
                             Ok(CreateOutcome { receipt, run: None })
@@ -136,7 +144,11 @@ impl Runner {
                     drop(commanded);
                     Ok(CreateOutcome { receipt, run })
                 })
-                .await
+                .await;
+            // Whatever the launch built is gone again unless it confirmed the sandbox, whose slot
+            // this leaves alone.
+            reservation.end();
+            launched
         };
         let networked = prepared.params.windowed
             || prepared
@@ -151,6 +163,7 @@ impl Runner {
             paperwork.record(unread);
         };
         let outcome = detached::finish(work, orphaned).await.unwrap_or(Err(Busy));
+        drop(asked);
         let entry = journaled(created_entry(principal, prepared, 0), &outcome, networked);
         match outcome {
             Ok((Ok(created), call)) => {
@@ -186,7 +199,6 @@ impl Runner {
             }
             Ok((Err(code), call)) => {
                 timing.call = call;
-                self.sandboxes.abandon(id);
                 eprintln!("soma-api: runner create {id} failed: {code}");
                 self.windows.forget(id);
                 if code == ANSWERS_UNREAD {
@@ -208,10 +220,7 @@ impl Runner {
                 }
                 with_journal(RunnerResponse::create_unavailable(), Some(entry))
             }
-            Err(_busy) => {
-                self.sandboxes.abandon(id);
-                with_journal(RunnerResponse::runtime_busy(), Some(entry))
-            }
+            Err(_busy) => with_journal(RunnerResponse::runtime_busy(), Some(entry)),
         }
     }
 }

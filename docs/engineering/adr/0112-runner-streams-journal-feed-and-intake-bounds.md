@@ -39,8 +39,10 @@ A create whose client goes away before the answer writes its `create` line all t
 The code is in `crates/soma-api/src/runner/service/create/`, and the line has the status the answer would have had.
 
 - A client that goes away once the machine is up, for example while the command of a create with `run` is running, leaves a sandbox that lives its normal lifetime, and the line has status 201 with the sandbox's id.
-- A client that goes away while the launch of such a create is under way leaves no sandbox: its place is given back at once, the machine is taken down when it comes up, and the line has status 503.
-  It is asked to end once.
+- A client that goes away while the launch of such a create is under way leaves no sandbox: the machine is taken down when it comes up, and the line has status 503.
+  Its place under its tenant's concurrent share is given back when the launch has ended and the machine has been asked to end.
+  As this was first written, the place came back as the client left while the launch went on, so a tenant that reset its creates had more machines building at once than its share.
+  The machine is asked to end once.
   When that destroy fails, the runner writes it to its log and asks no more: the machine runs on, in no listing and counted against no tenant, until its host has been idle for 30 minutes, or until a restarted runner recovers it under its tenant.
 - A create sent with `wait_ready` false waits only for its launch to begin, and a client that goes away in that wait leaves a sandbox, so the line has status 201 unless the launch could not begin.
 
@@ -399,6 +401,7 @@ The authors of the changes reported these tests as passing against a fake facade
 - `a_stream_that_dropped_output_for_a_stalled_reader_does_not_end_as_a_whole_one`, `a_reader_that_takes_every_event_just_in_time_does_not_hold_a_finished_command` and `a_reader_that_leaves_does_not_stop_the_command_or_its_paperwork` cover the stream; the stall limit is 200 milliseconds in tests only.
 - `an_entry_past_the_queue_bound_is_dropped_and_the_queue_recovers` covers the journal.
 - `a_create_dropped_while_its_command_runs_keeps_the_sandbox_on_record`, `an_abandoned_create_takes_down_the_machine_it_was_building` and `an_early_create_dropped_before_its_answer_is_journaled` cover the line of a create nobody waited for.
+- `an_abandoned_create_keeps_its_tenant_slot_until_its_machine_is_gone` and `an_abandoned_create_whose_launch_fails_gives_its_tenant_slot_back` cover the tenant's place of one.
 - `batches_past_a_gap_in_the_offsets_are_stalled_ones` covers the shipper past a gap, and `an_unshipped_epoch_ships_before_the_current_one_whatever_its_name` the order of the journals.
 - `no_stream_makes_the_runner_keep_what_a_frame_declares` in `crates/soma-api/tests/runner/h3_bounds.rs` covers the HTTP/3 bounds with raw frames over QUIC on loopback, on request streams and the control stream, and the streams that end without a request.
   It also checks that a create begun before the limit on such streams is reached is answered after it, and that a later request is rejected.

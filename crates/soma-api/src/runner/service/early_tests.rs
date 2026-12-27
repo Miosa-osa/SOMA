@@ -223,42 +223,51 @@ async fn a_launch_that_failed_after_an_early_answer_answers_the_next_call_with_t
     assert_eq!(again.body, public_wire::create_unavailable());
 }
 
+/// A reset does not stop the launch it was waiting for. While the slot came back with the reset, a
+/// tenant with a share of one could have any number of machines being built.
 #[tokio::test]
-async fn an_abandoned_create_gives_its_tenant_slot_back() {
+async fn an_abandoned_create_keeps_its_tenant_slot_until_its_machine_is_gone() {
     let engine = Arc::new(Engine::default());
-    // The launch holds until this test releases it, so the request can be dropped while the
-    // launch it started is still in flight - which is exactly what a client that resets the
-    // stream does to the handler it was waiting on.
     let (release, gate) = mpsc::channel();
     *engine.launch_gate.lock().expect("gate") = Some(gate);
-    // One slot for this tenant, so a slot that is not given back is a create that cannot happen.
+    // One slot for this tenant.
     let runner = runner(&engine, r#""*""#, "1");
 
-    {
-        let mut abandoned = Box::pin(create(&runner, "{}"));
-        assert!(
-            tokio::time::timeout(Duration::from_millis(200), &mut abandoned)
-                .await
-                .is_err(),
-            "the create must still be waiting on its launch"
-        );
-        // Dropping the future here is the client's reset: nothing will settle this record.
-    }
+    // Dropping the future is the client's reset.
+    let abandoned = tokio::time::timeout(Duration::from_millis(200), create(&runner, "{}")).await;
+    assert!(abandoned.is_err(), "the create waits on its launch");
 
-    // The slot comes back as the abandoned request is dropped, so this waits for it rather than
-    // reading at one exact instant. What the test is about is a slot that is *never* given back,
-    // and that one does not arrive however long this waits.
-    settle("an abandoned create must give its tenant slot back", || {
+    let refused = create(&runner, "{}").await;
+    assert_eq!(refused.status, 429, "the launch still has the slot");
+    assert_eq!(engine.launches.load(Ordering::SeqCst), 1);
+
+    release.send(()).expect("the launch ends");
+    let mut machines_gone = 0;
+    settle("the slot must come back", || {
+        // Read before the slot is, so a slot that came back first is seen.
+        machines_gone = engine.destroys.load(Ordering::SeqCst);
         slots(&runner) == 0
     })
     .await;
+    assert_eq!(machines_gone, 1, "the machine is taken down first");
+    assert_eq!(create(&runner, "{}").await.status, 201);
+}
 
-    let _ = release.send(());
-    let after = create(&runner, "{}").await;
-    assert_eq!(
-        after.status, 201,
-        "the slot must be free again for the next create"
-    );
+/// A launch that fails with nobody left to answer gives the slot back as well.
+#[tokio::test]
+async fn an_abandoned_create_whose_launch_fails_gives_its_tenant_slot_back() {
+    let engine = Arc::new(Engine::default());
+    let (release, gate) = mpsc::channel();
+    *engine.launch_gate.lock().expect("gate") = Some(gate);
+    *engine.launch_refusal.lock().expect("refusal") = Some(BackendFailureKind::Unavailable);
+    let runner = runner(&engine, r#""*""#, "1");
+    let abandoned = tokio::time::timeout(Duration::from_millis(200), create(&runner, "{}")).await;
+    assert!(abandoned.is_err(), "the create waits on its launch");
+
+    release.send(()).expect("the launch ends");
+    settle("the slot must come back", || slots(&runner) == 0).await;
+    assert_eq!(engine.destroys.load(Ordering::SeqCst), 0);
+    assert_eq!(create(&runner, "{}").await.status, 201);
 }
 
 #[tokio::test]
@@ -268,17 +277,10 @@ async fn an_abandoned_create_takes_down_the_machine_it_was_building() {
     *engine.launch_gate.lock().expect("gate") = Some(gate);
     let runner = runner(&engine, r#""*""#, "1");
 
-    {
-        let mut abandoned = Box::pin(create(&runner, "{}"));
-        assert!(
-            tokio::time::timeout(Duration::from_millis(200), &mut abandoned)
-                .await
-                .is_err(),
-            "the create must still be waiting on its launch"
-        );
-        // The launch itself cannot be cancelled, so it is released here rather than dropped:
-        // finishing is what makes it find that the record its machine belongs to has gone.
-    }
+    // The launch itself cannot be cancelled: finishing is what makes it find that its request has
+    // gone.
+    let abandoned = tokio::time::timeout(Duration::from_millis(200), create(&runner, "{}")).await;
+    assert!(abandoned.is_err(), "the create waits on its launch");
     let _ = release.send(());
 
     settle(

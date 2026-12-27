@@ -172,7 +172,7 @@ impl Runner {
 
 /// Takes down a machine whose create request went away before it finished being built.
 ///
-/// The machine belongs to the sandbox record, and the record went with the request. A machine no
+/// Nobody was told the sandbox's id, and its record ends with this launch. A machine no
 /// record reaches is never listed, never destroyed and never accounted for, so the launch that
 /// built it is the last thing that can take it down. Returns the code that launch reports.
 pub(super) fn abandoned_launch(

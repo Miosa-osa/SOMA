@@ -7,13 +7,13 @@ use super::{
     records::TOMBSTONE_RETENTION,
 };
 
-/// The sandbox one create reserved, held until the request that reserved it is done with it.
+/// The sandbox one create reserved, held until the launch it was reserved for has ended.
 ///
 /// The tenant slot is taken before the launch and belongs to the sandbox once there is one, so
-/// between those two moments it belongs to this request. A request that ends without settling -
-/// a client that resets the stream mid-launch, a handler that is dropped, a panic - would
-/// otherwise leave the slot held by a record nothing will ever look at again, and the tenant's
-/// share on this runner would shrink by one for the life of the process.
+/// between those two moments it belongs to whoever has this: the request until its launch begins,
+/// and then the launch, which goes on when its client leaves. A launch that failed or panicked
+/// would otherwise leave the slot held by a record nothing will ever look at again, and the
+/// tenant's share on this runner would shrink by one for the life of the process.
 pub struct Reservation {
     sandboxes: Arc<Sandboxes>,
     id: SandboxId,
@@ -29,6 +29,13 @@ impl Reservation {
             id,
             armed: true,
         }
+    }
+
+    /// Gives the slot back when the launch confirmed no sandbox, and says nothing in the log: the
+    /// launch has said how it ended.
+    pub(in crate::runner) fn end(mut self) {
+        self.armed = false;
+        self.sandboxes.abandon(&self.id);
     }
 
     /// The record belongs to the sandbox now - a launch holds it - so this request no longer
@@ -83,11 +90,10 @@ impl Sandboxes {
         self.lock().get(id).map(|record| record.owner.clone())
     }
 
-    /// Forgets a reservation the creating request still owns, giving its tenant slot back.
+    /// Forgets a reservation no launch settled, giving its tenant slot back.
     ///
     /// A record that has moved on - handed to a launch, confirmed, failed, destroyed - belongs to
-    /// whoever moved it, so this leaves it alone. It is called however a create request ends,
-    /// including when the request is dropped rather than answered.
+    /// whoever moved it, so this leaves it alone.
     pub(in crate::runner) fn abandon_reservation(&self, id: &SandboxId) {
         if let Some(record) = self.unreserve(id) {
             // The journal line of such a create says only that no sandbox was created, and a fork
