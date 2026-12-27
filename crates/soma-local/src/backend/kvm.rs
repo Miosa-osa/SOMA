@@ -59,6 +59,7 @@ pub(super) use jailed_volume::{
 use network::BrokerConfiguration;
 use pool::{MachineKey, MachinePool};
 use runtime::Ownership;
+pub(crate) use runtime::await_host_runtime;
 use soma_vmm::sandbox::Session;
 
 pub(crate) use host::host_machine;

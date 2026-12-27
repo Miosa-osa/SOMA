@@ -566,6 +566,8 @@ The volume routes need `SOMA_HOSTD_SOCKET`.
 A host that sets `SOMA_HOSTD_LAUNCH_OWNERSHIP=off` beside it serves them without registering its launches with the daemon.
 A host that sets the socket alone is unchanged: it still registers every launch with the daemon, so a daemon with an empty pool refuses every create there.
 A deployment that wants the volumes only must add the variable to the same unit or drop-in.
+`soma-hostd` settles its ledger before it serves, so `soma-api` waits up to 60 seconds for that socket at its start and binds its listener afterwards.
+A daemon that still does not serve then stops the start with exit status 69, as before.
 
 ## Who may use a durable volume
 

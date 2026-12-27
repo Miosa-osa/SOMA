@@ -73,6 +73,20 @@ pub fn declare_build(build: &soma_version::Build) {
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 pub const fn declare_build(_build: &soma_version::Build) {}
 
+/// Waits until the configured Host Runtime serves, for at most `limit`.
+///
+/// `soma-hostd` settles the Instances of its ledger before it serves, so a service started beside
+/// it calls this before it opens a runtime, which refuses at once when nothing serves. It returns
+/// immediately where no Host Runtime is configured, and it reports nothing: the opening decides.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub fn await_host_runtime(limit: std::time::Duration) {
+    backend::await_host_runtime(limit);
+}
+
+/// Other targets have no Host Runtime to wait for.
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+pub const fn await_host_runtime(_limit: std::time::Duration) {}
+
 /// Creates sterile machine-host processes before a hosted KVM service accepts traffic.
 ///
 /// A sterile host owns no VM or Instance and only removes process creation from Launch latency.

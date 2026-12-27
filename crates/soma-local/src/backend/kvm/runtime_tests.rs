@@ -37,7 +37,7 @@ mod refusal;
 #[path = "runtime/restart_tests.rs"]
 mod restart;
 
-use host::Host;
+pub(super) use host::Host;
 
 /// How long a test waits for the daemon to bind its socket.
 const PATIENCE: Duration = Duration::from_secs(5);

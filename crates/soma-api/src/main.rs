@@ -20,6 +20,8 @@ use options::Options;
 const POOL_WAIT_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long the start waits for every sandbox to confirm its egress denied.
 const EGRESS_RECOVERY_PATIENCE: Duration = Duration::from_secs(30);
+/// How long the start waits for a Host Runtime that is still settling its ledger.
+const HOST_RUNTIME_PATIENCE: Duration = Duration::from_secs(60);
 
 /// The argument the runtime re-enters this executable with to hold one machine.
 ///
@@ -82,6 +84,22 @@ fn start_runner(
         })
 }
 
+/// Binds the listener once the Host Runtime serves or its time is over, or answers the exit status.
+///
+/// Bound after the wait, so that a caller is refused meanwhile rather than left unanswered.
+fn listen(options: &Options) -> Result<TcpListener, i32> {
+    if matches!(
+        options.backend,
+        BackendSelection::Auto | BackendSelection::Kvm
+    ) {
+        soma_local::await_host_runtime(HOST_RUNTIME_PATIENCE);
+    }
+    TcpListener::bind(&options.listen).map_err(|_| {
+        eprintln!("soma-api: could not bind {}", options.listen);
+        74
+    })
+}
+
 fn run() -> i32 {
     // A machine host is not a request this service serves: it becomes the process that holds one
     // sandbox. The runtime starts one by re-entering this executable, so every binary that opens
@@ -133,9 +151,9 @@ fn run() -> i32 {
             return 78;
         }
     };
-    let Ok(listener) = TcpListener::bind(&options.listen) else {
-        eprintln!("soma-api: could not bind {}", options.listen);
-        return 74;
+    let listener = match listen(&options) {
+        Ok(listener) => listener,
+        Err(code) => return code,
     };
     let Ok(config) = LocalRuntimeConfig::discover(
         options.backend,

@@ -12,11 +12,14 @@
 //! heard of it.
 
 mod frame;
+mod ready;
 
 use std::{
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
 };
+
+pub(crate) use ready::await_host_runtime;
 
 use soma::{BackendFailureKind, InstanceId, OperationId};
 use soma_hostd::{
@@ -242,6 +245,9 @@ fn again_if_restarted<T>(
     }
 }
 
+#[cfg(test)]
+#[path = "runtime/ready_tests.rs"]
+mod ready_tests;
 #[cfg(test)]
 #[path = "runtime_tests.rs"]
 pub(super) mod tests;
