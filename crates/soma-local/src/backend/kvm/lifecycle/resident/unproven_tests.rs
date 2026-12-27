@@ -141,7 +141,7 @@ fn dead_name(socket: &Path) {
 #[test]
 fn a_destroy_that_finds_no_host_reclaims_the_jail_the_host_left_unproven() {
     // Its own, because the scratch disks of every test are in one directory.
-    const INSTANCE: &str = "fedcba9876543210fedcba9876543210";
+    const INSTANCE: &str = "5a5b5c5d5a5b5c5d5a5b5c5d5a5b5c5d";
     let cgroup_root = tempfile::tempdir().expect("cgroup root");
     let jail_roots = tempfile::tempdir().expect("jail roots");
     let sockets = tempfile::tempdir().expect("socket directory");
