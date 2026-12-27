@@ -2,7 +2,7 @@
 //!
 //! One facade call moves at most [`soma::MAX_FILE_BYTES`], so a file larger than that is read as
 //! consecutive ranges and written as consecutive ranges. A write never edits its target in place:
-//! it fills a temporary sibling, sets the sibling's mode, and renames it over the target, which
+//! it fills a temporary sibling that has the file's mode, and renames it over the target, which
 //! is what the platform's guest daemon does too, so a concurrent reader sees the old file or the
 //! new one through a file it opened once. A write that fails part way removes its sibling.
 //!
@@ -11,12 +11,12 @@
 //!
 //! Adding to an existing file is the one exception: see `append`.
 
-use soma::{FileAnswer, FileKind, FileOperation, FileRefusal};
+use soma::{FileAnswer, FileOperation, FileRefusal};
 
 use super::{
     GuestFiles, Stop,
     append::{append, never_asked},
-    ask, kind_of,
+    ask,
     staged::Staged,
     stat,
     unchanged::{RECORD, beginning, still_begins_with},
@@ -25,8 +25,6 @@ use crate::runner::files::path::GuestPath;
 
 /// The most one facade call moves.
 pub(super) const TRANSFER: usize = soma::MAX_FILE_BYTES;
-/// The mode a written file ends with when the call names none, as on the platform.
-const DEFAULT_FILE_MODE: u32 = 0o644;
 
 /// Which part of a file a ranged read asks for.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -50,7 +48,7 @@ pub(crate) struct SliceRead {
 pub(crate) struct Written {
     /// Add to the end of an existing file rather than replace it.
     pub(crate) append: bool,
-    /// The permission bits a file this write creates gets.
+    /// The permission bits the file gets, unless this write adds to an existing one.
     pub(crate) mode: Option<u32>,
 }
 
@@ -162,24 +160,10 @@ pub(crate) fn write(
             Err(stop) => return Err(stop),
         }
     }
-    let existing = if how.mode.is_some() && !how.append {
-        kind_of(guest, path)?
-    } else {
-        None
-    };
-    // The mode applies to a file this write brings into being, as the platform's contract says;
-    // replacing an existing file leaves it at the default, as the platform's guest daemon does.
-    let mode = match (existing, how.mode) {
-        (None, Some(mode)) => mode,
-        _ => DEFAULT_FILE_MODE,
-    };
-    if existing == Some(FileKind::Directory) {
-        return Err(Stop::Refused(FileRefusal::WrongKind));
-    }
-    let mut staged = Staged::begin(guest, path.clone())?;
+    let mut staged = Staged::begin(guest, path.clone(), how.mode)?;
     let published = staged
         .append(guest, contents)
-        .and_then(|()| staged.settle(guest, mode))
+        .and_then(|()| staged.make(guest))
         .and_then(|()| {
             staged.publish(guest).map_err(|stop| match stop {
                 // A guest that refuses the rename did not do it.

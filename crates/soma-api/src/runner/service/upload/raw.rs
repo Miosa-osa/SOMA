@@ -50,7 +50,7 @@ impl Runner {
         let (streamed, whole) = (request.streamed.clone(), request.body.clone());
         to_its_end(FileCall::RawUpload, async move {
             let staged = held
-                .on_guest(move |guest| Staged::begin(guest, target))
+                .on_guest(move |guest| Staged::begin(guest, target, None))
                 .await?;
             let mut writing = Writing::new(destination, staged);
             let chunks = streamed.as_ref().and_then(StreamedBody::take);

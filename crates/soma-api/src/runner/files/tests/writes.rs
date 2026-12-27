@@ -4,7 +4,11 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::json;
 
 use super::{MemoryGuest, code, leftover_temporaries, perform, perform_bytes};
-use crate::runner::files::FileCall;
+use crate::runner::files::{
+    FileCall,
+    guest::{self, Written},
+    path::GuestPath,
+};
 
 fn write(guest: &mut MemoryGuest, body: &serde_json::Value) -> (u16, serde_json::Value) {
     perform(guest, FileCall::Write, None, &body.to_string())
@@ -30,7 +34,17 @@ fn a_write_replaces_the_file_through_a_temporary_sibling() {
     assert_eq!(guest.file("/workspace/a.txt"), Some(&b"new"[..]));
     assert_eq!(guest.mode("/workspace/a.txt"), Some(0o644));
     assert!(leftover_temporaries(&guest).is_empty());
-    assert_eq!(guest.log, ["mkdir", "write_range", "chmod", "rename"]);
+    assert_eq!(
+        guest.log,
+        [
+            "stat",
+            "mkdir",
+            "write_range",
+            "chmod",
+            "write_range",
+            "rename"
+        ]
+    );
 }
 
 #[test]
@@ -62,8 +76,8 @@ fn a_file_larger_than_one_transfer_is_written_in_ranges_and_reads_back_identical
             .iter()
             .filter(|name| **name == "write_range")
             .count(),
-        3,
-        "nine mebibytes and a little are three transfers"
+        4,
+        "nine mebibytes and a little are three transfers, into a sibling made empty first"
     );
     guest.log.clear();
 
@@ -110,24 +124,46 @@ fn base64_content_may_also_arrive_as_content_with_an_encoding() {
 }
 
 #[test]
-fn a_mode_applies_only_to_a_file_the_write_creates() {
+fn a_written_file_has_the_requested_mode_or_the_one_it_had() {
     let mut guest = MemoryGuest::default();
-    write(
-        &mut guest,
-        &json!({"path": "/tmp/new", "content": "x", "mode": "0600"}),
-    );
-    assert_eq!(guest.mode("/tmp/new"), Some(0o600));
+    for (path, had, requested, mode) in [
+        ("/tmp/new", None, None, 0o644),
+        ("/tmp/new-secret", None, Some("0600"), 0o600),
+        ("/tmp/script", Some(0o755), None, 0o755),
+        ("/tmp/secret", Some(0o644), Some("0600"), 0o600),
+    ] {
+        if let Some(had) = had {
+            guest.seed_file(path, b"old");
+            guest.set_mode(path, had);
+        }
+        let mut body = json!({"path": path, "content": "new"});
+        if let Some(requested) = requested {
+            body["mode"] = json!(requested);
+        }
+        assert_eq!(write(&mut guest, &body).0, 201);
+        assert_eq!(guest.file(path), Some(&b"new"[..]));
+        assert_eq!(guest.mode(path), Some(mode), "{path}");
+    }
+}
 
-    guest.seed_file("/tmp/old", b"x");
-    write(
-        &mut guest,
-        &json!({"path": "/tmp/old", "content": "y", "mode": "0600"}),
-    );
-    assert_eq!(
-        guest.mode("/tmp/old"),
-        Some(0o644),
-        "as the platform's daemon replaces it"
-    );
+/// A write of several transfers takes a while, and its sibling is there to be read meanwhile.
+#[test]
+fn a_private_file_is_private_before_it_holds_a_byte() {
+    let mut guest = MemoryGuest {
+        // The look, the directory, the empty sibling and its mode; the bytes never arrive.
+        answers_left: Some(4),
+        ..MemoryGuest::default()
+    };
+    let how = Written {
+        append: false,
+        mode: Some(0o600),
+    };
+    let path = GuestPath::admit("/tmp/secret").expect("a path");
+    guest::write(&mut guest, &path, b"x", how).expect_err("the sandbox is gone");
+    let left = leftover_temporaries(&guest);
+    assert_eq!(left.len(), 1);
+    assert_eq!(guest.mode(&left[0]), Some(0o600));
+    assert_eq!(guest.file(&left[0]), Some(&b""[..]));
 }
 
 #[test]

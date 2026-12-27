@@ -3,8 +3,8 @@
 //! The body is read chunk by chunk from the transport. Its file part's bytes are gathered into
 //! transfers and each transfer is written into a temporary sibling of the destination on a
 //! facade lease of its own, overlapping one in-flight guest write with reading the next transfer
-//! from the network. Once the body has ended at its closing delimiter the sibling is given its
-//! mode and renamed over the destination; anything that stops the upload first waits for any
+//! from the network. Once the body has ended at its closing delimiter the sibling is renamed
+//! over the destination; anything that stops the upload first waits for any
 //! in-flight transfer, discards the sibling, and leaves the destination as it was.
 //!
 //! An upload's task reaches its end whether or not its request is still there
@@ -40,8 +40,6 @@ use writing::Writing;
 
 /// The bytes gathered before one facade call writes them.
 pub(super) const TRANSFER: usize = soma::MAX_FILE_BYTES;
-/// The mode an uploaded file ends with, as on the platform.
-const UPLOADED_MODE: u32 = 0o644;
 
 /// Why an upload stopped before its file was published.
 pub(super) enum Failed {
@@ -145,7 +143,7 @@ impl Hold {
             Step::Begin(destination) => {
                 let target = destination.target.clone();
                 let staged = self
-                    .on_guest(move |guest| Staged::begin(guest, target))
+                    .on_guest(move |guest| Staged::begin(guest, target, None))
                     .await?;
                 *writing = Some(Writing::new(destination, staged));
                 Ok(())
@@ -174,7 +172,7 @@ impl Hold {
             Ok(()) => {
                 let mut staged = file.staged.clone();
                 self.on_guest(move |guest| {
-                    staged.settle(guest, UPLOADED_MODE)?;
+                    staged.make(guest)?;
                     staged.publish(guest)
                 })
                 .await

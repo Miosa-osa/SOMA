@@ -67,6 +67,13 @@ impl MemoryGuest {
         }
     }
 
+    pub(crate) fn set_mode(&mut self, path: &str, to: u32) {
+        match self.nodes.get_mut(path) {
+            Some(Node::File { mode, .. } | Node::Directory { mode }) => *mode = to,
+            None => panic!("nothing is at {path}"),
+        }
+    }
+
     pub(crate) fn seed_file(&mut self, path: &str, bytes: &[u8]) {
         self.seed_directory(parent(path));
         self.nodes.insert(

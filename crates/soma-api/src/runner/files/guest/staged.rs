@@ -2,31 +2,57 @@
 //!
 //! A JSON write fills its sibling in one call; an upload fills it as the body arrives, one
 //! transfer at a time, with the network between them. Both publish the same way: the sibling is
-//! given its mode and renamed over the target, so a reader sees the old file or the new one, and
-//! a write that stops part way leaves the target as it was once its sibling is discarded.
+//! made with its mode, filled, and renamed over the target, so a reader sees the old file or the
+//! new one, and a write that stops part way leaves the target as it was once its sibling is
+//! discarded.
+
+use soma::{FileKind, FileRefusal};
 
 use super::{
-    GuestFiles, Stop, make_directory, remove, rename, set_mode,
+    GuestFiles, Stat, Stop, make_directory, remove, rename, set_mode, stat,
     transfer::{temporary_name, write_ranges},
 };
 use crate::runner::files::path::GuestPath;
+
+/// The mode a file gets when the call names none and there is no file to take it from.
+const DEFAULT_FILE_MODE: u32 = 0o644;
 
 /// One sibling being filled.
 #[derive(Clone, Debug)]
 pub(crate) struct Staged {
     temporary: GuestPath,
     target: GuestPath,
-    /// How much of the sibling is filled; the write at zero is the one that creates it.
+    mode: u32,
+    /// Whether the sibling is there, empty and with its mode.
+    made: bool,
+    /// How much of the sibling is filled.
     written: u64,
 }
 
 impl Staged {
     /// Makes the target's directory and names the sibling the bytes will fill.
-    pub(crate) fn begin(guest: &mut dyn GuestFiles, target: GuestPath) -> Result<Self, Stop> {
+    ///
+    /// The file gets `mode`, or else the one of the file it replaces.
+    pub(crate) fn begin(
+        guest: &mut dyn GuestFiles,
+        target: GuestPath,
+        mode: Option<u32>,
+    ) -> Result<Self, Stop> {
+        let replaced = match stat(guest, &target) {
+            Ok(Stat {
+                kind: FileKind::Directory,
+                ..
+            }) => return Err(Stop::Refused(FileRefusal::WrongKind)),
+            Ok(found) => (found.kind == FileKind::File).then_some(found.mode),
+            Err(Stop::Refused(FileRefusal::NotFound)) => None,
+            Err(stop) => return Err(stop),
+        };
         make_directory(guest, &target.parent())?;
         Ok(Self {
             temporary: target.sibling(&temporary_name()),
             target,
+            mode: mode.or(replaced).unwrap_or(DEFAULT_FILE_MODE),
+            made: false,
             written: 0,
         })
     }
@@ -36,17 +62,20 @@ impl Staged {
         if bytes.is_empty() {
             return Ok(());
         }
-        let create = self.written == 0;
-        write_ranges(guest, &self.temporary, &mut self.written, bytes, create)
+        self.make(guest)?;
+        write_ranges(guest, &self.temporary, &mut self.written, bytes, false)
     }
 
-    /// Makes the sibling ready to publish: it exists, also when no byte was written, with `mode`.
-    pub(crate) fn settle(&mut self, guest: &mut dyn GuestFiles, mode: u32) -> Result<(), Stop> {
-        if self.written == 0 {
-            // An empty file is still a file: the sibling is created with no bytes in it.
+    /// Creates the sibling if it is not there yet, with its mode and no bytes.
+    ///
+    /// The mode is set before the first byte, so nobody it keeps out can read what is written.
+    pub(crate) fn make(&mut self, guest: &mut dyn GuestFiles) -> Result<(), Stop> {
+        if !self.made {
             write_ranges(guest, &self.temporary, &mut self.written, &[], true)?;
+            set_mode(guest, &self.temporary, self.mode)?;
+            self.made = true;
         }
-        set_mode(guest, &self.temporary, mode)
+        Ok(())
     }
 
     /// Renames the sibling over the target, the one step that changes it; returns the file's size.
