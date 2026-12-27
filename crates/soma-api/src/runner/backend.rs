@@ -1,7 +1,7 @@
 use std::{
     fmt::Write as _,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -52,7 +52,7 @@ pub struct Backend {
     turn: Option<Arc<TurnPermit>>,
     /// The runner's place for a create every call on this backend holds as long, when it is
     /// one that starts a machine.
-    create: Option<Arc<OwnedSemaphorePermit>>,
+    create: Option<Arc<Mutex<Option<OwnedSemaphorePermit>>>>,
     /// The hold on its sandbox every call on this backend keeps as long.
     held: Option<Arc<Held>>,
     /// The request the file changes made on this backend are for.
@@ -128,8 +128,16 @@ impl Backend {
     #[must_use]
     pub fn starting(&self, place: OwnedSemaphorePermit) -> Self {
         Self {
-            create: Some(Arc::new(place)),
+            create: Some(Arc::new(Mutex::new(Some(place)))),
             ..self.clone()
+        }
+    }
+
+    /// Gives the place of [`Self::starting`] back before the call that holds it has ended, for a
+    /// call that goes on with something else once the machine it started is up.
+    pub fn started(&self) {
+        if let Some(place) = &self.create {
+            drop(place.lock().unwrap_or_else(PoisonError::into_inner).take());
         }
     }
 

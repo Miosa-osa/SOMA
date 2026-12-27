@@ -104,6 +104,7 @@ impl Runner {
         let sandboxes = std::sync::Arc::clone(&self.sandboxes);
         let owned = prepared.id.clone();
         let backend = prepared.backend.clone();
+        let starting = backend.clone();
         let produced = self.owing(&principal.key.tenant_id, Length::Open);
         let before = produced.clone();
         let work = async move {
@@ -138,6 +139,7 @@ impl Runner {
                     let Some(commanded) = sandboxes.confirm_commanded(&owned) else {
                         return Err(abandoned_launch(facade, &owned));
                     };
+                    starting.started();
                     let started = Instant::now();
                     let outcome = facade.execute(request);
                     let run = Some((started.elapsed(), outcome));

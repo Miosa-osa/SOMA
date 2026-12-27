@@ -15,7 +15,8 @@
 //! tenant's few places for endings, apart from the work it ends.
 //!
 //! A create, a restore and a fork start a machine, and take one of the runner's own places for
-//! creates instead: see [`Runner::starting`].
+//! creates instead: see [`Runner::starting`]. A create that also runs a command holds a facade
+//! for as long as the command runs, so it takes a place of its tenant's as well.
 //!
 //! The reaper and the egress sweep are the runner's own work and take no tenant's place. The
 //! reaper destroys one sandbox at a time, so it holds one facade at most. The sweep holds at
@@ -79,6 +80,18 @@ impl Runner {
     pub(super) fn starting(&self) -> Option<Backend> {
         let place = Arc::clone(&self.admission).try_acquire_owned().ok()?;
         Some(self.backend.starting(place))
+    }
+
+    /// `backend` with one of the tenant's places taken as well, for a create that goes on to run
+    /// a command on the machine it started.
+    pub(super) fn running_on(
+        backend: &Backend,
+        principal: &Principal,
+        instance: &InstanceId,
+    ) -> Result<Backend, Box<RunnerResponse>> {
+        backend
+            .admitted(&principal.key.tenant_id, instance, TurnUse::Work)
+            .map_err(|busy| Box::new(RunnerResponse::platform(&over_share(&busy))))
     }
 
     /// The backend a request for the loopback handler is served on: one with a place taken when

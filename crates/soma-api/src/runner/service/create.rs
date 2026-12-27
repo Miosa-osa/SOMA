@@ -89,7 +89,7 @@ impl Runner {
             }
         };
         let project = params.project_id.clone();
-        let Some(backend) = self.starting() else {
+        let Some(mut backend) = self.starting() else {
             return with_journal(
                 RunnerResponse::runtime_busy(),
                 journal(429, None, project).map(|mut entry| {
@@ -98,6 +98,19 @@ impl Runner {
                 }),
             );
         };
+        let id = SandboxId::mint(self.config.host_tag);
+        // Its command holds a facade for as long as any other does, so it is counted as one.
+        if params.run.is_some()
+            && let Some(instance) = id.instance_id()
+        {
+            match Self::running_on(&backend, principal, &instance) {
+                Ok(counted) => backend = counted,
+                Err(refusal) => {
+                    let status = refusal.status;
+                    return with_journal(*refusal, journal(status, None, project));
+                }
+            }
+        }
         // The tenant's share on this runner is one atomic counter (contract C3).
         if !principal.tenant.admit() {
             return with_journal(
@@ -108,7 +121,6 @@ impl Runner {
                 }),
             );
         }
-        let id = SandboxId::mint(self.config.host_tag);
         let owner = Owner {
             tenant_id: principal.key.tenant_id.clone(),
             key_id: Some(principal.key.key_id.clone()),

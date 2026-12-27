@@ -177,6 +177,43 @@ async fn commands_and_forwarded_calls_are_held_to_the_tenants_share_of_the_pool(
     }
 }
 
+/// A create that runs a command holds its facade until the command has ended. It was counted
+/// among the creates only, so one tenant's held every facade and every place for a create.
+#[tokio::test(flavor = "multi_thread")]
+async fn creates_that_run_a_command_are_held_to_the_tenants_share_of_the_pool() {
+    let engine = Arc::new(Engine::default());
+    let (runner, neighbour) = runner_with_a_neighbour(&engine).await;
+    let places = runner.admission.available_permits();
+    *engine.exec_delay.lock().expect("delay") = HELD;
+
+    let creates: Vec<_> = (0..WORKERS)
+        .map(|_| {
+            let body = r#"{"run":{"command":"sleep 1"}}"#;
+            let path = "/api/v1/sandboxes".to_owned();
+            spawned(&runner, http::Method::POST, path, body)
+        })
+        .collect();
+    while engine.execs.load(Ordering::SeqCst) < PER_TENANT {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(HELD / 4).await;
+    assert_eq!(runner.admission.available_permits(), places, "all are up");
+    *engine.exec_delay.lock().expect("delay") = Duration::ZERO;
+    neighbour_runs_a_command(&runner, &neighbour).await;
+
+    let mut refused = 0;
+    for create in creates {
+        let answer = create.await.expect("a create is answered");
+        if answer.status == 429 {
+            assert_eq!(code(&answer), "TENANT_BUSY");
+            refused += 1;
+        } else {
+            assert_eq!(answer.status, 201);
+        }
+    }
+    assert_eq!(refused, WORKERS - PER_TENANT);
+}
+
 /// A pause, a checkpoint, an inspection and an egress close take no turn at the sandbox, but
 /// each asks the machine's host, which answers nothing else while it runs a command. Before
 /// the runner counted them, as many of them as the pool has facades held every one for as long
