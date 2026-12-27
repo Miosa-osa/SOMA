@@ -39,7 +39,7 @@ async fn pause_resume_and_get_state_round_trip_on_runner() {
     assert_eq!(initial.status, 200);
     let initial_body = body_of(&initial);
     assert_eq!(initial_body["state"], "running");
-    assert_eq!(initial_body["result"]["state"], "running");
+    assert_eq!(initial_body["result"]["state"], "ready");
 
     let paused = call(
         &runner,
@@ -84,7 +84,9 @@ async fn pause_resume_and_get_state_round_trip_on_runner() {
     )
     .await;
     assert_eq!(inspected_running.status, 200);
-    assert_eq!(body_of(&inspected_running)["state"], "running");
+    let inspected_running_body = body_of(&inspected_running);
+    assert_eq!(inspected_running_body["state"], "running");
+    assert_eq!(inspected_running_body["result"]["state"], "ready");
 }
 
 #[tokio::test]

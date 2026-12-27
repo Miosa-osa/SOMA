@@ -95,6 +95,7 @@ impl Runner {
             Ok((Ok(snapshot), call)) => {
                 timing.call = call;
                 let state = state_word(snapshot.state);
+                let result_state = envelope_state_word(snapshot.state);
                 self.sandboxes
                     .set_paused(&id, snapshot.state == MachineState::Paused);
                 let body = public_wire::encode(&InspectResponse {
@@ -106,7 +107,7 @@ impl Runner {
                         id: id.as_str(),
                         instance_id: &snapshot.instance_id,
                         reason: snapshot.stopped_reason(),
-                        state,
+                        state: result_state,
                     },
                     state,
                 });
@@ -238,6 +239,18 @@ impl Runner {
 const fn state_word(state: MachineState) -> &'static str {
     match state {
         MachineState::Ready => "running",
+        MachineState::Paused => "paused",
+        MachineState::Stopping => "stopping",
+        MachineState::Stopped => "stopped",
+    }
+}
+
+/// C2b `soma.api.v1` envelope state word inside `result.state` for `sandbox.get`.
+/// Existing runner SDKs (`@miosa/sdk` `SomaSandboxGetResult` and `@computesdk/miosa`
+/// `waitForRunnerReady`) poll `result.state === "ready"`, matching `/v1/sandboxes/{id}`.
+const fn envelope_state_word(state: MachineState) -> &'static str {
+    match state {
+        MachineState::Ready => "ready",
         MachineState::Paused => "paused",
         MachineState::Stopping => "stopping",
         MachineState::Stopped => "stopped",
