@@ -148,9 +148,9 @@ impl Workload for CheckpointResidentProcess {
 
         let instance_id = self.instance_id;
         exercise_resident(machine, session, |machine, marker| {
-            let mut state = tempfile::tempfile().expect("private state target");
-            let mut memory = tempfile::tempfile().expect("private memory target");
-            let overlay = tempfile::tempfile().expect("private overlay target");
+            let mut state = crate::x86_64_sandbox_boot_sparse::private_target();
+            let mut memory = crate::x86_64_sandbox_boot_sparse::private_target();
+            let overlay = crate::x86_64_sandbox_boot_sparse::private_target();
             let started = std::time::Instant::now();
             let manifest = capture_checkpoint(
                 machine,

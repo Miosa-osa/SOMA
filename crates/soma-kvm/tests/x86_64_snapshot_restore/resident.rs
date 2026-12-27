@@ -17,7 +17,7 @@ pub use fork::verify as verify_fork;
 
 use crate::{
     x86_64_sandbox_boot_session as session,
-    x86_64_sandbox_boot_sparse::clone_head,
+    x86_64_sandbox_boot_sparse::{clone_head, private_target},
     x86_64_snapshot_restore_fixture::{self, Fixture},
     x86_64_snapshot_restore_instance::{self as instance, command},
     x86_64_snapshot_restore_workload::{Session, Workload, execute},
@@ -104,9 +104,9 @@ impl Workload for Capture<'_> {
         let output = String::from_utf8_lossy(&output.stdout);
         let original = Sample::parse(&output).expect("source process sample");
 
-        let state = tempfile::tempfile().expect("state");
-        let memory = tempfile::tempfile().expect("memory");
-        let overlay = tempfile::tempfile().expect("overlay");
+        let state = private_target();
+        let memory = private_target();
+        let overlay = private_target();
         let manifest = capture_checkpoint(
             machine,
             &CheckpointRequest {

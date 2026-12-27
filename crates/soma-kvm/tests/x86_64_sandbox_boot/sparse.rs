@@ -22,7 +22,7 @@ use std::{
     io::{self, Seek as _, SeekFrom},
     os::{
         fd::AsRawFd as _,
-        unix::fs::{FileExt as _, MetadataExt as _},
+        unix::fs::{FileExt as _, MetadataExt as _, PermissionsExt as _},
     },
     path::Path,
 };
@@ -98,6 +98,21 @@ pub fn clone_head(template: &File, path: &Path) -> File {
     head.seek(SeekFrom::Start(0))
         .expect("rewind the private head");
     head
+}
+
+/// An unlinked file only its owner may open, which is what a checkpoint asks of its targets.
+///
+/// `tempfile` leaves the mode to the umask.
+///
+/// # Panics
+///
+/// Panics when the file cannot be created.
+#[allow(dead_code, reason = "only the restore tests take checkpoints")]
+pub fn private_target() -> File {
+    let file = tempfile::tempfile().expect("create a checkpoint target");
+    file.set_permissions(fs::Permissions::from_mode(0o600))
+        .expect("make the checkpoint target private");
+    file
 }
 
 #[cfg(test)]
