@@ -177,6 +177,7 @@ The fixed-memory contracts 5 to 7 reach 32 GiB and 16 vCPUs and have no memory d
 This needs a new machine contract with the memory device and a 32 GiB ceiling, and the compiler profiles that select it, with and without the durable volume.
 The placement code already admits it: `memory_layout::HotplugRegion` places a region of up to 64 GiB above the RAM.
 What only a KVM host can show is that the guest kernel of that contract onlines blocks in a region that starts above 4 GiB and spans up to 28 GiB, that an unplugged region costs nothing in dirty tracking and in a snapshot, and that a grow to the ceiling, a checkpoint and a resume all hold.
+MySQL 8 is one reason to carry the cache geometry: it crashes while it starts on contracts below 6, which report cache lines of 1 byte, and starts on contract 7.
 Decide the contract's vCPU limit, whether it also carries the cache geometry and network offloads of contracts 6 and 7, and whether a grow is admitted against host memory, which nothing does for a start today.
 
 ### Build a guest kernel for more than 8 vCPUs
