@@ -38,6 +38,7 @@ impl Live {
             cpu_limit: 1,
             cpu_tier: soma::CpuTier::Shared,
             memory_mib: 512,
+            given_mib: 512,
             windowed: false,
         }
     }

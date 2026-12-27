@@ -61,6 +61,8 @@ pub(super) struct Live {
     pub(super) cpu_tier: soma::CpuTier,
     /// The memory the machine booted with, in MiB.
     pub(super) memory_mib: u64,
+    /// The memory the machine was last given in all, in MiB.
+    pub(super) given_mib: u64,
     /// Whether this machine holds a bundle whose egress may be opened and closed.
     pub(super) windowed: bool,
 }
@@ -249,6 +251,7 @@ impl KvmBackend {
             cpu_limit,
             cpu_tier: tuning.cpu_tier,
             memory_mib: boot_mib,
+            given_mib: shape.memory_mib(),
             windowed,
         });
         scratch_guard.disarm();

@@ -120,9 +120,8 @@ pub(super) fn serve_machine(
         super::warm::warm(&mut backend, &instance);
     }
     let _ignored = std::fs::remove_file(guest_end::shutdown_marker(socket));
-    let mut restart = |backend: &mut KvmBackend, workspace| {
-        restart::relaunch(backend, request, prepared, workspace).is_ok()
-    };
+    let mut restart =
+        |backend: &mut KvmBackend, had| restart::relaunch(backend, request, prepared, had).is_ok();
     answer_until_released(listener, socket, &mut backend, (request, &mut restart))
 }
 

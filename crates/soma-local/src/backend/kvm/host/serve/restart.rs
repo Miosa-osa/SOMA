@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use soma::{BackendFailureKind, InstanceId};
+use soma::{BackendFailureKind, InstanceId, MachineShape};
 use soma_generation::generation_manifest::PersistenceBinding;
 
 use super::super::{Launched, jail_record, wire::LaunchWire};
@@ -11,13 +11,21 @@ use crate::backend::kvm::{
     KvmBackend,
     lifecycle::{Force, LaunchExtras, workspace::Workspace},
     prepared::PreparedGeneration,
+    resize::Size,
     runtime::SOCKET_VARIABLE,
     scratch_volume,
 };
 
-/// Starts the machine again, with the workspace it had when its guest restarted it, and says
-/// whether it did.
-pub(super) type Restart<'a> = &'a mut dyn FnMut(&mut KvmBackend, Workspace) -> bool;
+/// What a machine had when its guest restarted it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Had {
+    workspace: Workspace,
+    /// None when the machine is no longer there to say.
+    size: Option<Size>,
+}
+
+/// Starts the machine again with what it had, and says whether it did.
+pub(super) type Restart<'a> = &'a mut dyn FnMut(&mut KvmBackend, Had) -> bool;
 
 /// Whether a machine launched by `request` is started again when its guest restarts it.
 ///
@@ -50,13 +58,16 @@ pub(super) fn machine_ended(
     };
     // What this process saw of a guest it held itself, so the next machine starts without it.
     let _taken = soma_vmm::sandbox::guest_end::take_observed();
-    // The release forgets the machine, and with it what its workspace is.
-    let workspace = backend.current_workspace(instance);
+    // The release forgets the machine, and with it what its workspace is and how large it was.
+    let had = Had {
+        workspace: backend.current_workspace(instance),
+        size: backend.live_for(instance).map(|live| live.size()),
+    };
     if jail_record::release(backend, instance, Force::ToStartAgain, socket).is_err() {
         scratch_volume::remove(instance);
         return false;
     }
-    if !restart(backend, workspace) {
+    if !restart(backend, had) {
         scratch_volume::remove(instance);
         jail_record::note_left(socket);
         return false;
@@ -87,7 +98,7 @@ fn fresh_operation_id() -> Result<soma::OperationId, BackendFailureKind> {
 }
 
 /// Starts the same Instance again after the guest restarted it: a fresh boot of the same
-/// Generation with the same shape and the workspace it had, never the checkpoint or suspension it
+/// Generation with the size and the workspace it had, never the checkpoint or suspension it
 /// may first have come from, which would undo everything since.
 ///
 /// # Errors
@@ -97,13 +108,13 @@ pub(super) fn relaunch(
     backend: &mut KvmBackend,
     request: &LaunchWire,
     prepared: &PreparedGeneration,
-    workspace: Workspace,
+    had: Had,
 ) -> Result<Launched, BackendFailureKind> {
     let socket = std::env::var_os(SOCKET_VARIABLE).map(PathBuf::from);
     let extras = extras(
         request,
         &prepared.manifest.persistence,
-        workspace,
+        had.workspace,
         socket.as_deref(),
     )
     .inspect_err(|kind| {
@@ -111,17 +122,26 @@ pub(super) fn relaunch(
             "soma: a restarted guest is not started again, its workspace is refused: {kind:?}"
         );
     })?;
+    let shape = resized(&request.shape, had.size)?;
     let operation = fresh_operation_id()?;
     backend.begin_operation(&operation);
     backend
-        .launch_resident(
-            &operation,
-            &request.instance_id,
-            prepared,
-            &request.shape,
-            extras,
-        )
+        .launch_resident(&operation, &request.instance_id, prepared, &shape, extras)
         .map_err(|failure| failure.kind())
+}
+
+/// The shape to start the machine again with: the launched one, at the size it had last. Its caller
+/// was answered that size, and records and bills it.
+fn resized(
+    launched: &MachineShape,
+    size: Option<Size>,
+) -> Result<MachineShape, BackendFailureKind> {
+    let Some(size) = size else {
+        return Ok(launched.clone());
+    };
+    MachineShape::new(size.vcpus, size.memory_mib, launched.storage_mib())
+        .map(|shape| shape.with_capabilities(launched.capabilities().clone()))
+        .map_err(|_| BackendFailureKind::Unavailable)
 }
 
 /// What the machine is started again with: the workspace it has now, never the volume `request`
@@ -153,7 +173,10 @@ mod tests {
     use soma::{BackendFailureKind, InstanceId, VolumeAttachment};
     use soma_jail::ControlSocket;
 
-    use super::{KvmBackend, PersistenceBinding, Workspace, extras, machine_ended, scratch_volume};
+    use super::{
+        Had, KvmBackend, PersistenceBinding, Workspace, extras, machine_ended, resized,
+        scratch_volume,
+    };
     use crate::backend::kvm::{
         Role,
         held::Held,
@@ -206,10 +229,13 @@ mod tests {
             let held = Held::Jailed(Box::new(Jailed::for_test(supervisor)));
             backend.live = Some(Live::for_test(&instance, held));
             let mut asked = None;
-            let mut restart = |backend: &mut KvmBackend, workspace: Workspace| {
+            let mut restart = |backend: &mut KvmBackend, had: Had| {
                 assert!(backend.live.is_none(), "the old machine is released first");
-                let named = workspace.attachment(&instance, 1, None).expect("a disk");
-                asked = Some((workspace, std::fs::read(named.path).expect("read")));
+                let named = had
+                    .workspace
+                    .attachment(&instance, 1, None)
+                    .expect("a disk");
+                asked = Some((had.workspace, std::fs::read(named.path).expect("read")));
                 started
             };
             let socket = directory.path().join("host.sock");
@@ -225,6 +251,39 @@ mod tests {
             );
         }
         scratch_volume::remove(&instance);
+    }
+
+    /// Its caller was answered the size of the resize, and records and bills it.
+    #[test]
+    fn a_restart_keeps_the_size_of_a_live_resize() {
+        let directory = tempfile::tempdir().expect("directory");
+        let instance = InstanceId::new("c8".repeat(16)).expect("instance");
+        let launched = launch_wire(true).shape;
+        let (supervisor, _far) = ControlSocket::pair().expect("pair");
+        let mut backend = KvmBackend::owned_as(Role::MachineHost, None, Some("off".as_ref()))
+            .expect("a backend that registers nothing");
+        let held = Held::Jailed(Box::new(Jailed::for_test(supervisor)));
+        let mut live = Live::for_test(&instance, held);
+        live.cpu_limit = launched.vcpu_count() + 1;
+        live.given_mib = launched.memory_mib() + 2048;
+        let size = live.size();
+        backend.live = Some(live);
+        let mut asked = None;
+        let mut restart = |_: &mut KvmBackend, had: Had| {
+            asked = Some(resized(&launched, had.size).expect("a shape"));
+            true
+        };
+        let socket = directory.path().join("host.sock");
+
+        machine_ended(&mut backend, &socket, &instance, Some(&mut restart));
+
+        let asked = asked.expect("a restart");
+        assert_eq!(
+            (asked.vcpu_count(), asked.memory_mib()),
+            (size.vcpus, size.memory_mib)
+        );
+        assert_eq!(asked.storage_mib(), launched.storage_mib());
+        assert_eq!(asked.capabilities(), launched.capabilities());
     }
 
     #[test]

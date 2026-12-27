@@ -142,6 +142,7 @@ fn jailed_backend_with_pid(
         cpu_limit: 2,
         cpu_tier: soma::CpuTier::Shared,
         memory_mib: 1024,
+        given_mib: 1024,
         windowed: false,
     });
     (backend, worker)

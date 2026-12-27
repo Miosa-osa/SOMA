@@ -130,6 +130,8 @@ A machine launched by a restore, a fork or a resume is therefore not started aga
 Neither is a machine whose workspace volume was detached while it ran ([ADR 0098](0098-volume-destroy-names-its-instance-and-launch-ownership-switch.md)).
 The host releases such a machine and ends, and the sandbox reads as lost, whether or not it was asked to stay.
 A durable volume keeps its data, and a new restore of the checkpoint or a create starts the sandbox again.
+The Instance starts at the CPU count and the memory it had last, so a restart keeps a live resize whose size its caller was answered.
+As first built it started at the size it was launched with.
 Whether a restart should bring back the disk the machine had is not decided.
 
 Any identified caller may set it, as any identified caller may create a sandbox: the machine still counts against capacity, and its record is still listed, stopped and destroyed like any other.
@@ -266,6 +268,7 @@ No test flushes a guest with much unwritten data, delays a disk of the host, kee
 The tests cover the request path, the pool claim, the idle decision, the wire frame, the revision and the refusal mapping, on a host without `/dev/kvm`.
 `a_host_ends_with_its_dead_worker` and `a_host_asked_to_stay_ends_with_its_dead_worker_too` in `crates/soma-local/src/backend/kvm/host/serve/worker_tests.rs` drive the serve loop and its watcher over a child process that lives and is then killed.
 `only_a_machine_that_was_given_no_saved_disk_is_started_again` in the same file holds which machines a guest restart ends.
+`a_restart_keeps_the_size_of_a_live_resize` in `crates/soma-local/src/backend/kvm/host/serve/restart.rs` holds the size it is started with, and no virtual machine.
 `a_refused_inspection_of_a_dead_machine_returns_once_its_host_cannot_be_found` in the same file holds the order in which an inspection ends one, and `an_inspection_leaves_a_running_machine_that_stopped_answering` that it ends no running one.
 That test also holds what the other requests to such a machine answer.
 `only_an_operation_that_ended_a_ready_machine_loses_it` in `crates/soma-vmm/src/tests/pause.rs` holds which failures end a worker, over a test platform; the exit itself needs a machine that reached Ready, so no test here runs it.

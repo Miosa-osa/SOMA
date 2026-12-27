@@ -16,7 +16,9 @@ pub(in crate::backend::kvm) mod burst;
 mod capture;
 mod link;
 mod memory;
+mod size;
 use crate::{CpuResize, DimensionState, ResizeFailure, ResizeOutcome, ResizeRequest};
+pub(super) use size::Size;
 
 /// Names the delegated cgroup2 subtree live limits are created under for an unjailed host.
 pub(super) const CGROUP_ROOT: &str = "SOMA_JAIL_CGROUP_ROOT";
@@ -53,6 +55,7 @@ impl KvmBackend {
                 &mut std::thread::sleep,
             ),
         };
+        live.take_given(&memory);
         Ok(ResizeOutcome {
             host_pid,
             cpu,
