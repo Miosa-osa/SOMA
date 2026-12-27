@@ -9,6 +9,10 @@
 //! A target that is a symbolic link is the exception, because a rename would replace the link and
 //! leave the file it names as it was. The sibling is then copied into that file, which is not
 //! atomic, but starts only once the whole content is in the guest.
+//!
+//! So is a file that will not be readable for everyone. The sibling belongs to the guest agent's
+//! user, and the guest neither reports an owner nor sets one, so a rename would lock the file's
+//! owner out of it.
 
 use soma::{FileAnswer, FileKind, FileOperation, FileRefusal};
 
@@ -21,16 +25,19 @@ use crate::runner::files::path::GuestPath;
 /// The mode a file gets when the call names none and there is no file to take it from.
 const DEFAULT_FILE_MODE: u32 = 0o644;
 
-/// The mode of a sibling that is copied through a link and never published itself. The guest does
-/// not say what mode the file behind the link has.
+/// The mode of a sibling that is copied and never published itself. The guest does not say what
+/// mode the file behind a link has.
 const COPIED_MODE: u32 = 0o600;
+
+/// The mode bit that lets every user of the guest read a file.
+const READABLE_FOR_ALL: u32 = 0o004;
 
 /// How the sibling's bytes come to the target.
 #[derive(Clone, Copy, Debug)]
 enum Publish {
     /// The sibling is renamed over it.
     Rename,
-    /// They are copied into the file the target names, which gets this mode if one was asked for.
+    /// They are copied into the file the target is or names, which gets this mode if one was asked for.
     Through(Option<u32>),
 }
 
@@ -59,6 +66,9 @@ impl Staged {
     ) -> Result<Self, Stop> {
         let (publish, usual) = match stat(guest, &target) {
             Ok(found) => match found.kind {
+                FileKind::File if mode.unwrap_or(found.mode) & READABLE_FOR_ALL == 0 => {
+                    (Publish::Through(mode), COPIED_MODE)
+                }
                 FileKind::File => (Publish::Rename, found.mode),
                 FileKind::Directory => return Err(Stop::Refused(FileRefusal::WrongKind)),
                 // A link, or a device or the like, which the guest refuses to open as a file.

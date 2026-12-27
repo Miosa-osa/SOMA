@@ -22,12 +22,14 @@ What was missing was the platform's contract on the runner, and a way to move a 
    A path longer than 4,096 bytes, as sent or as normalized, is refused `400 INVALID_PATH`, because an answer repeats the path as it was sent.
    A mode of `chmod` longer than 256 bytes is refused `400 INVALID_MODE` for the same reason; `write` answers a mode that is not three or four octal digits `400 INVALID_BODY`.
    The check is on the text, as on the platform; the sandbox boundary remains the machine, and a symbolic link inside it reaches nothing a command in it could not.
-3. Every write but an append to an existing file and a write to a symbolic link is published atomically, as the platform's guest daemon publishes one: the bytes fill a temporary sibling (`.soma-write-<random>`), the sibling is made with its mode, and one rename puts it over the target.
+3. Every write but an append to an existing file, a write to a symbolic link and one to a file that is not for every user to read is published atomically, as the platform's guest daemon publishes one: the bytes fill a temporary sibling (`.soma-write-<random>`), the sibling is made with its mode, and one rename puts it over the target.
    The mode is the one the write asks for, or else the one of the file it replaces, or else `0644`.
    It is set while the sibling is empty, so a private file is never readable half way.
    The guest creates the sibling at its default mode and is asked for the final one in a second request, so a process that opens the sibling between the two keeps a file it can read; closing that needs a create with a mode in the facade, which is not built.
    As first built, a file that was replaced ended at `0644` whatever mode it had and whatever mode was asked for, so a script lost its execute bit and a secret became readable.
    This record gave as the reason that the platform's daemon does the same, which is wrong: the daemon applies a requested mode to an existing file too.
+   A file that exists and that will not have the read bit for others is written in place, as the file behind a link is.
+   The sibling belongs to the guest agent's user, so the rename would leave such a file to a user its owner is not, who could then not read it; the guest reports no owner and sets none.
    A write to a symbolic link changes the file the link names, and the link stays, as every program in the sandbox would have it.
    The whole content still arrives in a sibling first, so an upload that breaks off changes nothing, and is then copied through the link, which is not atomic: a reader can see part of it, and a sandbox that is lost or out of space during the copy leaves the file part old and part new.
    Such a write can be sent again, because it writes the file from its start.

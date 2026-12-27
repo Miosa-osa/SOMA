@@ -146,6 +146,29 @@ fn a_written_file_has_the_requested_mode_or_the_one_it_had() {
     }
 }
 
+/// The sibling belongs to the guest agent's user, whom a rename would make the file's owner.
+#[test]
+fn a_private_file_stays_with_its_owner() {
+    for (had, requested, mode) in [
+        (0o600, None, 0o600),
+        (0o640, Some("0600"), 0o600),
+        (0o644, Some("0600"), 0o600),
+    ] {
+        let mut guest = MemoryGuest::default();
+        guest.seed_file("/home/user/.npmrc", b"the older content");
+        guest.set_mode("/home/user/.npmrc", had);
+        let mut body = json!({"path": "/home/user/.npmrc", "content": "new"});
+        if let Some(requested) = requested {
+            body["mode"] = json!(requested);
+        }
+        assert_eq!(write(&mut guest, &body).0, 201);
+        assert_eq!(guest.file("/home/user/.npmrc"), Some(&b"new"[..]));
+        assert_eq!(guest.mode("/home/user/.npmrc"), Some(mode));
+        assert!(!guest.log.contains(&"rename"), "{:?}", guest.log);
+        assert!(leftover_temporaries(&guest).is_empty());
+    }
+}
+
 /// A write of several transfers takes a while, and its sibling is there to be read meanwhile.
 #[test]
 fn a_private_file_is_private_before_it_holds_a_byte() {
