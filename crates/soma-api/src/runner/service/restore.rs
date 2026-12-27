@@ -5,9 +5,11 @@ use std::{sync::Arc, time::Instant};
 use soma::{MachineName, OciImage};
 
 use crate::{
+    Response,
     handler::checkpoint,
     runner::{
         idle::Lifetime,
+        ids::SandboxId,
         keys::Principal,
         principal::Placement,
         public_wire::PlatformError,
@@ -16,7 +18,8 @@ use crate::{
 };
 
 use super::{
-    Runner, RunnerResponse, TENANT_LABEL_PREFIX, Timing, checkpoint::RetainedCheckpoint, forward,
+    Runner, RunnerResponse, TENANT_LABEL_PREFIX, Timing, checkpoint::RetainedCheckpoint,
+    create::abandoned_launch, forward,
 };
 
 impl Runner {
@@ -112,6 +115,8 @@ impl Runner {
                 if response.status == 200 {
                     if let Some(reserved) = reservation {
                         reserved.confirm();
+                    } else if !registry.stands(&id) {
+                        return destroyed_meanwhile(facade, &id);
                     }
                     if let Some(image) = image.and_then(|image| OciImage::parse(image).ok()) {
                         registry.launched_from(&id, image);
@@ -170,6 +175,14 @@ impl Runner {
             Reach::Outside | Reach::Unrecorded => Err(()),
         }
     }
+}
+
+/// Takes down the machine a restore built for a sandbox whose destroy finished while the restore
+/// waited for its turn, and answers that the sandbox is gone.
+fn destroyed_meanwhile(facade: &mut dyn crate::facade::SandboxFacade, id: &SandboxId) -> Response {
+    abandoned_launch(facade, id);
+    let gone = PlatformError::sandbox_not_found();
+    Response::new(gone.status, gone.body())
 }
 
 /// The owner of a sandbox that a restore or a fork records for `principal`, whose tenant slot the

@@ -118,6 +118,14 @@ impl Record {
 }
 
 impl Sandboxes {
+    /// Whether a machine a restore just built still has a record that will end it. A destroy that
+    /// has only claimed the sandbox does: it waits for its turn, and ends this machine.
+    pub(in crate::runner) fn stands(&self, id: &SandboxId) -> bool {
+        self.lock()
+            .get(id)
+            .is_some_and(|record| !matches!(record.phase, Phase::Destroyed { .. }))
+    }
+
     /// Records the image a sandbox's machine was launched from.
     pub(in crate::runner) fn launched_from(&self, id: &SandboxId, image: OciImage) {
         if let Some(record) = self.lock().get_mut(id) {

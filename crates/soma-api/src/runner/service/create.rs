@@ -41,7 +41,8 @@ mod wait;
 
 // Its own and its sibling module's, so `early` reads them from `super::*` as it did when they
 // were written here.
-use body::{CreateOutcome, abandoned_launch, created_entry};
+pub(super) use body::abandoned_launch;
+use body::{CreateOutcome, created_entry};
 
 /// One create, prepared to the point where all that is left is its launch.
 ///

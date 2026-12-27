@@ -175,7 +175,7 @@ impl Runner {
 /// Nobody was told the sandbox's id, and its record ends with this launch. A machine no
 /// record reaches is never listed, never destroyed and never accounted for, so the launch that
 /// built it is the last thing that can take it down. Returns the code that launch reports.
-pub(super) fn abandoned_launch(
+pub(in crate::runner::service) fn abandoned_launch(
     facade: &mut dyn crate::facade::SandboxFacade,
     id: &SandboxId,
 ) -> &'static str {
@@ -195,6 +195,6 @@ pub(super) fn abandoned_launch(
             "no operation id could be minted, so the machine was not destroyed".to_owned()
         }
     };
-    eprintln!("soma-api: runner create {id} was abandoned while its machine was built; {outcome}");
+    eprintln!("soma-api: runner launch {id} was abandoned while its machine was built; {outcome}");
     "create_abandoned"
 }
