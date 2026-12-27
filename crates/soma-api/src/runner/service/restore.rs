@@ -177,9 +177,12 @@ impl Runner {
     }
 }
 
-/// Takes down the machine a restore built for a sandbox whose destroy finished while the restore
-/// waited for its turn, and answers that the sandbox is gone.
-fn destroyed_meanwhile(facade: &mut dyn crate::facade::SandboxFacade, id: &SandboxId) -> Response {
+/// Takes down the machine a restore, or a fork sent again, built for a sandbox whose destroy
+/// finished while it waited for its turn, and answers that the sandbox is gone.
+pub(super) fn destroyed_meanwhile(
+    facade: &mut dyn crate::facade::SandboxFacade,
+    id: &SandboxId,
+) -> Response {
     abandoned_launch(facade, id);
     let gone = PlatformError::sandbox_not_found();
     Response::new(gone.status, gone.body())

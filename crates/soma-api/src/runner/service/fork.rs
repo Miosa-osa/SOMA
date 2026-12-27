@@ -19,7 +19,9 @@ use crate::{
     wire::operation_id,
 };
 
-use super::{Runner, RunnerResponse, TENANT_LABEL_PREFIX, Timing, forward};
+use super::{
+    Runner, RunnerResponse, TENANT_LABEL_PREFIX, Timing, forward, restore::destroyed_meanwhile,
+};
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -131,6 +133,8 @@ impl Runner {
                 if response.status == 200 {
                     if let Some(reservation) = reservation {
                         reservation.confirm();
+                    } else if !registry.stands(&destination) {
+                        return destroyed_meanwhile(facade, &destination);
                     }
                     registry.launched_from(&destination, image);
                 }

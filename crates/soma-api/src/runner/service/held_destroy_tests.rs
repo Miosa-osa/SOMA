@@ -9,7 +9,7 @@ use super::{
     super::flow_tests::{Engine, body_of, call, reap_until_destroyed, runner},
     id_of,
 };
-use crate::runner::{ids::SandboxId, keys::tests::TENANT};
+use crate::runner::{ids::SandboxId, keys::tests::TENANT, service::scope_tests::labelled};
 
 /// The facade gives up after a bounded wait with the store's conflict. That is a sandbox in use,
 /// not a destroy whose outcome is unknown: it is answered as the busy sandbox it is, stays
@@ -136,4 +136,49 @@ async fn a_restore_whose_sandbox_was_destroyed_meanwhile_leaves_no_machine() {
         "the second is the restored machine's"
     );
     assert_eq!(runner.sandboxes().live(), 0);
+}
+
+/// The same for a fork sent again, whose child its caller destroyed in between.
+#[tokio::test]
+async fn a_repeated_fork_whose_child_was_destroyed_meanwhile_leaves_no_machine() {
+    let engine = Arc::new(Engine::default());
+    engine.checkpoint_enabled.store(true, Ordering::SeqCst);
+    let runner = runner(&engine, r#""*""#, "null");
+    let source = id_of(&call(&runner, http::Method::POST, "/api/v1/sandboxes", "{}").await);
+    let source = SandboxId::parse(&source).expect("id");
+    let listed = labelled(&source, TENANT);
+    engine.listed.lock().expect("listed").push(listed);
+    let path = format!("/api/v1/sandboxes/{source}");
+    let captured = call(
+        &runner,
+        http::Method::POST,
+        &format!("{path}/checkpoints"),
+        r#"{"operation_id":"dddddddddddddddddddddddddddddddd"}"#,
+    )
+    .await;
+    assert_eq!(captured.status, 200);
+    let fork = format!("{path}/fork");
+    let body = r#"{"checkpoint_id":"dddddddddddddddddddddddddddddddd","operation_id":"cccccccccccccccccccccccccccccccc"}"#;
+    let first = call(&runner, http::Method::POST, &fork, body).await;
+    assert_eq!(first.status, 200);
+    let child = body_of(&first)["id"].as_str().expect("id").to_owned();
+    let (release, gate) = mpsc::channel();
+    *engine.launch_gate.lock().expect("gate") = Some(gate);
+
+    let repeated = call(&runner, http::Method::POST, &fork, body);
+    let destroy = async {
+        while engine.launch_gate.lock().expect("gate").is_some() {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        let path = format!("/api/v1/sandboxes/{child}");
+        let ended = call(&runner, http::Method::DELETE, &path, "").await;
+        release.send(()).expect("the fork is still held");
+        ended
+    };
+    let (repeated, ended) = tokio::join!(repeated, destroy);
+
+    assert_eq!(ended.status, 200);
+    assert_eq!(repeated.status, 404);
+    assert_eq!(engine.destroys.load(Ordering::SeqCst), 2);
+    assert_eq!(runner.sandboxes().live(), 1, "the source");
 }
