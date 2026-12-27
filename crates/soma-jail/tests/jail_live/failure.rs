@@ -261,11 +261,14 @@ fn wrong_descriptor_kinds_fail_closed_before_seccomp() {
 
 #[test]
 #[ignore = "privileged live test; run scripts/jail-live-tests.sh"]
-fn an_existing_leaf_fails_closed_and_is_never_reused() {
+fn a_leaf_another_launcher_holds_fails_closed_and_is_never_reused() {
     let live = harness::require();
     let spec = harness::spec("existing-leaf", &ROLES, harness::limits());
     let leaf = live.cgroup_root.join(spec.leaf.as_str());
     fs::create_dir(&leaf).expect("pre-existing leaf");
+    // A live launcher keeps this lock (ADR 0085). A leaf without it is a dead one's and is replaced.
+    let owner = fs::File::open(&leaf).expect("open leaf");
+    owner.lock().expect("own leaf");
     let (resources, _control) = live.resources(&ROLES);
     let failure = launch(&spec, &live.anchors(), resources).expect_err("must fail closed");
     assert_eq!(
@@ -277,6 +280,7 @@ fn an_existing_leaf_fails_closed_and_is_never_reused() {
         leaf.is_dir(),
         "a leaf the launcher does not own must not be removed"
     );
+    drop(owner);
     fs::remove_dir(&leaf).expect("remove pre-existing leaf");
 }
 
