@@ -80,6 +80,12 @@ What was missing was the platform's contract on the runner, and a way to move a 
    Padding after a delimiter is let go as it arrives, no byte is searched twice but the few that could begin what is looked for, and a body of more than 128 parts is refused `400 INVALID_BODY`.
    As first built, padding was held for as long as it lasted and searched from its start with every piece, and so was a header block, so one key could take a worker and the memory of the shared runner with a single upload.
    The file part is written one 4 MiB transfer at a time, each on a facade lease of its own, and published once the closing delimiter has arrived.
+   While the body is still arriving, an upload waits for its sandbox's turn for at most 15 seconds, half of what the body of any other request may take to arrive, and is then answered `429 SANDBOX_BUSY`, which is retryable.
+   What a waiting upload does not read fills the flow-control window its connection has for all its bodies.
+   As first built it waited without a bound, so two uploads behind a long command let every other body on that HTTP/2 connection time out with `408`.
+   The answer does not wait for the removal of the sibling, which has to wait for the same turn and is done when it comes.
+   An upload whose body has all arrived holds nothing of the connection and waits for the turn as long as any other file call.
+   `FileMachineRequest::caller` in the `soma` crate now says for whom an operation is given up, so that a facade other than the engine can do the same.
    A raw upload has no delimiter, so it is published only when its transport says the client ended the body: an HTTP/2 stream reset with `NO_ERROR` is not such an end, and neither is a body that ends short of its declared length.
    The destination must be known when the file part begins: a `path` field after the file part that names another destination is refused.
    An upload moves at most 500 MiB, the platform's bound.
@@ -98,6 +104,7 @@ What was missing was the platform's contract on the runner, and a way to move a 
 - Known differences from a Firecracker sandbox, each deliberate or forced by what the guest reports: a download is `application/octet-stream` rather than a type guessed from the name; a directory's size is reported as 0; `is_symlink` is always false, because the guest reports a link as neither file nor directory without naming it; a listing that the guest stopped early carries `"truncated": true`; a listing that leaves names out carries `omitted`; set-user, set-group, and sticky bits are refused rather than set; a replaced file belongs to the guest agent's user afterwards, and has lost those three bits, because the guest reports no owner and only the permission bits.
 - `a_written_file_has_the_requested_mode_or_the_one_it_had` and `a_private_file_is_private_before_it_holds_a_byte` cover the mode of a written file against a fake guest.
 - `a_write_to_a_link_changes_the_file_it_names_and_keeps_the_link`, `a_link_that_names_no_file_is_refused_and_nothing_is_changed` and `an_upload_to_a_link_changes_the_file_it_names_and_keeps_the_link` cover symbolic links against a fake guest that follows them as the guest agent does; nothing was run on KVM.
+- `uploads_that_wait_to_begin_do_not_time_out_the_rest_of_their_connection` and `uploads_that_wait_half_way_do_not_time_out_the_rest_of_their_connection` send uploads to a busy sandbox and a command over one HTTP/2 connection, against a fake facade; the bound over HTTP/3 has no test.
 - A listing leaves out an entry whose name is not UTF-8, because JSON cannot carry the name exactly and a changed one names a file that is not there.
   It says how many it left out in `omitted`, which is absent when there are none.
   As first built it left them out without a word, so a directory could be listed as empty and still not be removed as one.

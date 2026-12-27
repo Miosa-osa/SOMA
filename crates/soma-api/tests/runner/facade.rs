@@ -39,8 +39,22 @@ pub(crate) struct Engine {
     pub(crate) destroy_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     /// The next file operation waits here as `destroy_gate` says of a destroy.
     pub(crate) file_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    /// A write at or past this offset finds the sandbox running a command, and so does every file
+    /// operation after it, until this is taken away. Any other operation is at offset 0.
+    pub(crate) busy_from: Mutex<Option<u64>>,
     /// A ranged read at or past this offset finds the sandbox gone.
     pub(crate) reads_fail_from: Mutex<Option<u64>>,
+}
+
+impl Engine {
+    fn is_busy_at(&self, offset: u64) -> bool {
+        let mut busy_from = self.busy_from.lock().expect("busy");
+        let busy = busy_from.is_some_and(|from| offset >= from);
+        if busy {
+            *busy_from = Some(0);
+        }
+        busy
+    }
 }
 
 pub(crate) struct FakeFacade(Arc<Engine>);
@@ -125,6 +139,19 @@ impl SandboxFacade for FakeFacade {
             let _released = gate.recv();
         }
         let operation = request.operation().clone();
+        let offset = match &operation {
+            soma::FileOperation::WriteRange { offset, .. } => *offset,
+            _ => 0,
+        };
+        // As the engine waits for the turn at a machine.
+        while self.0.is_busy_at(offset) {
+            if request.caller().is_some_and(soma::FileCaller::is_gone) {
+                return Err(ManagedFailure::Backend(
+                    soma::BackendFailureKind::MachineBusy,
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         let answer = crate::files::answer(&self.0, &operation)?;
         Ok(FileOutcome {
             instance_id: receipt().instance_id().clone(),

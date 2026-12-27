@@ -32,4 +32,5 @@ mod tunnel;
 mod tunnel_client;
 #[cfg(unix)]
 mod tunnel_key;
+mod upload_behind_command;
 mod upload_reset;

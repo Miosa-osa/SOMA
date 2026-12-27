@@ -156,6 +156,18 @@ impl Backend {
         }
     }
 
+    /// This backend giving up, `wait` from now, a file change that still waits for its sandbox's
+    /// turn then. It fails as one of a sandbox that is busy, and nothing of it was sent.
+    #[must_use]
+    pub fn giving_up_after(&self, wait: Duration) -> Self {
+        let (request, asked) = (self.caller.clone(), Instant::now());
+        let gone = move || request.as_ref().is_some_and(FileCaller::is_gone);
+        Self {
+            caller: Some(FileCaller::new(move || asked.elapsed() >= wait || gone())),
+            ..self.clone()
+        }
+    }
+
     pub(crate) const fn caller(&self) -> Option<&FileCaller> {
         self.caller.as_ref()
     }

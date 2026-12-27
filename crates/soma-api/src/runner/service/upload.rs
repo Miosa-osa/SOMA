@@ -15,7 +15,9 @@
 mod raw;
 mod writing;
 
-use soma::InstanceId;
+use std::time::Duration;
+
+use soma::{BackendFailureKind, InstanceId, ManagedFailure};
 use tokio::sync::mpsc::Receiver;
 
 use crate::runner::{
@@ -27,8 +29,10 @@ use crate::runner::{
         error::FileError,
         guest::Staged,
         multipart::{Event, Multipart},
+        path::GuestPath,
         upload::{Step, UploadForm, too_large},
     },
+    limits::BODY_READ_TIMEOUT,
     public_wire::encode,
 };
 
@@ -41,11 +45,29 @@ use writing::Writing;
 /// The bytes gathered before one facade call writes them.
 pub(super) const TRANSFER: usize = soma::MAX_FILE_BYTES;
 
+/// How long an upload whose body is still arriving waits for its sandbox's turn.
+///
+/// What it does not read meanwhile stays in the flow-control window of its connection, which every
+/// other body there shares, and each of those must arrive within [`BODY_READ_TIMEOUT`].
+const TURN_WAIT: Duration = Duration::from_secs(BODY_READ_TIMEOUT.as_secs() / 2);
+
 /// Why an upload stopped before its file was published.
 pub(super) enum Failed {
     Refused(FileError),
     Stopped(Stop),
     Busy,
+}
+
+impl Failed {
+    /// Whether the upload gave up its wait for the sandbox's turn.
+    const fn waited(&self) -> bool {
+        matches!(
+            self,
+            Self::Stopped(Stop::Failed(ManagedFailure::Backend(
+                BackendFailureKind::MachineBusy
+            )))
+        )
+    }
 }
 
 impl Runner {
@@ -76,14 +98,11 @@ impl Runner {
         to_its_end(FileCall::Upload, async move {
             let mut writing = None;
             let outcome = held.receive(reader, form, chunks, &mut writing).await;
-            match (outcome, writing) {
-                (Ok(()), Some(file)) => held.publish(file).await,
-                (Ok(()), None) => Err(Failed::Refused(FileError::missing_file())),
-                (Err(failed), Some(file)) => {
-                    held.abort(file).await;
-                    Err(failed)
-                }
-                (Err(failed), None) => Err(failed),
+            match writing {
+                Some(file) => held.end(outcome, file).await,
+                None => Err(outcome
+                    .err()
+                    .unwrap_or_else(|| Failed::Refused(FileError::missing_file()))),
             }
         })
         .await
@@ -142,9 +161,7 @@ impl Hold {
             Step::Nothing => Ok(()),
             Step::Begin(destination) => {
                 let target = destination.target.clone();
-                let staged = self
-                    .on_guest(move |guest| Staged::begin(guest, target, None))
-                    .await?;
+                let staged = self.begin(target).await?;
                 *writing = Some(Writing::new(destination, staged));
                 Ok(())
             }
@@ -161,31 +178,42 @@ impl Hold {
         }
     }
 
-    async fn abort(&self, file: Writing) {
-        let staged = file.settle_for_discard().await;
-        self.discard(staged).await;
+    async fn begin(&self, target: GuestPath) -> Result<Staged, Failed> {
+        let backend = self.backend.giving_up_after(TURN_WAIT);
+        let begun = move |guest: &mut OnFacade<'_>| Staged::begin(guest, target, None);
+        on_guest_with(&backend, &self.instance_id, begun).await
+    }
+
+    /// Publishes an upload whose body was `received`, or discards what it left in the guest.
+    async fn end(self, received: Result<(), Failed>, mut file: Writing) -> Result<Vec<u8>, Failed> {
+        let ended = match received {
+            Ok(()) => self.publish(&mut file).await,
+            Err(failed) => Err(failed),
+        };
+        if let Err(failed) = &ended {
+            let discarded = tokio::spawn(async move {
+                let staged = file.settle_for_discard().await;
+                self.discard(staged).await;
+            });
+            // The removal has to wait for the sandbox's turn too, and the answer is that it did
+            // not come.
+            if !failed.waited() {
+                let _ended = discarded.await;
+            }
+        }
+        ended
     }
 
     /// Writes what is left, publishes the sibling, and builds the `201` body.
-    async fn publish(&self, mut file: Writing) -> Result<Vec<u8>, Failed> {
-        let written = match file.flush_tail(&self.backend, &self.instance_id).await {
-            Ok(()) => {
-                let mut staged = file.staged.clone();
-                self.on_guest(move |guest| {
-                    staged.make(guest)?;
-                    staged.publish(guest)
-                })
-                .await
-            }
-            Err(failed) => Err(failed),
-        };
-        let size_bytes = match written {
-            Ok(size) => size,
-            Err(failed) => {
-                self.abort(file).await;
-                return Err(failed);
-            }
-        };
+    async fn publish(&self, file: &mut Writing) -> Result<Vec<u8>, Failed> {
+        file.flush_tail(&self.backend, &self.instance_id).await?;
+        let mut staged = file.staged.clone();
+        let size_bytes = self
+            .on_guest(move |guest| {
+                staged.make(guest)?;
+                staged.publish(guest)
+            })
+            .await?;
         let destination = &file.destination;
         Ok(encode(&WrittenFile {
             file: WrittenFields {

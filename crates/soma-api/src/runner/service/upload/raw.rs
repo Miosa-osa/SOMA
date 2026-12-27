@@ -8,7 +8,6 @@ use crate::runner::{
     files::{
         FileCall, MAX_UPLOAD_FILE_BYTES, Params,
         error::FileError,
-        guest::Staged,
         plan::required,
         upload::{Destination, too_large},
     },
@@ -49,22 +48,14 @@ impl Runner {
         };
         let (streamed, whole) = (request.streamed.clone(), request.body.clone());
         to_its_end(FileCall::RawUpload, async move {
-            let staged = held
-                .on_guest(move |guest| Staged::begin(guest, target, None))
-                .await?;
+            let staged = held.begin(target).await?;
             let mut writing = Writing::new(destination, staged);
             let chunks = streamed.as_ref().and_then(StreamedBody::take);
             let outcome = match chunks {
                 Some(chunks) => held.receive_raw_stream(chunks, &mut writing).await,
                 None => held.receive_raw_slice(&whole, &mut writing).await,
             };
-            match outcome {
-                Ok(()) => held.publish(writing).await,
-                Err(failed) => {
-                    held.abort(writing).await;
-                    Err(failed)
-                }
-            }
+            held.end(outcome, writing).await
         })
         .await
     }

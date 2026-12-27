@@ -152,6 +152,12 @@ impl FileMachineRequest {
         &self.operation
     }
 
+    /// Who the operation is given up for when it has to wait: see [`Self::asked_by`].
+    #[must_use]
+    pub const fn caller(&self) -> Option<&FileCaller> {
+        self.caller.as_ref()
+    }
+
     #[must_use]
     pub const fn new(
         operation_id: OperationId,

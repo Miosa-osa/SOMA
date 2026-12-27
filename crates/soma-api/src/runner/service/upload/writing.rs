@@ -8,7 +8,7 @@ use crate::runner::{
     files::{guest::Staged, upload::Destination},
 };
 
-use super::{Failed, TRANSFER, on_guest_with};
+use super::{Failed, TRANSFER, TURN_WAIT, on_guest_with};
 
 /// The file part being written, with at most one transfer flushing to the guest in parallel
 /// with reading the next transfer from the transport.
@@ -42,7 +42,7 @@ impl Writing {
         if self.pending.capacity() < TRANSFER {
             self.pending.reserve(TRANSFER - self.pending.len());
         }
-        let backend = backend.clone();
+        let backend = backend.giving_up_after(TURN_WAIT);
         let instance_id = instance_id.clone();
         let mut staged = self.staged.clone();
         self.in_flight = Some(tokio::spawn(async move {
