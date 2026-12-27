@@ -10,11 +10,13 @@
 mod relay;
 
 use std::{
+    cell::RefCell,
     io::Read,
+    net::Shutdown,
     os::{fd::OwnedFd, unix::net::UnixStream},
     path::Path,
     sync::{
-        Arc,
+        Arc, Weak,
         atomic::{AtomicU64, Ordering},
     },
     thread,
@@ -85,15 +87,25 @@ fn read_exact_line(stream: &mut UnixStream) -> Option<Vec<u8>> {
     None
 }
 
-/// The tunnels one host relays now, counted by the threads that hold a share of it.
+/// The tunnels one host relays now, each by the caller's stream its thread holds.
 #[derive(Default)]
-pub(super) struct Relays(Arc<()>);
+pub(super) struct Relays(RefCell<Vec<Weak<UnixStream>>>);
 
 impl Relays {
+    /// Ends every tunnel, because the guest they led to is gone.
+    ///
+    /// A guest that restarts in place says no goodbye on its connections, and the one that takes
+    /// its address knows none of them, so a caller that only reads would wait for ever.
+    pub(super) fn end_all(&self) {
+        for caller in self.0.take().iter().filter_map(Weak::upgrade) {
+            let _ignored = caller.shutdown(Shutdown::Both);
+        }
+    }
+
     /// Serves one tunnel call on the host: `dial`, answer, then relay in the background.
     ///
     /// The host accepts from one thread, so no other tunnel can start between the count and the
-    /// share taken here. `activity` is stamped as bytes move, so a stream that is in use keeps the
+    /// entry made here. `activity` is stamped as bytes move, so a stream that is in use keeps the
     /// host from being reaped as idle.
     pub(super) fn serve(
         &self,
@@ -115,11 +127,14 @@ impl Relays {
         activity: &Arc<AtomicU64>,
         started: Instant,
     ) -> Result<(), TunnelFailure> {
-        if Arc::strong_count(&self.0) > MAX_RELAYS {
+        let mut relayed = self.0.borrow_mut();
+        relayed.retain(|caller| caller.strong_count() > 0);
+        if relayed.len() >= MAX_RELAYS {
             return Err(TunnelFailure::Limit);
         }
         let guest = dial()?;
-        let (share, caller) = (Arc::clone(&self.0), Arc::clone(caller));
+        let entry = Arc::downgrade(caller);
+        let caller = Arc::clone(caller);
         let activity = Arc::clone(activity);
         // A host with no thread to give refuses this tunnel and keeps its machine.
         thread::Builder::new()
@@ -130,9 +145,8 @@ impl Relays {
                         activity.store(started.elapsed().as_secs(), Ordering::Relaxed);
                     });
                 }
-                drop(share);
             })
-            .map(drop)
+            .map(|_thread| relayed.push(entry))
             .map_err(|_| TunnelFailure::Unavailable)
     }
 }

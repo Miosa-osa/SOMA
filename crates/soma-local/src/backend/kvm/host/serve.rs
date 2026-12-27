@@ -214,6 +214,7 @@ fn answer_until_released(
             let again = end == End::Guest(GuestEnd::Reboot) && restart::may_start_again(request);
             if restart::machine_ended(backend, socket, instance, again.then_some(&mut *restart)) {
                 worker.now(backend.worker_pid(instance));
+                tunnels.end_all();
                 watch.rebind(backend.egress_denier(instance));
                 idle::stamp(&activity, started);
                 continue;

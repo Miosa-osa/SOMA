@@ -152,6 +152,17 @@ fn a_host_relays_so_many_tunnels_and_has_a_place_again_when_one_ends() {
 }
 
 #[test]
+fn a_caller_that_only_reads_hears_that_its_guest_was_replaced() {
+    let relays = Relays::default();
+    let mut client = serve_to(&relays, echo_server());
+    assert!(matches!(answer(&mut client), Answer::Tunneled));
+
+    relays.end_all();
+
+    assert_eq!(client.read(&mut [0_u8; 1]).expect("end of the stream"), 0);
+}
+
+#[test]
 fn a_refusal_is_the_typed_failure_and_no_stream() {
     for failure in [
         TunnelFailure::PortNotAllowed,
