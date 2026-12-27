@@ -17,6 +17,7 @@ mod forward_unanswered;
 mod forwarding;
 mod h3_bounds;
 mod h3_left;
+mod h3_quiet;
 mod h3_truncated;
 mod lifecycle;
 mod renewal;

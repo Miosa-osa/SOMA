@@ -237,6 +237,9 @@ These figures are bounds by design and by a reading of the source of the librari
   The runner leaves it to the client to close the connection, as RFC 9114 section 5.2 has it do, and the idle limit ends one that carries nothing: closing it would discard answers that have not reached the client.
   A client that disregards the GOAWAY keeps its one place under the connection limits, as any open connection does, and is served nothing on it.
   A request whose headers arrived whole and are malformed or too large does not count, because `h3` forgets its stream.
+- An HTTP/3 connection that is silent for 5 seconds gets a packet from the runner, and one that served no request for 300 seconds is closed.
+  QUIC's own idle timer does not know of requests, and the shorter of both ends' limits applies, so it ended a connection under a silent command that ran for longer: its client never had the answer, and the command ran on.
+  A client that keeps an unused connection alive itself is therefore closed after 300 seconds too.
 - A client that sends a GOAWAY keeps its connection, and its place under the connection limits, until it closes the connection, and for at most the 240 seconds an answer may stall.
   `h3` reports the end of such a connection once the last answer is written, when up to 8 MiB of it may not have reached the client, and the runner used to close it then.
   The bound is shorter than the 300 seconds an idle connection may stay open.

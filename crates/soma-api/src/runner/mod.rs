@@ -35,6 +35,7 @@ pub mod quic;
 mod quic_answer;
 mod quic_connection;
 mod quic_frames;
+mod quic_idle;
 mod quic_request;
 mod quic_stream;
 pub mod rate_limit;

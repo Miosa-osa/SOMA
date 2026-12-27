@@ -16,11 +16,12 @@ use crate::runner::{
     limits::{
         ANSWER_STALL_TIMEOUT, BODY_READ_TIMEOUT, IDLE_TIMEOUT, MAX_CLIENT_STREAMS_PER_CONNECTION,
         MAX_HEADER_BYTES, MAX_STREAMS_PER_CONNECTION, MAX_STREAMS_WITHOUT_A_REQUEST, PerIp, Place,
-        QUIC_CONNECTION_WINDOW_BYTES, QUIC_STREAM_WINDOW_BYTES, QUIC_WINDOW_WITHOUT_A_KEY_BYTES,
-        TLS_HANDSHAKE_TIMEOUT,
+        QUIC_CONNECTION_WINDOW_BYTES, QUIC_KEEP_ALIVE, QUIC_STREAM_WINDOW_BYTES,
+        QUIC_WINDOW_WITHOUT_A_KEY_BYTES, TLS_HANDSHAKE_TIMEOUT,
     },
     quic_answer::answer,
     quic_connection,
+    quic_idle::Requests,
     quic_request::Client,
     quic_stream,
     service::{BodyRoom, Intake, Runner, RunnerRequest, RunnerResponse},
@@ -50,6 +51,7 @@ pub fn bind_quic(
     transport.receive_window(QUIC_WINDOW_WITHOUT_A_KEY_BYTES.into());
     transport.send_window(u64::from(QUIC_CONNECTION_WINDOW_BYTES));
     transport.max_idle_timeout(Some(IDLE_TIMEOUT.try_into().map_err(io::Error::other)?));
+    transport.keep_alive_interval(Some(QUIC_KEEP_ALIVE));
     server.transport_config(Arc::new(transport));
     quinn::Endpoint::server(server, address)
 }
@@ -100,7 +102,16 @@ pub async fn serve_quic(
                 return;
             };
             let without_a_request = Arc::new(AtomicUsize::new(0));
-            while let Ok(Some(mut resolver)) = connection.accept().await {
+            let requests = Requests::new();
+            loop {
+                let accepted = tokio::select! {
+                    accepted = connection.accept() => accepted,
+                    // Dropping `connection` closes it: there is no answer left to wait for.
+                    () = requests.none_for(IDLE_TIMEOUT) => return,
+                };
+                let Ok(Some(mut resolver)) = accepted else {
+                    break;
+                };
                 if without_a_request.load(Ordering::Relaxed) >= MAX_STREAMS_WITHOUT_A_REQUEST {
                     // The client is told that this stream and those after it are not served, and
                     // `h3` refuses the later ones itself, without remembering them. What is
@@ -115,7 +126,9 @@ pub async fn serve_quic(
                 let (client, quic) = (last_accepted.take(), quic.clone());
                 let runner = Arc::clone(&runner);
                 let without_a_request = Arc::clone(&without_a_request);
+                let serving = requests.begin();
                 tokio::spawn(async move {
+                    let _serving = serving;
                     let received = Instant::now();
                     // Nobody's key has been looked at yet: `quic_stream` bounds how long the
                     // headers may take, and `quic_frames` how much of them may arrive.

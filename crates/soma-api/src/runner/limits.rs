@@ -15,6 +15,9 @@ pub use activity::{Activity, IdleIo};
 /// A connection with no bytes moving either way for this long is closed once its in-flight
 /// requests finish; 300 s avoids mid-run GOAWAY collisions during sustained bursts.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long an HTTP/3 connection may be silent before the runner sends a packet of its own, so that
+/// neither end's idle timer ends it under a request that is waiting. Clients commonly allow 30 s.
+pub const QUIC_KEEP_ALIVE: Duration = Duration::from_secs(5);
 /// How often an idle connection is looked at.
 pub const IDLE_CHECK: Duration = Duration::from_secs(5);
 pub const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
