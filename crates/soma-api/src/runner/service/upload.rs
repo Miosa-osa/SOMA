@@ -30,7 +30,7 @@ use crate::runner::{
         guest::Staged,
         multipart::{Event, Multipart},
         path::GuestPath,
-        upload::{Step, UploadForm, too_large},
+        upload::{Destination, Step, UploadForm, too_large},
     },
     limits::BODY_READ_TIMEOUT,
     public_wire::encode,
@@ -50,6 +50,9 @@ pub(super) const TRANSFER: usize = soma::MAX_FILE_BYTES;
 /// What it does not read meanwhile stays in the flow-control window of its connection, which every
 /// other body there shares, and each of those must arrive within [`BODY_READ_TIMEOUT`].
 const TURN_WAIT: Duration = Duration::from_secs(BODY_READ_TIMEOUT.as_secs() / 2);
+
+/// How long the body is left unread for the guest's answer about the destination.
+const BEGINS_AT_ONCE: Duration = Duration::from_secs(1);
 
 /// Why an upload stopped before its file was published.
 pub(super) enum Failed {
@@ -161,8 +164,7 @@ impl Hold {
             Step::Nothing => Ok(()),
             Step::Begin(destination) => {
                 let target = destination.target.clone();
-                let staged = self.begin(target).await?;
-                *writing = Some(Writing::new(destination, staged));
+                *writing = Some(self.begin(destination, target).await?);
                 Ok(())
             }
             Step::Bytes(bytes) => {
@@ -178,22 +180,28 @@ impl Hold {
         }
     }
 
-    async fn begin(&self, target: GuestPath) -> Result<Staged, Failed> {
-        let backend = self.backend.giving_up_after(TURN_WAIT);
-        let begun = move |guest: &mut OnFacade<'_>| Staged::begin(guest, target, None);
-        on_guest_with(&backend, &self.instance_id, begun).await
+    /// Begins the file. A destination that is refused at once is refused before more of the body is
+    /// read; one that waits for the sandbox's turn goes on beside the body.
+    async fn begin(&self, file: Destination, target: GuestPath) -> Result<Writing, Failed> {
+        let mut writing = Writing::new(file, &self.backend, &self.instance_id, target);
+        writing.settle_within(BEGINS_AT_ONCE).await?;
+        Ok(writing)
     }
 
     /// Publishes an upload whose body was `received`, or discards what it left in the guest.
     async fn end(self, received: Result<(), Failed>, mut file: Writing) -> Result<Vec<u8>, Failed> {
         let ended = match received {
-            Ok(()) => self.publish(&mut file).await,
+            Ok(()) => {
+                file.body_arrived();
+                self.publish(&mut file).await
+            }
             Err(failed) => Err(failed),
         };
         if let Err(failed) = &ended {
             let discarded = tokio::spawn(async move {
-                let staged = file.settle_for_discard().await;
-                self.discard(staged).await;
+                if let Some(staged) = file.settle_for_discard().await {
+                    self.discard(staged).await;
+                }
             });
             // The removal has to wait for the sandbox's turn too, and the answer is that it did
             // not come.
@@ -206,8 +214,7 @@ impl Hold {
 
     /// Writes what is left, publishes the sibling, and builds the `201` body.
     async fn publish(&self, file: &mut Writing) -> Result<Vec<u8>, Failed> {
-        file.flush_tail(&self.backend, &self.instance_id).await?;
-        let mut staged = file.staged.clone();
+        let mut staged = file.flush_tail(&self.backend, &self.instance_id).await?;
         let size_bytes = self
             .on_guest(move |guest| {
                 staged.make(guest)?;

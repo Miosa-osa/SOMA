@@ -1,6 +1,9 @@
 use std::{
     fmt::Write as _,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -156,14 +159,18 @@ impl Backend {
         }
     }
 
-    /// This backend giving up, `wait` from now, a file change that still waits for its sandbox's
-    /// turn then. It fails as one of a sandbox that is busy, and nothing of it was sent.
+    /// This backend giving up, `wait` from now or later, a file change that still waits for its
+    /// sandbox's turn while `arrived` is not set. It fails as one of a sandbox that is busy, and
+    /// nothing of it was sent.
     #[must_use]
-    pub fn giving_up_after(&self, wait: Duration) -> Self {
+    pub fn giving_up_after(&self, wait: Duration, arrived: &Arc<AtomicBool>) -> Self {
+        let arrived = Arc::clone(arrived);
         let (request, asked) = (self.caller.clone(), Instant::now());
         let gone = move || request.as_ref().is_some_and(FileCaller::is_gone);
         Self {
-            caller: Some(FileCaller::new(move || asked.elapsed() >= wait || gone())),
+            caller: Some(FileCaller::new(move || {
+                (asked.elapsed() >= wait && !arrived.load(Ordering::Acquire)) || gone()
+            })),
             ..self.clone()
         }
     }

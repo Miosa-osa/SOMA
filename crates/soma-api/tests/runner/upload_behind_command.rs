@@ -30,11 +30,7 @@ async fn send(mut sender: Sender, method: &str, path: String, body: Bytes) -> (u
     (status, body)
 }
 
-/// Uploads wait for a sandbox that is busy for a write at or past `busy_from`, and what is unread of
-/// their bodies takes all that their connection may have in flight.
-async fn a_command_is_served_beside_waiting_uploads(busy_from: u64) {
-    let (engine, address, id) = sandbox().await;
-    *engine.busy_from.lock().expect("busy") = Some(busy_from);
+async fn connected(address: std::net::SocketAddr) -> Sender {
     let connector = tokio_rustls::TlsConnector::from(Arc::new(client_tls(&[b"h2"])));
     let tcp = tokio::net::TcpStream::connect(address)
         .await
@@ -48,6 +44,15 @@ async fn a_command_is_served_beside_waiting_uploads(busy_from: u64) {
             .await
             .expect("h2 handshake");
     tokio::spawn(connection);
+    sender
+}
+
+/// Uploads wait for a sandbox that is busy for a write at or past `busy_from`, and what is unread of
+/// their bodies takes all that their connection may have in flight.
+async fn a_command_is_served_beside_waiting_uploads(busy_from: u64) {
+    let (engine, address, id) = sandbox().await;
+    *engine.busy_from.lock().expect("busy") = Some(busy_from);
+    let sender = connected(address).await;
 
     // More than the runner takes from the connection before a transfer has reached the guest.
     let contents = Bytes::from(vec![b'x'; 48 * 1024 * 1024]);
@@ -84,4 +89,22 @@ async fn uploads_that_wait_to_begin_do_not_time_out_the_rest_of_their_connection
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn uploads_that_wait_half_way_do_not_time_out_the_rest_of_their_connection() {
     a_command_is_served_beside_waiting_uploads(1).await;
+}
+
+/// Nothing of such an upload is left on its connection, so it waits as any other file call does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_upload_that_has_arrived_waits_for_a_long_command() {
+    // One that waits to begin, and one that waits half way, with the rest read meanwhile.
+    for (busy_from, length) in [(0, 1024), (1, 6 * 1024 * 1024)] {
+        let (engine, address, id) = sandbox().await;
+        *engine.busy_from.lock().expect("busy") = Some(busy_from);
+        let path = format!("/api/v1/sandboxes/{id}/fs/raw?path=/tmp/a");
+        let contents = Bytes::from(vec![b'x'; length]);
+        let upload = tokio::spawn(send(connected(address).await, "PUT", path, contents));
+        tokio::time::sleep(Duration::from_secs(18)).await;
+        assert!(!upload.is_finished(), "{length} bytes were not waited for");
+        *engine.busy_from.lock().expect("busy") = None;
+        let (status, body) = upload.await.expect("the upload");
+        assert_eq!(status, 201, "{body}");
+    }
 }

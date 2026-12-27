@@ -48,8 +48,7 @@ impl Runner {
         };
         let (streamed, whole) = (request.streamed.clone(), request.body.clone());
         to_its_end(FileCall::RawUpload, async move {
-            let staged = held.begin(target).await?;
-            let mut writing = Writing::new(destination, staged);
+            let mut writing = held.begin(destination, target).await?;
             let chunks = streamed.as_ref().and_then(StreamedBody::take);
             let outcome = match chunks {
                 Some(chunks) => held.receive_raw_stream(chunks, &mut writing).await,

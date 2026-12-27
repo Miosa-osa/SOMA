@@ -87,7 +87,9 @@ What was missing was the platform's contract on the runner, and a way to move a 
    What a waiting upload does not read fills the flow-control window its connection has for all its bodies.
    As first built it waited without a bound, so two uploads behind a long command let every other body on that HTTP/2 connection time out with `408`.
    The answer does not wait for the removal of the sibling, which has to wait for the same turn and is done when it comes.
-   An upload whose body has all arrived holds nothing of the connection and waits for the turn as long as any other file call.
+   An upload whose whole body has been read holds nothing of the connection and waits for the turn as long as any other file call.
+   It reads up to one transfer while it waits to begin and up to one more behind a transfer that waits, so a body of up to 4 MiB always gets that far.
+   A destination is given one second to be refused before the body is read beyond what named it.
    `FileMachineRequest::caller` in the `soma` crate now says for whom an operation is given up, so that a facade other than the engine can do the same.
    A raw upload has no delimiter, so it is published only when its transport says the client ended the body: an HTTP/2 stream reset with `NO_ERROR` is not such an end, and neither is a body that ends short of its declared length.
    The destination must be known when the file part begins: a `path` field after the file part that names another destination is refused.
