@@ -146,3 +146,31 @@ fn a_process_that_left_the_group_and_gave_the_pipes_up_outlives_a_command_that_e
     assert!(started.elapsed() < Duration::from_secs(3));
     assert!(running, "the detached process was ended with the command");
 }
+
+#[test]
+fn a_process_still_on_its_way_out_of_the_group_is_not_ended_with_the_command() {
+    // The command is over before `setsid` has run, as it is on any guest with a free processor.
+    let (completion, sink) = run(&command(
+        "/bin/sh",
+        &[
+            "-c",
+            "(/bin/sleep 0.03; exec setsid /bin/sleep 20) >/dev/null 2>&1 & echo $!",
+        ],
+        10_000,
+        64,
+    ));
+    let pid: i32 = String::from_utf8_lossy(&sink.stdout)
+        .trim()
+        .parse()
+        .expect("the background process id");
+    // SAFETY: `getsid` has no memory preconditions.
+    let session = unsafe { libc::getsid(pid) };
+    // SAFETY: `kill` on the sleeper this test started has no memory preconditions.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+
+    assert_eq!(completion.status, TerminalStatus::Exited(0));
+    assert_eq!(
+        session, pid,
+        "the process was killed before it left the group"
+    );
+}

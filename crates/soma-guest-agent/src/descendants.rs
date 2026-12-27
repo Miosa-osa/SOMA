@@ -57,6 +57,27 @@ pub fn reap_group(pgid: i32, until: Instant) -> usize {
     reap(-pgid, until, || {})
 }
 
+/// Waits until nothing is left in the process group or `until` passes, collecting what exits.
+///
+/// A process started with `setsid` is in the group until it has run that far, and its command can
+/// be over first. Killing the group at once would take the process that was about to leave it.
+pub fn await_leavers(pgid: i32, until: Instant) {
+    if pgid <= INIT_PID {
+        return;
+    }
+    let mut pause = FIRST_PAUSE;
+    loop {
+        reap(-pgid, Instant::now(), || {});
+        // SAFETY: signal zero performs only a permission and existence check.
+        let empty = unsafe { libc::kill(-pgid, 0) } != 0;
+        if empty || Instant::now() >= until {
+            return;
+        }
+        thread::sleep(pause);
+        pause = pause.saturating_mul(2).min(LONGEST_PAUSE);
+    }
+}
+
 /// As PID 1, kills every other process in the guest and reaps all of them.
 ///
 /// `kill(-1)` signals every process but init in one step under the kernel's task-list lock, so

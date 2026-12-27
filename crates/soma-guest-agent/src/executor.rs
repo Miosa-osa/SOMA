@@ -65,6 +65,10 @@ pub const TIMEOUT_DRAIN: Duration = Duration::from_millis(100);
 /// and is delivered in full under the same two limits. That is everything in the pipes at that
 /// moment, so up to one pipe capacity written by a process outside the group goes with it.
 pub const EXIT_DRAIN: Duration = Duration::from_millis(100);
+/// Longest a command that exited waits for what it left in its group to leave it, before the kill.
+///
+/// Only a command that left something in its group pays for it, and never past its deadline.
+pub const LEAVE_GRACE: Duration = Duration::from_millis(250);
 /// Longest the reap that ends a command waits for what it killed to leave the process table.
 ///
 /// Together with [`TIMEOUT_DRAIN`] this is the most a command can cost after its deadline, and
@@ -186,6 +190,10 @@ pub fn execute(
     // the kill that ended it is the agent's own and says nothing about the command.
     let timed_out = streamed.timed_out || waited.overran;
     timings::measure(Step::Reap, || {
+        if !(timed_out || streamed.limit_hit || streamed.sink_failed) {
+            let leave_by = deadline.min(Instant::now() + LEAVE_GRACE);
+            descendants::await_leavers(process_group, leave_by);
+        }
         let until = Instant::now() + REAP_BUDGET;
         descendants::kill_group(process_group);
         // A normal exit takes only the command's process group, so a daemon that left the group

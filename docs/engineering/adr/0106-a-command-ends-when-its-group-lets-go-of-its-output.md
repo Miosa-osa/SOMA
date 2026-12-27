@@ -158,7 +158,9 @@ None of this was run against a host: the contracts below use a fake API and an s
 
 - `sh -c 'sleep 1000 & echo hi'` runs to its timeout where it returned zero in about 100 milliseconds.
   A background process meant to outlive its command must leave the group, with `setsid`.
-  Redirecting both its standard output and standard error only lets the command end at once: the process is still in the group and is killed with it.
+  The agent waits up to 250 milliseconds for that before it kills the group, and only when the command left something in it.
+  Before, `setsid server >log 2>&1 & echo up` lost the server on KVM five times out of five, because the command was over before `setsid` had run.
+  Redirecting both its standard output and standard error only lets the command end, after those 250 milliseconds: the process is still in the group and is killed with it.
   `nohup` changes neither: it redirects an output only when that is a terminal, and a command's outputs are pipes.
   So `sh -c 'nohup server & echo up'` runs to its timeout, and the server, still in the group, is killed then.
   One that leaves the group redirects both as well, for the reason the consequence on a detached process below gives.
