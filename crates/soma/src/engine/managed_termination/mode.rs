@@ -1,4 +1,6 @@
-use crate::{CleanupReason, MeasurementClass, OperationKind, TerminalStatus};
+use crate::{Backend, CleanupReason, MeasurementClass, OperationKind, StateStore, TerminalStatus};
+
+use crate::engine::{Engine, ManagedFailure, machine_state::VersionedMachine};
 
 #[derive(Clone, Copy)]
 pub(super) enum TerminationMode {
@@ -78,5 +80,20 @@ impl TerminationMode {
             Self::Forced => crate::fingerprint::destroy(workload, instance_id),
             Self::Suspend => crate::fingerprint::suspend(workload, instance_id),
         }
+    }
+}
+
+impl<B: Backend, S: StateStore> Engine<B, S> {
+    /// [`Self::settle_interrupted`] for a termination. A destroy ends the machine either way; a
+    /// stop and a suspension keep what it holds, so they ask first.
+    pub(super) fn settled_unless_forced(
+        &mut self,
+        mode: TerminationMode,
+        stored: VersionedMachine,
+    ) -> Result<VersionedMachine, ManagedFailure> {
+        if matches!(mode, TerminationMode::Forced) {
+            return Ok(stored);
+        }
+        self.settle_interrupted(stored)
     }
 }

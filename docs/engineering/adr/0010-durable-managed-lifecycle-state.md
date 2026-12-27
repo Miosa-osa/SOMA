@@ -31,6 +31,7 @@ An active record retains the resolved workload identity, requested Machine shape
 An interrupted launch is never published as Ready from state alone.
 Recovery must reconcile the exact owned backend Instance and either prove the completed launch contract or perform rollback cleanup.
 An interrupted execute leaves command completion uncertain, so the Machine becomes unavailable for another execute until owned cleanup or an explicit recovery contract proves safety.
+[ADR 0117](0117-a-machine-outlives-the-process-that-ran-its-command.md) is that recovery contract.
 An interrupted stop or destroy resumes idempotent cleanup from its terminating record.
 
 Terminal operation evidence is retained according to an explicit bounded replay policy.

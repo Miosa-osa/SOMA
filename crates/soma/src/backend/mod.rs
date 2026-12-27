@@ -18,7 +18,7 @@ pub use file::{
     FileAnswer, FileCaller, FileEntry, FileKind, FileMetadata, FileObservation, FileOperation,
     FileRefusal, FileRequest, MAX_FILE_BYTES, MAX_GUEST_PATH_BYTES, PathRejected, check_guest_path,
 };
-pub use liveness::SandboxLiveness;
+pub use liveness::{CommandEnd, SandboxLiveness};
 pub use pty::{
     MAX_PTY_CHUNK_BYTES, MAX_PTY_COLUMNS, MAX_PTY_ROWS, MAX_PTY_WAIT_MILLIS, PtyAnswer,
     PtyObservation, PtyOperation, PtyRefusal, PtyRejected, PtyRequest,
@@ -244,6 +244,14 @@ pub trait Backend: Send {
     /// [`SandboxLiveness::Unknown`] rather than guessing, because a guess here would be reported
     /// to a caller as the state of a sandbox it is deciding whether to use.
     fn liveness(&mut self, instance_id: &InstanceId) -> SandboxLiveness;
+
+    /// Whether a command whose caller died has ended and left its machine fit to serve (ADR 0117).
+    ///
+    /// Only a proof may answer [`CommandEnd::Ended`]: the engine keeps the machine for it. The
+    /// default has none, and the engine then releases the machine.
+    fn command_end(&mut self, _instance_id: &InstanceId) -> CommandEnd {
+        CommandEnd::Unknown
+    }
 
     /// Inspects one exact Instance through the bounded portable state model.
     ///

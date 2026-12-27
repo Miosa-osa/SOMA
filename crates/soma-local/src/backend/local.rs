@@ -32,6 +32,8 @@ pub(crate) enum LocalBackend {
 
 type PreparedWorkload = Box<dyn Any + Send>;
 
+mod hosted;
+
 impl Backend for LocalBackend {
     type PreparedWorkload = PreparedWorkload;
 
@@ -255,6 +257,10 @@ impl Backend for LocalBackend {
         }
     }
 
+    fn command_end(&mut self, instance_id: &InstanceId) -> soma::CommandEnd {
+        self.hosted_command_end(instance_id)
+    }
+
     fn inspect(
         &mut self,
         request: InspectionRequest<'_>,
@@ -281,19 +287,10 @@ impl Backend for LocalBackend {
         }
     }
 
-    /// Only the KVM backend can read a running machine; every other one refuses.
     fn suspend(
         &mut self,
         request: soma::SuspendRequest<'_>,
     ) -> Result<soma::SuspendObservation, BackendFailure> {
-        match self {
-            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-            Self::Kvm(backend) => backend.suspend(request),
-            #[allow(unreachable_patterns)]
-            _ => {
-                let _ = request;
-                Ok(soma::SuspendObservation::Refused)
-            }
-        }
+        self.suspend_hosted(request)
     }
 }

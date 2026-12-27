@@ -60,7 +60,8 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
     /// Reads the machine and refuses one that cannot serve a bounded in-sandbox operation.
     ///
     /// Both the filesystem and the terminal use this: neither transitions the machine, so the
-    /// admission both need is the same read.
+    /// admission both need is the same read. The one write is that of a command whose process died
+    /// and whose end the backend proved: the machine is active again (ADR 0117).
     pub(super) fn admit_operation(
         &mut self,
         instance_id: &InstanceId,
@@ -68,7 +69,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         let stored = self
             .load_machine(instance_id)?
             .ok_or(ManagedFailure::State(ManagedStateError::MachineNotFound))?;
-        let VersionedMachine { machine, .. } = stored;
+        let VersionedMachine { machine, .. } = self.settle_interrupted(stored)?;
         match machine.phase {
             DurablePhase::Active { active } => self.ensure_backend(&active),
             // A machine mid-command, mid-launch, or mid-release is not one a second operation may

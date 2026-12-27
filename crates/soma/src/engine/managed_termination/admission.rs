@@ -67,6 +67,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         mode: TerminationMode,
         stored: VersionedMachine,
     ) -> Result<TerminationAdmission, ManagedFailure> {
+        let stored = self.settled_unless_forced(mode, stored)?;
         let revision = stored.revision;
         // Before any arm that answers from the receipt: it says that the host is still owed. An
         // identity that already ended the Instance is decided below, as it is for any other end.
@@ -134,7 +135,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             {
                 Ok(TerminationAdmission::Replay(*receipt))
             }
-            // This caller holds the Instance turn, so the process that ran the command is gone.
+            // This caller holds the turn, and nothing proved that the abandoned command is over.
             DurablePhase::Executing {
                 active,
                 operation_id,

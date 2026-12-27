@@ -6,8 +6,8 @@ use std::sync::{
 
 use soma::{
     Backend, BackendFailure, BackendFailureKind, BackendKind, CleanupEvidence, CleanupObservation,
-    CleanupTimes, CommandObservation, CommandStatus, CommandTimes, FileObservation, InstanceId,
-    IsolationClass, LaunchObservation, LaunchTimes, PreparationClass, PtyObservation,
+    CleanupTimes, CommandEnd, CommandObservation, CommandStatus, CommandTimes, FileObservation,
+    InstanceId, IsolationClass, LaunchObservation, LaunchTimes, PreparationClass, PtyObservation,
     ResolutionObservation, SandboxLiveness,
 };
 
@@ -16,7 +16,7 @@ use super::{CallGate, Mode, observed_network, terminal};
 mod filesystem;
 mod fixture;
 use filesystem::answer_for;
-use fixture::{cleanup_method, workload};
+use fixture::{cleanup_method, output_of, workload};
 
 /// A flat guest filesystem shared with every clone of one backend.
 type SharedFiles = Arc<Mutex<BTreeMap<Vec<u8>, Vec<u8>>>>;
@@ -145,6 +145,10 @@ impl Backend for TestBackend {
         }
     }
 
+    fn command_end(&mut self, _instance_id: &InstanceId) -> CommandEnd {
+        self.abandoned_command()
+    }
+
     fn launch(
         &mut self,
         request: soma::LaunchRequest<'_, Self::PreparedWorkload>,
@@ -228,18 +232,7 @@ impl Backend for TestBackend {
         } else {
             CommandTimes::new(50, 60)
         };
-        let output = match mode {
-            Mode::BinaryOutput => soma::ObservedOutput::new(vec![0, 0xff, b'\n'], 3, vec![0x80], 1),
-            Mode::CombinedOutputOverflow => {
-                soma::ObservedOutput::new(vec![b'a'; 8], 8, vec![b'b'; 8], 8)
-            }
-            // A program that never started produced nothing on either stream.
-            Mode::SpawnFailed => soma::ObservedOutput::new(Vec::new(), 0, Vec::new(), 0),
-            // Eight bytes were kept of the twelve the command wrote, which is what a command
-            // stopped at a ten byte allowance looks like from the host.
-            Mode::OutputLimit => soma::ObservedOutput::new(vec![b'a'; 8], 12, Vec::new(), 0),
-            _ => soma::ObservedOutput::new(b"v22.23.2\n".to_vec(), 10, Vec::new(), 0),
-        };
+        let output = output_of(mode);
         Ok(CommandObservation::new(
             request.operation_id().clone(),
             instance_id,

@@ -1,5 +1,7 @@
 mod support;
 
+#[path = "durable_lifecycle/abandoned_command.rs"]
+mod abandoned_command;
 #[path = "durable_lifecycle/claimed_launch.rs"]
 mod claimed_launch;
 #[path = "durable_lifecycle/claimed_record.rs"]

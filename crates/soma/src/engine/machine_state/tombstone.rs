@@ -28,6 +28,22 @@ impl ExecutionTombstone {
         })
     }
 
+    /// The tombstone of a command whose end nobody read, on a machine that is kept (ADR 0117).
+    ///
+    /// It says that the operation was sent and must not run again. Its status is the one that
+    /// names no cause, a signal nobody could tell, because every build reads that one.
+    pub(in crate::engine) fn interrupted(
+        receipt: &ExecutionReceipt,
+    ) -> Result<Self, StateStoreFailure> {
+        let encoded = serde_json::to_vec(receipt).map_err(|_| corrupt())?;
+        Ok(Self {
+            operation_id: receipt.operation_id().clone(),
+            request_fingerprint: receipt.request_fingerprint().clone(),
+            terminal_status: TerminalStatus::Signaled { signal: None },
+            receipt_digest: crate::fingerprint::digest_bytes(&encoded),
+        })
+    }
+
     fn encode(&self) -> String {
         let status = match self.terminal_status {
             TerminalStatus::Exited { code } => format!("e{:08x}", code.cast_unsigned()),

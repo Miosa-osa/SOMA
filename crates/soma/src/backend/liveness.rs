@@ -23,6 +23,19 @@ pub enum SandboxLiveness {
     Unknown,
 }
 
+/// What a backend can say about the last command an Instance was sent, when the process that sent
+/// it is gone and its end was never recorded.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CommandEnd {
+    /// The machine still serves, and it proved that nothing of an earlier command runs in it.
+    Ended,
+    /// Whatever holds the machine did not get to this question in time, so the command may still
+    /// run. Nothing was changed, and the question can be asked again.
+    StillRunning,
+    /// The backend has no proof either way, or the machine no longer serves.
+    Unknown,
+}
+
 impl SandboxLiveness {
     /// The stable name a surface reports this by.
     #[must_use]

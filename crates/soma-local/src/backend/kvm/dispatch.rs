@@ -9,9 +9,9 @@ use std::{any::Any, fs::File, path::PathBuf};
 
 use soma::{
     BackendFailure, BackendFailureKind, CleanupObservation, CleanupRequest, CleanupTimes,
-    CommandObservation, CommandTimes, DigestBinding, ExecutionRequest, InspectionObservation,
-    InspectionRequest, InstanceId, IsolationClass, LaunchObservation, LaunchRequest, LaunchTimes,
-    SandboxLiveness,
+    CommandEnd, CommandObservation, CommandTimes, DigestBinding, ExecutionRequest,
+    InspectionObservation, InspectionRequest, InstanceId, IsolationClass, LaunchObservation,
+    LaunchRequest, LaunchTimes, SandboxLiveness,
 };
 use soma_guest::GuestCommand;
 
@@ -248,6 +248,23 @@ impl KvmBackend {
             Some(directory) => host::liveness(&directory, instance),
             None if self.live_for(instance).is_some() => SandboxLiveness::Live,
             None => SandboxLiveness::Unknown,
+        }
+    }
+
+    /// Whether a command whose caller died is over, from the host that holds the machine (ADR 0117).
+    ///
+    /// A host serves one caller at a time and in the order they came, and it ends a command before
+    /// it hears the next caller. So its answer to an inspection proves that every command sent
+    /// before it is over, and that the machine still serves. A machine this process holds itself
+    /// died with the process that ran its command, so there is nothing to ask.
+    pub(in crate::backend) fn command_end(&mut self, instance: &InstanceId) -> CommandEnd {
+        let Some(directory) = self.hosted_directory() else {
+            return CommandEnd::Unknown;
+        };
+        match host::inspect(&directory, instance) {
+            Ok(_) => CommandEnd::Ended,
+            Err(HostFailure::Refused(BackendFailureKind::MachineBusy)) => CommandEnd::StillRunning,
+            Err(_) => CommandEnd::Unknown,
         }
     }
 

@@ -57,6 +57,10 @@ pub enum Mode {
     /// Every call succeeds, but the backend reports the machine's host gone, as after its worker
     /// was killed.
     Crashed,
+    /// The machine outlived the process that ran its command, and proves that the command is over.
+    CommandOver,
+    /// The machine outlived the process that ran its command, which it still runs.
+    CommandStillRunning,
     /// The checkpoint a restore names is not there.
     CheckpointGone,
     /// The volume store is away the first time a start is settled, and then refuses for good.

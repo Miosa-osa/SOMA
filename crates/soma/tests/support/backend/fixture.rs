@@ -120,3 +120,30 @@ pub(super) fn workload() -> WorkloadIdentity {
         Some(GenerationId::new(format!("sha256:{}", "3".repeat(64))).expect("valid generation")),
     )
 }
+
+/// What the command of each fixture mode wrote.
+pub(super) fn output_of(mode: Mode) -> soma::ObservedOutput {
+    match mode {
+        Mode::BinaryOutput => soma::ObservedOutput::new(vec![0, 0xff, b'\n'], 3, vec![0x80], 1),
+        Mode::CombinedOutputOverflow => {
+            soma::ObservedOutput::new(vec![b'a'; 8], 8, vec![b'b'; 8], 8)
+        }
+        // A program that never started produced nothing on either stream.
+        Mode::SpawnFailed => soma::ObservedOutput::new(Vec::new(), 0, Vec::new(), 0),
+        // Eight bytes were kept of the twelve the command wrote, which is what a command
+        // stopped at a ten byte allowance looks like from the host.
+        Mode::OutputLimit => soma::ObservedOutput::new(vec![b'a'; 8], 12, Vec::new(), 0),
+        _ => soma::ObservedOutput::new(b"v22.23.2\n".to_vec(), 10, Vec::new(), 0),
+    }
+}
+
+impl TestBackend {
+    /// What this machine says of a command whose process died.
+    pub(super) fn abandoned_command(&self) -> soma::CommandEnd {
+        match self.mode {
+            Mode::CommandOver => soma::CommandEnd::Ended,
+            Mode::CommandStillRunning => soma::CommandEnd::StillRunning,
+            _ => soma::CommandEnd::Unknown,
+        }
+    }
+}

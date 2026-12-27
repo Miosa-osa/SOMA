@@ -1,6 +1,7 @@
 mod admission;
 mod disposition;
 mod failure;
+mod interrupted;
 mod receipt;
 
 use crate::{
