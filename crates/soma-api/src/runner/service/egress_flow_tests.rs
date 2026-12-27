@@ -13,6 +13,7 @@ mod lifetime;
 mod recovered;
 mod sweep;
 mod turn;
+mod view;
 
 const WINDOWED: &str = r#"{"network":{"egress":"denied","windowed":true}}"#;
 

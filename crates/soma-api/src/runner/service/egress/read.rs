@@ -34,7 +34,7 @@ impl Runner {
         let current = match (base, open) {
             (None, _) => Value::Null,
             (Some(_), Some(window)) => json!({"egress": "internet", "dns": window.dns}),
-            (Some(base), None) => json!({"egress": base, "dns": base == "internet"}),
+            (Some(base), None) => json!({"egress": base, "dns": base != "denied"}),
         };
         let expires_at = open.map(|window| {
             iso8601_micros(
