@@ -6,6 +6,8 @@ use std::{
 };
 
 use rustls::{
+    SignatureScheme,
+    client::ResolvesClientCert,
     server::{ClientHello, ResolvesServerCert},
     sign::CertifiedKey,
 };
@@ -14,7 +16,9 @@ use rustls_pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 /// How often the certificate files are checked for a renewal.
 const WATCH_INTERVAL: Duration = Duration::from_secs(5);
 
-/// The public certificate, served to both TCP and QUIC handshakes and reloaded on change.
+/// One certificate of this runner, presented in every new handshake and reloaded on change: the
+/// public one, over TCP and QUIC, the one of its links with peers, in both directions, and the one
+/// it shows the control plane.
 ///
 /// The files are re-read while their modification time or size is not that of the pair in
 /// service. A renewal that cannot be loaded (a file not readable yet, a half-written one, a key
@@ -100,9 +104,14 @@ impl CertificateStore {
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         let mut config = builder
             .with_no_client_auth()
-            .with_cert_resolver(Arc::new(Resolver(Arc::clone(self))));
+            .with_cert_resolver(self.resolver());
         config.alpn_protocols = alpn.iter().map(|protocol| protocol.to_vec()).collect();
         Ok(config)
+    }
+
+    /// What a TLS configuration asks for the certificate in service, as a server or as a client.
+    pub(crate) fn resolver(self: &Arc<Self>) -> Arc<Resolver> {
+        Arc::new(Resolver(Arc::clone(self)))
     }
 
     fn read(&self) -> std::sync::RwLockReadGuard<'_, Loaded> {
@@ -112,8 +121,8 @@ impl CertificateStore {
     }
 }
 
-/// Checks for a renewed certificate for the life of the process.
-pub async fn watch(store: Arc<CertificateStore>) {
+/// Checks for a renewed certificate for the life of the process. `which` names it in the log.
+pub async fn watch(store: Arc<CertificateStore>, which: &'static str) {
     let mut interval = tokio::time::interval(WATCH_INTERVAL);
     // A renewal that keeps failing is tried at every check and reported once per cause.
     let mut reported = None;
@@ -124,24 +133,24 @@ pub async fn watch(store: Arc<CertificateStore>) {
             Ok(Ok(reloaded)) => {
                 reported = None;
                 if reloaded {
-                    eprintln!("soma-api: runner certificate reloaded");
+                    eprintln!("soma-api: runner {which} certificate reloaded");
                 }
             }
             Ok(Err(error)) => {
                 let cause = error.to_string();
                 if reported.as_ref() != Some(&cause) {
                     eprintln!(
-                        "soma-api: runner certificate reload failed, keeping the old one: {cause}"
+                        "soma-api: runner {which} certificate reload failed, keeping the old one: {cause}"
                     );
                     reported = Some(cause);
                 }
             }
-            Err(error) => eprintln!("soma-api: runner certificate watch failed: {error}"),
+            Err(error) => eprintln!("soma-api: runner {which} certificate watch failed: {error}"),
         }
     }
 }
 
-struct Resolver(Arc<CertificateStore>);
+pub(crate) struct Resolver(Arc<CertificateStore>);
 
 impl fmt::Debug for Resolver {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -152,6 +161,20 @@ impl fmt::Debug for Resolver {
 impl ResolvesServerCert for Resolver {
     fn resolve(&self, _client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         Some(self.0.current())
+    }
+}
+
+impl ResolvesClientCert for Resolver {
+    fn resolve(
+        &self,
+        _issuers: &[&[u8]],
+        _schemes: &[SignatureScheme],
+    ) -> Option<Arc<CertifiedKey>> {
+        Some(self.0.current())
+    }
+
+    fn has_certs(&self) -> bool {
+        true
     }
 }
 

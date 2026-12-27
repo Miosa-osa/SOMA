@@ -16,7 +16,6 @@ use std::{
 use bytes::Bytes;
 use hyper::body::{Body, Frame, Incoming};
 use hyper_util::rt::{TokioExecutor, TokioIo};
-use rustls_pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use tokio::sync::mpsc;
 
 use super::relay;
@@ -25,6 +24,7 @@ use crate::runner::{
     limits::{MAX_STREAMS_PER_CONNECTION, PEER_STREAM_WINDOW_BYTES, STREAM_STALL_TIMEOUT},
     peers::{Forwarded, Peers},
     service::{RunnerRequest, RunnerResponse},
+    tls::CertificateStore,
     unread::Stream,
 };
 
@@ -89,19 +89,9 @@ const EVENT: usize = b"event: stdout\ndata: {\"text\":\"x\"}\n\n".len();
 /// as host `a`.
 async fn owner() -> (Peers, Arc<Produced>) {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runner");
-    let chain = CertificateDer::pem_file_iter(fixtures.join("peer.pem"))
-        .expect("chain")
-        .collect::<Result<Vec<_>, _>>()
-        .expect("certificates");
-    let key = PrivateKeyDer::from_pem_file(fixtures.join("peer-key.pem")).expect("key");
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let mut tls = rustls::ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .expect("versions")
-        .with_no_client_auth()
-        .with_single_cert(chain, key)
-        .expect("certificate");
-    tls.alpn_protocols = vec![b"h2".to_vec()];
+    let shown = CertificateStore::load(fixtures.join("peer.pem"), fixtures.join("peer-key.pem"));
+    let shown = Arc::new(shown.expect("certificate"));
+    let tls = shown.server_config(&[b"h2"], false).expect("TLS");
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -140,7 +130,7 @@ async fn owner() -> (Peers, Arc<Produced>) {
         "runners": {"a": {"address": address.to_string(), "server_name": "localhost"}},
     }))
     .expect("peers");
-    (Peers::new(&config).expect("peers"), produced)
+    (Peers::new(&config, &shown).expect("peers"), produced)
 }
 
 async fn ask(peers: &Peers, path: &str) -> RunnerResponse {

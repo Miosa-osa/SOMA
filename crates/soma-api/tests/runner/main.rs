@@ -19,6 +19,7 @@ mod h3_bounds;
 mod h3_left;
 mod h3_truncated;
 mod lifecycle;
+mod renewal;
 mod resources;
 mod resync;
 mod stale;

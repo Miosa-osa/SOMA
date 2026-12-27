@@ -5,12 +5,13 @@ use http_body_util::Full;
 use hyper::client::conn::{http1::SendRequest, http2};
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use rustls::RootCertStore;
-use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName, pem::PemObject};
+use rustls_pki_types::{CertificateDer, ServerName, pem::PemObject};
 use tokio_rustls::TlsConnector;
 
 use crate::runner::{
     config::{ControlPlaneConfig, control_plane_authority},
     limits::{PEER_CONNECTION_WINDOW_BYTES, PEER_STREAM_WINDOW_BYTES},
+    tls::CertificateStore,
 };
 
 /// The version of the runner's protocol with the control plane: the key feed it reads and the
@@ -54,21 +55,29 @@ pub struct Client {
 }
 
 impl Client {
-    /// Loads the fleet CA and this host's client certificate.
+    /// Loads the fleet CA. Every connection is made with the client certificate `certificate` has
+    /// in service then.
     ///
     /// # Errors
     ///
-    /// Returns an invalid-data error for an unreadable or unusable certificate, key, or URL.
-    pub fn new(config: &ControlPlaneConfig) -> io::Result<Self> {
-        Self::with_alpn(config, b"http/1.1")
+    /// Returns an invalid-data error for an unreadable or unusable CA or URL.
+    pub fn new(
+        config: &ControlPlaneConfig,
+        certificate: &Arc<CertificateStore>,
+    ) -> io::Result<Self> {
+        Self::with_alpn(config, certificate, b"http/1.1")
     }
 
     /// The same client offering one application protocol, `h2` for runner-to-runner links.
     ///
     /// # Errors
     ///
-    /// Returns an invalid-data error for an unreadable or unusable certificate, key, or URL.
-    pub fn with_alpn(config: &ControlPlaneConfig, alpn: &[u8]) -> io::Result<Self> {
+    /// Returns an invalid-data error for an unreadable or unusable CA or URL.
+    pub fn with_alpn(
+        config: &ControlPlaneConfig,
+        certificate: &Arc<CertificateStore>,
+        alpn: &[u8],
+    ) -> io::Result<Self> {
         let (host, port) = control_plane_authority(&config.url)?;
         let mut roots = RootCertStore::empty();
         for certificate in
@@ -78,20 +87,13 @@ impl Client {
                 .add(certificate.map_err(|error| pem_error(&error))?)
                 .map_err(|error| tls_error(&error))?;
         }
-        let chain = CertificateDer::pem_file_iter(&config.certificate)
-            .map_err(|error| pem_error(&error))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| pem_error(&error))?;
-        let key =
-            PrivateKeyDer::from_pem_file(&config.private_key).map_err(|error| pem_error(&error))?;
         let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(
             rustls::crypto::ring::default_provider(),
         ))
         .with_safe_default_protocol_versions()
         .map_err(|error| tls_error(&error))?
         .with_root_certificates(roots)
-        .with_client_auth_cert(chain, key)
-        .map_err(|error| tls_error(&error))?;
+        .with_client_cert_resolver(certificate.resolver());
         tls.alpn_protocols = vec![alpn.to_vec()];
         let name = config.server_name.clone().unwrap_or_else(|| host.clone());
         let server_name = ServerName::try_from(name)
@@ -132,7 +134,9 @@ impl Client {
     }
 
     /// One TCP connection to the control plane with TLS established on it.
-    async fn tls(&self) -> io::Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>> {
+    pub(in crate::runner) async fn tls(
+        &self,
+    ) -> io::Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>> {
         let tcp = tokio::net::TcpStream::connect((self.host.as_str(), self.port)).await?;
         tcp.set_nodelay(true)?;
         self.connector.connect(self.server_name.clone(), tcp).await

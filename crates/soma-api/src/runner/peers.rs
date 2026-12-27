@@ -28,19 +28,22 @@ use std::{
 };
 
 use http_body_util::Full;
-use rustls_pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+use rustls_pki_types::{CertificateDer, pem::PemObject};
 
 use crate::runner::{
     config::{ControlPlaneConfig, PeersConfig},
     control_plane::Client,
     limits::{PEER_CALLS, STREAM_STALL_TIMEOUT},
     service::{Runner, RunnerRequest, RunnerResponse},
+    tls::CertificateStore,
     transport::serve_tls,
     unread::Stream,
 };
 
 mod idle;
 mod relay;
+#[cfg(test)]
+mod renewal_tests;
 
 use idle::{Idle, Link};
 
@@ -86,12 +89,13 @@ struct Peer {
 }
 
 impl Peers {
-    /// Builds a client for every configured peer; no connection is opened yet.
+    /// Builds a client for every configured peer, which presents `certificate`; no connection is
+    /// opened yet.
     ///
     /// # Errors
     ///
-    /// Returns an invalid-data error for an unusable certificate, key, or peer address.
-    pub fn new(config: &PeersConfig) -> io::Result<Self> {
+    /// Returns an invalid-data error for an unusable CA or peer address.
+    pub fn new(config: &PeersConfig, certificate: &Arc<CertificateStore>) -> io::Result<Self> {
         let mut peers = HashMap::new();
         for (tag, peer) in &config.runners {
             let link = ControlPlaneConfig {
@@ -104,7 +108,7 @@ impl Peers {
             peers.insert(
                 *tag,
                 Peer {
-                    client: Client::with_alpn(&link, b"h2")?,
+                    client: Client::with_alpn(&link, certificate, b"h2")?,
                     idle: Idle::default(),
                     places: Arc::new(tokio::sync::Semaphore::new(PEER_CALLS)),
                 },
@@ -204,13 +208,15 @@ impl Peer {
     }
 }
 
-/// Binds the private listener on which peers forward requests to this runner.
+/// Binds the private listener on which peers forward requests to this runner, and presents
+/// `certificate` there.
 ///
 /// # Errors
 ///
-/// Returns the bind failure or an unusable certificate, key, or CA.
+/// Returns the bind failure or an unusable CA.
 pub async fn bind_private(
     config: &PeersConfig,
+    certificate: &Arc<CertificateStore>,
 ) -> io::Result<(tokio::net::TcpListener, tokio_rustls::TlsAcceptor)> {
     let invalid = |error: &dyn std::fmt::Display| {
         io::Error::new(io::ErrorKind::InvalidData, format!("peers TLS: {error}"))
@@ -228,17 +234,11 @@ pub async fn bind_private(
     )
     .build()
     .map_err(|error| invalid(&error))?;
-    let chain = CertificateDer::pem_file_iter(&config.certificate)
-        .map_err(|error| invalid(&error))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| invalid(&error))?;
-    let key = PrivateKeyDer::from_pem_file(&config.private_key).map_err(|error| invalid(&error))?;
     let mut tls = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|error| invalid(&error))?
         .with_client_cert_verifier(verifier)
-        .with_single_cert(chain, key)
-        .map_err(|error| invalid(&error))?;
+        .with_cert_resolver(certificate.resolver());
     tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
     Ok((listener, tokio_rustls::TlsAcceptor::from(Arc::new(tls))))

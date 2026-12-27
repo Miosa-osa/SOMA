@@ -120,21 +120,29 @@ struct Started {
     tcp: tokio::net::TcpListener,
     quic: quinn::Endpoint,
     tls: Arc<tls::CertificateStore>,
+    /// The certificates of the private links, watched as the public one is.
+    links: Vec<(&'static str, Arc<tls::CertificateStore>)>,
     config: Arc<RunnerConfig>,
 }
 
 async fn start(config: Arc<RunnerConfig>, backend: Backend) -> io::Result<Started> {
-    let certificates = Arc::new(tls::CertificateStore::load(
-        config.tls.certificate.clone(),
-        config.tls.private_key.clone(),
-    )?);
-    let control_plane = Arc::new(control_plane::Client::new(&config.control_plane)?);
+    let load = |certificate: &std::path::Path, key: &std::path::Path| {
+        tls::CertificateStore::load(certificate.to_owned(), key.to_owned()).map(Arc::new)
+    };
+    let certificates = load(&config.tls.certificate, &config.tls.private_key)?;
+    let link = &config.control_plane;
+    let shown = load(&link.certificate, &link.private_key)?;
+    let control_plane = Arc::new(control_plane::Client::new(link, &shown)?);
+    let mut links = vec![("control-plane", shown)];
     let journal = Journal::open(&config.journal.directory, &config.runner)?;
     let mut runner = Runner::new(Arc::clone(&config), backend, journal);
     let private = match &config.peers {
         Some(peers) => {
-            runner.set_peers(peers::Peers::new(peers)?);
-            Some(peers::bind_private(peers).await?)
+            let shown = load(&peers.certificate, &peers.private_key)?;
+            runner.set_peers(peers::Peers::new(peers, &shown)?);
+            let bound = peers::bind_private(peers, &shown).await?;
+            links.push(("peer", shown));
+            Some(bound)
         }
         None => None,
     };
@@ -158,6 +166,7 @@ async fn start(config: Arc<RunnerConfig>, backend: Backend) -> io::Result<Starte
         tcp,
         quic,
         tls: certificates,
+        links,
         config,
     })
 }
@@ -190,7 +199,10 @@ impl Started {
                 pruner.prune_checkpoints().await;
             }
         });
-        tokio::spawn(tls::watch(Arc::clone(&self.tls)));
+        tokio::spawn(tls::watch(Arc::clone(&self.tls), "public"));
+        for (which, certificate) in self.links {
+            tokio::spawn(tls::watch(certificate, which));
+        }
         if let Some((listener, acceptor)) = self.private {
             tokio::spawn(peers::serve_private(
                 listener,

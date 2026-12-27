@@ -309,6 +309,15 @@ A request that falls back to this runner in the first two cases is answered by i
 It now checks the tag first.
 A sandbox id in that path that does not parse is answered `400 INVALID_ID`, where it was `404 CHECKPOINT_NOT_FOUND`.
 
+### When a renewed private certificate is used
+
+The certificate of the links between peers, in both directions, and the one the runner shows the control plane are looked at every five seconds, by the same `CertificateStore` as the public one.
+A connection made after a renewal uses the new certificate, and one that is open keeps the old one until it ends.
+A pair that cannot be loaded leaves the old one in service and is tried again at every look.
+Before, both were read once at the start, so a renewal was used only after a restart, and a runner nobody restarted lost its peers and its key feed when the old certificate ran out.
+The CA files are still read once.
+`Client::new`, `Client::with_alpn`, `Peers::new` and `bind_private` in the `runner` module of `soma-api` take the store beside their configuration.
+
 ### What a call is told before a restarted runner has recovered its sandboxes
 
 A runner that cannot list its state store in ten attempts serves without the sandboxes of its previous run and keeps trying.
@@ -393,6 +402,7 @@ The authors of the changes reported these tests as passing against a fake facade
 - `batches_past_a_gap_in_the_offsets_are_stalled_ones` covers the shipper past a gap, and `an_unshipped_epoch_ships_before_the_current_one_whatever_its_name` the order of the journals.
 - `no_stream_makes_the_runner_keep_what_a_frame_declares` in `crates/soma-api/tests/runner/h3_bounds.rs` covers the HTTP/3 bounds with raw frames over QUIC on loopback, on request streams and the control stream, and the streams that end without a request.
   It also checks that a create begun before the limit on such streams is reached is answered after it, and that a later request is rejected.
+- `the_private_listener_presents_a_renewed_certificate` renews the files under a running runner, and `a_new_link_is_made_with_the_renewed_certificate` covers both ends of a link without the five seconds.
 - `a_request_whose_headers_do_not_arrive_in_time_is_reset` covers the 30 seconds for headers with a clock moved forward; the number of client streams and the refusal of datagrams have no test, and nothing here was run on KVM.
 - `what_the_table_serves_was_true_when_it_was_last_current_and_it_always_recovers` in `crates/soma-api/src/runner/key_follow_model_tests.rs` covers the feed's invariant.
   It plays random orders of good, unreadable and regressed lines, dropped connections, restarted numbering and unfinished snapshots, and checks after each line that every key served was valid when the table was last current, and at the end that the table recovers.
