@@ -95,6 +95,10 @@ impl PrimedJailed {
                 &primed.leaf_label,
                 &format!("jailed prewarm pid={pid} {text}"),
             );
+            if let Some(handle) = &primed.handle {
+                let skipped = &handle.evidence().skipped_limits;
+                anchors.record_skipped_limits(&primed.leaf_label, skipped);
+            }
         }
         primed.attestation = outcome::admitted(&text).map_err(|(kind, unpaired)| {
             if let (Some(anchors), Some(unpaired)) = (anchors, unpaired) {

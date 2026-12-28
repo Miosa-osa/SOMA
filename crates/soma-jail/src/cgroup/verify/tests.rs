@@ -55,6 +55,18 @@ fn a_limit_that_reads_back_differently_is_refused() {
 }
 
 #[test]
+fn an_optional_limit_the_kernel_has_no_file_for_is_named_and_a_required_one_is_an_error() {
+    let (root, leaf) = leaf();
+    assert_eq!(leaf.write_limits(&LIMITS), Ok(Vec::new()));
+
+    fs::remove_file(root.path().join("leaf/cpu.max.burst")).expect("removed");
+    assert_eq!(leaf.write_limits(&LIMITS), Ok(vec!["cpu.max.burst"]));
+
+    fs::remove_file(root.path().join("leaf/pids.max")).expect("removed");
+    assert!(leaf.write_limits(&LIMITS).is_err());
+}
+
+#[test]
 fn a_memory_limit_held_in_whole_pages_is_the_limit_asked_for() {
     let (_root, leaf) = leaf();
     leaf.write_limits(&LIMITS).expect("written");

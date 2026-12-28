@@ -1,5 +1,7 @@
 //! Readback verification of cgroup v2 leaf limits.
 
+use std::str::FromStr;
+
 use super::{
     CgroupError, CgroupLeaf, CgroupReadback,
     files::{io_max_line, parse_max, readback},
@@ -8,6 +10,18 @@ use crate::spec::{CgroupLimits, CpuMax};
 
 /// The kernel holds `memory.max` in whole pages and rounds what it is given down to one.
 const PAGE: u64 = 4096;
+
+impl CgroupReadback {
+    /// The optional limits of `limits` that the kernel has no file for, so that nothing holds them.
+    pub(super) fn skipped(&self, limits: &CgroupLimits) -> Vec<&'static str> {
+        let burst = limits.cpu_max_burst_us.is_some() && self.cpu_max_burst_us.is_none();
+        let weight = limits.cpu_weight.is_some() && self.cpu_weight.is_none();
+        [(burst, "cpu.max.burst"), (weight, "cpu.weight")]
+            .into_iter()
+            .filter_map(|(skipped, file)| skipped.then_some(file))
+            .collect()
+    }
+}
 
 impl CgroupLeaf {
     /// Reads every limit back from the kernel.
@@ -21,14 +35,8 @@ impl CgroupLeaf {
             .split_once(' ')
             .ok_or_else(|| readback("cpu.max", "quota period", &cpu))?;
         let io_max = self.read("io.max").ok().filter(|value| !value.is_empty());
-        let cpu_max_burst_us = self
-            .read("cpu.max.burst")
-            .ok()
-            .and_then(|value| value.parse().ok());
-        let cpu_weight = self
-            .read("cpu.weight")
-            .ok()
-            .and_then(|value| value.parse().ok());
+        let cpu_max_burst_us = self.read_optional("cpu.max.burst")?;
+        let cpu_weight = self.read_optional("cpu.weight")?;
         Ok(CgroupReadback {
             memory_max: parse_max("memory.max", &self.read("memory.max")?)?,
             swap_max: parse_max("memory.swap.max", &self.read("memory.swap.max")?)?,
@@ -43,6 +51,18 @@ impl CgroupLeaf {
                 .map_err(|_| readback("pids.max", "u32", "overflow"))?,
             io_max,
         })
+    }
+
+    /// Reads an optional limit, or nothing on a kernel without its file.
+    fn read_optional<T: FromStr>(&self, file: &'static str) -> Result<Option<T>, CgroupError> {
+        match self.read(file) {
+            Ok(value) => value
+                .parse()
+                .map(Some)
+                .map_err(|_| readback(file, "integer", &value)),
+            Err(CgroupError::Read { errno, .. }) if errno == libc::ENOENT => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// Reads the limits back and compares them with `limits`.

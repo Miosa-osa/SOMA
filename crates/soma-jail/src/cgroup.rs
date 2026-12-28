@@ -138,8 +138,12 @@ impl CgroupLeaf {
         Ok(Self { path, leaf, dir })
     }
 
-    /// Writes every limit and proves by reading them back that the kernel holds them.
-    pub(crate) fn write_limits(&self, limits: &CgroupLimits) -> Result<(), CgroupError> {
+    /// Writes every limit, proves by reading them back that the kernel holds them, and returns the
+    /// optional ones this kernel has no file for.
+    pub(crate) fn write_limits(
+        &self,
+        limits: &CgroupLimits,
+    ) -> Result<Vec<&'static str>, CgroupError> {
         self.write("memory.max", &limits.memory_max_bytes.to_string())?;
         self.write("memory.swap.max", "0")?;
         self.write("memory.oom.group", "1")?;
@@ -160,7 +164,7 @@ impl CgroupLeaf {
         if let Some(io) = limits.io_max {
             self.write("io.max", &io_max_line(io))?;
         }
-        self.verify(limits).map(|_| ())
+        Ok(self.verify(limits)?.skipped(limits))
     }
 
     fn write(&self, file: &'static str, value: &str) -> Result<(), CgroupError> {

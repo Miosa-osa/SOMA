@@ -28,6 +28,9 @@ impl Jailed {
         let text = self.control.receive(ATTESTATION_CEILING)?;
         let pid = self.handle.as_ref().map_or(0, JailHandle::pid);
         anchors.record(instance.as_str(), &format!("jailed pid={pid} {text}"));
+        if let Some(handle) = &self.handle {
+            anchors.record_skipped_limits(instance.as_str(), &handle.evidence().skipped_limits);
+        }
         outcome::admitted(&text).map_err(|(kind, unpaired)| {
             if let Some(unpaired) = unpaired {
                 anchors.record(

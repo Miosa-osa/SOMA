@@ -197,9 +197,13 @@ pub fn launch(
     }
     // The leaf is owned before its limits are written, so a rejected limit is cleaned up and
     // reported by the same reconciliation as every later failure.
-    if let Some(Err(error)) = ledger.cgroup().map(|leaf| leaf.write_limits(&spec.limits)) {
-        return Err(fail(&mut ledger, LaunchError::Cgroup(error)));
-    }
+    let limited = ledger
+        .cgroup()
+        .map_or(Ok(Vec::new()), |leaf| leaf.write_limits(&spec.limits));
+    let skipped_limits = match limited {
+        Ok(skipped) => skipped,
+        Err(error) => return Err(fail(&mut ledger, LaunchError::Cgroup(error))),
+    };
     if let Err(error) = create_jail_root(&jail_root, spec.leaf.as_str()) {
         return Err(fail(
             &mut ledger,
@@ -236,6 +240,7 @@ pub fn launch(
         namespaces,
         status,
         leaf: spec.leaf.as_str().to_owned(),
+        skipped_limits,
         descriptor_count: STANDARD_STREAMS
             + u32::try_from(spec.manifest.roles().len()).unwrap_or(u32::MAX),
         filter_phase: Phase::Startup,

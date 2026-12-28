@@ -98,6 +98,19 @@ impl Anchors {
         }
     }
 
+    /// Records the optional limits this host's kernel cannot hold for a worker, if there are any.
+    pub(super) fn record_skipped_limits(&self, instance: &str, skipped: &[&str]) {
+        if !skipped.is_empty() {
+            self.record(
+                instance,
+                &format!(
+                    "limits this kernel does not have, left out: {}",
+                    skipped.join(" ")
+                ),
+            );
+        }
+    }
+
     /// Where one worker's standard output and error go.
     pub(super) fn log_for(&self, instance: &str) -> PathBuf {
         self.log_directory.as_ref().map_or_else(
