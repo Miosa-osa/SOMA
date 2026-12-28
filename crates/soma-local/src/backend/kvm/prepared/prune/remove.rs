@@ -4,7 +4,8 @@
 //! the holding directory, under the cache's lock, so a lookup sees either the whole entry or
 //! none of it. The value is then dropped, which closes this process's handles, and only an entry
 //! no descriptor in this process still reaches is deleted. A crash after the rename leaves a whole
-//! entry in the holding directory, which no lookup reads and the next applied prune deletes.
+//! entry in the holding directory, which no lookup reads. The next applied prune deletes it, or puts
+//! it back when it is wanted again (`leftovers`).
 
 use std::{
     path::{Path, PathBuf},
@@ -12,7 +13,7 @@ use std::{
 };
 
 use super::super::{
-    CacheKey,
+    CacheKey, GENERATION_ID,
     cache::{Cache, Release, Retained},
 };
 use super::{policy::Decision, survey::HOLDING};
@@ -122,8 +123,15 @@ pub(super) fn finish<T: Clone + Retained>(
 }
 
 /// Deletes one entry that is already out of the root.
+///
+/// What names its Generation goes first, so an entry that is only partly deleted when the process
+/// dies does not read as a whole one that could be put back.
 pub(super) fn delete(path: &Path) -> Result<(), Decision> {
-    std::fs::remove_dir_all(path).map_err(|error| {
+    let unnamed = match std::fs::remove_file(path.join(GENERATION_ID)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    };
+    unnamed.and_then(|()| std::fs::remove_dir_all(path)).map_err(|error| {
         Decision::refuse(
             PruneReason::DeleteFailed,
             vec![format!(
@@ -141,7 +149,7 @@ pub(super) fn held_elsewhere() -> Decision {
     )
 }
 
-fn stranded(to: &Path, error: &std::io::Error) -> String {
+pub(super) fn stranded(to: &Path, error: &std::io::Error) -> String {
     format!(
         "could not move it back ({error}); it is out of service at {}",
         to.display()

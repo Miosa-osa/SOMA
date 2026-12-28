@@ -52,6 +52,8 @@ Entries reflink each other on XFS, so `du` over-counts what a removal frees.
    The holders are then read a second time; a launch that resolved the entry before it left the cache recorded itself before it used it, so it is seen, and the entry is moved back and its value cached again.
    Otherwise the value is dropped, which closes this process's handles, and the entry is deleted only if no descriptor in `/proc/self/fd` still reaches it.
    An entry under `.pruning` is one level too deep for a lookup to read, so a crash after the rename leaves a whole entry out of service; the next applied prune deletes it (`interrupted`) unless a holder names its Generation.
+   One whose Generation an Instance holds, or whose reference is pinned by then, is moved back when neither its name nor its reference is in the root again; it is reported as `has_instances` or `pinned`.
+   A deletion removes `generation.id` first, so an entry that was only partly deleted is never moved back.
 6. Bytes are measured with `FS_IOC_FIEMAP` (`soma_storage::fiemap`).
    An entry's `unshared_bytes` sums the extents of its regular files that carry no `FIEMAP_EXTENT_SHARED` flag; `mapped_bytes` sums them all.
    The total is a lower bound on what removing `remove` frees, because extents shared only among removed entries are freed too and no single entry counts them.

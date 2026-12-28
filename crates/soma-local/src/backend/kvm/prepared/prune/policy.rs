@@ -204,13 +204,7 @@ pub(super) fn decide_with(
                     sources.is_some(),
                 ));
                 match sources {
-                    Some(sources) => Decision::keep(
-                        PruneReason::Pinned,
-                        sources
-                            .iter()
-                            .map(|source| source.code().to_owned())
-                            .collect(),
-                    ),
+                    Some(sources) => pinned(sources),
                     // Settled below, once the whole family has been seen.
                     None => Decision::remove(PruneReason::Superseded),
                 }
@@ -223,6 +217,12 @@ pub(super) fn decide_with(
         settle_family(entries, members, &mut decisions, holders, keep_rollback);
     }
     decisions
+}
+
+/// The decision for an entry whose reference `sources` pin.
+pub(super) fn pinned(sources: &BTreeSet<PinSource>) -> Decision {
+    let codes = sources.iter().map(|source| source.code().to_owned());
+    Decision::keep(PruneReason::Pinned, codes.collect())
 }
 
 /// Whether the request's keep list names a pinned entry of this family.
