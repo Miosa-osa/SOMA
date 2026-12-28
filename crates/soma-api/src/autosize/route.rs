@@ -4,7 +4,7 @@
 use serde::Deserialize;
 use soma::InstanceId;
 
-use super::{Policy, set, size_changed, view};
+use super::{Policy, set, view};
 use crate::envelope::{ApiError, Envelope, render};
 use crate::facade::SandboxFacade;
 use crate::http::response::Response;
@@ -31,46 +31,48 @@ pub struct AutosizeBody {
 /// # Errors
 ///
 /// Returns a `400` for a range that is empty or names zero, a `404` for a sandbox this host does
-/// not hold, a retryable `503` for one that could not be reached, a `501` for a range on one
-/// whose backend cannot resize it, and a `409` for a range on one that is stopped.
+/// not hold, a retryable `503` for one whose record or, for a range, machine could not be reached,
+/// a `501` for a range on one whose backend cannot resize it, and a `409` for a range on one that
+/// is stopped.
 ///
 /// A stopped sandbox keeps its range for its next start ([`super::tick`]), so the range can
-/// still be read and turned off while it is stopped. Only setting a range needs the machine,
-/// because a range is checked and defaulted against what that machine can do.
+/// still be read and turned off while it is stopped or busy. Only setting a range needs the
+/// machine, because a range is checked and defaulted against what that machine can do.
 pub fn serve<F: SandboxFacade + ?Sized>(
     facade: &mut F,
     instance: &InstanceId,
     change: bool,
     body: &[u8],
 ) -> Result<Response, ApiError> {
-    let body = change.then(|| serde_json::from_slice::<AutosizeBody>(body));
-    if matches!(&body, Some(Ok(body)) if body.enabled == Some(false)) {
-        // Before the host is asked: it answers callers in order, so a change decided meanwhile
-        // would follow this question and be made after sizing was turned off.
-        size_changed(instance);
-    }
-    let current = match facade.resize(instance, soma_local::ResizeRequest::default()) {
-        Ok(current) => Some(current),
-        // No machine, but the host still holds the sandbox: stopped, not gone.
-        Err(soma_local::ResizeFailure::NotFound) if matches!(facade.holds(instance), Ok(true)) => {
-            None
+    let body = change
+        .then(|| serde_json::from_slice::<AutosizeBody>(body))
+        .transpose()
+        .map_err(|_| ApiError::invalid("the request body is not a valid autosize document"))?;
+    match body {
+        Some(body) if body.enabled != Some(false) => {
+            match facade.resize(instance, soma_local::ResizeRequest::default()) {
+                Ok(current) => range(instance, &body, &current)?,
+                // No machine, but the host still holds the sandbox: stopped, not gone.
+                Err(soma_local::ResizeFailure::NotFound)
+                    if matches!(facade.holds(instance), Ok(true)) =>
+                {
+                    return Err(ApiError::new(
+                        409,
+                        "sandbox_not_running",
+                        "a range is set against the running machine; start the sandbox first, or send `enabled` as false to stop sizing it",
+                        false,
+                    ));
+                }
+                Err(failure) => return Err(resize_refusal(failure)),
+            }
         }
-        Err(failure) => return Err(resize_refusal(failure)),
-    };
-    if let Some(body) = body {
-        let body = body
-            .map_err(|_| ApiError::invalid("the request body is not a valid autosize document"))?;
-        if body.enabled == Some(false) {
-            set(instance, None);
-        } else if let Some(current) = current {
-            range(instance, &body, &current)?;
-        } else {
-            return Err(ApiError::new(
-                409,
-                "sandbox_not_running",
-                "a range is set against the running machine; start the sandbox first, or send `enabled` as false to stop sizing it",
-                false,
-            ));
+        // The answer is what is stored here, so the machine is not asked: its host answers one
+        // caller at a time and would keep this one behind a running command.
+        read_or_off => {
+            held(facade, instance)?;
+            if read_or_off.is_some() {
+                set(instance, None);
+            }
         }
     }
     Ok(Response::new(
@@ -81,6 +83,15 @@ pub fn serve<F: SandboxFacade + ?Sized>(
             None,
         )),
     ))
+}
+
+/// Refuses a sandbox this host does not hold, running or stopped.
+fn held<F: SandboxFacade + ?Sized>(facade: &mut F, instance: &InstanceId) -> Result<(), ApiError> {
+    match facade.holds(instance) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(resize_refusal(soma_local::ResizeFailure::NotFound)),
+        Err(_) => Err(resize_refusal(soma_local::ResizeFailure::Unavailable)),
+    }
 }
 
 /// Sets the range `body` names for a running machine whose size is `current`.

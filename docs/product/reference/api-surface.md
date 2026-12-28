@@ -891,7 +891,9 @@ The answer rests on the guest's own word, so it is no proof against a hostile wo
 `502 guest_interrupted` means the process that ran the command died and the sandbox was released, so it is not retryable; before, it said it was.
 `POST /v1/sandboxes/{instance}/stop` answers the same code as retryable, because the identical stop sent again records the sandbox as stopped ([ADR 0114](../../engineering/adr/0114-mcp-backend-choice-and-a-stop-that-may-be-sent-again.md)).
 
-`GET` and `PUT /v1/sandboxes/{instance}/autosize` answer `503 resize_unavailable`, which is retryable, for a sandbox that runs but could not be reached, and `404 machine_not_found` only for one this host does not hold.
+`GET /v1/sandboxes/{instance}/autosize`, and a `PUT` of it with `enabled` false, answer from what the service stored and do not wait for the machine, so they work while a command runs.
+A `PUT` that sets a range answers `503 resize_unavailable`, which is retryable, for a sandbox that runs but could not be reached.
+Both answer `404 machine_not_found` only for a sandbox this host does not hold.
 A stopped sandbox the host still holds keeps its range for its next start, from which it is sized again within about half a minute: `GET` answers `200` with the kept range, `PUT` with `{"enabled":false}` answers `200` and removes it, and `PUT` with a range answers `409 sandbox_not_running`, because a range is checked against the running machine.
 Before that change all three answered `404 machine_not_found` ([ADR 0111](../../engineering/adr/0111-loopback-suspension-tenancy-volume-release-and-resize-answers.md)).
 `history` stays in the answer that turns sizing off and in every `GET` after it, until one hour after its newest change, or until a range is set again, the sandbox is destroyed or suspended, or the service restarts, so a caller can read the last changes even when that answer was lost; before, it was empty from then on.

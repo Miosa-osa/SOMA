@@ -11,7 +11,7 @@ mod support;
 use std::cell::Cell;
 use std::sync::Mutex;
 
-use soma::InstanceId;
+use soma::{BackendKind, InstanceId, SandboxEntry, SandboxLiveness, SandboxPhase};
 use soma_api::autosize::{Machines, Policy, set, tick, view};
 use soma_local::{
     CpuResize, DimensionState, MemoryResize, ResizeFailure, ResizeOutcome, ResizeRequest,
@@ -50,9 +50,17 @@ impl Machine {
         }
     }
 
-    /// The same machine as the route asks it.
-    fn facade(&self) -> FakeFacade {
-        FakeFacade::new(Mode::Succeed).resizing(self.outcome(ResizeRequest::default()))
+    /// The same machine as the route asks it for `instance`.
+    fn facade(&self, instance: &InstanceId) -> FakeFacade {
+        FakeFacade::new(Mode::Succeed)
+            .resizing(self.outcome(ResizeRequest::default()))
+            .holding(vec![SandboxEntry::new(
+                instance.clone(),
+                SandboxPhase::Active,
+                BackendKind::LinuxKvm,
+                None,
+                SandboxLiveness::Live,
+            )])
     }
 }
 
@@ -99,7 +107,7 @@ fn turning_sizing_off_keeps_the_changes_it_made_until_it_is_turned_on_again() {
 
     // The answer that ends the sizing, the same request sent again, and a later read.
     for request in [off(), off(), identified("GET", &path, "")] {
-        let (status, body) = call(&mut machine.facade(), &request);
+        let (status, body) = call(&mut machine.facade(&instance), &request);
         assert_eq!(status, 200, "{body}");
         let result = &body["result"];
         assert_eq!(result["enabled"], false);
@@ -160,7 +168,7 @@ fn the_size_read_right_after_a_change_is_not_the_one_before_it() {
     let path = format!("/v1/sandboxes/{}/resources", instance.as_str());
     machine.0.lock().expect("one at a time").set(2);
     let request = identified("PATCH", &path, r#"{"cpu_count":2}"#);
-    let (status, body) = call(&mut machine.facade(), &request);
+    let (status, body) = call(&mut machine.facade(&instance), &request);
     assert_eq!(status, 200, "{body}");
     assert_eq!(limit(&instance), None);
     tick(&machine, &instance);
