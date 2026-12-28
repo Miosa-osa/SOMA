@@ -211,7 +211,10 @@ As first built on this branch, a launch answered `OperationConflict` from such a
 The failure a launch has just recorded for the same request is still answered at once, as `ReplayUnavailable`, except to a resume.
 A resume waits for the turn as above instead, because over its own recorded failure it is launched again.
 [ADR 0091](0091-unfinished-operations-answer-operation-in-progress.md) lists those answers and what a command, a filesystem call and a terminal call are answered during a launch.
-The cleanup of a launch whose publishing write fails for any reason but a claim is unchanged: the record stays launching, and the same launch sent again or a destroy rolls it back.
+A launch whose publishing write fails for any other reason rolls its machine back too, because its caller is told that it failed, and records its end as a launch whose guest may have run.
+A start of a stopped Instance puts the stopped record back.
+When the store refuses that write as well, the record stays as it was, launching or, when the failed write had landed, running over a machine that is gone, and the same launch sent again or a destroy settles it.
+As first built, the machine ran on under a record left launching until one of those was asked for.
 
 ### A launch is settled by the record of that launch
 
@@ -223,7 +226,7 @@ The cleanup of a launch whose publishing write fails for any reason but a claim 
 - `Unsettled`: anything else, which includes a record of any other launch of the same Instance, a record left launching, a record of that launch that a destroy ended, whether it was launching or had failed, the failure of a launch that was sent again over an attempt whose outcome was never recorded, and the failure of a launch whose machine the backend had answered with and the engine then released: one a termination claimed, and one whose answer did not match what was asked.
 
 A record left launching answers `Unsettled` whatever the backend says of its host.
-The record is written before the backend is asked for a machine and published after it answered, so a launch whose publishing write failed, or whose process died after the backend answered, leaves the same record over a machine that ran.
+The record is written before the backend is asked for a machine and published after it answered, so a launch whose process died after the backend answered, or whose store refused every write after that, leaves the same record over a machine that ran.
 As first built, a record left launching whose host the backend reported absent answered `NeverRan`, and a Suspension whose resume had run could be resumed a second time.
 The same launch sent again over a record left launching rolls back whatever the first attempt left, which may be a machine that ran.
 As built in the round after, a repeat that then failed recorded the launch's own failure with its cleanup complete and answered `NeverRan`, and a repeat refused for want of a prepared machine released the record and answered `NoRecord`, so the same Suspension could again be resumed a second time.

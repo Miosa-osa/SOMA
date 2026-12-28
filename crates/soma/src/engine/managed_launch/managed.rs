@@ -7,7 +7,7 @@ use super::{
     LaunchAdmission, LaunchIntent, LaunchMachineRequest, LockedLaunch, MachineLaunch,
     ManagedFailure, ManagedLaunch, ManagedStateError, Milestone, MilestoneKind, RunFailureKind,
     StateStore, TerminalStatus, WorkloadEvidence, append_failure, append_launch, append_milestone,
-    launch_receipt, named::LaunchFingerprints, operation_failure, store_operation_failure,
+    launch_receipt, named::LaunchFingerprints, operation_failure, receipt::store_failure_kind,
     validate_launch,
 };
 use crate::engine::managed_state::is_store_conflict;
@@ -256,22 +256,34 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 .clone_from(&previous_active.completed_executions);
         }
         if let Err(failure) = self.replace_machine(admitted.revision, &active) {
-            if !is_store_conflict(&failure) {
-                return Err(store_operation_failure(&failure, receipt));
-            }
+            // The caller is told that the launch failed, so its machine is released.
+            let mut unrecorded = may_have_run(admitted);
             // This launch holds the turn, so the record moved under it only by the mark of a
             // termination that stopped waiting for it. The machine is not published over the
             // mark: it is released here and the launch records its own end at the mark.
+            let kind = if is_store_conflict(&failure) {
+                RunFailureKind::LaunchClaimed
+            } else {
+                // A write that failed may have put the machine on record all the same.
+                if let Ok(Some(stored)) = self.load_machine(&request.instance_id)
+                    && stored.machine == active
+                {
+                    unrecorded.revision = stored.revision;
+                }
+                RunFailureKind::StateStore {
+                    kind: store_failure_kind(&failure),
+                }
+            };
             let (fingerprint, workload, milestones) = unpublished;
             return Err(self.fail_launch(
                 request,
                 &intent,
-                may_have_run(admitted),
+                unrecorded,
                 recovery_checkpoint,
                 fingerprint,
                 workload,
                 milestones,
-                RunFailureKind::LaunchClaimed,
+                kind,
             ));
         }
         self.tell_recorded(&intent, request, recovery_checkpoint);

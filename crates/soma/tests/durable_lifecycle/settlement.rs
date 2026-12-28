@@ -9,7 +9,7 @@ use soma::{
 };
 
 use crate::{
-    fixtures::{FailingCasStore, instance, launch_request, operation},
+    fixtures::{FailingCasStore, cut_off, instance, launch_request, operation},
     support::{Mode, TestBackend},
 };
 
@@ -98,13 +98,11 @@ fn a_restore_of_a_checkpoint_that_is_gone_leaves_the_stopped_record_alone() {
 #[test]
 fn a_launch_left_launching_is_not_read_as_never_ran_once_its_host_is_gone() {
     // The fifth exchange is the one that would publish the restored machine as running.
-    let store = FailingCasStore::new([5]);
+    let store = FailingCasStore::dying([5]);
     stopped(&store);
     let (backend, calls) = TestBackend::new(Mode::Happy);
     let mut first = Engine::with_state_store(backend, store.clone());
-    first
-        .restore_machine(request('3'), &operation('a'))
-        .expect_err("the launch is left unfinished");
+    cut_off(|| first.restore_machine(request('3'), &operation('a')));
     assert!(
         calls
             .lock()
@@ -130,12 +128,10 @@ fn a_launch_left_launching_is_not_read_as_never_ran_once_its_host_is_gone() {
 #[test]
 fn a_destroy_over_a_launch_left_launching_does_not_settle_it_as_never_ran() {
     // The first exchange of a fresh launch is the one that publishes its machine.
-    let store = FailingCasStore::new([1]);
+    let store = FailingCasStore::dying([1]);
     let (backend, _) = TestBackend::new(Mode::Happy);
     let mut first = Engine::with_state_store(backend, store.clone());
-    first
-        .launch_machine(request('3'))
-        .expect_err("the launch is left unfinished");
+    cut_off(|| first.launch_machine(request('3')));
     drop(first);
 
     let (gone, _) = TestBackend::new(Mode::Crashed);
@@ -147,15 +143,14 @@ fn a_destroy_over_a_launch_left_launching_does_not_settle_it_as_never_ran() {
     assert_eq!(settlement(&mut restarted, '3'), LaunchSettlement::Unsettled);
 }
 
-/// Leaves the fresh launch 3 launching over a machine the backend built and ran: only the write
-/// that would have published it fails.
+/// Leaves the fresh launch 3 launching over a machine the backend built and ran: its process
+/// ended at the write that would have published it.
 fn ran_unpublished() -> FailingCasStore {
     // The first exchange of a fresh launch is the one that publishes its machine.
-    let store = FailingCasStore::new([1]);
+    let store = FailingCasStore::dying([1]);
     let (backend, calls) = TestBackend::new(Mode::Happy);
-    Engine::with_state_store(backend, store.clone())
-        .launch_machine(request('3'))
-        .expect_err("the launch is left unfinished");
+    let mut first = Engine::with_state_store(backend, store.clone());
+    cut_off(|| first.launch_machine(request('3')));
     assert!(calls.lock().expect("call log poisoned").contains(&"launch"));
     store
 }

@@ -5,7 +5,7 @@ use soma::{
 };
 
 use crate::{
-    fixtures::{FailingCasStore, instance, operation},
+    fixtures::{FailingCasStore, cut_off, instance, operation},
     settlement::{request, stopped},
     support::{Mode, TestBackend},
 };
@@ -65,14 +65,12 @@ fn a_stopped_instance_restores_with_the_shape_its_record_holds() {
 #[test]
 fn only_an_unfinished_restore_reads_as_one() {
     let volume = [7; 16];
-    let store = FailingCasStore::new([5]);
+    let store = FailingCasStore::dying([5]);
     stopped(&store);
     let (backend, _) = TestBackend::new(Mode::Happy);
     let mut engine = Engine::with_state_store(backend, store);
     assert_eq!(engine.unfinished_restores(&volume), Ok(Vec::new()));
-    engine
-        .restore_machine(request('3'), &operation('a'))
-        .expect_err("the restore is left unfinished");
+    cut_off(|| engine.restore_machine(request('3'), &operation('a')));
     assert_eq!(engine.unfinished_restore(&instance(), &volume), Ok(true));
     assert_eq!(engine.unfinished_restores(&volume), Ok(vec![instance()]));
 

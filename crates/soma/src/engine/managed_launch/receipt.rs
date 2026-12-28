@@ -40,16 +40,21 @@ pub(super) fn launch_receipt(
     })
 }
 
+pub(super) const fn store_failure_kind(failure: &ManagedFailure) -> crate::StateStoreFailureKind {
+    match failure {
+        ManagedFailure::StateStore(kind) => *kind,
+        _ => crate::StateStoreFailureKind::Corrupt,
+    }
+}
+
 pub(super) fn store_operation_failure(
     failure: &ManagedFailure,
     receipt: crate::ExecutionReceipt,
 ) -> ManagedFailure {
-    let kind = match failure {
-        ManagedFailure::StateStore(kind) => *kind,
-        _ => crate::StateStoreFailureKind::Corrupt,
-    };
     ManagedFailure::operation(operation_failure(
-        RunFailureKind::StateStore { kind },
+        RunFailureKind::StateStore {
+            kind: store_failure_kind(failure),
+        },
         receipt,
         None,
     ))

@@ -7,7 +7,7 @@ use soma::{
 };
 
 use crate::{
-    fixtures::{FailingCasStore, instance, launch_request, operation},
+    fixtures::{FailingCasStore, cut_off, instance, launch_request, operation},
     support::{Mode, TestBackend},
 };
 
@@ -21,11 +21,10 @@ pub(super) fn cleanups(calls: &std::sync::Mutex<Vec<&'static str>>) -> usize {
 #[test]
 fn a_destroy_of_a_launch_left_launching_is_refused_to_another_backend() {
     // The first exchange of a fresh launch is the one that publishes its machine.
-    let store = FailingCasStore::new([1]);
+    let store = FailingCasStore::dying([1]);
     let (backend, _) = TestBackend::new(Mode::Happy);
-    Engine::with_state_store(backend, store.clone())
-        .launch_machine(launch_request(operation('1'), instance()))
-        .expect_err("the launch is left unfinished");
+    let mut first = Engine::with_state_store(backend, store.clone());
+    cut_off(|| first.launch_machine(launch_request(operation('1'), instance())));
 
     let (other, calls) = TestBackend::new(Mode::OtherBackend);
     let refused = Engine::with_state_store(other, store.clone())
