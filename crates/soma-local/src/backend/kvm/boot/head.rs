@@ -28,13 +28,20 @@ use soma_storage::CloneError;
 pub(in crate::backend::kvm) fn private_head_from(
     template: std::fs::File,
 ) -> Result<std::fs::File, BackendFailureKind> {
-    let directory = head_directory()?;
+    head_under(template, &head_directory()?)
+}
+
+/// [`private_head_from`], made in `directory`.
+fn head_under(
+    template: std::fs::File,
+    directory: &std::fs::File,
+) -> Result<std::fs::File, BackendFailureKind> {
     match soma_storage::clone_unnamed_head(template.as_fd(), directory.as_fd()) {
         Ok(head) => Ok(std::fs::File::from(head.into_fd())),
         // Only the absence of the capability falls back. Every other failure is a real one and
         // must not be hidden behind a slow path that would succeed and look identical.
         Err(CloneError::ReflinkUnsupported | CloneError::CrossDevice) => {
-            copied_head(template, &directory)
+            copied_head(template, directory)
         }
         Err(_) => Err(BackendFailureKind::Unavailable),
     }
@@ -142,7 +149,7 @@ pub(in crate::backend::kvm) fn copy_template(
 
 #[cfg(test)]
 mod tests {
-    use super::{clone_or_copy, copied_head, copy_template};
+    use super::{copied_head, copy_template, head_under};
     use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
     use std::os::{fd::AsRawFd as _, unix::fs::MetadataExt as _};
 
@@ -180,10 +187,7 @@ mod tests {
         let handle = std::fs::File::open(directory.path()).unwrap();
         let mut template = tempfile::tempfile().unwrap();
         template.write_all(&[7_u8; 4096]).unwrap();
-        for make in [
-            |template, handle: &_| clone_or_copy(template, None, handle),
-            |template, handle: &_| copied_head(template, handle),
-        ] {
+        for make in [head_under, copied_head] {
             let mut head = make(template.try_clone().unwrap(), &handle).unwrap();
             let made = head.metadata().unwrap();
             assert_eq!((made.mode() & 0o777, made.nlink()), (0o600, 0));
