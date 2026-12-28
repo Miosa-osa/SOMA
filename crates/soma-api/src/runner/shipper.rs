@@ -216,9 +216,9 @@ impl Shipper {
         let stored = match self.post(&batch).await {
             Ok(stored) => stored,
             Err(error) => {
-                // Resend this same batch next time without rescanning the journal.
-                if let (Some(target), Some(first)) = (self.target.as_mut(), batch.first()) {
-                    target.reader.seek_to(first.position);
+                // The same lines are due, with those skipped, which may be mended by then.
+                if let Some(target) = self.target.as_mut() {
+                    target.reader.rewind();
                 }
                 return Err(error);
             }

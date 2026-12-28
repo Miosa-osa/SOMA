@@ -1,10 +1,15 @@
-use super::{Resume, Source, Target, next_batch, resume, stalled};
+use std::{path::Path, sync::Arc};
+
+use super::{Resume, Shipper, Source, Target, next_batch, resume, stalled};
 use crate::runner::{
+    config::ControlPlaneConfig,
+    control_plane::Client,
     journal::{
         Journal,
         tests::{entry, scratch, wait_for},
     },
     journal_reader::{AckFile, ShippedLine, epoch_files},
+    tls::CertificateStore,
 };
 
 fn batch(offsets: std::ops::RangeInclusive<u64>) -> Vec<ShippedLine> {
@@ -170,30 +175,98 @@ fn an_unshipped_epoch_ships_before_the_current_one_whatever_its_name() {
     assert_eq!(batch.len(), 1);
 }
 
+/// One journal line of its own epoch, newline included.
+fn line(offset: u64) -> String {
+    format!(r#"{{"runner":"r","boot_epoch":"0","offset":{offset}}}"#) + "\n"
+}
+
+/// A line nothing can be read of, as long as another one.
+fn unreadable() -> String {
+    "?".repeat(line(2).len() - 1) + "\n"
+}
+
+/// What the next read of `target` ships, when the answer to it is `stored`.
+fn due(target: &mut Target, stored: u64) -> Vec<u64> {
+    let batch = target.reader.batch(10, u64::MAX).expect("reads");
+    // Nothing is posted, and so nothing answered, when there is nothing to ship.
+    if !batch.is_empty() {
+        target.follow(&batch, stored).expect("follows");
+        target.acked = stored;
+    }
+    batch.iter().map(|line| line.offset).collect()
+}
+
 /// Behind a gap every retry is answered with the same acknowledgement, and each used to read the
 /// whole journal again to find the place it had just been at.
 #[test]
 fn a_batch_nothing_was_stored_of_is_read_again_from_its_own_start() {
-    let path = scratch("stalled").join("r.e.ndjson");
-    let line =
-        |offset: u64| format!(r#"{{"runner":"r","boot_epoch":"e","offset":{offset}}}"#) + "\n";
-    let written = |lines: [&str; 3]| std::fs::write(&path, lines.concat()).expect("written");
-    let unreadable = "?".repeat(line(2).len() - 1) + "\n";
-    written([&line(1), &unreadable, &line(3)]);
+    let path = scratch("stalled").join("r.0.ndjson");
+    let written = |lines: [String; 3]| std::fs::write(&path, lines.concat()).expect("written");
+    written([line(1), unreadable(), line(3)]);
     AckFile::beside(&path).store(1).expect("acked");
-    let mut target = Target::open("e".to_owned(), path.clone()).expect("opens");
-    let due = |target: &mut Target| {
-        let batch = target.reader.batch(10, u64::MAX).expect("reads");
-        target.follow(&batch, 1).expect("follows");
-        batch.iter().map(|line| line.offset).collect::<Vec<_>>()
-    };
-    assert_eq!(due(&mut target), [3]);
+    let mut target = Target::open("0".to_owned(), path.clone()).expect("opens");
+    assert_eq!(due(&mut target, 1), [3]);
 
     // A read from the start would take the first line, were it another now, for one that is due.
-    written([&line(9), &unreadable, &line(3)]);
-    assert_eq!(due(&mut target), [3]);
+    written([line(9), unreadable(), line(3)]);
+    assert_eq!(due(&mut target, 1), [3]);
 
     // The gap itself is looked at again, so one mended by hand ships without a restart.
-    written([&line(1), &line(2), &line(3)]);
-    assert_eq!(due(&mut target), [2, 3]);
+    written([line(1), line(2), line(3)]);
+    assert_eq!(due(&mut target, 1), [2, 3]);
+}
+
+/// The read that skips the line can end with it, and be answered in full.
+#[test]
+fn a_line_mended_after_the_read_that_skipped_it_was_answered_still_ships() {
+    let path = scratch("skipped-last").join("r.0.ndjson");
+    let written = |lines: &[String]| std::fs::write(&path, lines.concat()).expect("written");
+    written(&[line(1), unreadable()]);
+    let mut target = Target::open("0".to_owned(), path.clone()).expect("opens");
+    assert_eq!(due(&mut target, 1), [1]);
+    assert!(due(&mut target, 1).is_empty());
+
+    written(&[line(1), unreadable(), line(3)]);
+    assert_eq!(due(&mut target, 1), [3]);
+    written(&[line(1), line(2), line(3)]);
+    assert_eq!(due(&mut target, 1), [2, 3]);
+}
+
+/// A post that fails, as while the control plane is deployed, is no reason to pass the gap.
+#[tokio::test]
+async fn a_line_mended_after_a_failed_post_still_ships() {
+    let directory = scratch("failed-post");
+    let path = directory.join("r.0.ndjson");
+    std::fs::write(&path, [line(1), unreadable(), line(3)].concat()).expect("written");
+    AckFile::beside(&path).store(1).expect("acked");
+    let target = Target::open("0".to_owned(), path.clone()).expect("opens");
+    let mut shipper = Shipper {
+        client: Arc::new(unreachable_control_plane()),
+        journal: Journal::open(&directory, "r").expect("opens"),
+        batch_lines: 10,
+        target: Some(target),
+        sender: None,
+    };
+    shipper.ship_batch().await.expect_err("nothing listens");
+
+    std::fs::write(&path, [line(1), line(2), line(3)].concat()).expect("mended");
+    let mut target = shipper.target.expect("still the target");
+    assert_eq!(due(&mut target, 1), [2, 3]);
+}
+
+/// A client of a port nothing listens on.
+fn unreachable_control_plane() -> Client {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runner");
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("a free port");
+    let link = ControlPlaneConfig {
+        url: format!("https://{closed}"),
+        server_name: Some("localhost".to_owned()),
+        ca: fixtures.join("ca.pem"),
+        certificate: fixtures.join("peer.pem"),
+        private_key: fixtures.join("peer-key.pem"),
+    };
+    let store = CertificateStore::load(link.certificate.clone(), link.private_key.clone());
+    Client::new(&link, &Arc::new(store.expect("loaded"))).expect("client")
 }

@@ -71,8 +71,10 @@ fn line_offset(line: &mut Vec<u8>) -> Option<u64> {
 pub struct Reader {
     path: PathBuf,
     position: u64,
-    /// Where the last [`Self::batch`] began to read.
+    /// Where the last [`Self::batch`] began to read, unreadable lines directly before it included.
     began: u64,
+    /// Where the unreadable lines directly before `position` start, when there are any.
+    gap: Option<u64>,
 }
 
 impl Reader {
@@ -86,6 +88,7 @@ impl Reader {
             path: path.to_owned(),
             position: 0,
             began: 0,
+            gap: None,
         };
         reader.seek_after(acked)?;
         Ok(reader)
@@ -116,18 +119,20 @@ impl Reader {
                 None => {}
             }
         }
-        self.position = position;
+        self.seek_to(position);
         Ok(())
     }
 
     /// Moves to a position a previous [`Self::batch`] reported.
     pub const fn seek_to(&mut self, position: u64) {
         self.position = position;
+        self.gap = None;
     }
 
-    /// Moves back to where the last [`Self::batch`] began, before any line it skipped.
+    /// Moves back to where the last [`Self::batch`] began, before any line it skipped and any the
+    /// read before it skipped last.
     pub const fn rewind(&mut self) {
-        self.position = self.began;
+        self.seek_to(self.began);
     }
 
     /// Reads up to `max_lines` complete lines whose offsets are at most `durable`.
@@ -140,7 +145,7 @@ impl Reader {
         file.seek(SeekFrom::Start(self.position))?;
         let mut file = BufReader::new(file);
         let mut lines = Vec::new();
-        self.began = self.position;
+        self.began = self.gap.unwrap_or(self.position);
         let mut position = self.position;
         while lines.len() < max_lines {
             let mut bytes = Vec::new();
@@ -150,15 +155,21 @@ impl Reader {
             }
             match line_offset(&mut bytes) {
                 Some(offset) if offset > durable => break,
-                Some(offset) => lines.push(ShippedLine {
-                    offset,
-                    position,
-                    bytes,
-                }),
-                None => eprintln!(
-                    "soma-api: runner shipper skipped an unreadable journal line at byte {position} of {}",
-                    self.path.display()
-                ),
+                Some(offset) => {
+                    self.gap = None;
+                    lines.push(ShippedLine {
+                        offset,
+                        position,
+                        bytes,
+                    });
+                }
+                None => {
+                    self.gap.get_or_insert(position);
+                    eprintln!(
+                        "soma-api: runner shipper skipped an unreadable journal line at byte {position} of {}",
+                        self.path.display()
+                    );
+                }
             }
             position += read as u64;
         }
