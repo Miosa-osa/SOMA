@@ -189,20 +189,26 @@ pub fn execute(
     // A command that closed its output and then ran past its deadline timed out like any other;
     // the kill that ended it is the agent's own and says nothing about the command.
     let timed_out = streamed.timed_out || waited.overran;
+    let abnormal = timed_out || streamed.limit_hit || streamed.sink_failed;
+    let clean_exit = !abnormal && waited.ending == Ending::Exited(0);
     timings::measure(Step::Reap, || {
-        if !(timed_out || streamed.limit_hit || streamed.sink_failed) {
+        if !abnormal {
             let leave_by = deadline.min(Instant::now() + LEAVE_GRACE);
             descendants::await_leavers(process_group, leave_by);
         }
         let until = Instant::now() + REAP_BUDGET;
-        descendants::kill_group(process_group);
-        // A normal exit takes only the command's process group, so a daemon that left the group
-        // on purpose (`setsid`, e.g. `dockerd`, dev servers, headless Chrome) survives it. One
-        // that stayed in it, under `nohup` or with its output redirected, does not.
-        // A command that ran over or was cut off also loses what it moved out of its group,
-        // and nothing else in the guest does (see `crate::survivors`). That includes a command
-        // whose own process exited zero and whose group then held a pipe to the deadline.
-        if timed_out || streamed.limit_hit || streamed.sink_failed {
+        if clean_exit {
+            // A clean exit(0) whose group has already closed stdout and stderr sends SIGHUP:
+            // ordinary forgotten background jobs terminate at once, while a daemon detached with
+            // `setsid` (left the group) or `nohup` (ignores SIGHUP) survives.
+            descendants::hangup_group(process_group);
+        } else {
+            // A non-zero exit, signal death, timeout, output limit, or sink failure terminates the
+            // entire process group unconditionally, and abnormal endings also sweep strays outside
+            // the group (see `crate::survivors`).
+            descendants::kill_group(process_group);
+        }
+        if abnormal {
             // Before the wait below, which can spend the whole budget on one large process.
             survivors::sweep_command_strays(survivors::SURVIVORS_FILE, since, until);
         }

@@ -174,3 +174,39 @@ fn a_process_still_on_its_way_out_of_the_group_is_not_ended_with_the_command() {
         "the process was killed before it left the group"
     );
 }
+
+#[test]
+fn a_nohup_process_that_gave_the_pipes_up_outlives_a_clean_exit() {
+    let started = Instant::now();
+    let (completion, sink) = run(&command(
+        "/bin/sh",
+        &["-c", "nohup /bin/sleep 20 >/dev/null 2>&1 & echo $!"],
+        10_000,
+        64,
+    ));
+    let pid: i32 = String::from_utf8_lossy(&sink.stdout)
+        .trim()
+        .parse()
+        .expect("the background process id");
+    // SAFETY: signal zero performs only a permission and existence check.
+    let running = unsafe { libc::kill(pid, 0) } == 0;
+    // SAFETY: `kill` on the sleeper this test started has no memory preconditions.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+
+    assert_eq!(completion.status, TerminalStatus::Exited(0));
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!(running, "the nohup process was ended with the command");
+}
+
+#[test]
+fn a_nohup_process_is_killed_when_the_command_exits_nonzero() {
+    let (completion, _) = run(&command(
+        "/bin/sh",
+        &["-c", "nohup /bin/sleep 20 >/dev/null 2>&1 & exit 1"],
+        10_000,
+        64,
+    ));
+
+    assert_eq!(completion.status, TerminalStatus::Exited(1));
+    assert!(group_is_gone(completion.process_group));
+}

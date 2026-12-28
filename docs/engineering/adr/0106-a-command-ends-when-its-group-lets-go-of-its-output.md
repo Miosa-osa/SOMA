@@ -37,7 +37,7 @@ The rules are in `crates/soma-guest-agent/src/executor.rs`, its submodules `pipe
   Up to one pipe capacity of such a process's output, 64 KiB by default and more if a holder enlarged the pipe, is therefore delivered after the wait, charged to the output allowance and bounded by the deadline.
   Limiting the count to commands that had another group member was rejected: a member that wrote and exited before the first reading leaves nothing to tell that it existed.
 - A group member that holds neither pipe is not waited for.
-- Every member left in the group is killed when the command ends, as before.
+- When a command exits cleanly (`Exited(0)`) with its group no longer holding either output pipe, remaining group members receive `SIGHUP` after the leave grace, so ordinary background jobs terminate while daemons detached with `setsid` or `nohup` survive. Non-zero exits, signal deaths, timeouts, output limits, and sink failures send `SIGKILL` to the group.
 
 The agent finds a holder by reading the guest's process table, at most once in 100 milliseconds, and only after the command's own process has exited with a pipe still open.
 It compares the link text of each descriptor under `/proc/<pid>/fd` with the name of its own pipes, and calls `stat` on nothing a guest process opened.
@@ -157,13 +157,12 @@ None of this was run against a host: the contracts below use a fake API and an s
 ## Consequences
 
 - `sh -c 'sleep 1000 & echo hi'` runs to its timeout where it returned zero in about 100 milliseconds.
-  A background process meant to outlive its command must leave the group, with `setsid`.
-  The agent waits up to 250 milliseconds for that before it kills the group, and only when the command left something in it.
+  A background process meant to outlive its command must close stdout and stderr and either leave the group (`setsid`) or ignore `SIGHUP` (`nohup`) before its command exits zero.
+  The agent waits up to 250 milliseconds for group members to leave or finish `nohup` setup before signalling the group, and only when the command left something in it.
   Before, `setsid server >log 2>&1 & echo up` lost the server on KVM five times out of five, because the command was over before `setsid` had run.
-  Redirecting both its standard output and standard error only lets the command end, after those 250 milliseconds: the process is still in the group and is killed with it.
-  `nohup` changes neither: it redirects an output only when that is a terminal, and a command's outputs are pipes.
-  So `sh -c 'nohup server & echo up'` runs to its timeout, and the server, still in the group, is killed then.
-  One that leaves the group redirects both as well, for the reason the consequence on a detached process below gives.
+  Redirecting both its standard output and standard error without `setsid` or `nohup` still ends the background job with `SIGHUP` after those 250 milliseconds.
+  `nohup` alone without redirecting stdout and stderr still leaves pipes open (since a command's outputs are pipes, not a terminal), so `sh -c 'nohup server & echo up'` still runs to its timeout and is killed with `SIGKILL`.
+  One that leaves the group or uses `nohup` redirects both as well, for the reason the consequence on a detached process below gives.
 - A group that keeps starting short-lived processes after the command's own process exited is treated as still holding the output and runs to its deadline, even when that loop redirected its output.
 - A command can end up to 100 milliseconds later than before when a group member exits during a check, and on a guest with heavy unrelated process churn occasionally another 100 milliseconds later.
 - A process that forks a holder and closes its own copy twice within one reading of the table can still be missed; `writers::held` states this.

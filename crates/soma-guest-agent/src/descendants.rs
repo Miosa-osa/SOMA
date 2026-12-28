@@ -43,6 +43,20 @@ pub fn kill_group(pgid: i32) {
     unsafe { libc::kill(-pgid, libc::SIGKILL) };
 }
 
+/// Sends `SIGHUP` to every member of the process group.
+///
+/// Ordinary background jobs left in the group terminate on `SIGHUP`, while a daemon started with
+/// `nohup` ignores `SIGHUP` and survives after its command exits cleanly with closed pipes.
+/// Group identifiers at or below the init process are never signalled.
+pub fn hangup_group(pgid: i32) {
+    if pgid <= INIT_PID {
+        return;
+    }
+    // SAFETY: `kill` with a negative process-group identifier above one has no memory
+    // preconditions and can only reach processes in that group.
+    unsafe { libc::kill(-pgid, libc::SIGHUP) };
+}
+
 /// Reaps the children in the process group until none is left or `until` passes, and returns
 /// the count.
 ///
@@ -165,6 +179,9 @@ mod tests {
         kill_group(0);
         kill_group(1);
         kill_group(-5);
+        hangup_group(0);
+        hangup_group(1);
+        hangup_group(-5);
         assert_eq!(reap_group(0, Instant::now()), 0);
         assert_eq!(reap_group(1, Instant::now()), 0);
     }
