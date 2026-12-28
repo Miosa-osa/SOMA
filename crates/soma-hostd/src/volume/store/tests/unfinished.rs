@@ -106,6 +106,38 @@ fn opening_takes_back_a_create_that_did_not_end() {
     }
 }
 
+/// A crash while the first record was written leaves a torn one. The create asked again is
+/// interrupted too, and the volume id is still not lost.
+#[test]
+fn a_second_interrupted_create_after_a_torn_record_is_taken_back_as_well() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let records = directory.path().join("records").join(volume(1).hex());
+    fs::create_dir_all(&records).expect("records");
+    let begun = VolumeRecord::new(VolumeRecordKind::CreateBegin, volume(1)).encode();
+    fs::write(records.join(format!("{:020}", 0)), &begun[..20]).expect("a torn record");
+
+    let volumes = with_repairs(&directory, Box::new(CleanRepair));
+    volumes.attach(&attach(1, 9, 1, 10)).expect("attaches");
+    fs::write(volumes.file(volume(1)), b"").expect("a file with no filesystem");
+    drop(volumes);
+    // The second stop came before the create ended, so what followed its first record is not there.
+    let mut written: Vec<_> = fs::read_dir(&records)
+        .expect("records")
+        .map(|entry| entry.expect("record").path())
+        .collect();
+    written.sort();
+    for later in &written[written.len() - 3..] {
+        fs::remove_file(later).expect("a later record");
+    }
+
+    let (volumes, calls) = recording(&directory);
+    assert!(!volumes.directory(volume(1)).exists());
+    volumes
+        .attach(&attach(1, 8, 2, 10))
+        .expect("the volume id can be used again");
+    assert_eq!(*calls.lock().expect("lock"), ["create", "repair"]);
+}
+
 /// A copied volume is published whole, so one whose origin cannot be looked up is not removed.
 #[cfg(unix)]
 #[test]

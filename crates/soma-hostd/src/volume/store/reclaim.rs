@@ -82,6 +82,20 @@ pub(super) fn last_record(directory: &Path) -> io::Result<Option<VolumeRecordKin
     Ok(None)
 }
 
+/// Removes the records after the last whole one, which a crash or a failed write cut short.
+///
+/// They state nothing, and [`only_began`] answers no while one of them is there. A create that
+/// wrote its own record after one could therefore not be taken back if it was interrupted as well.
+pub(super) fn drop_torn_tail(directory: &Path) -> io::Result<()> {
+    for path in record_paths(directory)?.iter().rev() {
+        if kind_of(path)?.is_some() {
+            break;
+        }
+        fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
 /// Whether `directory` records a create that began and nothing after it.
 ///
 /// Every record file since the last completed destroy has to be a whole `CreateBegin`: data is
