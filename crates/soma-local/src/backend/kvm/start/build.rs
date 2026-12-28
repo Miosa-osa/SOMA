@@ -101,9 +101,8 @@ impl KvmBackend {
         }
         let generation_bytes =
             generation_bytes(&prepared.id).map_err(|kind| self.fail(operation, kind))?;
-        let restoring_in_place = checkpoint.is_some_and(|(source, _)| source == instance);
         self.ownership
-            .register_jailed(instance, operation, identity, restoring_in_place)
+            .register(instance, identity)
             .map_err(|kind| self.fail(operation, kind))?;
         let launched = self.clocks.elapsed_ns(operation);
         let jailed_launching = JailedLaunching {

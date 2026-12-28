@@ -116,7 +116,7 @@ impl KvmBackend {
             resume: _,
             tuning,
         } = launching;
-        self.register(operation, instance, identity.guest_cid)?;
+        self.register(operation, instance, identity)?;
         // The machine already exists, so this stamp separates the fresh authority this Launch
         // transferred from the session it then drives, exactly as the on-demand arm does.
         let launched = self.clocks.elapsed_ns(operation);
@@ -196,7 +196,7 @@ impl KvmBackend {
             (resume.as_deref(), tuning),
         )
         .map_err(|kind| self.fail(operation, kind))?;
-        self.register(operation, instance, boot.guest_cid)?;
+        self.register(operation, instance, identity)?;
         let launched = self.clocks.elapsed_ns(operation);
         match Session::launch(boot, &mut |receipt| {
             egress
@@ -221,10 +221,10 @@ impl KvmBackend {
         &mut self,
         operation: &OperationId,
         instance: &InstanceId,
-        guest_cid: u32,
+        identity: LaunchIdentity,
     ) -> Result<(), BackendFailure> {
         self.ownership
-            .register(instance, operation, guest_cid)
+            .register(instance, identity)
             .map_err(|kind| self.fail(operation, kind))
     }
 
