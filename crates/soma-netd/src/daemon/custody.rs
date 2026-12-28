@@ -6,6 +6,9 @@
 //! it down underneath the other request and recycling its lease a second time. An egress change
 //! waits as well, so a deny is never told that a bundle being opened is not assigned.
 //!
+//! A claim keeps the slot of its new bundle busy from before the peer learns the bundle's name until
+//! the assignment is in the live map or was taken back.
+//!
 //! Background work on a bundle a previous process assigned takes the slot the same way, but
 //! never waits for it: a slot a request is working on is left for a later pass.
 

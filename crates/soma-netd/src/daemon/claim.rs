@@ -131,6 +131,11 @@ pub(super) fn hand_over(
     peer: PeerIdentity,
     assigned: Assigned,
 ) -> Reply {
+    let record = assigned.record();
+    let slot = (record.bundle, record.generation);
+    // The descriptor's header names the bundle, so from then on the peer can ask for its release.
+    // Such a release waits until the assignment is owned or taken back.
+    state.maps().busy.insert(slot);
     match deliver_descriptor(connection, &assigned) {
         Ok(reply) => {
             state.own(Owned {
@@ -143,10 +148,10 @@ pub(super) fn hand_over(
             eprintln!("soma-netd: claim refused: the frame path could not be delivered: {error}");
             let record = assigned.record();
             let identity = (record.instance, record.operation);
-            let slot = (record.bundle, record.generation);
             let held = (record.lease_index, record.zone);
             let evidence = release(&state.broker, assigned);
             state.refuse(identity, slot, held, &evidence);
+            state.settle(slot);
             Reply::Failed(error_code(&error))
         }
     }

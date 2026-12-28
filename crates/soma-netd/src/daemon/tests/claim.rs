@@ -1,6 +1,9 @@
-//! A claim asked again of a broker that did not make its first assignment.
+//! A claim asked again of a broker that did not make its first assignment, and a new one released
+//! while it is handed over.
 
-use super::{assigned, record, state};
+use std::os::{fd::AsFd as _, unix::net::UnixStream};
+
+use super::{BRIEFLY, assigned, record, slot_of, state};
 use crate::{
     AssignmentRecord, BundleId, Error, NetworkIntent, PeerIdentity, Reply,
     daemon::{
@@ -9,7 +12,7 @@ use crate::{
     },
     error_code,
     namespace::NetNamespace,
-    seqpacket_pair,
+    receive_tap, seqpacket_pair,
 };
 
 /// Claims as `record` was claimed, but by `peer` and with `vsock_cid`.
@@ -82,6 +85,37 @@ fn a_claim_whose_bundle_was_neither_delivered_nor_released_is_not_given_a_second
     assert_eq!(ledger.unreleased(), Ok(vec![first]));
     let maps = state.maps();
     assert!(maps.pending.is_empty() && maps.busy.is_empty());
+}
+
+/// The packet with the descriptor names the bundle, so its peer may ask for the release before the
+/// claim is recorded. That release must find the bundle taken, not one only the ledger names.
+#[test]
+fn a_peer_learns_the_name_of_its_bundle_only_once_a_release_of_it_waits() {
+    let root = tempfile::tempdir().expect("state");
+    let state = state(root.path());
+    let claimed = record(4, 33);
+    let (slot, owner) = (slot_of(&claimed), claimed.owner);
+    let mut bundle = assigned(claimed);
+    bundle.activation = Some(soma_guest::ActivationChallenge::from_bytes([4; 32]).expect("fresh"));
+    let (connection, client) = seqpacket_pair().expect("pair");
+    let client = UnixStream::from(client);
+    client.set_read_timeout(Some(BRIEFLY)).expect("limit");
+
+    let peer = PeerIdentity::new(owner, 0, 1);
+    let maps = state.maps();
+    std::thread::scope(|scope| {
+        let handing = scope.spawn(|| hand_over(&state, &connection, peer, bundle));
+        let early = receive_tap(client.as_fd()).is_ok();
+        drop(maps);
+        assert!(!early, "the bundle was named while its slot was free");
+        assert!(matches!(
+            handing.join().expect("joined"),
+            Reply::Claimed { .. }
+        ));
+    });
+    receive_tap(client.as_fd()).expect("the descriptor");
+    let held = state.hold(slot, owner, BRIEFLY).expect("held");
+    assert!(held.is_some(), "the release is handed the live assignment");
 }
 
 /// The host admits a claim against its own copy of the profile, so a copy that differs is refused
