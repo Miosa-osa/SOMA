@@ -95,7 +95,7 @@ pub enum SuspensionFailure {
     Managed(ManagedFailure),
     /// No Suspension of that identity is held here.
     Unknown,
-    /// The Suspension expired and has been destroyed.
+    /// The Suspension expired. The sweep destroys it if it is still here.
     Expired,
     /// The Suspension was taken under another processor profile: on another processor, or on this
     /// one before a kernel or microcode update changed what it reports.

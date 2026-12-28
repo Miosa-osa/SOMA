@@ -28,6 +28,10 @@ impl Suspensions {
     ) -> Result<Opened, SuspensionFailure> {
         // Read under the claim: the holder before this one may have resumed it.
         let (id, header) = self.header(&claim.id.hex())?;
+        // Left to the sweep, which knows when the host's clock can be believed.
+        if header.expired_at(now_unix()) {
+            return Err(SuspensionFailure::Expired);
+        }
         let store = self.store();
         let here = host_profile()
             .map_err(|error| SuspensionFailure::Store(format!("processor: {error}")))?;

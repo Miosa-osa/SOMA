@@ -241,7 +241,7 @@ fn refusal(failure: &SuspensionFailure) -> ApiError {
         SuspensionFailure::Expired => ApiError::new(
             410,
             "suspension_expired",
-            "the suspension expired and has been destroyed",
+            "the suspension expired and can no longer be resumed",
             false,
         ),
         SuspensionFailure::OtherHost => ApiError::new(
