@@ -93,7 +93,8 @@ A pass now visits the members in the order `/proc` lists them and not by ascendi
   A fork whose network is that of its source, as when neither holds a lease, writes `/etc/hosts` too; before, that file still named the source.
   A fork, every resume of a parked sandbox, and a resident reconnect whose network changed replace only the line that is exactly the previous address and the previous hostname, and keep every other line byte for byte.
   The agent keeps the address and hostname a sandbox was parked with in its own memory, so a resume knows which line is its own; only a first boot writes the whole file.
-  That line names the hostname of the resumed Instance, as the file did before, while the kernel hostname stays the one the sandbox was parked with ([ADR 0034](0034-per-sandbox-state-and-suspension.md)).
+  On a resume that line keeps the hostname the sandbox was parked with, because the kernel keeps it too ([ADR 0034](0034-per-sandbox-state-and-suspension.md)).
+  An agent built before this named the resumed Instance there, so a program could not look up its own hostname.
   The resume was tested on the files alone, and none of this was run on KVM.
   A missing `localhost` line is added at the top, and a missing line of the previous identity means that the new one is added at the end.
   Before, the whole file was replaced with those two lines, so lines the workload had written were lost.

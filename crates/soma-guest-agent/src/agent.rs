@@ -109,12 +109,6 @@ pub fn run() -> ! {
     }
 }
 
-/// The identity a suspended Instance had when it was parked, whose lines are in the hosts file.
-struct Suspended {
-    binding: soma_guest::SessionBinding,
-    network: Option<soma_guest::LaunchNetwork>,
-}
-
 /// One Instance's life on this machine, from the parked launch-page wait to its suspension.
 ///
 /// It returns only when the host suspended the Instance, parked at the suspension point; a
@@ -125,9 +119,9 @@ struct Suspended {
 fn instance(
     controller: Controller<Captured>,
     declared: boot::Declared,
-    resumed: Option<&Suspended>,
+    resumed: Option<&identity::Known>,
     workspace: &mut boot::Workspace,
-) -> (Controller<Captured>, Suspended) {
+) -> (Controller<Captured>, identity::Known) {
     let (controller, material) =
         advance(controller.accept_material(
             launch_page::await_and_consume(PAGE_POLL).map_err(|_| Fault::LaunchPage),
@@ -145,7 +139,8 @@ fn instance(
     }
     let binding = *material.binding();
     let network = material.network();
-    let hostname = identity::hostname(binding.instance());
+    let parked = resumed.map(|last| last.hostname.as_str());
+    let hostname = identity::hostname_after(parked, binding.instance());
     let entropy_deadline = Instant::now() + ENTROPY_BUDGET;
     let (controller, session) = advance(
         controller.repair_entropy(
@@ -175,13 +170,9 @@ fn instance(
     // break every workload that binds to its own address.
     let installed = timings::measure(Measured::Network, || {
         if declared.net {
-            let previous = resumed.and_then(|last| {
-                let network = last.network.as_ref()?;
-                Some((network, identity::hostname(last.binding.instance())))
-            });
             network_repair::repair(
                 Path::new(network_repair::NAMES_DIRECTORY),
-                previous.as_ref().map(|(net, name)| (*net, name.as_str())),
+                resumed.and_then(|last| Some((last.network.as_ref()?, last.hostname.as_str()))),
                 (&network, &hostname),
             )
         } else {
@@ -205,8 +196,12 @@ fn instance(
     for line in timings::lines() {
         console::report(&line);
     }
-    let mut binding = binding;
-    let mut current_network = declared.net.then_some(network);
+    let network = declared.net.then_some(network);
+    let mut known = identity::Known {
+        binding,
+        network,
+        hostname,
+    };
     // Taken before the acknowledgement: the host reads the machine as soon as it has it.
     let quiesce = || {
         let down = network_repair::link_down(declared.net).map_err(|_| Fault::Network);
@@ -216,7 +211,7 @@ fn instance(
     match lifecycle::serve(
         controller,
         prepared,
-        || reconnect(&mut binding, declared.overlay, &mut current_network),
+        || reconnect(&mut known, declared.overlay),
         quiesce,
         workspace,
     ) {
@@ -226,16 +221,14 @@ fn instance(
             // and the session went with it; what is left is to park and say so.
             let (captured, ()) = advance(suspending.park(Ok(())));
             console::report(SUSPENSION_POINT_LINE);
-            let network = current_network;
-            (captured, Suspended { binding, network })
+            (captured, known)
         }
     }
 }
 
 fn reconnect(
-    binding: &mut soma_guest::SessionBinding,
+    known: &mut identity::Known,
     writable_root: bool,
-    current_network: &mut Option<soma_guest::LaunchNetwork>,
 ) -> Result<GuestControl<control::StreamIo<std::os::unix::net::UnixStream>>, Fault> {
     let material = launch_page::consume_if_present()
         .map_err(|_| Fault::LaunchPage)?
@@ -243,13 +236,15 @@ fn reconnect(
     let next = *material.binding();
     let fork_from = material.fork_from();
     let identity_allowed = match fork_from {
-        None => next.instance() == binding.instance(),
-        Some(from) => from == binding.instance() && next.instance() != binding.instance(),
+        None => next.instance() == known.binding.instance(),
+        Some(from) => {
+            from == known.binding.instance() && next.instance() != known.binding.instance()
+        }
     };
     let forking = fork_from.is_some();
     if !identity_allowed
-        || next.generation() != binding.generation()
-        || next.operation() == binding.operation()
+        || next.generation() != known.binding.generation()
+        || next.operation() == known.binding.operation()
     {
         return Err(Fault::Control);
     }
@@ -262,23 +257,26 @@ fn reconnect(
         identity::repair_hostname(next.instance(), writable_root).map_err(|_| Fault::Identity)?;
     }
     identity::set_clock(network.time_sample_nanos()).map_err(|_| Fault::Identity)?;
-    if let Some(previous) = current_network {
+    let parked = (!forking).then_some(known.hostname.as_str());
+    let hostname = identity::hostname_after(parked, next.instance());
+    if let Some(previous) = &mut known.network {
         network_repair::reconnect(
             Path::new(network_repair::NAMES_DIRECTORY),
-            (previous, &identity::hostname(binding.instance())),
-            (&network, &identity::hostname(next.instance())),
+            (previous, &known.hostname),
+            (&network, &hostname),
             forking,
         )
         .map_err(|_| Fault::Network)?;
         *previous = network;
     }
+    known.hostname = hostname;
     let transport = control::connect_vsock(network.vsock_cid(), Instant::now() + TRANSPORT_BUDGET)
         .map_err(|_| Fault::Transport)?;
     let deadline = Instant::now() + HANDSHAKE_BUDGET;
     let connected =
         GuestControl::connect(session, transport, deadline).map_err(|_| Fault::Control)?;
     let ready = lifecycle::prepare_before(connected, deadline)?;
-    *binding = next;
+    known.binding = next;
     console::report("resident control session reconnected");
     Ok(ready)
 }
