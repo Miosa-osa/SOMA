@@ -1,10 +1,26 @@
-use std::{fs, io::Cursor, os::unix::fs::PermissionsExt as _, path::Path};
+use std::{
+    fs::{self, File},
+    io::{Cursor, Read},
+    os::unix::fs::PermissionsExt as _,
+    path::Path,
+    sync::Barrier,
+    time::SystemTime,
+};
+
+use soma::OperationId;
 
 use super::{CheckpointArtifact, CheckpointFailure, ImportRefusal, ImportStage, limits};
 
 fn private_dir(path: &Path) {
     fs::create_dir(path).expect("stage");
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).expect("private");
+}
+
+/// Makes the stage look untouched for years.
+fn age(stage: &Path) {
+    File::open(stage)
+        .and_then(|stage| stage.set_modified(SystemTime::UNIX_EPOCH))
+        .expect("aged");
 }
 
 fn stage() -> (tempfile::TempDir, ImportStage) {
@@ -106,24 +122,8 @@ fn an_abandoned_stage_expires_and_a_held_one_does_not() {
     private_dir(&old);
     private_dir(&held);
     fs::write(old.join("memory.raw"), b"x").expect("received");
-    let long_ago = rustix::fs::Timestamps {
-        last_access: rustix::fs::Timespec {
-            tv_sec: 1,
-            tv_nsec: 0,
-        },
-        last_modification: rustix::fs::Timespec {
-            tv_sec: 1,
-            tv_nsec: 0,
-        },
-    };
     for stage in [&old, &held] {
-        rustix::fs::utimensat(
-            rustix::fs::CWD,
-            stage,
-            &long_ago,
-            rustix::fs::AtFlags::empty(),
-        )
-        .expect("aged");
+        age(stage);
     }
     let holder = ImportStage::lock(held.clone()).expect("held");
     assert_eq!(limits::open_imports(root.path()), 2);
@@ -147,4 +147,91 @@ fn an_artifact_that_does_not_fit_is_refused_before_a_byte_is_read() {
     );
     assert_eq!(source.position(), 0);
     assert!(limits::require_room(root.path(), 1).is_ok());
+}
+
+#[test]
+fn an_import_that_was_resumed_is_not_removed_as_abandoned() {
+    let root = tempfile::tempdir().expect("root");
+    let begin = |name: &str| {
+        let import = OperationId::new(name.repeat(32)).expect("operation");
+        ImportStage::begin_in(root.path(), &import).expect("begun")
+    };
+    let first = begin("a");
+    first
+        .receive(CheckpointArtifact::State, 5, &mut Cursor::new(b"state"))
+        .expect("received");
+    let path = first.path().to_path_buf();
+    drop(first);
+    age(&path);
+
+    drop(begin("a"));
+    drop(begin("b"));
+
+    let state = path.join(CheckpointArtifact::State.filename());
+    assert_eq!(fs::read(state).expect("kept"), b"state");
+}
+
+#[test]
+fn a_stage_that_is_held_is_never_taken_from_its_holder() {
+    let root = tempfile::tempdir().expect("root");
+    let path = root.path().join(".staging-import-old");
+    for _ in 0..2000 {
+        private_dir(&path);
+        fs::write(path.join("memory.raw"), b"x").expect("received");
+        age(&path);
+        let start = Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                start.wait();
+                limits::sweep_expired(root.path());
+            });
+            start.wait();
+            match ImportStage::lock(path.clone()) {
+                Ok(held) => {
+                    std::thread::yield_now();
+                    assert!(path.join("memory.raw").exists(), "removed under its holder");
+                    drop(held);
+                }
+                Err(refused) => assert_eq!(refused, ImportRefusal::Busy),
+            }
+        });
+        limits::remove_stage(&path).expect("cleared");
+    }
+}
+
+/// Runs `then` when the first byte is asked for, and ends there.
+struct Interrupted<F: FnMut()>(F);
+
+impl<F: FnMut()> Read for Interrupted<F> {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        (self.0)();
+        Ok(0)
+    }
+}
+
+/// Each found room for itself, and together they filled the root.
+#[test]
+fn imports_received_together_share_the_room_there_is() {
+    const LENGTH: u64 = 1 << 30;
+    let (root, first) = stage();
+    let path = root.path().join(".staging-import-second");
+    private_dir(&path);
+    let second = ImportStage::lock(path).expect("locked");
+    let free = super::super::free_bytes(root.path()).expect("free");
+    // It fits beside half of the first.
+    let length = (free - limits::FREE_MARGIN_BYTES - LENGTH / 2).min(limits::MAX_STAGED_BYTES);
+
+    let mut asked = None;
+    let cut_short = first.receive(
+        CheckpointArtifact::Memory,
+        LENGTH,
+        &mut Interrupted(|| {
+            let mut source = Cursor::new(b"");
+            asked = Some(second.receive(CheckpointArtifact::Memory, length, &mut source));
+        }),
+    );
+
+    assert_eq!(asked, Some(Err(ImportRefusal::NoSpace)));
+    assert_eq!(cut_short, Err(CheckpointFailure::Storage.into()));
+    assert!(limits::require_room(root.path(), LENGTH).is_ok());
 }

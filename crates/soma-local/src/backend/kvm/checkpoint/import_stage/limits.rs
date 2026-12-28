@@ -5,7 +5,7 @@
 //! checkpoint root.
 
 use std::{
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::ErrorKind,
     os::{fd::AsFd as _, unix::fs::OpenOptionsExt as _},
     path::Path,
@@ -13,7 +13,10 @@ use std::{
 };
 
 use super::{ImportRefusal, PREFIX, stage_names};
-use crate::{CheckpointFailure, backend::kvm::checkpoint::free_bytes};
+use crate::{
+    CheckpointFailure,
+    backend::kvm::checkpoint::{free_bytes, stage::hold_root},
+};
 
 /// The most imports one host holds open at a time.
 pub(super) const MAX_OPEN_IMPORTS: usize = 16;
@@ -26,23 +29,56 @@ pub(super) const FREE_MARGIN_BYTES: u64 = 8 << 30;
 
 /// Removes stages older than [`STAGE_TTL`] that no request holds.
 pub(super) fn sweep_expired(root: &Path) {
-    let now = SystemTime::now();
     for stage in stages(root) {
-        let expired = fs::symlink_metadata(&stage)
-            .and_then(|meta| meta.modified())
-            .is_ok_and(|modified| {
-                now.duration_since(modified)
-                    .is_ok_and(|age| age > STAGE_TTL)
-            });
-        if expired && unheld(&stage) {
+        if !expired(fs::symlink_metadata(&stage)) {
+            continue;
+        }
+        // Held until the stage is gone, and asked again under the lock: a request may have
+        // resumed it and answered since.
+        if let Some(held) = hold(&stage)
+            && expired(held.metadata())
+        {
             let _ignored = remove_stage(&stage);
         }
     }
 }
 
+fn expired(stage: std::io::Result<fs::Metadata>) -> bool {
+    stage
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|modified| {
+            SystemTime::now()
+                .duration_since(modified)
+                .is_ok_and(|age| age > STAGE_TTL)
+        })
+}
+
 /// How many stages the root holds.
 pub(super) fn open_imports(root: &Path) -> usize {
     stages(root).count()
+}
+
+/// Gives `part`, a new file in a stage of `root`, all of its `length` bytes, or refuses it.
+///
+/// One import at a time asks and takes, so imports that are received together are held to the
+/// limits together.
+pub(super) fn reserve(root: &Path, part: &File, length: u64) -> Result<(), ImportRefusal> {
+    use rustix::{fs::FallocateFlags, io::Errno};
+
+    let _turn = hold_root(root).map_err(|_| CheckpointFailure::Storage)?;
+    require_room(root, length)?;
+    if length == 0 {
+        return Ok(());
+    }
+    let taken = rustix::io::retry_on_intr(|| {
+        rustix::fs::fallocate(part, FallocateFlags::empty(), 0, length)
+    });
+    match taken {
+        // A filesystem that cannot promise space takes it as the bytes arrive.
+        Ok(()) | Err(Errno::OPNOTSUPP) => Ok(()),
+        Err(Errno::NOSPC | Errno::DQUOT) => Err(ImportRefusal::NoSpace),
+        Err(_) => Err(CheckpointFailure::Storage.into()),
+    }
 }
 
 /// Refuses an artifact of `length` bytes that would pass the staged-bytes cap or leave the root
@@ -96,17 +132,17 @@ fn bytes_in(stage: &Path) -> u64 {
         .sum()
 }
 
-/// Whether no request holds the stage's lock right now.
-fn unheld(stage: &Path) -> bool {
-    OpenOptions::new()
+/// Takes the stage's lock, unless a request holds it.
+fn hold(stage: &Path) -> Option<File> {
+    let directory = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
         .open(stage)
-        .is_ok_and(|directory| {
-            rustix::fs::flock(
-                directory.as_fd(),
-                rustix::fs::FlockOperation::NonBlockingLockExclusive,
-            )
-            .is_ok()
-        })
+        .ok()?;
+    rustix::fs::flock(
+        directory.as_fd(),
+        rustix::fs::FlockOperation::NonBlockingLockExclusive,
+    )
+    .ok()?;
+    Some(directory)
 }

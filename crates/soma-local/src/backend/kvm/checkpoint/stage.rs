@@ -142,7 +142,7 @@ fn stays(error: &std::io::Error) {
 }
 
 /// Takes the lock on `root`, which every process waits for that captures or opens there.
-fn hold_root(root: &Path) -> std::io::Result<File> {
+pub(super) fn hold_root(root: &Path) -> std::io::Result<File> {
     let gate = File::open(root)?;
     gate.lock()?;
     Ok(gate)

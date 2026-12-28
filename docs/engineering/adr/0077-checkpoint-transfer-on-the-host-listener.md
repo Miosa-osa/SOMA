@@ -21,6 +21,8 @@ The public runner exposes none of them.
   The bytes go into a private stage in the checkpoint root on the encrypted mount, named `.staging-import-{import}`, and the answer carries their SHA-256.
   An artifact is written to a temporary name, synced, and renamed into place, so a transfer that ends short, or a soma-api that dies during one, leaves nothing that blocks sending it again; a second complete copy is refused.
   A receive is refused with `507 insufficient_storage` before a byte is read when the artifact would leave the checkpoint root with less than 8 GiB free or take all open imports past 2 TiB.
+  An admitted artifact is given all of its space before its first byte, one receive at a time, so artifacts received together are held to both limits together.
+  A filesystem that cannot allocate ahead only counts what has been written.
   A new import beyond 16 open on the host is refused with `429 import_capacity`.
 - `POST /v1/checkpoints/imports/{import}/commit` names the owner and the full receipt, and `absent` when the Instance is not on this host.
   It records the receipt in the stage and imports it exactly as ADR 0065 does, or reserves recovery authority for the absent Instance as ADR 0066 does.
@@ -34,6 +36,7 @@ The public runner exposes none of them.
 Commit and abort never create a stage, and an unknown import is `404 import_not_found` to a commit.
 One request holds an import at a time: receive, commit and abort take an exclusive lock on the stage directory, and a second request is answered `409 import_busy`.
 A stage no request has touched for 24 hours belongs to a transfer that is not coming back, and the next new import removes it, unless a request holds it.
+The removal holds the stage lock until the stage is gone, and beginning an import again starts its 24 hours again.
 
 The export and receive bodies are streamed by the connection and never held in memory.
 The facade is opened only to authorize and open an export; the open descriptors pin the artifacts, so a long stream holds no state-store handle.
