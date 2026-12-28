@@ -51,6 +51,7 @@ A machine host given no stamp, or one that does not decode, has no root attestat
 Restore hashes the private head, a reflink clone of the saved overlay; the saved overlay itself is never hashed at restore.
 The broker clones the head, then checks in the same step that the saved overlay still has its recorded stamp, so the clone carried the recorded bytes.
 The head is created private and never through a link, whether it is reflinked or copied, and it is vouched for only when the head root is a directory of mode 0700 owned by the broker, so no other identity could reach it by name before it was unlinked.
+Since then a head is made without a name at all, and the rule for the head root is kept.
 It vouches for the head with the overlay's digest and the head's own stamp, taken after the head is unlinked and before any descriptor reaches the worker.
 The worker skips the head hash only when the head descriptor has exactly that stamp and the digest equals the one the manifest expects for the overlay.
 Without an overlay record, or when the saved overlay's stamp has moved, the head is hashed as before.

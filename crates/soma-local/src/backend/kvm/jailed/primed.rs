@@ -155,7 +155,7 @@ impl PrimedJailed {
                 .prepared
                 .open_artifact(&overlay_descriptor)
                 .map_err(|_| BackendFailureKind::Unavailable)?;
-            Some(private_head_from(template, launching.instance)?)
+            Some(private_head_from(template)?)
         } else {
             None
         };

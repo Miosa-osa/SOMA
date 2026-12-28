@@ -13,7 +13,7 @@ use crate::backend::kvm::identity::FIRST_GUEST_CID;
 /// the whole test, because nothing else in the launch inputs relates them.
 #[test]
 fn the_launch_page_names_the_machine_s_own_context_identifier() {
-    let instance = InstanceId::new("89db112753324c3e890ef78b74381aa5").expect("identity");
+    let instance = soma::InstanceId::new("89db112753324c3e890ef78b74381aa5").expect("identity");
     let assigned = LaunchIdentity::derive(&instance)
         .expect("identity")
         .guest_cid;

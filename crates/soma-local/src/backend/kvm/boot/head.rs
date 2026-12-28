@@ -7,71 +7,46 @@
 
 use std::io::{self, Read as _, Seek as _, SeekFrom};
 use std::num::NonZeroUsize;
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::AsFd as _;
 use std::path::PathBuf;
 
-use soma::{BackendFailureKind, InstanceId};
+use soma::BackendFailureKind;
 use soma_storage::CloneError;
 
-/// Gives this Instance a private writable head over an explicit template file.
+/// Gives one Instance a private writable head over an explicit template file.
 ///
 /// The snapshot carries its own sterile overlay template, quiesced at the capture point, so a
 /// restored Instance must clone that rather than the Candidate's untouched one.
 pub(in crate::backend::kvm) fn private_head_from(
     template: std::fs::File,
-    instance: &InstanceId,
 ) -> Result<std::fs::File, BackendFailureKind> {
-    clone_or_copy(template, None, instance)
+    clone_or_copy(template, None, &head_directory()?)
 }
 
-/// Gives this Instance a private writable head over the sterile overlay template.
-///
-/// On a reflink filesystem the head is a `FICLONE` of the template, which shares its extents
-/// until they are written and so costs neither the time nor the space of a copy. Where the
-/// filesystem cannot reflink, the bytes are copied instead: the head must still be private, so
-/// the fallback is slower rather than absent, and the two paths produce the same head.
-/// Clones one open template into a private head for `instance`, reflinking where it can.
+/// Clones one open template into a private head under `directory`, reflinking where it can.
 ///
 /// On a reflink filesystem the head shares the template's extents until it is written, so it
 /// costs neither the time nor the space of a copy. Where the filesystem cannot reflink the bytes
 /// are copied instead: the head must still be private, so the fallback is slower rather than
 /// absent, and both paths produce the same head.
+///
+/// The head never has a name: the open descriptor keeps it alive for the machine, and nothing on
+/// the filesystem outlives the sandbox that owns it, also when this process is killed here.
 fn clone_or_copy(
     template: std::fs::File,
     certified_digest: Option<[u8; 32]>,
-    instance: &InstanceId,
+    directory: &std::fs::File,
 ) -> Result<std::fs::File, BackendFailureKind> {
-    let directory = head_directory()?;
     let template = match certified_digest {
         Some(digest) => fanned(template, digest),
         None => template,
     };
-    // A head name is lowercase, digits, and hyphen only, so the Instance identity is used as
-    // it is rather than given a suffix the validator would reject.
-    let name = soma_storage::HeadName::new(instance.as_str().to_ascii_lowercase())
-        .map_err(|_| BackendFailureKind::Unavailable)?;
-    match soma_storage::clone_head(
-        template.as_fd(),
-        directory.as_fd(),
-        &name,
-        // The head is unlinked before this function returns and is read only through the
-        // descriptor handed to the machine, so there is nothing for a sync to publish and no
-        // crash it should survive. Syncing it anyway pushed the filesystem log once per launch
-        // and was almost the whole cost of giving an Instance its overlay.
-        soma_storage::Durability::Ephemeral,
-    ) {
-        Ok(head) => {
-            // The head is unlinked immediately: the open descriptor keeps it alive for the
-            // machine, so nothing on the filesystem outlives the sandbox that owns it. A head
-            // that could not be unlinked would outlive its sandbox with no owner and no record,
-            // so it fails the Launch rather than being left behind.
-            unlink(&directory, name.as_str())?;
-            Ok(std::fs::File::from(head.into_fd()))
-        }
+    match soma_storage::clone_unnamed_head(template.as_fd(), directory.as_fd()) {
+        Ok(head) => Ok(std::fs::File::from(head.into_fd())),
         // Only the absence of the capability falls back. Every other failure is a real one and
         // must not be hidden behind a slow path that would succeed and look identical.
         Err(CloneError::ReflinkUnsupported | CloneError::CrossDevice) => {
-            copied_head(template, &directory, name.as_str())
+            copied_head(template, directory)
         }
         Err(_) => Err(BackendFailureKind::Unavailable),
     }
@@ -90,8 +65,8 @@ pub(in crate::backend::kvm) fn head_root() -> PathBuf {
 
 /// Whether the head root is a real directory only this broker can enter.
 ///
-/// A head is vouched for at its own stamp only when no other identity could have reached it by
-/// name between its creation and its unlink, which holds only under a private root.
+/// A head is vouched for at its own stamp only under a private root, so that nobody else can put
+/// anything where heads are made (ADR 0069).
 pub(in crate::backend::kvm) fn head_root_is_private() -> bool {
     use std::os::unix::fs::MetadataExt as _;
 
@@ -101,8 +76,7 @@ pub(in crate::backend::kvm) fn head_root_is_private() -> bool {
     })
 }
 
-/// A shard of the head root, because creating and unlinking a head takes the directory's inode
-/// lock and a cohort of a hundred launches otherwise queues on one directory.
+/// A shard of the head root, so that a cohort of launches does not queue on one directory.
 fn head_directory() -> Result<std::fs::File, BackendFailureKind> {
     soma_storage::open_shard(
         &head_root(),
@@ -139,29 +113,11 @@ fn count(variable: &str, fallback: usize) -> NonZeroUsize {
 fn copied_head(
     mut template: std::fs::File,
     directory: &std::fs::File,
-    name: &str,
 ) -> Result<std::fs::File, BackendFailureKind> {
-    use std::os::unix::fs::OpenOptionsExt as _;
-
-    let path = directory_path(directory)?.join(name);
-    let mut options = std::fs::OpenOptions::new();
-    // Private and never through a link, as the reflink path's head is.
-    options
-        .create_new(true)
-        .read(true)
-        .write(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW);
-    let mut head = options
-        .open(&path)
+    let head = soma_storage::create_unnamed(directory.as_fd())
         .map_err(|_| BackendFailureKind::Unavailable)?;
-    // A failed copy must not leave a partly written head named on the filesystem, so the
-    // destination is removed before the failure is returned.
-    if copy_template(&mut template, &mut head).is_err() {
-        let _ignored = std::fs::remove_file(&path);
-        return Err(BackendFailureKind::Unavailable);
-    }
-    std::fs::remove_file(&path).map_err(|_| BackendFailureKind::Unavailable)?;
+    let mut head = std::fs::File::from(head);
+    copy_template(&mut template, &mut head).map_err(|_| BackendFailureKind::Unavailable)?;
     Ok(head)
 }
 
@@ -209,22 +165,11 @@ pub(in crate::backend::kvm) fn copy_template(
     head.set_len(length)
 }
 
-fn directory_path(directory: &std::fs::File) -> Result<PathBuf, BackendFailureKind> {
-    let fd = directory.as_raw_fd();
-    std::fs::read_link(format!("/proc/self/fd/{fd}")).map_err(|_| BackendFailureKind::Unavailable)
-}
-
-/// Removes one head by name relative to its shard directory without resolving `/proc/self/fd`.
-fn unlink(directory: &std::fs::File, name: &str) -> Result<(), BackendFailureKind> {
-    rustix::fs::unlinkat(directory.as_fd(), name, rustix::fs::AtFlags::empty())
-        .map_err(|_| BackendFailureKind::Unavailable)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{copied_head, copy_template};
+    use super::{clone_or_copy, copied_head, copy_template};
     use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
-    use std::os::unix::fs::MetadataExt as _;
+    use std::os::{fd::AsRawFd as _, unix::fs::MetadataExt as _};
 
     #[test]
     fn head_copy_preserves_sparse_ranges_across_the_copy_fallback() {
@@ -252,17 +197,37 @@ mod tests {
         assert_eq!(actual, expected);
     }
 
+    /// A process killed between naming a head and unlinking it left the file for good, and a later
+    /// start of the same Instance failed on its name.
     #[test]
-    fn a_copied_head_is_private_like_a_reflinked_one() {
+    fn a_head_is_private_and_never_has_a_name() {
         let directory = tempfile::tempdir().unwrap();
         let handle = std::fs::File::open(directory.path()).unwrap();
         let mut template = tempfile::tempfile().unwrap();
         template.write_all(&[7_u8; 4096]).unwrap();
-        let head = copied_head(template, &handle, "head").unwrap();
-        assert_eq!(head.metadata().unwrap().mode() & 0o777, 0o600);
-        assert!(
-            !directory.path().join("head").exists(),
-            "the head is unlinked"
-        );
+        for make in [
+            |template, handle: &_| clone_or_copy(template, None, handle),
+            |template, handle: &_| copied_head(template, handle),
+        ] {
+            let mut head = make(template.try_clone().unwrap(), &handle).unwrap();
+            let made = head.metadata().unwrap();
+            assert_eq!((made.mode() & 0o777, made.nlink()), (0o600, 0));
+            assert_eq!(
+                rustix::fs::linkat(
+                    rustix::fs::CWD,
+                    format!("/proc/self/fd/{}", head.as_raw_fd()),
+                    &handle,
+                    "head",
+                    rustix::fs::AtFlags::SYMLINK_FOLLOW
+                ),
+                Err(rustix::io::Errno::NOENT),
+                "nor can it get one"
+            );
+            let mut bytes = Vec::new();
+            head.rewind().unwrap();
+            head.read_to_end(&mut bytes).unwrap();
+            assert_eq!(bytes, [7_u8; 4096]);
+        }
+        assert_eq!(directory.path().read_dir().unwrap().count(), 0);
     }
 }

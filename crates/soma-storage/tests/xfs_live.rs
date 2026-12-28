@@ -150,6 +150,18 @@ fn an_ephemeral_head_skips_both_syncs_and_still_proves_extent_sharing() {
 
 #[test]
 #[ignore = "requires SOMA_XFS_REFLINK_DIR and SOMA_XFS_TEMPLATE_DIR on XFS with reflink=1"]
+fn an_unnamed_head_shares_every_extent_and_is_in_no_directory() {
+    let heads = open_dir(&required_dir("SOMA_XFS_REFLINK_DIR"));
+    let template = template("live-unnamed", 64).open().expect("open");
+    let head = clone::clone_unnamed_head(template.as_fd(), heads.as_fd()).expect("clone");
+    assert!(head.extents().extents > 0);
+    assert!(head.extents().all_shared());
+    let made = File::from(head.into_fd()).metadata().expect("metadata");
+    assert_eq!(std::os::unix::fs::MetadataExt::nlink(&made), 0);
+}
+
+#[test]
+#[ignore = "requires SOMA_XFS_REFLINK_DIR and SOMA_XFS_TEMPLATE_DIR on XFS with reflink=1"]
 fn clone_shares_every_extent_and_isolation_holds_across_two_clones() {
     let heads = open_dir(&required_dir("SOMA_XFS_REFLINK_DIR"));
     let template = template("live-iso", 64);

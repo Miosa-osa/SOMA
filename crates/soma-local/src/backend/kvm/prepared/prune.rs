@@ -29,6 +29,7 @@ use super::{
 use crate::{
     InstanceHolds, Pin, PinSource, PruneError, PrunePlan, PruneReason, PruneRequest, PrunedEntry,
 };
+pub(in crate::backend::kvm) use heads::remove_left;
 use policy::{Decision, Holders, Verdict};
 use survey::{State, Surveyed};
 

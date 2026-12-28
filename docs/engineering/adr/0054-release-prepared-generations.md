@@ -40,7 +40,9 @@ Entries reflink each other on XFS, so `du` over-counts what a removal frees.
    - `unattributed_instance`: a KVM record names no Generation, or a record cannot be decoded.
      Either could hold any entry, so nothing is removed while one exists.
    - `unattributed_head`: a head is still named under `SOMA_HEAD_DIR` (in a shard or the root) and no live Instance has that name, or the head root cannot be read.
-     A head is cloned and unlinked in one step, so a running machine's head has no name and its Instance's record already refuses its Generation; a named head is one whose unlink never ran, it records nothing about its Generation, and it shares extents with an entry nothing can name.
+     A head is made without a name, so a running machine's head has none and its Instance's record already refuses its Generation.
+     A named head is one an earlier release was killed before it unlinked; it records nothing about its Generation, and it shares extents with an entry nothing can name.
+     The start of the service removes one that is older than two minutes.
      The fan directory holds template replicas, which are copies rather than heads, and is not read.
    - `in_use`: the cached Generation's artifact handles have a holder other than the cache (a launch in flight, a primed machine, a prewarm plan).
 5. An applied removal is crash safe and never half done.

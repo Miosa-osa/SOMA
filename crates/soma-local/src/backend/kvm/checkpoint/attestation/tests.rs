@@ -160,9 +160,8 @@ fn measure_head_vouch() {
     );
     let recorded = began.elapsed();
     let saved = File::open(&path).expect("saved overlay");
-    let instance = soma::InstanceId::new("ab".repeat(16)).expect("instance");
     let began = Instant::now();
-    let head = crate::backend::kvm::boot::private_head_from(saved.try_clone().unwrap(), &instance)
+    let head = crate::backend::kvm::boot::private_head_from(saved.try_clone().unwrap())
         .expect("clone head");
     let cloned = began.elapsed();
     let began = Instant::now();

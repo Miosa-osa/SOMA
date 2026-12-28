@@ -23,6 +23,7 @@ mod scan;
 
 pub(super) use entry::from_handoff;
 pub(crate) use prune::prune;
+pub(super) use prune::remove_left as remove_left_heads;
 pub(crate) use publish::publish;
 pub(crate) use scan::catalog;
 #[cfg(test)]
