@@ -67,7 +67,7 @@ build_e2fsprogs() {
             /tmp/source/configure --disable-nls --disable-elf-shlibs >/dev/null
             make -j"$(nproc)" >/dev/null
             cp misc/mke2fs misc/dumpe2fs e2fsck/e2fsck debugfs/debugfs /out/
-            ln -s mke2fs /out/mkfs.ext4
+            ln -sf mke2fs /out/mkfs.ext4
         '
     printf '  built e2fsprogs tools at %s/e2fsprogs/\n' "$OUT"
 }
