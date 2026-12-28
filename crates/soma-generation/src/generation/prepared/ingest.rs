@@ -166,7 +166,11 @@ pub(super) fn classify_bundle_path(
             Ok(Some(BundleFileKind::Blob((*hex).to_owned())))
         }
         // The admission ledger records this host's inode stamps, so it means nothing elsewhere.
-        ["store", "v1", ledger::LEDGER | ledger::STAGING] | ["snapshot", ..] => Ok(None),
+        ["store", "v1", ledger::LEDGER | ledger::STAGING]
+        | ["snapshot", ..]
+        // What the capture tool leaves beside a certified entry: the console of the machine it
+        // booted, and the empty disk that machine had in the place of a durable volume.
+        | ["capture-console.log" | "capture-volume.img"] => Ok(None),
         _ => Err(verify_err(
             "bundle contains an unexpected or disallowed path",
         )),
