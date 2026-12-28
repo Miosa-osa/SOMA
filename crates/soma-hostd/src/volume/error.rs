@@ -16,7 +16,7 @@ pub enum VolumeError {
     FsckFailed(&'static str),
     /// The filesystem carries damage the automatic repair policy refuses to fix.
     RepairRefused(&'static str),
-    /// The data key could not be unsealed, or the host has no encrypted data mount.
+    /// The host has no encrypted data mount, or the volume's key could not be made or removed.
     Encryption(&'static str),
     /// The requested class is below the volume's own, or its geometry disagrees with its sidecar.
     Geometry(&'static str),

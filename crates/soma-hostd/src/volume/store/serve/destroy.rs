@@ -21,7 +21,7 @@ impl DirectoryVolumes {
     ) -> Result<(), VolumeError> {
         let mut state = self.turn(&[volume], &[])?;
         let decided = match state.get(&volume) {
-            // A destroy erases the data, so it is refused before anything is recorded unless the
+            // A destroy ends the data, so it is refused before anything is recorded unless the
             // caller names the Instance the volume is bound to (SOMA#268).
             Some(sidecar) if instance.is_some_and(|named| named != sidecar.instance) => {
                 return Err(VolumeError::InstanceMismatch(
@@ -115,8 +115,8 @@ impl DirectoryVolumes {
         fs::File::open(&self.root)
             .and_then(|root| root.sync_all())
             .map_err(|_| VolumeError::Ledger("volume root sync"))?;
-        // The file and the key go together: a volume whose key is gone cannot be read back, which
-        // is the erasure a host can actually prove about its medium.
+        // The file is gone by now. The key goes with it so that none is left without a volume, not
+        // to erase anything: no volume data is encrypted with it.
         self.keys
             .destroy(volume)
             .map_err(|_| VolumeError::Encryption("the volume's data key could not be destroyed"))?;
