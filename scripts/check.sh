@@ -72,7 +72,8 @@ check_repository_contract() {
 
     local contract
     for contract in check-workflows end-to-end-check cleanup-proof live-memory-resize \
-        persistence-gate prepare-generation api-restart-proof kernel-build-check kernel-build-podman reproduce rl-workload-release stepa-gate; do
+        persistence-gate prepare-generation publish-template-generation api-restart-proof \
+        kernel-build-check kernel-build-podman reproduce rl-workload-release stepa-gate; do
         log "${contract} contract tests"
         "${SCRIPT_DIR}/tests/${contract}-contract.sh"
     done
