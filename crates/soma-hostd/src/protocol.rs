@@ -95,7 +95,7 @@ pub enum FailureCode {
     VolumeRepairRefused = 17,
     /// The host has no encrypted data mount, or the volume's key could not be made or removed.
     VolumeEncryption = 18,
-    /// The requested class is not the volume's own, or its geometry disagrees with the sidecar.
+    /// The requested class does not fit the volume, or its geometry disagrees with the sidecar.
     VolumeGeometry = 19,
     /// A destroy named an Instance the volume is not bound to; the volume is unchanged.
     VolumeInstanceMismatch = 20,

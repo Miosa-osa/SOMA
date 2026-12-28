@@ -129,27 +129,38 @@ fn a_destroy_naming_another_instance_is_refused_and_changes_nothing() {
     volumes.destroy(volume(1), instance(8)).expect("replays");
 }
 
+/// A volume is never resized, so a new Instance is not told it got a larger one.
+#[cfg(target_os = "linux")]
 #[test]
-fn a_class_above_the_volume_own_is_refused_and_leaves_the_volume_as_it_was() {
+fn a_takeover_that_asks_for_a_larger_class_is_refused_and_moves_nothing() {
     let (_work, volumes) = store();
     volumes.attach(&attach(1, 9, 1, 10)).expect("attaches");
     fs::File::create(volumes.file(volume(1))).expect("volume file");
     volumes.detach(&detach(1, 9, 2)).expect("detaches");
-    // Also for an Instance that would take the volume over.
-    #[cfg(target_os = "linux")]
-    let asking = [9, 8];
-    #[cfg(not(target_os = "linux"))]
-    let asking = [9];
-    for (operation, instance) in (3..).zip(asking) {
-        assert_eq!(
-            volumes.attach(&attach(1, instance, operation, 20)),
-            Err(VolumeError::Geometry(
-                "the requested class is above the volume's own"
-            ))
-        );
-    }
-    let kept = volumes.inspect(volume(1)).expect("exists");
-    assert_eq!(kept.instance, instance(9));
-    assert_eq!(kept.state, VolumeState::Detached);
-    assert_eq!(kept.size_class_gib, 10);
+    let recorded = volumes.inspect(volume(1)).expect("exists");
+    assert_eq!(
+        volumes.attach(&attach(1, 8, 3, 20)),
+        Err(VolumeError::Geometry(
+            "the requested class is above the volume's own"
+        ))
+    );
+    assert_eq!(volumes.inspect(volume(1)).expect("exists"), recorded);
+}
+
+/// After a host reboot the control plane attaches a stopped sandbox's volume again before it
+/// starts it, with the largest class its records name, which can be above the volume's own.
+#[test]
+fn the_owner_claims_its_volume_back_with_a_larger_class_and_can_start() {
+    let (work, volumes) = store();
+    volumes.attach(&attach(1, 9, 1, 10)).expect("attaches");
+    fs::File::create(volumes.file(volume(1))).expect("volume file");
+    volumes.detach(&detach(1, 9, 2)).expect("detaches");
+    drop(volumes);
+    let volumes = with_repairs(&work, Box::new(CleanRepair));
+    volumes
+        .attach(&attach(1, 9, 3, 20))
+        .expect("the owner attaches again");
+    let binding = volumes.binding(instance(9)).expect("starts");
+    assert_eq!(binding.volume, volume(1));
+    assert_eq!(binding.size_class_gib, 10, "the volume keeps its size");
 }
