@@ -19,7 +19,8 @@ pub fn exit() -> Option<ProcessExit> {
 /// Turns the first interrupt or termination request into an early end of the run.
 ///
 /// A second one ends the process at once, as it would have without this, for a caller who does
-/// not want to wait for the cleanup.
+/// not want to wait for the cleanup. A signal the caller had this process ignore, as a shell does
+/// for a command its script leaves in the background, stays ignored.
 #[cfg(unix)]
 #[allow(
     unsafe_code,
@@ -30,8 +31,14 @@ pub fn watch() {
     for signal in [libc::SIGINT, libc::SIGTERM] {
         // SAFETY: a zeroed `sigaction` is a valid empty action, and the handler is a plain
         // `extern "C"` function that only touches atomics and calls `_exit`, both of which are
-        // async-signal-safe. `action` is initialized and the old action is not requested.
+        // async-signal-safe. `action` and `inherited` are initialized and outlive their calls.
         unsafe {
+            let mut inherited: libc::sigaction = std::mem::zeroed();
+            if libc::sigaction(signal, std::ptr::null(), &raw mut inherited) == 0
+                && inherited.sa_sigaction == libc::SIG_IGN
+            {
+                continue;
+            }
             let mut action: libc::sigaction = std::mem::zeroed();
             let handler: extern "C" fn(libc::c_int) = on_signal;
             action.sa_sigaction = handler as usize;
