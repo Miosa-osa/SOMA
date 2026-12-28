@@ -11,6 +11,7 @@ from .client import Shape, Soma
 from .envelope import ENVELOPE_SCHEMA, Envelope, ExecResult, Inspection
 from .errors import (
     BackendUnavailable,
+    FilesystemRefused,
     GuestTimeout,
     NotSupportedYet,
     OutputLimitExceeded,
@@ -34,6 +35,7 @@ __all__ = [
     "Envelope",
     "ExecResult",
     "Filesystem",
+    "FilesystemRefused",
     "GuestTimeout",
     "Inspection",
     "NotSupportedYet",

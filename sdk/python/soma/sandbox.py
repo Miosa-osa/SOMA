@@ -41,11 +41,11 @@ class Sandbox:
     def __init__(self, instance_id: str, cli: Cli) -> None:
         self.instance_id = instance_id
         self._cli = cli
-        self._filesystem = Filesystem(instance_id)
+        self._filesystem = Filesystem(instance_id, cli)
 
     @property
     def filesystem(self) -> Filesystem:
-        """The filesystem contract surface. Every method on it refuses."""
+        """The files of this sandbox."""
 
         return self._filesystem
 

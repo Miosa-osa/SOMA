@@ -22,50 +22,27 @@ interface is the specification worth matching.
 | --- | --- | --- |
 | `sandbox.create` | supported | `soma machine launch` |
 | `sandbox.getById` | supported | `soma machine inspect` |
-| `sandbox.list` | **refused** | nothing; the CLI has no enumeration verb |
+| `sandbox.list` | supported | `soma machine list` |
 | `sandbox.destroy` | supported | `soma machine destroy` |
 | `runCommand` | supported | `soma machine exec`, or `soma run` one-shot |
-| `filesystem.readFile` | **refused** | nothing |
-| `filesystem.writeFile` | **refused** | nothing |
-| `filesystem.mkdir` | **refused** | nothing |
-| `filesystem.readdir` | **refused** | nothing |
-| `filesystem.exists` | **refused** | nothing |
-| `filesystem.remove` | **refused** | nothing |
+| `filesystem.readFile` | supported | `soma machine file read` |
+| `filesystem.writeFile` | supported | `soma machine file write` |
+| `filesystem.mkdir` | supported | `soma machine file mkdir` |
+| `filesystem.readdir` | supported | `soma machine file list` |
+| `filesystem.exists` | supported | `soma machine file exists` |
+| `filesystem.remove` | supported | `soma machine file remove` |
 
 Beyond the contract, the SDK also exposes `stop()`, `inspect()`, `version()`
 and `doctor()`, because the CLI has them and callers need them.
 
-## What does not exist, and why it refuses
+## What it refuses
 
-A refused operation raises `NotSupportedYet`, naming the capability. It does not
-return an empty list, an empty string, or a `False`.
+An operation the command line cannot do raises `NotSupportedYet`, naming the capability.
+It does not return an empty list, an empty string, or a `False`.
+Today that is only `mkdir` without its parents, because `soma machine file mkdir` always creates them.
 
-**`list()`.** The `soma` command line addresses every sandbox by its exact
-32-character instance identity. There is no `soma machine list`. The SDK could
-walk the durable state root and guess at its on-disk layout, but that layout is
-private to the runtime, it would report sandboxes the runtime may no longer own,
-and it would break the moment the state store changes. To make this supported,
-the CLI needs an enumeration command that reports identities and states from the
-state store it already owns.
-
-**The whole `filesystem` surface.** This one is the closest to existing. The
-guest control protocol in `crates/soma-guest` already defines every operation
-the contract asks for: `FileRequest::Read`, `Write`, `MakeDirectory`,
-`ReadDirectory`, `Exists` and `Remove`, with bounded paths and offsets. What is
-missing is the last hop. The command line exposes no file subcommand and no
-guest path argument on `run`, `launch` or `exec`, so nothing outside the crate
-can reach that protocol.
-
-The tempting emulation is to run `cat` and `base64` inside the guest. That was
-rejected: it only works on images that ship those tools, it corrupts large or
-binary payloads against the output limit, it is not atomic, and above all it
-would report success through a path that has none of the protocol's bounds. The
-fix is a CLI verb over the guest protocol that is already written, not a
-workaround in Python.
-
-An SDK that pretends is worse than one that refuses. A caller who gets
-`NotSupportedYet` fixes their design in one minute. A caller who gets a
-plausible empty list debugs the wrong system for a day.
+The file operations use the guest control protocol and never run `cat` or `base64` inside the guest.
+That would only work on images that ship those tools, and it would have none of the protocol's bounds.
 
 ## The JavaScript SDK
 

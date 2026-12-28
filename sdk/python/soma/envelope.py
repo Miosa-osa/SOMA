@@ -20,6 +20,7 @@ __all__ = [
     "Envelope",
     "ExecResult",
     "Inspection",
+    "captured_bytes",
     "exec_result",
     "inspection",
     "parse",
@@ -114,8 +115,8 @@ def exec_result(envelope: Envelope) -> ExecResult:
     status, exit_code, signal = _execution(body.get("execution"))
     return ExecResult(
         instance_id=_string(body, "instance_id"),
-        stdout=_output_bytes(body.get("stdout")),
-        stderr=_output_bytes(body.get("stderr")),
+        stdout=captured_bytes(body.get("stdout")),
+        stderr=captured_bytes(body.get("stderr")),
         exit_code=exit_code,
         signal=signal,
         status=status,
@@ -151,11 +152,11 @@ def _execution(execution: Any) -> tuple[str, int | None, int | None]:
     raise ProtocolError("the command result has an unreadable execution status")
 
 
-def _output_bytes(captured: Any) -> bytes:
+def captured_bytes(captured: Any) -> bytes:
     """Decode one base64 output field and verify its declared length."""
 
     if not isinstance(captured, dict):
-        raise ProtocolError("the command result is missing a captured output field")
+        raise ProtocolError("the result is missing a captured output field")
     if captured.get("encoding") != "base64":
         raise ProtocolError("captured output is not base64 encoded")
     try:

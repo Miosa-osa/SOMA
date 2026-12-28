@@ -11,6 +11,7 @@ from __future__ import annotations
 
 __all__ = [
     "BackendUnavailable",
+    "FilesystemRefused",
     "GuestTimeout",
     "NotSupportedYet",
     "OutputLimitExceeded",
@@ -79,6 +80,18 @@ class GuestTimeout(SomaCliError):
 
 class OutputLimitExceeded(SomaCliError):
     """The guest produced more output than the declared allowance."""
+
+
+class FilesystemRefused(SomaCliError):
+    """The guest declined a filesystem operation.
+
+    `refusal` is its reason, for example `not_found`, `denied`, `wrong_kind`,
+    `not_empty` or `too_large`.
+    """
+
+    def __init__(self, code: str, message: str, *, refusal: str) -> None:
+        super().__init__(code, message)
+        self.refusal = refusal
 
 
 class BackendUnavailable(SomaCliError):
