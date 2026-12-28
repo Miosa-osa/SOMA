@@ -7,6 +7,11 @@ pub fn execute(cli: &Cli) -> ProcessExit {
     })
 }
 
+/// What an operator has to know about a workspace that came without the memory of its machine.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const COLD_WORKSPACE_NOTICE: &str = "soma: workspace imported without the memory of its machine; \
+     files changed shortly before the checkpoint may be missing or incomplete";
+
 /// Why a transfer did not happen, in the exit code and in one line for the operator.
 struct Refused {
     exit: ProcessExit,
@@ -82,6 +87,7 @@ fn execute_on_host(cli: &Cli) -> Result<ProcessExit, Refused> {
                 runtime
                     .import_cold_workspace(&receipt, &args.bundle, &target)
                     .map_err(import_refusal)?;
+                let _ignored = super::eprintln_bounded(COLD_WORKSPACE_NOTICE);
             } else if args.recover_absent {
                 runtime
                     .recover_absent_checkpoint(&owner, &receipt, &args.bundle)

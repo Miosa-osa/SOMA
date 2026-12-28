@@ -30,6 +30,9 @@ pub struct CheckpointImportArgs {
     pub recover_absent: bool,
 
     /// Import only the verified workspace for a cold start on the destination.
+    ///
+    /// What the guest had not yet written to its disk at the checkpoint is only in the memory that
+    /// is left behind, so files changed shortly before may be missing or incomplete.
     #[arg(long, conflicts_with = "recover_absent", requires_all = ["destination_generation", "destination_volume", "operation"])]
     pub cold_workspace: bool,
 

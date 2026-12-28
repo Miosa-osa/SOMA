@@ -34,6 +34,13 @@ Decide between two ways to close it.
 A VM generation identifier device lets the guest kernel refresh itself on restore, and needs ACPI in a guest kernel built without it, a new device in the machine contract, and new Generations; its driver also runs on an interrupt, so a short time remains.
 Freezing the customer's processes before every capture, and thawing them after the refresh, leaves no such time, and needs a new guest request and a pause the running source notices at each checkpoint.
 
+### Flush the guest's files before a checkpoint
+
+A checkpoint does not ask the guest to write out its files, so a recovery that uses only the disk of a checkpoint can miss recent changes ([ADR 0067](0067-import-detached-workspaces-for-cold-recovery.md)).
+Asking for it needs a new guest request and a new guest API level, and each checkpoint then waits for the flush, which can take minutes on a large sandbox with a slow disk.
+The receipt needs a field that says whether the flush worked, and a build that reads receipts today refuses one with a field it does not know.
+Decide whether every checkpoint flushes, only one that asks for it, or none.
+
 ### Say in the answer of a suspend that writes were lost
 
 When the host's disk refuses the last writes of a guest that is being suspended, the sandbox is still answered as suspended, and only the host's log says so.
