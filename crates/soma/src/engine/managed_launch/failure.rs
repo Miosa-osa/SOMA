@@ -27,7 +27,36 @@ const fn built_nothing(kind: RunFailureKind) -> bool {
     )
 }
 
+/// Whether a launch failed only because the store would not put its machine on record.
+const fn unrecorded(kind: RunFailureKind) -> bool {
+    matches!(kind, RunFailureKind::StateStore { .. })
+}
+
 impl<B: Backend, S: StateStore> Engine<B, S> {
+    /// Takes `active` off record again after a write of it that failed, which may have landed all
+    /// the same: a fresh launch goes back to launching, and any other ends at the record's revision.
+    pub(super) fn unpublish(
+        &mut self,
+        active: &DurableMachine,
+        intent: &LaunchIntent,
+        admitted: &mut Admitted,
+    ) {
+        let instance_id = &active.instance_id;
+        let Ok(Some(stored)) = self.load_machine(instance_id) else {
+            return;
+        };
+        if stored.machine != *active {
+            return;
+        }
+        admitted.revision = stored.revision;
+        if admitted.prior_stop.is_none() {
+            let launching = DurableMachine::launching(instance_id.clone(), intent.clone());
+            if let Ok(revision) = self.replace_machine(stored.revision, &launching) {
+                admitted.revision = revision;
+            }
+        }
+    }
+
     pub(super) fn reconcile_checkpoint_launch(
         &mut self,
         intent: &LaunchIntent,
@@ -140,10 +169,14 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         // the attempt this one rolled back may have run. The same operation is still admitted
         // again, and it or a destroy moves the record on (ADR 0105). Once a termination marked
         // it nothing is admitted over it, so there it ends as any other failed launch does.
+        //
+        // A fresh launch whose machine the store would not record keeps its record launching too:
+        // its caller is told that it may send the same launch again, and an end would refuse it.
         let unbuilt = cleanup.complete && prior_stop.is_none() && built_nothing(kind);
+        let unrecorded = prior_stop.is_none() && unrecorded(kind);
         let end = if unbuilt && !relaunched {
             Some(replaced.map(|record| *record))
-        } else if unbuilt
+        } else if (unbuilt || unrecorded)
             && self
                 .claimed_revision(&request.instance_id, intent)
                 .is_none()

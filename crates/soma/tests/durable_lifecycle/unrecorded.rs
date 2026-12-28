@@ -15,13 +15,11 @@ const UNRECORDED: RunFailureKind = RunFailureKind::StateStore {
 /// The caller was told that the start failed, and the machine ran on under it.
 #[test]
 fn a_launch_that_cannot_be_recorded_leaves_no_machine() {
-    // The first exchange of a fresh launch is the one that publishes its machine, and the next one
-    // records its end.
-    for (store, ended) in [
-        (FailingCasStore::new([1]), true),
+    for store in [
+        // The first exchange of a fresh launch is the one that publishes its machine.
+        FailingCasStore::new([1]),
         // The write failed after it had put the running machine on record.
-        (FailingCasStore::after_writing([1]), true),
-        (FailingCasStore::new([1, 2, 3, 4, 5, 6, 7, 8]), false),
+        FailingCasStore::after_writing([1]),
     ] {
         let (backend, calls) = TestBackend::new(Mode::Happy);
         let mut engine = Engine::with_state_store(backend, store);
@@ -40,12 +38,15 @@ fn a_launch_that_cannot_be_recorded_leaves_no_machine() {
             Ok(LaunchSettlement::Unsettled),
             "its guest may have run"
         );
-        if ended {
-            assert!(engine.list_machines().expect("listing").is_empty());
-            engine
-                .launch_machine(request('4'))
-                .expect("the identity is free for another launch");
-        }
+        // The failure is answered as one to try again.
+        engine
+            .launch_machine(request('3'))
+            .expect("the same launch sent again starts a machine");
+        assert_eq!(
+            calls.lock().expect("call log poisoned").last(),
+            Some(&"launch"),
+            "the machine that is gone is not answered as running"
+        );
     }
 }
 

@@ -264,12 +264,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             let kind = if is_store_conflict(&failure) {
                 RunFailureKind::LaunchClaimed
             } else {
-                // A write that failed may have put the machine on record all the same.
-                if let Ok(Some(stored)) = self.load_machine(&request.instance_id)
-                    && stored.machine == active
-                {
-                    unrecorded.revision = stored.revision;
-                }
+                self.unpublish(&active, &intent, &mut unrecorded);
                 RunFailureKind::StateStore {
                     kind: store_failure_kind(&failure),
                 }

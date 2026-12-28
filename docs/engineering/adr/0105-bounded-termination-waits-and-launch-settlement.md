@@ -211,9 +211,11 @@ As first built on this branch, a launch answered `OperationConflict` from such a
 The failure a launch has just recorded for the same request is still answered at once, as `ReplayUnavailable`, except to a resume.
 A resume waits for the turn as above instead, because over its own recorded failure it is launched again.
 [ADR 0091](0091-unfinished-operations-answer-operation-in-progress.md) lists those answers and what a command, a filesystem call and a terminal call are answered during a launch.
-A launch whose publishing write fails for any other reason rolls its machine back too, because its caller is told that it failed, and records its end as a launch whose guest may have run.
+A launch whose publishing write fails for any other reason rolls its machine back too, because its caller is told that it failed.
+The record of a fresh launch stays launching over no machine, because the answer says that the same launch may be sent again: that launch is admitted and starts a new machine, and a destroy ends the record.
 A start of a stopped Instance puts the stopped record back.
-When the store refuses that write as well, the record stays as it was, launching or, when the failed write had landed, running over a machine that is gone, and the same launch sent again or a destroy settles it.
+When the store refuses that write as well, the start stays launching, and the same start sent again or a destroy settles it.
+When the write that failed had landed and the store refuses to take it back, the record stays running over a machine that is gone, until a destroy.
 As first built, the machine ran on under a record left launching until one of those was asked for.
 
 ### A launch is settled by the record of that launch
