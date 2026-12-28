@@ -3,9 +3,10 @@
 //! A head never has a name (`boot::head`), so a head root normally names no head at all: a running
 //! machine's head exists only as the descriptor its machine holds, and that machine's Instance
 //! record already names its Generation. A head that is named is one an earlier release, which
-//! named a head for a moment, was killed before it unlinked. A head records nothing about its Generation; its name is the Instance it was
-//! made for, so that name is the only way to tie it to one. The fan directory holds template
-//! replicas, which are copies rather than heads, and is not read.
+//! named a head for a moment, was killed before it unlinked. A head records nothing about its
+//! Generation; its name is the Instance it was made for, so that name is the only way to tie it to
+//! one. A `fan` directory an earlier build could be given holds template replicas, which are
+//! copies rather than heads, and is not read.
 
 use std::{
     io::ErrorKind,

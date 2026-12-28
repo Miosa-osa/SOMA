@@ -13,17 +13,10 @@ use std::path::PathBuf;
 use soma::BackendFailureKind;
 use soma_storage::CloneError;
 
-/// Gives one Instance a private writable head over an explicit template file.
+/// Clones one open template into a private writable head for one Instance.
 ///
 /// The snapshot carries its own sterile overlay template, quiesced at the capture point, so a
 /// restored Instance must clone that rather than the Candidate's untouched one.
-pub(in crate::backend::kvm) fn private_head_from(
-    template: std::fs::File,
-) -> Result<std::fs::File, BackendFailureKind> {
-    clone_or_copy(template, None, &head_directory()?)
-}
-
-/// Clones one open template into a private head under `directory`, reflinking where it can.
 ///
 /// On a reflink filesystem the head shares the template's extents until it is written, so it
 /// costs neither the time nor the space of a copy. Where the filesystem cannot reflink the bytes
@@ -32,21 +25,16 @@ pub(in crate::backend::kvm) fn private_head_from(
 ///
 /// The head never has a name: the open descriptor keeps it alive for the machine, and nothing on
 /// the filesystem outlives the sandbox that owns it, also when this process is killed here.
-fn clone_or_copy(
+pub(in crate::backend::kvm) fn private_head_from(
     template: std::fs::File,
-    certified_digest: Option<[u8; 32]>,
-    directory: &std::fs::File,
 ) -> Result<std::fs::File, BackendFailureKind> {
-    let template = match certified_digest {
-        Some(digest) => fanned(template, digest),
-        None => template,
-    };
+    let directory = head_directory()?;
     match soma_storage::clone_unnamed_head(template.as_fd(), directory.as_fd()) {
         Ok(head) => Ok(std::fs::File::from(head.into_fd())),
         // Only the absence of the capability falls back. Every other failure is a real one and
         // must not be hidden behind a slow path that would succeed and look identical.
         Err(CloneError::ReflinkUnsupported | CloneError::CrossDevice) => {
-            copied_head(template, directory)
+            copied_head(template, &directory)
         }
         Err(_) => Err(BackendFailureKind::Unavailable),
     }
@@ -85,21 +73,6 @@ fn head_directory() -> Result<std::fs::File, BackendFailureKind> {
         count("SOMA_HEAD_SHARDS", soma_storage::DEFAULT_HEAD_SHARDS),
     )
     .map_err(|_| BackendFailureKind::Unavailable)
-}
-
-/// One independent physical copy of the template, when a warmed fan holds one.
-///
-/// Cloning from one template serializes every launch of a cohort on the refcount records of
-/// that template's extents. A fan is warmed off the launch path; where it is absent this hands
-/// back the template itself and the launch pays what it always paid.
-fn fanned(template: std::fs::File, certified_digest: [u8; 32]) -> std::fs::File {
-    let root = std::env::var_os("SOMA_TEMPLATE_FAN_DIR")
-        .map_or_else(|| head_root().join("fan"), PathBuf::from);
-    let copies = count(
-        "SOMA_TEMPLATE_COPIES",
-        soma_storage::DEFAULT_TEMPLATE_COPIES,
-    );
-    soma_storage::open_replica(&template, certified_digest, &root, copies).unwrap_or(template)
 }
 
 /// A positive count named by the environment, or the default this build ships.

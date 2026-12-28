@@ -43,7 +43,8 @@ Entries reflink each other on XFS, so `du` over-counts what a removal frees.
      A head is made without a name, so a running machine's head has none and its Instance's record already refuses its Generation.
      A named head is one an earlier release was killed before it unlinked; it records nothing about its Generation, and it shares extents with an entry nothing can name.
      The start of the service removes one that is older than two minutes.
-     The fan directory holds template replicas, which are copies rather than heads, and is not read.
+     A `fan` directory made by the `fan_warm` tool of an earlier build holds template replicas, which are copies rather than heads, and is not read.
+     No launch has cloned from it since launches clone from admitted artifacts only, so the tool is gone and the directory can be deleted.
    - `in_use`: the cached Generation's artifact handles have a holder other than the cache (a launch in flight, a primed machine, a prewarm plan).
 5. An applied removal is crash safe and never half done.
    Under the cache's lock the cached value leaves the cache and the entry is renamed into `<root>/.pruning/<name>.<nanos>`.

@@ -11,7 +11,7 @@
 //! process so that a cohort launched from one process spreads as well.
 //!
 //! Sharding alone does not make a cohort faster. It removes one of the two objects a cohort
-//! serializes on; the other is the overlay template, which the Linux-only `fan` module removes.
+//! serializes on; the other is the overlay template, whose extents every clone still shares.
 
 use std::fs::File;
 use std::io;
@@ -115,7 +115,7 @@ fn next_index(shards: usize) -> usize {
 ///
 /// Derived once from the process identity and the clock, so two processes started in the same
 /// second still start in different places.
-pub(crate) fn process_offset() -> usize {
+fn process_offset() -> usize {
     static OFFSET: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *OFFSET.get_or_init(|| {
         let nanos = SystemTime::now()
