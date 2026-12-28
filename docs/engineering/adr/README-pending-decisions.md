@@ -53,6 +53,22 @@ A jailed worker narrows its filter only when the broker sends `Seal`, which is a
 Decide whether the worker should seal itself before the first `KVM_RUN` and keep `Seal` as an acknowledgement.
 It was not attempted because only a KVM host can show that the narrow filter admits every call from restore to Ready, and a missed call would end every jailed launch.
 
+### Capture a snapshot inside the jail
+
+`capture_snapshot` boots the source machine of a Generation in its own process, without namespaces, a cgroup leaf or a system call filter, also on a host that jails every sandbox.
+The guest it boots is the content of the image, so an image that attacks its host meets one barrier less there than a launch gives it.
+A publish that compiles on the host starts the tool with an empty environment, which keeps the service's credentials from it and is no jail.
+Capturing in the jailed worker needs a new worker request, descriptors for the objects a capture writes, and the system calls it makes in the filter, which changes the process topology.
+Decide it before anybody but the operator chooses the content of an image that is captured.
+
+### Require the head directory on the encrypted data mount
+
+Checkpoints and durable volumes are refused anywhere but on the encrypted data mount.
+The writable heads and the scratch disks of running sandboxes are not: they are files under `SOMA_HEAD_DIR`, wherever that is, and a fork or a restore copies the saved ones back to it.
+[ADR 0053](0053-durable-data-volume.md) asks for encryption of the durable volume only.
+Decide whether a host that declares an encrypted data mount must have its head directory there.
+Refusing would stop every launch or fork on a host set up otherwise, so such hosts have to be moved first.
+
 ### Keep a guest kernel's branch tracking and disabled TSX across a restore
 
 A snapshot does not carry `IA32_S_CET`, so on a host whose KVM offers indirect branch tracking a restored guest kernel runs without it ([ADR 0082](0082-restore-installs-the-host-cpu-template.md)).
