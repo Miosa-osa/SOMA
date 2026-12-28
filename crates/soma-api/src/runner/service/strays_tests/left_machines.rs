@@ -114,8 +114,8 @@ async fn a_create_that_failed_leaves_no_machine() {
                 while runner.sandboxes().live() > 0 {
                     tokio::time::sleep(std::time::Duration::from_millis(2)).await;
                 }
-                runner.reap().await;
-                runner.reap().await;
+                runner.end_strays().await;
+                runner.end_strays().await;
                 let destroys = engine.destroys.load(Ordering::SeqCst);
                 assert_eq!(destroys, 1, "{body} {held} {left:?}");
             }
@@ -134,7 +134,7 @@ async fn a_create_that_released_its_machine_is_not_destroyed() {
     );
     let failed = call(&runner, http::Method::POST, "/api/v1/sandboxes", "{}").await;
     assert_eq!(failed.status, 503);
-    runner.reap().await;
+    runner.end_strays().await;
     assert_eq!(engine.destroys.load(Ordering::SeqCst), 0);
 }
 
