@@ -4,7 +4,7 @@ use std::{hash::Hash, sync::atomic::Ordering, time::Instant};
 
 use soma::OperationId;
 
-use super::Windows;
+use super::{Entry, Windows};
 
 impl<K: Clone + Eq + Hash> Windows<K> {
     /// Records the network a sandbox was created with, when the create named one.
@@ -35,11 +35,7 @@ impl<K: Clone + Eq + Hash> Windows<K> {
         let entry = windows.entry(id.clone()).or_default();
         let replaced = entry.launch.as_ref().is_some_and(|known| known != launch);
         if replaced {
-            entry.base = None;
-            entry.windowed = false;
-            if let Some(window) = entry.window.as_mut() {
-                window.expires = Instant::now();
-            }
+            entry.replaced();
         }
         if let Some((base, windowed)) = network {
             entry.base = Some(base);
@@ -49,5 +45,33 @@ impl<K: Clone + Eq + Hash> Windows<K> {
             entry.creation = Some(self.creations.fetch_add(1, Ordering::Relaxed));
         }
         entry.launch = Some(launch.clone());
+    }
+
+    /// Records the restore `launch` of a sandbox, which starts denied whatever is on record.
+    ///
+    /// As [`Self::launched`], except that an entry of an unknown launch, which is one from before
+    /// this service started or of a fork, is of the machine that is gone. Were this a replay
+    /// after all, a window opened since is closed early, and its owner can open it again. Kept
+    /// for a machine that is gone, it would be answered as open on one that is denied.
+    pub fn restored(&self, id: &K, launch: &OperationId) {
+        let mut windows = self.lock();
+        if let Some(entry) = windows.get_mut(id)
+            && entry.launch.as_ref() != Some(launch)
+        {
+            entry.replaced();
+            entry.creation = Some(self.creations.fetch_add(1, Ordering::Relaxed));
+            entry.launch = Some(launch.clone());
+        }
+    }
+}
+
+impl Entry {
+    /// Leaves nothing of the machine that is gone, except a window that is due now.
+    fn replaced(&mut self) {
+        self.base = None;
+        self.windowed = false;
+        if let Some(window) = self.window.as_mut() {
+            window.expires = Instant::now();
+        }
     }
 }

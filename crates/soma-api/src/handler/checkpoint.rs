@@ -134,7 +134,7 @@ fn try_restore<F: SandboxFacade + ?Sized>(
         })?;
     // What is on record here is of the machine that ended. The runner keeps a record of its own.
     if !by_runner {
-        crate::egress::launched(&result.instance_id, &operation, None);
+        crate::egress::restored(&result.instance_id, &operation);
     }
     Ok(super::lifecycle(
         "sandbox.restore",

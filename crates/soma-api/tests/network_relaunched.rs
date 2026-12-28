@@ -7,6 +7,7 @@
 mod support;
 
 use serde_json::{Value, json};
+use soma_api::owners::Resource;
 use soma_local::EgressSetRequest;
 use support::{FakeFacade, Mode, as_tenant, call, egress::receipt_of};
 
@@ -67,6 +68,18 @@ fn shown(facade: &mut FakeFacade, id: &str) -> Value {
     call(facade, &as_tenant(OWNER, "GET", &path, "")).1["result"].clone()
 }
 
+fn restore(facade: &mut FakeFacade, id: &str, operation: &str) {
+    let body = json!({
+        "operation_id": operation.repeat(32),
+        "checkpoint_id": "e".repeat(32),
+        "image": "node:22",
+    });
+    let path = format!("/v1/sandboxes/{id}/restore");
+    let request = as_tenant("soma-platform", "POST", &path, &body.to_string());
+    let (status, body) = call(facade, &request);
+    assert_eq!(status, 200, "{body}");
+}
+
 /// The restored machine is denied, whatever window the one before it had when it was lost.
 #[test]
 fn a_window_of_a_lost_machine_is_not_open_on_the_restored_one() {
@@ -74,28 +87,38 @@ fn a_window_of_a_lost_machine_is_not_open_on_the_restored_one() {
     let mut facade = FakeFacade::new(Mode::Succeed);
     facade.checkpoints.recorded_shape =
         Some(soma::MachineShape::new(2, 2_048, 8_192).expect("shape"));
-    let restore = |facade: &mut FakeFacade, operation: &str| {
-        let body = json!({
-            "operation_id": operation.repeat(32),
-            "checkpoint_id": "e".repeat(32),
-            "image": "node:22",
-        });
-        let path = format!("/v1/sandboxes/{id}/restore");
-        let request = as_tenant("soma-platform", "POST", &path, &body.to_string());
-        let (status, body) = call(facade, &request);
-        assert_eq!(status, 200, "{body}");
-    };
     launch(&mut facade, &id, "a");
     assert_eq!(open(&mut facade, &id), (200, json!(true)));
 
-    restore(&mut facade, "b");
+    restore(&mut facade, &id, "b");
     facade.egress.open = false;
     assert_eq!(shown(&mut facade, &id)["base"], Value::Null);
     assert_eq!(open(&mut facade, &id), (200, json!(true)));
     assert_eq!(facade.egress.requests, vec![OPEN, CLOSED, OPEN]);
 
     // The same restore again is a replay, and the window opened since stays.
-    restore(&mut facade, "b");
+    restore(&mut facade, &id, "b");
     assert_eq!(open(&mut facade, &id), (200, json!(false)));
     assert_eq!(shown(&mut facade, &id)["window_id"], "call-1");
+}
+
+/// A sandbox from before the service started, or a fork, was not launched as far as the service
+/// knows. Its window went with its machine all the same.
+#[test]
+fn a_window_of_a_sandbox_of_an_unknown_launch_is_not_open_on_the_restored_one() {
+    let id = "5".repeat(32);
+    let instance = soma::InstanceId::new(id.clone()).expect("an instance");
+    let mut facade = FakeFacade::new(Mode::Succeed);
+    facade.checkpoints.recorded_shape =
+        Some(soma::MachineShape::new(2, 2_048, 8_192).expect("shape"));
+    facade.egress.windowed = true;
+    let claimed = facade.owners.claim(Resource::Sandbox, &id, OWNER);
+    claimed.expect("the sandbox is claimed");
+    soma_api::egress::created(&instance, "denied", true);
+    assert_eq!(open(&mut facade, &id), (200, json!(true)));
+
+    restore(&mut facade, &id, "b");
+    facade.egress.open = false;
+    assert_eq!(open(&mut facade, &id), (200, json!(true)));
+    assert_eq!(facade.egress.requests, vec![OPEN, CLOSED, OPEN]);
 }
