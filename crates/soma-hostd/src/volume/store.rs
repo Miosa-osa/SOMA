@@ -8,7 +8,6 @@
 //! the [`VolumeRepair`] seam, whose real implementation invokes `e2fsck` on a real detached file.
 
 use std::{
-    collections::BTreeMap,
     fs, io,
     io::Write,
     path::{Path, PathBuf},
@@ -16,7 +15,7 @@ use std::{
     time::Duration,
 };
 
-use crate::{OperationId, RequestFingerprint, VolumeId};
+use crate::VolumeId;
 
 use super::error::VolumeError;
 use super::keyring::{HostKeyring, VolumeKeys};
@@ -52,7 +51,7 @@ pub struct DirectoryVolumes {
     ended: Condvar,
     /// How long a request waits for one of those before it is refused.
     patience: Duration,
-    operations: Mutex<BTreeMap<OperationId, RequestFingerprint>>,
+    operations: Mutex<operations::Recent>,
 }
 
 impl DirectoryVolumes {
@@ -142,7 +141,7 @@ impl DirectoryVolumes {
             index: Mutex::new(index::Index::new(state)),
             ended: Condvar::new(),
             patience: index::PATIENCE,
-            operations: Mutex::new(BTreeMap::new()),
+            operations: Mutex::default(),
         };
         store.resume_destroys();
         #[cfg(target_os = "linux")]
@@ -168,26 +167,6 @@ impl DirectoryVolumes {
     #[must_use]
     pub fn file(&self, volume: VolumeId) -> PathBuf {
         self.directory(volume).join(VOLUME_FILE)
-    }
-
-    /// Rejects a replay that presents a changed intent under an operation that already ran.
-    fn check_operation(
-        &self,
-        operation: OperationId,
-        fingerprint: RequestFingerprint,
-    ) -> Result<(), VolumeError> {
-        let mut operations = self
-            .operations
-            .lock()
-            .map_err(|_| VolumeError::Ledger("operation lock"))?;
-        match operations.get(&operation) {
-            Some(seen) if *seen != fingerprint => Err(VolumeError::ChangedIntent),
-            Some(_) => Ok(()),
-            None => {
-                operations.insert(operation, fingerprint);
-                Ok(())
-            }
-        }
     }
 
     /// Appends one record and returns after its file and directory are synced.
@@ -285,6 +264,7 @@ impl VolumeRepair for CleanRepair {
 #[cfg(any(target_os = "linux", all(unix, test)))]
 mod checkpoint;
 mod index;
+mod operations;
 mod reclaim;
 mod room;
 mod scan;

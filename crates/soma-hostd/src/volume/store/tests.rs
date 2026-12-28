@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::volume::keyring::HostKeyring;
 use crate::volume::repair::CreateError;
-use crate::{GenerationId, InstanceId};
+use crate::{GenerationId, InstanceId, OperationId, RequestFingerprint};
 
 fn instance(byte: u8) -> InstanceId {
     InstanceId::new([byte; 16]).expect("nonzero")
@@ -208,6 +208,7 @@ mod capacity;
 mod checking;
 mod encryption;
 mod keyring;
+mod operations;
 mod reclaim;
 mod repair;
 mod takeover;
