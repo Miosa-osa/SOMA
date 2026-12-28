@@ -16,12 +16,12 @@ use std::{
     collections::BTreeMap,
     ops::{Deref, DerefMut},
     path::Path,
-    sync::{MutexGuard, PoisonError},
+    sync::{Arc, MutexGuard, PoisonError},
     time::Duration,
 };
 
 use super::{DirectoryVolumes, RepairReceipt, VolumeError, VolumeSidecar, serve::refusal};
-use crate::{InstanceId, VolumeId, volume::tool::no_tool_starting};
+use crate::{InstanceId, OperationId, VolumeId, volume::tool::no_tool_starting};
 
 /// The longest a request waits for a check of a volume it names, and for its turn at the root's
 /// room.
@@ -36,6 +36,9 @@ pub(super) struct Index {
     /// Each volume a checkpoint is being copied to, with the Instance it is for. It is in the index
     /// only once the copy is whole, which can take minutes and does not need the client any more.
     copies: Vec<(VolumeId, InstanceId)>,
+    /// Each restore whose replacement disk is being copied, which nothing on the volume shows yet.
+    /// One that is settled meanwhile is taken out, and its copy is then thrown away.
+    restores: Vec<Arc<(InstanceId, OperationId)>>,
     /// Whether a request has the turn at the root's room; see [`super::room`].
     pub(super) measuring: bool,
     /// The bytes the copies under way may yet write to the root.
@@ -48,6 +51,7 @@ impl Index {
             volumes,
             checks: Vec::new(),
             copies: Vec::new(),
+            restores: Vec::new(),
             measuring: false,
             promised: 0,
         }
@@ -104,6 +108,15 @@ impl Turn<'_> {
             ));
         }
         Ok(())
+    }
+
+    /// Keeps every copy under way for the restore `operation` of `instance` from being staged.
+    ///
+    /// A copy goes on after its worker died, and nothing on the volume shows it to a reversal.
+    #[cfg(target_os = "linux")]
+    pub(super) fn settle_copies(&mut self, instance: InstanceId, operation: OperationId) {
+        let settled = (instance, operation);
+        self.index.restores.retain(|restore| **restore != settled);
     }
 
     /// Keeps `volume` and `instance` for this request, and lets the index go to the others.
@@ -181,7 +194,57 @@ impl Drop for Copy<'_> {
     }
 }
 
+/// One replacement disk that is being copied for a restore, until this is dropped.
+#[cfg(target_os = "linux")]
+pub(super) struct Restaging<'a> {
+    store: &'a DirectoryVolumes,
+    restore: Arc<(InstanceId, OperationId)>,
+}
+
+#[cfg(target_os = "linux")]
+impl Restaging<'_> {
+    /// Refuses once the restore was settled: its caller was told that nothing is staged.
+    pub(super) fn require_unsettled(&self, turn: &Turn<'_>) -> Result<(), VolumeError> {
+        let held = |restore| Arc::ptr_eq(restore, &self.restore);
+        if turn.index.restores.iter().any(held) {
+            Ok(())
+        } else {
+            Err(VolumeError::ChangedIntent)
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Restaging<'_> {
+    fn drop(&mut self) {
+        let mut index = self
+            .store
+            .index
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        index
+            .restores
+            .retain(|restore| !Arc::ptr_eq(restore, &self.restore));
+    }
+}
+
 impl DirectoryVolumes {
+    /// Says that a restore of `instance` is about to copy its replacement disk, so that settling
+    /// it meanwhile reaches that copy.
+    #[cfg(target_os = "linux")]
+    pub(super) fn restaging(
+        &self,
+        instance: InstanceId,
+        operation: OperationId,
+    ) -> Result<Restaging<'_>, VolumeError> {
+        let restore = Arc::new((instance, operation));
+        self.lock_index()?.restores.push(Arc::clone(&restore));
+        Ok(Restaging {
+            store: self,
+            restore,
+        })
+    }
+
     /// Says that a checkpoint is being copied to `volume` for `instance`, before anything is waited
     /// for, so that nobody is told meanwhile that there will be no such volume.
     #[cfg(target_os = "linux")]

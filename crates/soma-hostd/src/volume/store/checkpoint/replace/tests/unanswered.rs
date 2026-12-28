@@ -10,7 +10,7 @@ pub(super) const ORIGINAL: &[u8] = b"post-checkpoint writes";
 pub(super) const REPLACED: &[u8] = b"checkpoint bytes";
 
 pub(super) struct Host {
-    root: tempfile::TempDir,
+    pub(super) root: tempfile::TempDir,
     pub(super) request: WorkspaceRestoreRequest,
 }
 
