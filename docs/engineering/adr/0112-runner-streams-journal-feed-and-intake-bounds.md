@@ -42,8 +42,8 @@ The code is in `crates/soma-api/src/runner/service/create/`, and the line has th
 - A client that goes away while the launch of such a create is under way leaves no sandbox: the machine is taken down when it comes up, and the line has status 503.
   Its place under its tenant's concurrent share is given back when the launch has ended and the machine has been asked to end.
   As this was first written, the place came back as the client left while the launch went on, so a tenant that reset its creates had more machines building at once than its share.
-  The machine is asked to end once.
-  When that destroy fails, the runner writes it to its log and asks no more: the machine runs on, in no listing and counted against no tenant, until its host has been idle for 30 minutes, or until a restarted runner recovers it under its tenant.
+  When that destroy fails, the runner writes it to its log and every later sweep asks again: until one succeeds the machine is in no listing and counted against no tenant, and a restarted runner recovers it under its tenant.
+  As first built it was asked to end once and left for its host to end after 30 idle minutes, which a machine of the runner no longer is ([ADR 0102](0102-required-preparation-refusals-and-keep-alive-on-relaunch.md)).
 - A create sent with `wait_ready` false waits only for its launch to begin, and a client that goes away in that wait leaves a sandbox, so the line has status 201 unless the launch could not begin.
 
 Before, none of these wrote a line, so a sandbox could be used and ended with no `create` in the journal.

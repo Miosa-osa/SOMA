@@ -122,6 +122,8 @@ impl Runner {
                     .with_ephemeral_writeback(config.launch.ephemeral_writeback)
                     .with_huge_pages(config.launch.huge_pages)
                     .with_cpu_tier(config.launch.cpu_tier())
+                    // As a create does: the runner's clock is the one that ends it.
+                    .with_keep_alive(true)
                     .with_name(owner);
                 let response = checkpoint::fork_as(
                     facade,
@@ -134,7 +136,7 @@ impl Runner {
                     if let Some(reservation) = reservation {
                         reservation.confirm();
                     } else if !registry.stands(&destination) {
-                        return destroyed_meanwhile(facade, &destination);
+                        return destroyed_meanwhile(facade, &registry, &destination);
                     }
                     registry.launched_from(&destination, image);
                 }

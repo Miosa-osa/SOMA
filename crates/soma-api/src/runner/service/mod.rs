@@ -62,6 +62,9 @@ mod second_tenant;
 mod shell;
 #[cfg(test)]
 mod size_tests;
+mod strays;
+#[cfg(test)]
+mod strays_tests;
 mod stream;
 #[cfg(test)]
 mod stream_tests;

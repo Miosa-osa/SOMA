@@ -127,17 +127,17 @@ impl Runner {
                         .map(|launched| launched.receipt)
                         .map_err(|failure| failure::launch_failed(&owned, started, &failure))?;
                     if request_is.strong_count() == 0 {
-                        return Err(abandoned_launch(facade, &owned));
+                        return Err(abandoned_launch(facade, &sandboxes, &owned));
                     }
                     let Some(request) = request else {
                         return if sandboxes.confirm(&owned) {
                             Ok(CreateOutcome { receipt, run: None })
                         } else {
-                            Err(abandoned_launch(facade, &owned))
+                            Err(abandoned_launch(facade, &sandboxes, &owned))
                         };
                     };
                     let Some(commanded) = sandboxes.confirm_commanded(&owned) else {
-                        return Err(abandoned_launch(facade, &owned));
+                        return Err(abandoned_launch(facade, &sandboxes, &owned));
                     };
                     starting.started();
                     let started = Instant::now();

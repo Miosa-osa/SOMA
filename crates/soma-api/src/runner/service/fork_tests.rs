@@ -77,6 +77,7 @@ fn launch(source: &SandboxId, image: &str, shape: MachineShape) -> LaunchMachine
         shape,
     )
     .with_ephemeral_writeback(true)
+    .with_keep_alive(true)
     .with_name(MachineName::parse(format!("t-{TENANT}")).expect("name"))
 }
 
@@ -145,13 +146,11 @@ async fn a_fork_and_a_restore_read_a_stated_image_as_the_create_did() {
         let restored = call(&restarted, http::Method::POST, &path, &body.to_string()).await;
         assert_eq!(restored.status, 200, "{:?}", body_of(&restored));
         let image = OciImage::parse(launched).expect("image");
-        let expected = LaunchMachineRequest::new(
-            operation(FORK),
-            source.instance_id().expect("instance"),
-            image.clone(),
-            shape.clone(),
-        )
-        .with_name(MachineName::parse(format!("t-{TENANT}")).expect("name"));
+        let instance = source.instance_id().expect("instance");
+        let expected =
+            LaunchMachineRequest::new(operation(FORK), instance, image.clone(), shape.clone())
+                .with_keep_alive(true)
+                .with_name(MachineName::parse(format!("t-{TENANT}")).expect("name"));
         let reached = engine.restored.lock().expect("restored").pop();
         assert_eq!(reached, Some(expected));
         // A later fork that leaves the image out takes the one that was launched.

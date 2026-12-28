@@ -13,13 +13,13 @@ use crate::{
         keys::Principal,
         principal::Placement,
         public_wire::PlatformError,
-        sandboxes::{Owner, Reach, Reservation, Unavailable},
+        sandboxes::{Owner, Reach, Reservation, Sandboxes, Unavailable},
     },
 };
 
 use super::{
-    Runner, RunnerResponse, TENANT_LABEL_PREFIX, Timing, checkpoint::RetainedCheckpoint,
-    create::abandoned_launch, forward,
+    Runner, RunnerResponse, TENANT_LABEL_PREFIX, Timing, checkpoint::RetainedCheckpoint, forward,
+    strays::abandoned_launch,
 };
 
 impl Runner {
@@ -116,7 +116,7 @@ impl Runner {
                     if let Some(reserved) = reservation {
                         reserved.confirm();
                     } else if !registry.stands(&id) {
-                        return destroyed_meanwhile(facade, &id);
+                        return destroyed_meanwhile(facade, &registry, &id);
                     }
                     if let Some(image) = image.and_then(|image| OciImage::parse(image).ok()) {
                         registry.launched_from(&id, image);
@@ -181,9 +181,10 @@ impl Runner {
 /// finished while it waited for its turn, and answers that the sandbox is gone.
 pub(super) fn destroyed_meanwhile(
     facade: &mut dyn crate::facade::SandboxFacade,
+    sandboxes: &Sandboxes,
     id: &SandboxId,
 ) -> Response {
-    abandoned_launch(facade, id);
+    abandoned_launch(facade, sandboxes, id);
     let gone = PlatformError::sandbox_not_found();
     Response::new(gone.status, gone.body())
 }

@@ -32,8 +32,12 @@ impl SandboxFacade for Fake {
         true
     }
 
-    fn launch(&mut self, _: LaunchMachineRequest) -> Result<LifecycleOutcome, ManagedFailure> {
+    fn launch(
+        &mut self,
+        request: LaunchMachineRequest,
+    ) -> Result<LifecycleOutcome, ManagedFailure> {
         self.0.launches.fetch_add(1, Ordering::SeqCst);
+        self.0.launched.lock().expect("launched").push(request);
         self.0.hold_launch();
         if let Some(kind) = self.0.launch_refusal.lock().expect("refusal").take() {
             return Err(ManagedFailure::Backend(kind));

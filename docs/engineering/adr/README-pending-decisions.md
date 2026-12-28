@@ -347,7 +347,8 @@ These were found while the records above were written and are not yet fixed.
 - A jail leaves no record beside a socket when its host is killed between building it and writing the record, when it is prewarmed for no Instance, and when the process holds its own machine (ADR 0098).
 - The sync of a jail record adds to every launch of a jailed machine in a machine host, and its cost was not measured (ADR 0098).
 - The line of `LocalRuntime::destroy_machine` that refuses a destroy whose checkpoint listing failed has no test, because a runtime with hosted machines cannot be opened without KVM (ADR 0104).
-- A machine whose create was abandoned is asked to end once, and one whose destroy fails runs on uncounted until its host has been idle for 30 minutes or the runner restarts; asking again needs something that remembers such machines after their record is gone (ADR 0112).
+- A runner sandbox whose machine crashed or powered itself off keeps its record, and its place under its tenant's share, until its lifetime ends or its owner destroys it.
+  Decide whether the runner should end it at once, which gives the place back but answers a read with not found, where it now says `stopped` with the reason and can be restored in place (ADR 0102).
 - A restore and a fork on the public runner are bounded by the create limit and by no tenant's share of the workers (ADR 0115).
 - A guest that restarts itself is started again by its host from its Generation alone, so a machine that was restored, forked or resumed, or whose volume was detached meanwhile, is ended and reads as lost instead (ADR 0090).
   Decide whether such a machine should be started again on the disk it had.

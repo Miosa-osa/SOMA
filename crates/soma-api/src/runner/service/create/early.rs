@@ -128,7 +128,7 @@ impl Runner {
                                 super::failure::launch_failed(&launch_id, started, &failure)
                             })?;
                         if !registry.confirm(&launch_id) {
-                            return Err(abandoned_launch(facade, &launch_id));
+                            return Err(abandoned_launch(facade, &registry, &launch_id));
                         }
                         Ok(receipt)
                     } else {

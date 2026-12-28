@@ -109,12 +109,14 @@ fn try_restore<F: SandboxFacade + ?Sized>(
     let image = soma::OciImage::parse(image(body.image))
         .map_err(|_| ApiError::invalid("the image reference is not a valid OCI reference"))?;
     let shape = launched::shape(facade, &instance, body.shape)?;
+    // A restored machine is the runner's to end as a created one is, so its host never does.
+    let keep_alive = body.keep_alive || owner.is_some();
     let name = match owner {
         Some(owner) => Some(owner),
         None => launched::name(facade, &instance, body.name)?,
     };
     let mut request = soma::LaunchMachineRequest::new(body.operation_id, instance, image, shape)
-        .with_keep_alive(body.keep_alive);
+        .with_keep_alive(keep_alive);
     if let Some(name) = name {
         request = request.with_name(name);
     }

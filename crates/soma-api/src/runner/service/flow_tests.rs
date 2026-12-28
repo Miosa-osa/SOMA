@@ -48,6 +48,7 @@ const RECEIPT: &str = include_str!("../../../tests/fixtures/receipt.json");
 pub(super) struct Engine {
     /// How many launches reached the facade.
     pub(super) launches: AtomicUsize,
+    pub(super) launched: Mutex<Vec<LaunchMachineRequest>>,
     pub(super) destroys: AtomicUsize,
     /// How many destroys still give up waiting for the sandbox before one goes through.
     pub(super) destroys_held: AtomicUsize,

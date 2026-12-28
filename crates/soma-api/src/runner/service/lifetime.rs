@@ -219,6 +219,7 @@ impl Runner {
     pub async fn reap(&self) {
         let now = Instant::now();
         self.sandboxes.sweep(now);
+        self.end_strays().await;
         // A sandbox whose record is gone takes its network record with it.
         self.forget_gone_windows();
         let keys = &self.keys;
