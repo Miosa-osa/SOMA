@@ -57,10 +57,12 @@ fn clone_or_copy(
 /// An operator names a reflink-capable directory to get the fast path; the default is the
 /// ordinary temporary directory, which usually cannot reflink and therefore copies.
 pub(in crate::backend::kvm) fn head_root() -> PathBuf {
-    std::env::var_os("SOMA_HEAD_DIR").map_or_else(
-        || std::env::temp_dir().join("soma-kvm-heads"),
-        PathBuf::from,
-    )
+    named_head_root().unwrap_or_else(|| std::env::temp_dir().join("soma-kvm-heads"))
+}
+
+/// The head root an operator named, which unlike the default is on a disk meant to last.
+pub(in crate::backend::kvm) fn named_head_root() -> Option<PathBuf> {
+    std::env::var_os("SOMA_HEAD_DIR").map(PathBuf::from)
 }
 
 /// Whether the head root is a real directory only this broker can enter.

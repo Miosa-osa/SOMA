@@ -189,6 +189,9 @@ The listener opens only after all 64 child processes have restored a stopped ide
 The worker count is both the HTTP concurrency bound and the prepared-slot target.
 Size it from admitted host capacity rather than copying the qualification value.
 
+A set of prewarm targets given to `PUT /v1/prewarm` replaces these two settings.
+It is kept in the state root and, when `SOMA_HEAD_DIR` is set, under `prewarm/` in that directory, so it outlives a reboot that empties a memory-backed state root.
+
 The Node command prints the version contained in the current `node:22` image.
 Because `node:22` is mutable, do not expect one exact patch version unless the image is pinned by digest.
 Successful output proves this development path reached guest command execution.

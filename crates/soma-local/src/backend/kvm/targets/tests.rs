@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use crate::prewarm::{MAX_TARGET_COUNT, MAX_TARGETS, PERSISTED_FILE, PrewarmError, PrewarmTarget};
 
-use super::persist::{load, persist};
+use super::persist::{Store, load, persist};
 use super::resolve::{check_budget, resolve_in};
 
 fn target(reference: &str, count: usize) -> PrewarmTarget {
@@ -132,6 +132,35 @@ fn a_failed_write_leaves_the_previous_set_in_place() {
     // at a root that does not exist instead.
     assert!(persist(&root.join("absent"), &[]).is_err());
     assert_eq!(load(&root), Ok(Some(vec![target("node:22", 3)])));
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn a_set_outlives_the_state_root_a_reboot_empties() {
+    let root = scratch("reboot");
+    let (state, other, heads) = (root.join("state"), root.join("other"), root.join("heads"));
+    let reboot = |state: &PathBuf| {
+        std::fs::remove_dir_all(state).ok();
+        std::fs::create_dir_all(state).expect("an empty state root");
+    };
+    reboot(&state);
+    reboot(&other);
+    let store = |state: &PathBuf| Store::new(state, Some(&heads));
+
+    // One an earlier build left in the state root alone is kept from the next start on.
+    let earlier = vec![target("node:22", 2)];
+    persist(&state, &earlier).expect("an earlier build's set");
+    assert_eq!(store(&state).load(), Ok(Some(earlier.clone())));
+    reboot(&state);
+    assert_eq!(store(&state).load(), Ok(Some(earlier)));
+
+    let set = vec![target("python:3.12", 4)];
+    store(&state).save(&set).expect("save");
+    reboot(&state);
+    assert_eq!(store(&state).load(), Ok(Some(set)));
+
+    // A service with another state root on the same head root has no set.
+    assert_eq!(store(&other).load(), Ok(None));
     std::fs::remove_dir_all(root).ok();
 }
 
