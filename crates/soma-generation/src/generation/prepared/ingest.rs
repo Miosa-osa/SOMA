@@ -16,15 +16,22 @@ use crate::{generation::manifest::MAX_MANIFEST_BYTES, store::ledger};
 
 /// Bound for a `publication.json` receipt file inside a bundle.
 const PUBLICATION_MAX_BYTES: u64 = 4_096;
-/// Maximum total bytes accepted from one staged bundle archive (256 GiB).
-pub(super) const MAX_BUNDLE_BYTES: u64 = 256 * 1024 * 1024 * 1024;
-/// Hole bytes all ingested files of one bundle may hold together (64 GiB).
+const GIB: u64 = 1024 * 1024 * 1024;
+/// Maximum bytes one bundle may store, holes not counted (256 GiB).
+pub(super) const MAX_BUNDLE_BYTES: u64 = 256 * GIB;
+/// The largest writable disk any compiler policy admits.
+const MAX_DISK_BYTES: u64 = 160 * GIB;
+/// Hole bytes one file may hold: a bundle has no larger sparse file than a disk that is empty.
+const MAX_FILE_HOLE_BYTES: u64 = MAX_DISK_BYTES;
+/// Hole bytes all ingested files of one bundle may hold together (352 GiB).
 ///
-/// Holes cost the source nothing, as a sparse file or as a sparse archive entry, but are still
-/// read back and hashed here, so this is the most zero-filled work a tiny bundle can demand.
-/// A directory source counts every byte its filesystem does not store as a hole, which on a
+/// A certified bundle carries its writable disk twice, as the empty template and as the captured
+/// disk, and the memory image once, and each can be almost all holes. Holes cost the source
+/// nothing, as a sparse file or as a sparse archive entry, but are still read back and hashed, so
+/// without this a small bundle could declare any number of zeros for this host to hash. A
+/// directory source counts every byte its filesystem does not store as a hole, which on a
 /// compressing filesystem includes compressed data.
-const MAX_BUNDLE_HOLE_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+const MAX_BUNDLE_HOLE_BYTES: u64 = 2 * MAX_DISK_BYTES + soma_kvm::V5_MAX_MEMORY_BYTES;
 
 /// What the files ingested from one bundle have used of its bounds so far.
 #[derive(Default)]
@@ -38,13 +45,14 @@ impl BundleBudget {
     fn charge(&mut self, size: FileSize) -> Result<(), PreparedPublishError> {
         self.bytes = self
             .bytes
-            .checked_add(size.logical)
+            .checked_add(size.stored)
             .filter(|total| *total <= MAX_BUNDLE_BYTES)
             .ok_or_else(|| verify_err("bundle exceeds maximum total size"))?;
+        let holes = size.logical.saturating_sub(size.stored);
         self.holes = self
             .holes
-            .checked_add(size.logical.saturating_sub(size.stored))
-            .filter(|total| *total <= MAX_BUNDLE_HOLE_BYTES)
+            .checked_add(holes)
+            .filter(|total| holes <= MAX_FILE_HOLE_BYTES && *total <= MAX_BUNDLE_HOLE_BYTES)
             .ok_or_else(|| verify_err("bundle declares more sparse holes than allowed"))?;
         Ok(())
     }
@@ -215,4 +223,56 @@ pub(super) fn write_verified_bundle_file(
     }
     out.sync_all()
         .map_err(|_| verify_err("staging file sync failed"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BundleBudget, FileSize, GIB, MAX_BUNDLE_BYTES};
+    use crate::generation::request::{CompilerProfile, ProfileLimits};
+
+    fn hollow(logical: u64) -> FileSize {
+        FileSize { logical, stored: 0 }
+    }
+
+    /// A certified bundle holds the template of its disk, the captured disk and the memory image,
+    /// and all three are nearly empty for a machine that has just booted.
+    #[test]
+    fn a_captured_bundle_of_every_disk_size_a_policy_admits_fits() {
+        let mut largest = 0;
+        for version in 1..=u16::MAX {
+            let Some(limits) = ProfileLimits::for_version(version) else {
+                break;
+            };
+            let profile = CompilerProfile::from_policy_version(version).expect("a profile");
+            for disk in profile.overlay_capacities {
+                largest = largest.max(disk);
+                let mut budget = BundleBudget::default();
+                for file in [disk, disk, limits.max_memory_mib << 20] {
+                    budget
+                        .charge(hollow(file))
+                        .unwrap_or_else(|error| panic!("policy {version}, {disk}: {error:?}"));
+                }
+            }
+        }
+        assert_eq!(largest, 160 * GIB);
+    }
+
+    #[test]
+    fn a_bundle_is_held_to_its_holes_and_to_its_stored_bytes_together() {
+        let mut budget = BundleBudget::default();
+        for file in [160 * GIB, 160 * GIB, 32 * GIB] {
+            budget.charge(hollow(file)).expect("within the bound");
+        }
+        let error = budget.charge(hollow(1)).expect_err("one hole too many");
+        assert!(error.detail().contains("sparse holes"));
+
+        let mut budget = BundleBudget::default();
+        let full = |bytes| FileSize {
+            logical: bytes,
+            stored: bytes,
+        };
+        budget.charge(full(MAX_BUNDLE_BYTES)).expect("within");
+        let error = budget.charge(full(1)).expect_err("one byte too many");
+        assert!(error.detail().contains("total size"));
+    }
 }

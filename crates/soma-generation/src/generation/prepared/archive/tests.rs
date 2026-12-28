@@ -106,25 +106,14 @@ fn holes_a_sparse_entry_declares_take_no_disk_space() {
 }
 
 #[test]
-fn holes_are_bounded_across_the_archive() {
-    let refusal = |archive: Vec<u8>| {
-        let stage = tempfile::tempdir().expect("stage");
-        extract_bundle_archive_safely(Cursor::new(archive), stage.path())
-            .expect_err("refused")
-            .detail()
-            .to_owned()
-    };
-    // The refusal comes from the header, before any of the hole is read back.
-    let alone = sparse_archive(&"0".repeat(64), 0, 65 * GIB);
-    assert!(refusal(alone).contains("sparse holes"));
-    // A well-formed first entry is staged; the budget it used then refuses a second entry
-    // that would have fitted alone.
-    let mut content = vec![0_u8; 1 << 20];
-    content[..DATA.len()].copy_from_slice(&DATA);
-    let first = sparse_archive(&blob_name(&content), 0, 1 << 20);
-    let mut both = first[..first.len() - 1024].to_vec();
-    both.extend(sparse_archive(&"1".repeat(64), 0, 64 * GIB));
-    assert!(refusal(both).contains("sparse holes"));
+fn an_entry_with_more_holes_than_any_disk_is_refused() {
+    // The refusal comes from the header, before any of the hole is read back. What the entries of
+    // an archive may hold together is tested beside the budget, which hashes nothing.
+    let alone = sparse_archive(&"0".repeat(64), 0, 161 * GIB);
+    let stage = tempfile::tempdir().expect("stage");
+    let error = extract_bundle_archive_safely(Cursor::new(alone), stage.path())
+        .expect_err("more zeros than a disk holds");
+    assert!(error.detail().contains("sparse holes"));
 }
 
 #[test]
