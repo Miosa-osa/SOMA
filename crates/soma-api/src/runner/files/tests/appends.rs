@@ -100,6 +100,7 @@ fn an_append_that_creates_its_file_is_unsafe_to_retry_only_from_the_rename_on() 
         "mkdir",
         "write_range",
         "chmod",
+        "list",
         "write_range",
         "rename",
     ];

@@ -13,7 +13,7 @@ use crate::runner::files::guest::GuestFiles;
 
 mod tree;
 
-/// The modification time every node reports.
+/// The modification time a node reports unless the test sets another.
 pub(crate) const MODIFIED: u64 = 1_790_960_645;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -27,6 +27,8 @@ pub(crate) enum Node {
 #[derive(Debug, Default)]
 pub(crate) struct MemoryGuest {
     pub(crate) nodes: BTreeMap<String, Node>,
+    /// When a node was modified, by path, if not at [`MODIFIED`].
+    pub(crate) modified: BTreeMap<String, u64>,
     /// Plays a guest at API level 1: no stat, rename, mode, or ranged transfer, and a listing
     /// without sizes or times.
     pub(crate) level_one: bool,

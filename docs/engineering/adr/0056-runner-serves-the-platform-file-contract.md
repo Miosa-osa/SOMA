@@ -25,6 +25,8 @@ What was missing was the platform's contract on the runner, and a way to move a 
 3. Every write but an append to an existing file, a write to a symbolic link and one to a file that is not for every user to read is published atomically, as the platform's guest daemon publishes one: the bytes fill a temporary sibling (`.soma-write-<random>`), the sibling is made with its mode, and one rename puts it over the target.
    The mode is the one the write asks for, or else the one of the file it replaces, or else `0644`.
    It is set while the sibling is empty, so a private file is never readable half way.
+   A service that is killed while it fills a sibling leaves it, so every write also removes the siblings in its directory that nothing has written to for an hour by the guest's clock.
+   It looks at the first page of the directory's listing, which is 1024 entries at most, and a removal that fails changes nothing about the write.
    The guest creates the sibling at its default mode and is asked for the final one in a second request, so a process that opens the sibling between the two keeps a file it can read; closing that needs a create with a mode in the facade, which is not built.
    As first built, a file that was replaced ended at `0644` whatever mode it had and whatever mode was asked for, so a script lost its execute bit and a secret became readable.
    This record gave as the reason that the platform's daemon does the same, which is wrong: the daemon applies a requested mode to an existing file too.

@@ -17,7 +17,7 @@
 use soma::{FileAnswer, FileKind, FileOperation, FileRefusal};
 
 use super::{
-    GuestFiles, Stop, ask, bytes, make_directory, remove, rename, set_mode, stat,
+    GuestFiles, Stop, abandoned, ask, bytes, make_directory, remove, rename, set_mode, stat,
     transfer::{TRANSFER, read_range, temporary_name, write_ranges},
 };
 use crate::runner::files::path::GuestPath;
@@ -108,6 +108,8 @@ impl Staged {
             write_ranges(guest, &self.temporary, &mut self.written, &[], true)?;
             set_mode(guest, &self.temporary, self.mode)?;
             self.made = true;
+            // First of all, so that a write to a full disk gets their space.
+            let _abandoned = abandoned::remove_beside(guest, &self.temporary);
         }
         Ok(())
     }

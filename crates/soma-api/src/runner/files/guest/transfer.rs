@@ -230,10 +230,23 @@ pub(crate) fn read_range(
     }
 }
 
+/// How the name of every temporary file begins.
+const TEMPORARY: &str = ".soma-write-";
+
+/// How many random hexadecimal digits follow it.
+const RANDOM: usize = 16;
+
 /// A name no caller chose and no two writes share, hidden as the platform's own staging files are.
 pub(super) fn temporary_name() -> String {
     let unique = uuid::Uuid::new_v4().simple().to_string();
-    format!(".soma-write-{}", &unique[..16])
+    format!("{TEMPORARY}{}", &unique[..RANDOM])
+}
+
+/// Whether [`temporary_name`] makes names like this one.
+pub(super) fn is_temporary_name(name: &str) -> bool {
+    name.strip_prefix(TEMPORARY).is_some_and(|random| {
+        random.len() == RANDOM && random.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
 }
 
 fn bytes_of(path: &GuestPath) -> Vec<u8> {

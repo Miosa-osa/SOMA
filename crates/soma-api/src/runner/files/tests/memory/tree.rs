@@ -92,6 +92,7 @@ impl MemoryGuest {
             .children(path)
             .into_iter()
             .map(|(name, node)| {
+                let whole = format!("{}/{name}", path.trim_end_matches('/'));
                 let (kind, size, mode) = match node {
                     Node::Directory { mode } => (FileKind::Directory, 0, *mode),
                     Node::File { bytes, mode } => (FileKind::File, bytes.len() as u64, *mode),
@@ -103,7 +104,7 @@ impl MemoryGuest {
                     metadata: (!self.level_one).then_some(FileMetadata {
                         size,
                         mode,
-                        modified: MODIFIED,
+                        modified: self.modified.get(&whole).copied().unwrap_or(MODIFIED),
                     }),
                 }
             })

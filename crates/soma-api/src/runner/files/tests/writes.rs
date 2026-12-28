@@ -41,6 +41,7 @@ fn a_write_replaces_the_file_through_a_temporary_sibling() {
             "mkdir",
             "write_range",
             "chmod",
+            "list",
             "write_range",
             "rename"
         ]

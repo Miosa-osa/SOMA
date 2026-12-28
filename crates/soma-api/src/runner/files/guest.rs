@@ -7,6 +7,7 @@
 //! seam, so they run the same against a real sandbox and against the in-memory guest the tests
 //! drive.
 
+mod abandoned;
 mod append;
 mod size;
 mod staged;
