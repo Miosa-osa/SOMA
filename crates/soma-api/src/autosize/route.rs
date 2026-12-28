@@ -67,7 +67,8 @@ pub fn serve<F: SandboxFacade + ?Sized>(
             }
         }
         // The answer is what is stored here, so the machine is not asked: its host answers one
-        // caller at a time and would keep this one behind a running command.
+        // caller at a time and would keep this one behind a running command. A change the
+        // controller has already asked that host for may therefore still follow a turn-off.
         read_or_off => {
             held(facade, instance)?;
             if read_or_off.is_some() {

@@ -109,6 +109,27 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         Ok(stored.is_some())
     }
 
+    /// Whether the store's record of one Instance still tells of a machine, running or stopped.
+    ///
+    /// A create that failed made none and a destroyed one is gone, so an identity whose record
+    /// ended either way is free. The backend is not asked: a machine's host answers one caller at
+    /// a time and could keep this one waiting for minutes.
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed durable-store failure when the record cannot be read or decoded.
+    pub fn holds_machine(&mut self, instance_id: &InstanceId) -> Result<bool, ManagedFailure> {
+        Ok(self.load_machine(instance_id)?.is_some_and(|stored| {
+            !matches!(
+                stored.machine.phase,
+                DurablePhase::Terminal {
+                    operation: OperationKind::Launch | OperationKind::Destroy,
+                    ..
+                }
+            )
+        }))
+    }
+
     /// Releases the durable record of one Instance that reached a terminal phase.
     ///
     /// After a release the identity reads as absent: an inspect, stop, or destroy answers

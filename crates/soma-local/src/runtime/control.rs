@@ -200,6 +200,15 @@ impl LocalRuntime {
         self.engine.has_record(instance)
     }
 
+    /// Whether the store's record of one Machine still tells of a machine, which is not asked.
+    ///
+    /// # Errors
+    ///
+    /// Returns the facade's typed managed failure when the store cannot be read.
+    pub fn holds_machine(&mut self, instance: &soma::InstanceId) -> Result<bool, ManagedFailure> {
+        self.engine.holds_machine(instance)
+    }
+
     /// Counts the durable records and names the ones that reached a terminal phase.
     ///
     /// # Errors

@@ -4,6 +4,7 @@
 use soma::{
     DestroyMachineRequest, Engine, InspectMachineRequest, InstanceId, MachineRelease,
     ManagedFailure, ManagedStateError, MemoryStateStore, StateRecord, StateStore,
+    StopMachineRequest,
 };
 
 use crate::{
@@ -141,6 +142,28 @@ fn an_undecodable_record_is_counted_and_never_released() {
         store.load(&other_instance()).expect("load").expect("kept"),
         soma::StoredState::new(soma::StateRevision::INITIAL, garbage)
     );
+}
+
+/// A machine's host can keep whoever asks it waiting for minutes, so whether an identity is held is
+/// read from its record alone.
+#[test]
+fn an_identity_is_held_until_it_is_destroyed_and_its_machine_is_not_asked() {
+    let (backend, calls) = TestBackend::new(Mode::Happy);
+    let mut engine = Engine::with_state_store(backend, MemoryStateStore::new());
+    assert_eq!(engine.holds_machine(&instance()), Ok(false));
+    engine
+        .launch_machine(launch_request(operation('1'), instance()))
+        .expect("launch");
+    assert_eq!(engine.holds_machine(&instance()), Ok(true));
+    engine
+        .stop_machine(StopMachineRequest::new(operation('2'), instance()))
+        .expect("stop");
+    assert_eq!(engine.holds_machine(&instance()), Ok(true));
+    engine
+        .destroy_machine(destroy('3', instance()))
+        .expect("destroy");
+    assert_eq!(engine.holds_machine(&instance()), Ok(false));
+    assert!(!calls.lock().expect("calls").contains(&"inspect"));
 }
 
 /// The store-level leak behind SOMA#127: without a release, every create and destroy left one

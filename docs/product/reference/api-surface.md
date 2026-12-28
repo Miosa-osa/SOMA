@@ -894,6 +894,7 @@ The answer rests on the guest's own word, so it is no proof against a hostile wo
 `POST /v1/sandboxes/{instance}/stop` answers the same code as retryable, because the identical stop sent again records the sandbox as stopped ([ADR 0114](../../engineering/adr/0114-mcp-backend-choice-and-a-stop-that-may-be-sent-again.md)).
 
 `GET /v1/sandboxes/{instance}/autosize`, and a `PUT` of it with `enabled` false, answer from what the service stored and do not wait for the machine, so they work while a command runs.
+A change of size that was already asked of the machine when sizing is turned off may still be made in the next seconds, and `history` then names it.
 A `PUT` that sets a range answers `503 resize_unavailable`, which is retryable, for a sandbox that runs but could not be reached.
 Both answer `404 machine_not_found` only for a sandbox this host does not hold.
 A stopped sandbox the host still holds keeps its range for its next start, from which it is sized again within about half a minute: `GET` answers `200` with the kept range, `PUT` with `{"enabled":false}` answers `200` and removes it, and `PUT` with a range answers `409 sandbox_not_running`, because a range is checked against the running machine.
