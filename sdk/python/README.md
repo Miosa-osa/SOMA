@@ -129,6 +129,10 @@ A nonzero guest exit is a result, not an exception: the CLI reports it as the
 error code `guest_nonzero`, and this SDK returns the `ExecResult` with that exit
 code, because a caller running a command wants the code back.
 
+A command that times out or reaches its output allowance raises, and the
+exception's `result` is an `ExecResult` with what the command printed until then.
+`result` is `None` for a failure that has no command output.
+
 ## Tests
 
 The `soma` binary is faked at the subprocess boundary, so the suite runs
