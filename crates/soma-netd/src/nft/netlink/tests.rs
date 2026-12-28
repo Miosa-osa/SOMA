@@ -152,6 +152,34 @@ fn a_dump_that_fails_partway_is_an_error_rather_than_a_short_listing() {
     );
 }
 
+/// The kernel marks the messages after a change, or only the last one, which names no table.
+#[test]
+fn a_dump_the_tables_changed_under_is_read_again_and_never_taken_as_the_listing() {
+    let interrupted = |kind, body: &[u8]| {
+        let mut message = framed(kind, body);
+        message[6..8].copy_from_slice(&(0x2 | NLM_F_DUMP_INTR).to_ne_bytes());
+        message
+    };
+    let whole = framed(kind_of(NFT_MSG_NEWTABLE), &table("soma_0a1b2c3d"));
+    let done = framed(NLMSG_DONE, &[0; 4]);
+    let read = |parts: &[&[u8]]| {
+        let mut names = Vec::new();
+        collect(&parts.concat(), &mut names).map(|_| names)
+    };
+    let listed = Ok(vec!["soma_0a1b2c3d".to_owned()]);
+    let marked = interrupted(kind_of(NFT_MSG_NEWTABLE), &table("soma_ffffffff"));
+    let cut = interrupted(NLMSG_DONE, &[0; 4]);
+
+    let mut dumps = vec![
+        read(&[&whole, &done]),
+        read(&[&marked, &done]),
+        read(&[&whole, &cut]),
+    ];
+    assert_eq!(uninterrupted(|| dumps.pop().expect("a dump")), listed);
+    assert!(dumps.is_empty(), "both interrupted dumps were read again");
+    assert!(uninterrupted(|| read(&[&whole, &cut])).is_err());
+}
+
 #[test]
 fn a_body_without_a_name_attribute_contributes_no_table() {
     let mut body = vec![NFPROTO_INET, NFNETLINK_V0, 0, 0];
