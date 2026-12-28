@@ -254,6 +254,9 @@ fn short_host_io_and_backend_failure_are_io_errors() {
     );
     assert_eq!(status, VIRTIO_BLK_S_IOERR);
 
+    // Of the two failures only the write can have cost the guest data.
+    assert_eq!(t.device().counters().lost_writes, 1);
+
     let mut backend = MemoryBackend::zeroed(8, false);
     backend.fail = Some(std::io::ErrorKind::Other);
     let device = BlockDevice::new(
@@ -268,6 +271,7 @@ fn short_host_io_and_backend_failure_are_io_errors() {
     let (status, _, _) = run(&mut rig, &mut t, VIRTIO_BLK_T_FLUSH, 0, None);
     assert_eq!(status, VIRTIO_BLK_S_IOERR);
     assert_eq!(t.device().counters().io_error, 1);
+    assert_eq!(t.device().counters().lost_writes, 1);
     assert!(t.is_active(), "per-request failures never stop the device");
 }
 

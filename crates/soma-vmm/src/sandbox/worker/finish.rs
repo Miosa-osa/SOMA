@@ -54,7 +54,11 @@ pub fn report(
     match outcome {
         // The machine was paused and read, and the owner already has the Suspension's members;
         // only the release is left, and nobody waits on it.
-        Ok(Ending::Suspended(..)) => drop(sandbox.finish(grace)),
+        Ok(Ending::Suspended(..)) => {
+            let evidence = sandbox.finish(grace);
+            log_lost("private disk", evidence.lost_overlay_writes, instance);
+            log_lost("volume", evidence.lost_volume_writes, instance);
+        }
         Ok(Ending::Aborted) => {
             // The owner is answered once the guest can no longer run, and the release it would
             // otherwise wait on, which is closing the VM and returning its memory, happens after.
@@ -64,6 +68,7 @@ pub fn report(
         }
         Ok(Ending::ShutDown | Ending::ReleasedUnasked) => {
             let evidence = sandbox.finish(grace);
+            log_lost("volume", evidence.lost_volume_writes, instance);
             let _ignored = responses.send(Response::Finished(Box::new(evidence)));
         }
         Ok(Ending::GuestEnded(end)) => {
@@ -130,6 +135,14 @@ fn end_under_failure<E>(
     ended
         .or_else(|| exits.find_map(|exit| exit.guest_end()))
         .filter(|end| *end != GuestEnd::Lost)
+}
+
+/// Names to the operator what a guest that left in order could not save.
+fn log_lost(disk: &str, writes: u32, instance: [u8; 16]) {
+    if writes > 0 {
+        let instance = hex(instance);
+        eprintln!("soma: the host refused {writes} writes to the {disk} of sandbox {instance}");
+    }
 }
 
 /// The Instance identity as the lowercase hexadecimal the receipt reports.

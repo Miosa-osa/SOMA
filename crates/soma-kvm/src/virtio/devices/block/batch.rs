@@ -29,7 +29,9 @@ use crate::virtio::{
 #[cfg(unix)]
 use super::{
     BLOCK_SERIAL_LEN, BlockDevice,
-    request::{BlockRequest, RequestError, SECTOR_SIZE, VIRTIO_BLK_S_IOERR, parse_request},
+    request::{
+        BlockOp, BlockRequest, RequestError, SECTOR_SIZE, VIRTIO_BLK_S_IOERR, parse_request,
+    },
 };
 
 /// Cloned file-backed execution target safe to use outside `Mutex<MmioBus>`.
@@ -78,7 +80,7 @@ pub struct BlockCompletion {
     pub(super) status: u8,
     pub(super) status_skip: Option<u64>,
     pub(super) used_len: u32,
-    pub(super) error: Option<RequestError>,
+    pub(super) request: Result<BlockOp, RequestError>,
 }
 
 /// Executed results ready to commit back into the virtio-blk transport under `Mutex<MmioBus>`.
@@ -113,7 +115,7 @@ impl BlockBatch {
                         status,
                         status_skip: Some(request.status_skip),
                         used_len: data_len.saturating_add(1),
-                        error: None,
+                        request: Ok(request.op),
                     });
                 }
                 PoppedItem::Rejected {
@@ -126,14 +128,14 @@ impl BlockBatch {
                     status,
                     status_skip: Some(status_skip),
                     used_len: 1,
-                    error: Some(error),
+                    request: Err(error),
                 }),
                 PoppedItem::NoStatus { chain } => completions.push(BlockCompletion {
                     chain,
                     status: VIRTIO_BLK_S_IOERR,
                     status_skip: None,
                     used_len: 0,
-                    error: Some(RequestError::NoStatus),
+                    request: Err(RequestError::NoStatus),
                 }),
             }
         }
@@ -246,9 +248,8 @@ pub fn complete_block_batch<M: GuestMemory + ?Sized>(
         ..ServiceReport::default()
     };
     for completion in executed.completions {
-        transport
-            .device_mut()
-            .count(completion.status, completion.error);
+        let device = transport.device_mut();
+        device.count(completion.status, completion.request);
         if let Some(status_skip) = completion.status_skip
             && write_writable(mem, &completion.chain, status_skip, &[completion.status]).map_err(
                 |error| {

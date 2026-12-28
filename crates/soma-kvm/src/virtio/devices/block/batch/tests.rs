@@ -8,7 +8,7 @@ use crate::virtio::{
             BlockDevice, BlockRole, TransferShape,
             backend::FileBackend,
             batch::{complete_block_batch, pop_block_batch},
-            request::{VIRTIO_BLK_S_OK, VIRTIO_BLK_T_IN, VIRTIO_BLK_T_OUT},
+            request::{VIRTIO_BLK_S_IOERR, VIRTIO_BLK_S_OK, VIRTIO_BLK_T_IN, VIRTIO_BLK_T_OUT},
             tests::SERIAL,
         },
         harness::{GuestRig, Seg},
@@ -178,4 +178,39 @@ fn stale_block_batch_is_discarded_after_mid_flight_device_reset() {
     let report = complete_block_batch(&mut transport, &rig.mem, executed).expect("discarded");
     assert_eq!(report.completed, 0);
     assert!(!report.interrupt);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_write_a_full_host_disk_refuses_is_counted_as_lost() {
+    // The kernel answers every write to this device as a disk with no room left does.
+    let full = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/full")
+        .expect("/dev/full");
+    let (mut rig, mut transport, _temp) = boot_file_backed();
+    let mut header = [0u8; 16];
+    header[0..4].copy_from_slice(&VIRTIO_BLK_T_OUT.to_le_bytes());
+    let hdr = rig.alloc(&header);
+    let data = rig.alloc(&[0xab; 512]);
+    let status = rig.alloc_zeroed(1);
+    rig.submit(
+        0,
+        &[
+            Seg::readable(hdr, 16),
+            Seg::readable(data, 512),
+            Seg::writable(status, 1),
+        ],
+    );
+
+    let mut batch = pop_block_batch(&mut transport, &rig.mem, 8)
+        .expect("pop")
+        .expect("file-backed batch");
+    batch.target.file = std::sync::Arc::new(full);
+    let executed = batch.execute(&rig.mem, &mut Vec::new(), &mut Vec::new());
+    complete_block_batch(&mut transport, &rig.mem, executed).expect("complete");
+
+    assert_eq!(rig.read(status, 1)[0], VIRTIO_BLK_S_IOERR);
+    assert_eq!(transport.device().counters().lost_writes, 1);
 }

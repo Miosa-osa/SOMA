@@ -153,6 +153,10 @@ pub struct SandboxEvidence {
     pub mmio: MmioCounters,
     /// What the device thread did per slot.
     pub devices: EventLoopReport,
+    /// Writes and flushes of the private head that the host's disk refused.
+    pub lost_overlay_writes: u32,
+    /// Writes and flushes of the durable volume that the host's disk refused.
+    pub lost_volume_writes: u32,
     /// Whether the launch page was verified erased and its slot removed.
     pub launch_page_retired: bool,
     /// Both sides of every `KVM_RUN` vCPU 0 made.
@@ -160,6 +164,17 @@ pub struct SandboxEvidence {
 }
 
 impl SandboxEvidence {
+    /// Whether the guest ended the machine itself and everything it wrote to its durable volume
+    /// reached the disk.
+    ///
+    /// The guest cannot say the second: its kernel drops a page whose write failed, and the
+    /// flush before a shutdown reports nothing. The private head ends with the machine, so what
+    /// it lost is no part of this.
+    #[must_use]
+    pub fn stopped_cleanly(&self) -> bool {
+        stopped_cleanly(&self.exit, self.lost_volume_writes)
+    }
+
     /// Offset of the first mark for `milestone`, if it was recorded.
     #[must_use]
     pub fn at(&self, milestone: Milestone) -> Option<u64> {
@@ -167,5 +182,23 @@ impl SandboxEvidence {
             .iter()
             .find(|mark| mark.milestone == milestone)
             .map(|mark| mark.elapsed_ns)
+    }
+}
+
+fn stopped_cleanly<E>(exit: &Result<GuestExit, E>, lost_volume_writes: u32) -> bool {
+    matches!(exit, Ok(exit) if exit.ended_by_the_guest()) && lost_volume_writes == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{GuestExit, stopped_cleanly};
+
+    #[test]
+    fn a_guest_that_left_in_order_did_not_stop_cleanly_if_its_volume_lost_writes() {
+        assert!(stopped_cleanly::<()>(&Ok(GuestExit::Reset), 0));
+        assert!(stopped_cleanly::<()>(&Ok(GuestExit::PowerOff), 0));
+        assert!(!stopped_cleanly::<()>(&Ok(GuestExit::Reset), 1));
+        assert!(!stopped_cleanly::<()>(&Ok(GuestExit::Paused), 0));
+        assert!(!stopped_cleanly(&Err(()), 0));
     }
 }
