@@ -195,10 +195,10 @@ async fn serve_h3_request(
     let read = match intake {
         // Refused, or a health check: the body is not read, and nothing is held.
         Intake::Answered(response) => Some(Err(*response)),
-        Intake::Streamed(limit) => {
+        Intake::Streamed { limit, room } => {
             let (sender, streamed) = StreamedBody::channel();
             let declared = declared.and_then(|declared| u64::try_from(declared).ok());
-            tokio::spawn(body::pump_h3(incoming, sender, limit, declared));
+            tokio::spawn(body::pump_h3(incoming, sender, limit, room, declared));
             Some(Ok((Bytes::new(), Some(streamed))))
         }
         Intake::Whole { .. } if declared == Some(0) => Some(Ok((Bytes::new(), None))),

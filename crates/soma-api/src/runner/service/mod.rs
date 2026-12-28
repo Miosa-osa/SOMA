@@ -136,6 +136,8 @@ pub struct Runner {
     journal: Journal,
     admission: Arc<tokio::sync::Semaphore>,
     bodies: Arc<intake::Budget>,
+    /// What uploads hold of their bodies on the way to the guest.
+    uploads: Arc<intake::Budget>,
     /// The unread answers that hold what a sandbox produced, and every other one: see `length`.
     unread: Arc<Unread>,
     unread_short: Arc<Unread>,
@@ -166,6 +168,7 @@ impl Runner {
         Self {
             admission: Arc::new(tokio::sync::Semaphore::new(config.admission())),
             bodies: intake::Budget::new(),
+            uploads: intake::Budget::new(),
             unread: Arc::default(),
             unread_short: Arc::default(),
             keys: Arc::new(KeyTable::new()),

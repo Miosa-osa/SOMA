@@ -27,7 +27,7 @@ use crate::{
 };
 
 use super::{
-    Runner, RunnerRequest, RunnerResponse, Timing,
+    BodyRoom, Runner, RunnerRequest, RunnerResponse, Timing,
     forward::unavailable,
     length::{Length, unread_answers},
     outcome,
@@ -84,6 +84,7 @@ impl Runner {
             tenant_id: principal.key.tenant_id.clone(),
             instance_id,
             backend,
+            uploads: self.uploads.room(Some(principal.key.tenant_id.clone())),
         };
         match call {
             FileCall::Download => self.download(held, request, timing).await,
@@ -180,6 +181,8 @@ pub(super) struct Hold {
     pub(super) instance_id: InstanceId,
     /// Every guest operation of the call is made on this, so each holds the call's places.
     pub(super) backend: Backend,
+    /// Empty room in its tenant's share of what uploads may hold.
+    pub(super) uploads: BodyRoom,
 }
 
 fn answer(call: FileCall, outcome: Result<Answer, Stop>) -> RunnerResponse {

@@ -22,12 +22,13 @@ use bytes::{Buf, Bytes};
 use http_body_util::BodyExt;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::runner::{limits::BODY_READ_TIMEOUT, quic_stream::RecvStream};
+use crate::runner::{limits::BODY_READ_TIMEOUT, quic_stream::RecvStream, service::BodyRoom};
 
-/// Chunks buffered between the transport and the reader.
+/// Chunks buffered between the transport and the reader, while uploads have room for them.
 ///
 /// With HTTP/2 16 KiB to 256 KiB frames, 64 slots keep the transport draining smoothly while
-/// the upload task gathers and flushes 4 MiB guest transfers.
+/// the upload task gathers and flushes 4 MiB guest transfers. One for which there is no room goes on
+/// alone, when the reader has taken every chunk before it (see [`forward`]).
 const CHUNKS_IN_FLIGHT: usize = 64;
 
 /// Why a streamed body ended before its last byte.
@@ -110,6 +111,7 @@ pub async fn pump_hyper(
     version: http::Version,
     feeder: Feeder,
     limit: u64,
+    room: BodyRoom,
 ) {
     let Some(sender) = feeder.wait().await else {
         return;
@@ -126,7 +128,7 @@ pub async fn pump_hyper(
             Ok(None | Some(Err(_))) => Err(BodyFault::Broken),
             Err(_) => Err(BodyFault::Stalled),
         };
-        if !forward(&sender, chunk, &mut carried, limit).await {
+        if !forward(&sender, chunk, &mut carried, limit, &room).await {
             return;
         }
     }
@@ -141,6 +143,7 @@ pub(crate) async fn pump_h3(
     mut stream: h3::server::RequestStream<RecvStream, Bytes>,
     feeder: Feeder,
     limit: u64,
+    room: BodyRoom,
     declared: Option<u64>,
 ) {
     let Some(sender) = feeder.wait().await else {
@@ -154,7 +157,7 @@ pub(crate) async fn pump_h3(
             Ok(Ok(None) | Err(_)) => Err(BodyFault::Broken),
             Err(_) => Err(BodyFault::Stalled),
         };
-        if !forward(&sender, chunk, &mut carried, limit).await {
+        if !forward(&sender, chunk, &mut carried, limit, &room).await {
             return;
         }
     }
@@ -186,11 +189,17 @@ pub(crate) async fn h3_data(
 }
 
 /// Hands one chunk on; `false` once the body is over for either side.
+///
+/// A chunk takes room beside `room` until its reader has let it go. One that finds none is not
+/// refused and waits for none, because the room is held by uploads that may be waiting too: it goes
+/// on when no other chunk of this body waits, so each body moves on whatever the others hold, and
+/// the transport reads no further until then.
 async fn forward(
     sender: &mpsc::Sender<BodyChunk>,
     chunk: BodyChunk,
     carried: &mut u64,
     limit: u64,
+    room: &BodyRoom,
 ) -> bool {
     let chunk = chunk.and_then(|data| {
         *carried = carried.saturating_add(u64::try_from(data.len()).unwrap_or(u64::MAX));
@@ -200,8 +209,20 @@ async fn forward(
             Ok(data)
         }
     });
-    let ended = chunk.is_err();
-    sender.send(chunk).await.is_ok() && !ended
+    match chunk.map(|data| room.attached(data)) {
+        Ok(Ok(data)) => sender.send(Ok(data)).await.is_ok(),
+        Ok(Err(data)) => match sender.reserve_many(sender.max_capacity()).await {
+            Ok(mut slots) => slots.next().is_some_and(|slot| {
+                slot.send(Ok(data));
+                true
+            }),
+            Err(_closed) => false,
+        },
+        Err(fault) => {
+            let _told = sender.send(Err(fault)).await;
+            false
+        }
+    }
 }
 
 #[cfg(test)]
@@ -209,6 +230,7 @@ mod tests {
     use bytes::Bytes;
 
     use super::{BodyFault, StreamedBody, forward};
+    use crate::runner::service::BodyRoom;
 
     #[tokio::test]
     async fn a_body_past_its_limit_ends_with_a_fault_rather_than_a_short_body() {
@@ -216,9 +238,27 @@ mod tests {
         let mut receiver = body.take().expect("the first reader takes it");
         assert!(body.take().is_none(), "and only the first");
         let sender = feeder.wait().await.expect("taken");
-        let mut carried = 0;
-        assert!(forward(&sender, Ok(Bytes::from_static(b"abc")), &mut carried, 4).await);
-        assert!(!forward(&sender, Ok(Bytes::from_static(b"de")), &mut carried, 4).await);
+        let (mut carried, room) = (0, BodyRoom::alone());
+        assert!(
+            forward(
+                &sender,
+                Ok(Bytes::from_static(b"abc")),
+                &mut carried,
+                4,
+                &room
+            )
+            .await
+        );
+        assert!(
+            !forward(
+                &sender,
+                Ok(Bytes::from_static(b"de")),
+                &mut carried,
+                4,
+                &room
+            )
+            .await
+        );
         assert_eq!(receiver.recv().await, Some(Ok(Bytes::from_static(b"abc"))));
         assert_eq!(receiver.recv().await, Some(Err(BodyFault::TooLarge)));
     }
@@ -228,8 +268,17 @@ mod tests {
         let (feeder, body) = StreamedBody::channel();
         drop(body.take());
         let sender = feeder.wait().await.expect("taken");
-        let mut carried = 0;
-        assert!(!forward(&sender, Ok(Bytes::from_static(b"a")), &mut carried, 10).await);
+        let (mut carried, room) = (0, BodyRoom::alone());
+        assert!(
+            !forward(
+                &sender,
+                Ok(Bytes::from_static(b"a")),
+                &mut carried,
+                10,
+                &room
+            )
+            .await
+        );
     }
 
     #[tokio::test]

@@ -199,7 +199,7 @@ async fn raw_binary_upload_streams_directly_without_multipart() {
     let raw = format!("/api/v1/sandboxes/{id}/fs/raw");
     assert!(matches!(
         runner.intake(&http::Method::PUT, &raw, Some(&auth)),
-        Intake::Streamed(_)
+        Intake::Streamed { .. }
     ));
     // Without an admitted key the answer comes with the decision to leave the body unread, so
     // nothing asks about the key again and takes the unread body for an empty file.
