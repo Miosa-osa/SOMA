@@ -3,7 +3,7 @@
 use std::{
     env,
     fs::{self, File},
-    os::unix::fs::PermissionsExt as _,
+    os::unix::fs::{DirBuilderExt as _, PermissionsExt as _},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::{AtomicU64, Ordering},
@@ -43,13 +43,19 @@ struct CompileStage {
 impl CompileStage {
     fn create(root: &Path) -> Result<Self, PublishPreparedError> {
         let incoming = root.join(INCOMING);
-        if fs::symlink_metadata(&incoming).is_err() {
-            fs::create_dir(&incoming).map_err(|_| {
-                PublishPreparedError::StoreUnavailable(
-                    "failed to create .incoming directory in prepared store".to_owned(),
-                )
-            })?;
-            let _ = fs::set_permissions(&incoming, fs::Permissions::from_mode(0o700));
+        // Another publisher may be making it at this moment, and either one's will do.
+        match fs::DirBuilder::new().mode(0o700).create(&incoming) {
+            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
+                return Err(stage_error(
+                    "failed to create .incoming directory in prepared store",
+                ));
+            }
+            _ => {}
+        }
+        if !fs::symlink_metadata(&incoming).is_ok_and(|made| made.is_dir()) {
+            return Err(stage_error(
+                ".incoming inside prepared store is not a directory",
+            ));
         }
         // Creation and locking happen under the `.incoming` lock, which reclamation also takes,
         // so no publisher ever sees this directory before it is held.
@@ -273,4 +279,25 @@ fn resolve_capture_binary() -> Result<PathBuf, PublishPreparedError> {
     Err(PublishPreparedError::CompilerUnavailable(format!(
         "{CAPTURE_BIN_ENV} is not configured and no sibling capture_snapshot binary was found"
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compilations_that_meet_on_a_new_store_all_get_a_stage() {
+        for _ in 0..100 {
+            let store = tempfile::tempdir().expect("store");
+            let start = std::sync::Barrier::new(8);
+            std::thread::scope(|scope| {
+                for _ in 0..8 {
+                    scope.spawn(|| {
+                        start.wait();
+                        CompileStage::create(store.path()).expect("stage");
+                    });
+                }
+            });
+        }
+    }
 }
