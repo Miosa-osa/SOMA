@@ -138,6 +138,9 @@ The host then releases the machine and leaves, and the Instance reads as lost.
 The volume keeps its data and the state the store had, and a new start can attach it.
 A detach that the guest confirmed and the store did not record is refused too, and so is an attach that the guest confirmed and the store did not record.
 A machine that runs on a scratch disk starts again on that same disk.
+A launch or a restore that would make a scratch disk is refused as `CapacityExhausted` when the head directory would have less than 1 GiB free, the reserve the volume root keeps too.
+As first built nothing was measured there, so launches went on until the writes of running machines failed.
+The disk is sparse and its size class is not set aside, so machines that are already running can still fill the head directory together.
 A launch that does not stand on a scratch disk removes one that a stopped host of the Instance left, so the presence of the file says what the machine runs on.
 A stop or destroy that finds no host removes the scratch disk too, once it is proven that no host and no jail is left; before, the disk of a killed host stayed in the head directory after its Instance was destroyed.
 
