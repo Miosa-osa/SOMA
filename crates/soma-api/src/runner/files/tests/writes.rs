@@ -34,17 +34,7 @@ fn a_write_replaces_the_file_through_a_temporary_sibling() {
     assert_eq!(guest.file("/workspace/a.txt"), Some(&b"new"[..]));
     assert_eq!(guest.mode("/workspace/a.txt"), Some(0o644));
     assert!(leftover_temporaries(&guest).is_empty());
-    assert_eq!(
-        guest.log,
-        [
-            "stat",
-            "mkdir",
-            "write_range",
-            "chmod",
-            "write_range",
-            "rename"
-        ]
-    );
+    assert_eq!(guest.log, ["stat", "write_range", "rename"]);
 }
 
 #[test]
@@ -76,8 +66,8 @@ fn a_file_larger_than_one_transfer_is_written_in_ranges_and_reads_back_identical
             .iter()
             .filter(|name| **name == "write_range")
             .count(),
-        4,
-        "nine mebibytes and a little are three transfers, into a sibling made empty first"
+        3,
+        "nine mebibytes and a little are three transfers, creating the sibling on the first"
     );
     guest.log.clear();
 

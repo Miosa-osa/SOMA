@@ -183,6 +183,7 @@ pub fn serve<I: ControlIo>(
                 Ok(connected) => {
                     // The caller that held the terminal is gone and its successor cannot name
                     // the session, so it is ended as a close would end it, jobs included.
+                    filesystem::invalidate_cache();
                     let _ = terminal.perform(&PtyRequest::Close);
                     control = connected;
                     continue;
@@ -191,6 +192,11 @@ pub fn serve<I: ControlIo>(
             },
             Err(_) => return controller.poison(Fault::Control).into(),
         };
+        if !matches!(request, GuestRequest::File { .. }) {
+            // Release any cached file transfer descriptor before executing commands, unmounting
+            // workspaces, or parking/stopping the guest.
+            filesystem::invalidate_cache();
+        }
         match request {
             GuestRequest::Execute { command, .. } => {
                 let running = match controller.run(Ok(())) {

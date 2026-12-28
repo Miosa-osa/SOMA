@@ -171,3 +171,46 @@ fn a_write_past_the_end_extends_the_file() {
     assert_eq!(outcome, FileOutcome::Written { bytes: 2 });
     assert_eq!(fs::read(&path).expect("read back"), b"ab\0\0cd");
 }
+
+#[test]
+fn sequential_chunked_writes_and_reads_round_trip_and_observe_replacements() {
+    let root = TempDir::new().expect("temporary directory");
+    let path = root.path().join("stream.bin");
+    let payload: Vec<u8> = (0..10_000_usize)
+        .map(|index| u8::try_from(index % 251).expect("byte"))
+        .collect();
+
+    for (index, chunk) in payload.chunks(1024).enumerate() {
+        let start = index * 1024;
+        let offset = u64::try_from(start).expect("offset");
+        let last = start + chunk.len() == payload.len();
+        assert_eq!(
+            write(&path, offset, index == 0, last, chunk),
+            FileOutcome::Written {
+                bytes: chunk.len() as u64
+            }
+        );
+    }
+
+    let mut read_back = Vec::new();
+    loop {
+        let offset = u64::try_from(read_back.len()).expect("offset");
+        let (bytes, end) = read_parts(&read(&path, offset, 1024));
+        read_back.extend_from_slice(&bytes);
+        if end {
+            break;
+        }
+    }
+    assert_eq!(read_back, payload);
+
+    // Start a multi-chunk read, replace the path externally, and verify offset 0 sees the new file.
+    let (first, end) = read_parts(&read(&path, 0, 512));
+    assert!(!end);
+    assert_eq!(first, &payload[..512]);
+    let replacement = root.path().join("replacement.bin");
+    fs::write(&replacement, b"replaced-contents").expect("write replacement");
+    fs::rename(&replacement, &path).expect("rename over path");
+    let (fresh, fresh_end) = read_parts(&read(&path, 0, 512));
+    assert!(fresh_end);
+    assert_eq!(fresh, b"replaced-contents");
+}

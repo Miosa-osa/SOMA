@@ -44,6 +44,11 @@ pub use soma_guest::GUEST_API_PROBE_PREFIX;
 /// Longest nonce the probe accepts.
 const MAX_NONCE_BYTES: usize = soma_guest::MAX_PROBE_NONCE_BYTES;
 
+/// Drops any open descriptor cached for sequential file transfers.
+pub fn invalidate_cache() {
+    contents::invalidate_cache();
+}
+
 /// Performs one decoded filesystem request and returns the outcome that answers it.
 #[must_use]
 pub fn perform(request: &FileRequest) -> FileOutcome {
@@ -64,20 +69,26 @@ pub fn perform(request: &FileRequest) -> FileOutcome {
             bytes,
             ..
         } => contents::write(&path, *offset, *create, *shorten, bytes),
-        FileRequest::MakeDirectory { parents, .. } => directory::make(&path, *parents),
-        FileRequest::ReadDirectory { offset, .. } => directory::list(&path, *offset),
-        FileRequest::ReadDirectoryDetailed { offset, .. } => {
-            directory::list_detailed(&path, *offset)
+        other => {
+            contents::invalidate_cache();
+            match other {
+                FileRequest::MakeDirectory { parents, .. } => directory::make(&path, *parents),
+                FileRequest::ReadDirectory { offset, .. } => directory::list(&path, *offset),
+                FileRequest::ReadDirectoryDetailed { offset, .. } => {
+                    directory::list_detailed(&path, *offset)
+                }
+                FileRequest::Exists { .. } => entry::status(&path),
+                FileRequest::Create { mode, .. } => mode::create(&path, *mode),
+                FileRequest::SetMode { mode, .. } => mode::set(&path, *mode),
+                FileRequest::Remove { recursive, .. } => entry::remove(&path, *recursive),
+                FileRequest::Stat { .. } => entry::stat(&path),
+                FileRequest::Rename { to, .. } => match resolve(to) {
+                    Some(to) => entry::rename(&path, &to),
+                    None => FileOutcome::Failed(FileFailure::Failed),
+                },
+                FileRequest::Read { .. } | FileRequest::Write { .. } => unreachable!(),
+            }
         }
-        FileRequest::Exists { .. } => entry::status(&path),
-        FileRequest::Create { mode, .. } => mode::create(&path, *mode),
-        FileRequest::SetMode { mode, .. } => mode::set(&path, *mode),
-        FileRequest::Remove { recursive, .. } => entry::remove(&path, *recursive),
-        FileRequest::Stat { .. } => entry::stat(&path),
-        FileRequest::Rename { to, .. } => match resolve(to) {
-            Some(to) => entry::rename(&path, &to),
-            None => FileOutcome::Failed(FileFailure::Failed),
-        },
     }
 }
 

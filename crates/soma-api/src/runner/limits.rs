@@ -38,8 +38,8 @@ pub const STREAM_STALL_TIMEOUT: Duration = Duration::from_secs(120);
 /// what is left of it is dropped. Longer than a producer waits, so that a producer that is still
 /// there ends its own stream and says why.
 pub const ANSWER_STALL_TIMEOUT: Duration = STREAM_STALL_TIMEOUT.saturating_mul(2);
-/// The most of an answer handed to a transport at once.
-pub const ANSWER_PIECE_BYTES: usize = 64 * 1024;
+/// The most of an answer handed to a transport at once (256 KiB, matching HTTP/2 max frame size).
+pub const ANSWER_PIECE_BYTES: usize = 256 * 1024;
 /// The largest HTTP/1.1 read buffer, which bounds the request line and headers.
 pub const MAX_HTTP1_BUFFER_BYTES: usize = 64 * 1024;
 /// The largest decoded header block on HTTP/2 and HTTP/3, and the largest HTTP/3 frame other than

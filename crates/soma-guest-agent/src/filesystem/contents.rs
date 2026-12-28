@@ -4,10 +4,11 @@
 //! explicit offset, and a caller moves a large file by issuing several requests. That is why a
 //! read reports whether it reached the end: it is the only way the caller knows to stop asking.
 
+use std::cell::RefCell;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use soma_guest::{FileFailure, FileOutcome, MAX_CHUNK_BYTES};
 
@@ -24,6 +25,47 @@ use super::failure;
 /// `O_NOCTTY` keeps a terminal device at the path from becoming the agent's controlling terminal.
 const OPEN_FLAGS: libc::c_int = libc::O_NONBLOCK | libc::O_NOCTTY;
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Access {
+    Read,
+    Write,
+}
+
+/// One open regular-file descriptor kept across consecutive chunked read or write requests.
+struct CachedFile {
+    path: PathBuf,
+    access: Access,
+    file: File,
+    /// File length seen when opened for reading (unused for writes).
+    size: u64,
+    /// Current kernel offset of `file`, used to skip redundant `lseek` calls on sequential chunks.
+    cursor: u64,
+}
+
+thread_local! {
+    static OPEN_FILE: RefCell<Option<CachedFile>> = const { RefCell::new(None) };
+}
+
+/// Closes any cached file descriptor immediately.
+pub(super) fn invalidate_cache() {
+    OPEN_FILE.with(|slot| {
+        slot.borrow_mut().take();
+    });
+}
+
+fn take_cached(path: &Path, access: Access) -> Option<CachedFile> {
+    OPEN_FILE.with(|slot| {
+        let entry = slot.borrow_mut().take()?;
+        (entry.path == path && entry.access == access).then_some(entry)
+    })
+}
+
+fn store_cached(entry: CachedFile) {
+    OPEN_FILE.with(|slot| {
+        *slot.borrow_mut() = Some(entry);
+    });
+}
+
 /// Reads at most `length` bytes from `offset`, never more than one record can carry.
 ///
 /// A request built inside the guest could ask for more than the outcome can encode, so the
@@ -35,15 +77,20 @@ const OPEN_FLAGS: libc::c_int = libc::O_NONBLOCK | libc::O_NOCTTY;
 /// workload can shorten a file between the two calls; in each case a size-derived flag either
 /// cut the file short or promised bytes that never came, which the host treats as a broken peer.
 pub(super) fn read(path: &Path, offset: u64, length: u32) -> FileOutcome {
-    let mut file = match regular(OpenOptions::new().read(true), path) {
-        Ok(file) => file,
-        Err(outcome) => return outcome,
+    let (mut file, mut size, cursor, from_cache) = if offset > 0
+        && let Some(cached) = take_cached(path, Access::Read)
+    {
+        (cached.file, cached.size, cached.cursor, true)
+    } else {
+        invalidate_cache();
+        match regular(OpenOptions::new().read(true), path) {
+            Ok((file, size)) => (file, size, 0, false),
+            Err(outcome) => return outcome,
+        }
     };
-    let size = match file.metadata() {
-        Ok(metadata) => metadata.len(),
-        Err(error) => return failure::failed(&error),
-    };
-    if let Err(error) = file.seek(SeekFrom::Start(offset)) {
+    if offset != cursor
+        && let Err(error) = file.seek(SeekFrom::Start(offset))
+    {
         return failure::failed(&error);
     }
     let wanted = usize::try_from(length)
@@ -56,10 +103,27 @@ pub(super) fn read(path: &Path, offset: u64, length: u32) -> FileOutcome {
     };
     bytes.resize(filled, 0);
     let reached = offset.saturating_add(u64::try_from(filled).unwrap_or(u64::MAX));
+    if from_cache
+        && filled == wanted
+        && (size > 0 || wanted == 0)
+        && reached >= size
+        && let Ok(metadata) = file.metadata()
+    {
+        size = metadata.len();
+    }
     // `fill` stops short only when a read returned nothing, which is the end itself. A read that
     // filled the buffer exactly cannot tell, so a size that is really reported settles it and
     // saves the caller one empty round trip; a file that reports none is simply asked again.
     let end = filled < wanted || ((size > 0 || wanted == 0) && reached >= size);
+    if !end && size > 0 {
+        store_cached(CachedFile {
+            path: path.to_path_buf(),
+            access: Access::Read,
+            file,
+            size,
+            cursor: reached,
+        });
+    }
     FileOutcome::Read {
         bytes: bytes.into_boxed_slice(),
         end,
@@ -78,19 +142,41 @@ pub(super) fn write(
     shorten: bool,
     bytes: &[u8],
 ) -> FileOutcome {
-    let mut file = match regular(OpenOptions::new().write(true).create(create), path) {
-        Ok(file) => file,
-        Err(outcome) => return outcome,
+    let (mut file, cursor) = if !create
+        && !bytes.is_empty()
+        && offset > 0
+        && let Some(cached) = take_cached(path, Access::Write)
+    {
+        (cached.file, cached.cursor)
+    } else {
+        invalidate_cache();
+        match regular(OpenOptions::new().write(true).create(create), path) {
+            Ok((file, _)) => (file, 0),
+            Err(outcome) => return outcome,
+        }
     };
-    if let Err(error) = file.seek(SeekFrom::Start(offset)) {
+    if offset != cursor
+        && let Err(error) = file.seek(SeekFrom::Start(offset))
+    {
         return failure::failed(&error);
     }
     if let Err(error) = file.write_all(bytes) {
         return failure::failed(&error);
     }
     let written = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-    if shorten && let Err(error) = file.set_len(offset.saturating_add(written)) {
-        return failure::failed(&error);
+    let reached = offset.saturating_add(written);
+    if shorten {
+        if let Err(error) = file.set_len(reached) {
+            return failure::failed(&error);
+        }
+    } else if !bytes.is_empty() {
+        store_cached(CachedFile {
+            path: path.to_path_buf(),
+            access: Access::Write,
+            file,
+            size: 0,
+            cursor: reached,
+        });
     }
     FileOutcome::Written { bytes: written }
 }
@@ -101,7 +187,7 @@ pub(super) fn write(
 /// is then read or written, whatever a workload renames into place meanwhile. Opening a
 /// directory for reading succeeds and only the read fails, so the check also names that cause
 /// instead of letting the read report it as an unclassified failure.
-fn regular(options: &mut OpenOptions, path: &Path) -> Result<File, FileOutcome> {
+fn regular(options: &mut OpenOptions, path: &Path) -> Result<(File, u64), FileOutcome> {
     let file = options
         .custom_flags(OPEN_FLAGS)
         .open(path)
@@ -111,7 +197,7 @@ fn regular(options: &mut OpenOptions, path: &Path) -> Result<File, FileOutcome> 
             _ => failure::failed(&error),
         })?;
     match file.metadata() {
-        Ok(metadata) if metadata.is_file() => Ok(file),
+        Ok(metadata) if metadata.is_file() => Ok((file, metadata.len())),
         Ok(_) => Err(FileOutcome::Failed(FileFailure::WrongKind)),
         Err(error) => Err(failure::failed(&error)),
     }

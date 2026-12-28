@@ -64,23 +64,27 @@ impl Staged {
         target: GuestPath,
         mode: Option<u32>,
     ) -> Result<Self, Stop> {
-        let (publish, usual) = match stat(guest, &target) {
+        let (publish, usual, parent_exists) = match stat(guest, &target) {
             Ok(found) => match found.kind {
                 FileKind::File if mode.unwrap_or(found.mode) & READABLE_FOR_ALL == 0 => {
-                    (Publish::Through(mode), COPIED_MODE)
+                    (Publish::Through(mode), COPIED_MODE, true)
                 }
-                FileKind::File => (Publish::Rename, found.mode),
+                FileKind::File => (Publish::Rename, found.mode, true),
                 FileKind::Directory => return Err(Stop::Refused(FileRefusal::WrongKind)),
                 // A link, or a device or the like, which the guest refuses to open as a file.
                 FileKind::Other => {
                     open_for_writing(guest, &target)?;
-                    (Publish::Through(mode), COPIED_MODE)
+                    (Publish::Through(mode), COPIED_MODE, true)
                 }
             },
-            Err(Stop::Refused(FileRefusal::NotFound)) => (Publish::Rename, DEFAULT_FILE_MODE),
+            Err(Stop::Refused(FileRefusal::NotFound)) => {
+                (Publish::Rename, DEFAULT_FILE_MODE, false)
+            }
             Err(stop) => return Err(stop),
         };
-        make_directory(guest, &target.parent())?;
+        if !parent_exists {
+            make_directory(guest, &target.parent())?;
+        }
         Ok(Self {
             temporary: target.sibling(&temporary_name()),
             target,
@@ -96,6 +100,16 @@ impl Staged {
         if bytes.is_empty() {
             return Ok(());
         }
+        if !self.made && self.mode & READABLE_FOR_ALL != 0 {
+            // World-readable files need no private pre-create step: create and write the first
+            // transfer in one guest call, then adjust the mode only when it differs from 0o644.
+            write_ranges(guest, &self.temporary, &mut self.written, bytes, true)?;
+            if self.mode != DEFAULT_FILE_MODE {
+                set_mode(guest, &self.temporary, self.mode)?;
+            }
+            self.made = true;
+            return Ok(());
+        }
         self.make(guest)?;
         write_ranges(guest, &self.temporary, &mut self.written, bytes, false)
     }
@@ -106,7 +120,9 @@ impl Staged {
     pub(crate) fn make(&mut self, guest: &mut dyn GuestFiles) -> Result<(), Stop> {
         if !self.made {
             write_ranges(guest, &self.temporary, &mut self.written, &[], true)?;
-            set_mode(guest, &self.temporary, self.mode)?;
+            if self.mode != DEFAULT_FILE_MODE {
+                set_mode(guest, &self.temporary, self.mode)?;
+            }
             self.made = true;
         }
         Ok(())
