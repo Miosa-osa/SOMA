@@ -14,6 +14,7 @@ use crate::{
         config::LaunchConfig,
         ids::SandboxId,
         journal::{Entry, Journal, Size},
+        principal::PlanLimits,
         sandboxes::{Reservation, Sandboxes},
     },
 };
@@ -35,6 +36,7 @@ pub(super) struct Forking {
     pub(super) destination: SandboxId,
     /// The shape the caller stated.
     pub(super) shape: Option<MachineShape>,
+    pub(super) plan: PlanLimits,
 }
 
 impl Forking {
@@ -50,6 +52,12 @@ impl Forking {
             Ok(shape) => shape.unwrap_or_else(|| self.launch.shape.clone()),
             Err(refused) => return refused,
         };
+        // A fork sent again names a sandbox that is already there.
+        if self.reservation.is_some()
+            && let Err(refused) = self.plan.admit(&shape)
+        {
+            return Response::new(refused.status, refused.body());
+        }
         let size = Size::of(&shape);
         let launch = LaunchMachineRequest::new(operation, instance, image.clone(), shape)
             .with_ephemeral_writeback(self.launch.ephemeral_writeback)

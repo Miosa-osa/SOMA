@@ -141,6 +141,9 @@ impl Runner {
             self.config.shell_free_exec,
         )
         .map_err(|error| Box::new(RunnerResponse::platform(&error)))?;
+        let plan = principal.tenant.policy.plan;
+        plan.admit(&params.shape)
+            .map_err(|error| Box::new(RunnerResponse::platform(&error)))?;
         // A create that runs a command is an exec as well, as it is on the control plane.
         if params.run.is_some() {
             self.scoped(principal, EXEC_SCOPE)?;

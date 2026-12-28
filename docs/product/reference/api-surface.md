@@ -90,6 +90,11 @@ An open tunnel is held to its key as a new one is: about a second after the runn
 A key feed that is late or disconnected closes none.
 Before, a tunnel stayed open for as long as its sandbox ran ([ADR 0035](../../engineering/adr/0035-tenancy-metering-and-observability.md)).
 
+A `tenant_policy` feed event may carry `max_cpu_count` and `max_memory_mb`, the most one sandbox of the tenant may have.
+A create, a new fork or a resize that asks for more receives `403` with the platform error code `PLAN_LIMIT_EXCEEDED` and `details` naming the `field` and its `limit`.
+An absent or null field is no limit, so a control plane that sends neither gets the behavior from before they existed.
+Sandboxes that already run and restores are not refused, so a tenant whose plan became smaller keeps its data in reach.
+
 A create's `project_id` must be a hyphenated UUID, and anything else receives `400 INVALID_PARAM`.
 A key scoped to one entry that names no project has its sandbox placed in that entry, which confines the sandbox to the keys whose scope holds it.
 The placed entry is not a project: the journal's `project_id` carries only a project the create named, and is null for a create that named none.

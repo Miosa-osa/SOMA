@@ -49,6 +49,7 @@ mod outcome;
 mod outcome_tests;
 mod params;
 mod pause;
+mod plan;
 #[cfg(test)]
 mod project_scope_tests;
 mod ready;

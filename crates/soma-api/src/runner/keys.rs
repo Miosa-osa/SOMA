@@ -7,7 +7,7 @@ use std::{
 use sha2::{Digest, Sha256};
 
 pub use crate::runner::principal::{
-    Joined, KeyRecord, Principal, Projects, Refusal, Scopes, Tenant, TenantPolicy,
+    Joined, KeyRecord, PlanLimits, Principal, Projects, Refusal, Scopes, Tenant, TenantPolicy,
 };
 use entries::Entries;
 use follow::{Basis, Staging};
@@ -131,6 +131,7 @@ impl KeyTable {
                 max_concurrent_share,
                 default_timeout_s,
                 max_lifetime_s,
+                plan,
                 ..
             } => {
                 let policy = TenantPolicy {
@@ -139,6 +140,7 @@ impl KeyTable {
                     max_concurrent_share: *max_concurrent_share,
                     default_timeout_seconds: *default_timeout_s,
                     max_lifetime_seconds: *max_lifetime_s,
+                    plan: *plan,
                 };
                 let counter = state.counter(tenant_id);
                 let tenant = Arc::new(Tenant::new(policy, counter));

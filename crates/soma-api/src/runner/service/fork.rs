@@ -124,6 +124,7 @@ impl Runner {
             checkpoint_id,
             destination,
             shape: stated,
+            plan: principal.tenant.policy.plan,
         };
         let result = backend
             .call(move |facade| forking.run(facade, op_id, instance, image, owner))
