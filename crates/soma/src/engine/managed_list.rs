@@ -221,4 +221,17 @@ impl UnreadableRecord {
     pub const fn kind(&self) -> StateStoreFailureKind {
         self.kind
     }
+
+    /// [`Self::kind`] as the stable word every surface reports it by.
+    #[must_use]
+    pub const fn reason(&self) -> &'static str {
+        match self.kind {
+            StateStoreFailureKind::InvalidRecord => "invalid_record",
+            StateStoreFailureKind::Corrupt => "corrupt",
+            StateStoreFailureKind::UnsupportedVersion => "unsupported_version",
+            StateStoreFailureKind::Conflict => "conflict",
+            StateStoreFailureKind::Unavailable => "unavailable",
+            StateStoreFailureKind::CapacityExceeded => "capacity_exceeded",
+        }
+    }
 }

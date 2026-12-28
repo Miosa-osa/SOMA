@@ -142,11 +142,11 @@ fn dispatch(
             instance_id,
             request,
         } => resize(runtime, command, instance_id, request),
-        PreparedOperation::List => match runtime.list_machines() {
-            Ok(entries) => Execution {
+        PreparedOperation::List => match runtime.list_machines_reporting_unreadable() {
+            Ok(listing) => Execution {
                 response: Response::success(
                     command,
-                    ResultBody::List(SandboxListReport::new(&entries)),
+                    ResultBody::List(SandboxListReport::new(&listing)),
                 ),
                 exit: ProcessExit::Success,
             },

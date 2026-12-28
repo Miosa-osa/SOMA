@@ -143,21 +143,10 @@ impl SandboxListReport {
             .iter()
             .map(|record| UnreadableListEntry {
                 instance_id: record.instance_id().clone(),
-                reason: unreadable_reason(record.kind()),
+                reason: record.reason(),
             })
             .collect();
         report
-    }
-}
-
-const fn unreadable_reason(kind: soma::StateStoreFailureKind) -> &'static str {
-    match kind {
-        soma::StateStoreFailureKind::InvalidRecord => "invalid_record",
-        soma::StateStoreFailureKind::Corrupt => "corrupt",
-        soma::StateStoreFailureKind::UnsupportedVersion => "unsupported_version",
-        soma::StateStoreFailureKind::Conflict => "conflict",
-        soma::StateStoreFailureKind::Unavailable => "unavailable",
-        soma::StateStoreFailureKind::CapacityExceeded => "capacity_exceeded",
     }
 }
 

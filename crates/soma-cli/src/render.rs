@@ -115,6 +115,14 @@ fn render_human(
                     entry.host
                 )?;
             }
+            for record in &report.unreadable {
+                writeln!(
+                    stderr,
+                    "soma: the record of sandbox {} cannot be read: {}",
+                    record.instance_id.as_str(),
+                    record.reason
+                )?;
+            }
             Ok(())
         }
         None => render_failure(response, stderr),
