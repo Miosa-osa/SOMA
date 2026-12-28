@@ -35,6 +35,9 @@ pub fn shard_name(index: usize) -> String {
 
 /// Creates every shard directory under `root`.
 ///
+/// A root that is not there yet is created for its owner alone, because a head is vouched for
+/// only under a root nobody else can enter. One that exists keeps the mode its operator gave it.
+///
 /// Idempotent, so an operator can run it before a cohort and a launcher can call it on a root
 /// that is already prepared.
 ///
@@ -44,7 +47,7 @@ pub fn shard_name(index: usize) -> String {
 pub fn create_shards(root: &Path, shards: NonZeroUsize) -> io::Result<()> {
     let shards = clamp(shards);
     for index in 0..shards {
-        std::fs::create_dir_all(root.join(shard_name(index)))?;
+        create_in_head_root(&root.join(shard_name(index)))?;
     }
     Ok(())
 }
@@ -68,6 +71,29 @@ pub fn open_shard(root: &Path, shards: NonZeroUsize) -> io::Result<File> {
         }
         Err(error) => Err(error),
     }
+}
+
+/// Creates `directory`, and the head root holding it for its owner alone when that is new.
+///
+/// # Errors
+///
+/// Returns the first directory that could not be created.
+pub fn create_in_head_root(directory: &Path) -> io::Result<()> {
+    if let Some(root) = directory.parent() {
+        if let Some(parent) = root.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        #[cfg_attr(not(unix), allow(unused_mut, reason = "only unix has a mode to set"))]
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        match builder.create(root) {
+            // It was there, or a concurrent launcher made it first.
+            Err(_) if root.is_dir() => {}
+            made => made?,
+        }
+    }
+    std::fs::create_dir_all(directory)
 }
 
 fn clamp(shards: NonZeroUsize) -> usize {
@@ -102,6 +128,29 @@ pub(crate) fn process_offset() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_root_is_private_and_an_existing_one_keeps_its_mode() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let mode = |path: &Path| {
+            let metadata = std::fs::metadata(path).expect("metadata");
+            metadata.permissions().mode() & 0o777
+        };
+        let temporary = tempfile::tempdir().expect("temporary directory");
+        let shards = NonZeroUsize::new(2).expect("nonzero");
+
+        let new = temporary.path().join("state").join("heads");
+        open_shard(&new, shards).expect("a new root");
+        assert_eq!(mode(&new), 0o700);
+
+        let shared = temporary.path().join("shared");
+        std::fs::create_dir(&shared).expect("create");
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o750)).expect("mode");
+        open_shard(&shared, shards).expect("an existing root");
+        assert_eq!(mode(&shared), 0o750);
+    }
 
     #[test]
     fn creates_every_shard_and_is_idempotent() {

@@ -96,7 +96,7 @@ fn create_empty(path: &Path, size_class_gib: u32, reserve: u64) -> Result<(), Ba
 /// `bytes` free.
 fn require_room(path: &Path, bytes: u64) -> Result<(), BackendFailureKind> {
     let directory = path.parent().ok_or(BackendFailureKind::Unavailable)?;
-    std::fs::create_dir_all(directory).map_err(unwritten)?;
+    soma_storage::create_in_head_root(directory).map_err(unwritten)?;
     let disk = rustix::fs::statvfs(directory).map_err(unavailable)?;
     if disk.f_bavail.saturating_mul(disk.f_frsize) < bytes {
         return Err(BackendFailureKind::CapacityExhausted);

@@ -74,7 +74,7 @@ pub use reconcile::{Disposition, ReconcileReport};
 #[cfg(unix)]
 pub use release::{ReleaseError, ReleaseOutcome};
 #[cfg(unix)]
-pub use shard::{DEFAULT_HEAD_SHARDS, create_shards, open_shard};
+pub use shard::{DEFAULT_HEAD_SHARDS, create_in_head_root, create_shards, open_shard};
 
 #[cfg(target_os = "linux")]
 pub use clone::{CloneError, ClonePhases, ClonedHead, Durability, clone_head, clone_head_timed};
