@@ -5,6 +5,7 @@ use soma_local::{LocalRuntime, LocalRuntimeConfig, MachineHosting};
 use crate::{
     cli::BackendSelection,
     exit::ProcessExit,
+    interrupt,
     model::{FileReport, InspectionReport, PtyReport, Response, ResultBody, SandboxListReport},
     request::PreparedOperation,
 };
@@ -64,12 +65,28 @@ fn dispatch(
         PreparedOperation::Run {
             instance_id,
             request,
-        } => match runtime.run(request) {
-            Ok(outcome) => {
-                command_success(command, instance_id, outcome.receipt(), outcome.output())
+        } => {
+            // The machine of another backend is held by this process and ends with it, but a
+            // container belongs to its daemon and stays until it is removed.
+            if runtime.backend_kind() == soma::BackendKind::DockerContainer {
+                interrupt::watch();
             }
-            Err(failure) => run_failure(command, instance_id, &failure),
-        },
+            match runtime.run(request) {
+                Ok(outcome) => {
+                    command_success(command, instance_id, outcome.receipt(), outcome.output())
+                }
+                Err(failure) => {
+                    let mut execution = run_failure(command, instance_id, &failure);
+                    // A container that may still be there stays the more useful answer.
+                    if execution.exit != ProcessExit::CleanupUncertain
+                        && let Some(exit) = interrupt::exit()
+                    {
+                        execution.exit = exit;
+                    }
+                    execution
+                }
+            }
+        }
         // A launch this process cannot outlive is refused before a machine is built rather than
         // reported ready. The command line hands its instance identity to a caller who will use
         // it from a second process, and on a backend that hosts the machine here there is

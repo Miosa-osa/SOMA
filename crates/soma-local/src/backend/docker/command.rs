@@ -27,6 +27,13 @@ pub(super) fn command_owned(
     process::run(COMMAND, args, timeout, output_limit).unwrap_or_else(|_| process::Result::none())
 }
 
+/// [`command`], but one an interrupt of the run ends.
+pub(super) fn command_interruptible(args: &[&str], timeout: Duration) -> process::Result {
+    let args: Vec<_> = args.iter().map(|value| (*value).to_owned()).collect();
+    process::run_interruptible(COMMAND, &args, timeout, CONTROL_OUTPUT_LIMIT)
+        .unwrap_or_else(|_| process::Result::none())
+}
+
 /// Runs a program that announces its start, allowing it `timeout` from then on.
 pub(super) fn command_announced(
     args: &[String],

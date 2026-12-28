@@ -1447,6 +1447,7 @@ version = "1.0.0-alpha.6"
 dependencies = [
  "base64",
  "clap",
+ "libc",
  "serde",
  "serde_json",
  "soma",

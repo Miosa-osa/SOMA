@@ -113,6 +113,9 @@ impl DockerBackend {
             network_mode,
             image: &prepared.image,
         });
+        if crate::interrupt::raised() {
+            return Err(self.failure(operation, BackendFailureKind::Unavailable));
+        }
         let created = command_owned(&args, CONTROL_TIMEOUT, CONTROL_OUTPUT_LIMIT);
         if !created.succeeded() {
             return Err(self.failure(operation, BackendFailureKind::GuestFailure));
