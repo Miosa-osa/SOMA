@@ -1,19 +1,17 @@
-//! Guest tuning for the large shape, applied before the capture point.
+//! Guest tuning applied before the capture point.
 //!
-//! Machine contract v2 admits eight processors and sixteen gigabytes, which is the shape a build
-//! workload runs in: a package install writes a hundred thousand small files and a typecheck
-//! reads them all back. Three settings turn that from "correct" into "fast", and all three are
-//! guest state, so they are applied at boot and captured with the machine. Every restored
-//! Instance therefore starts already tuned instead of running a tuning script of its own.
+//! Writeback throttling is capped in bytes on every shape of 1 GiB and above so sustained writes
+//! (such as a 256 MiB rootfs benchmark on a 2 GiB machine or a package install on a 16 GiB build
+//! machine) do not stall mid-run under Linux's stock percentage thresholds. Compressed swap
+//! (`zram`) stays gated on [`LARGE_FLOOR_BYTES`] so version 1 machines remain without swap.
+//! All settings are guest state, so they are applied at boot and captured with the machine: every
+//! restored Instance starts already tuned instead of running a tuning script of its own.
 //!
 //! Nothing here is a security boundary and nothing here fails a boot. A guest whose kernel was
 //! built without swap, or whose image carries no `mkswap`, must still start: tuning is a
 //! performance claim, and a machine that refuses to run because it could not make itself faster
 //! has traded a working sandbox for a measurement. So every step reports what it did, and the
 //! report is one console line the boot evidence carries.
-//!
-//! The two sizing steps are gated on [`LARGE_FLOOR_BYTES`], so a version 1 machine is untouched by
-//! them: its writeback thresholds and its swap devices stay exactly what the kernel chose at boot.
 
 #![allow(clippy::module_name_repetitions)]
 
@@ -27,12 +25,13 @@ mod zram;
 pub use hardening::clear_boot_log;
 pub use zram::Zram;
 
-/// The guest RAM above which the large-only sizing steps apply.
+/// The guest RAM above which the writeback byte cap applies (every 1 GiB+ shape).
 ///
-/// Machine contract v1 caps RAM at 3 GiB (`ram-max=3221225472`) and contract v2 raises that to
-/// 16 GiB, so a machine whose total memory is above the version 1 ceiling can only be a version 2
-/// machine. This is the contract expressed as the one number the guest can read for itself, which
-/// keeps a version 1 machine on exactly the kernel defaults it has always run with.
+/// A 1 GiB machine reports roughly 960 MiB of `MemTotal` and a 2 GiB machine roughly 1.96 GiB;
+/// gating above 768 MiB tunes 1 GiB+ shapes while leaving 256-512 MiB test boxes on defaults.
+pub const WRITEBACK_FLOOR_BYTES: u64 = 768 * 1024 * 1024;
+
+/// The guest RAM above which the large-only zram swap device applies (contract v2, > 3 GiB).
 pub const LARGE_FLOOR_BYTES: u64 = 3 * 1024 * 1024 * 1024;
 
 /// The writeback cap never exceeds this, however much RAM the machine has.
@@ -97,7 +96,13 @@ pub const fn zram_bytes(total_bytes: u64) -> u64 {
     total_bytes / ZRAM_DIVISOR
 }
 
-/// Whether the large-only sizing steps apply to a machine with `total_bytes` of RAM.
+/// Whether the writeback byte cap applies to a machine with `total_bytes` of RAM.
+#[must_use]
+pub const fn writeback_applies(total_bytes: u64) -> bool {
+    total_bytes > WRITEBACK_FLOOR_BYTES
+}
+
+/// Whether the large-only zram step applies to a machine with `total_bytes` of RAM.
 #[must_use]
 pub const fn sizing_applies(total_bytes: u64) -> bool {
     total_bytes > LARGE_FLOOR_BYTES
@@ -125,9 +130,14 @@ impl fmt::Display for Report {
                 hosts,
             );
         }
+        let kind = if matches!(self.zram, Zram::NotApplicable) {
+            "writeback"
+        } else {
+            "large"
+        };
         write!(
             formatter,
-            "tune=large ram={} dirty_bytes={} dirty_background_bytes={} dirty_expire_centisecs={} zram={} lockdown={} hosts={}",
+            "tune={kind} ram={} dirty_bytes={} dirty_background_bytes={} dirty_expire_centisecs={} zram={} lockdown={} hosts={}",
             self.total_bytes,
             self.cap_bytes,
             dirty_background(self.cap_bytes),
@@ -169,7 +179,7 @@ pub fn apply() -> Report {
     let lockdown = hardening::lockdown().err();
     let hosts = hardening::ensure_localhost().err();
     block::tune_virtio_queues();
-    if !sizing_applies(total_bytes) {
+    if !writeback_applies(total_bytes) {
         return Report {
             total_bytes,
             cap_bytes: 0,
@@ -178,9 +188,11 @@ pub fn apply() -> Report {
             hosts,
         };
     }
-    let cap_bytes = dirty_cap(nominal_ram_bytes(total_bytes));
+    let nominal = nominal_ram_bytes(total_bytes);
+    let cap_bytes = dirty_cap(nominal);
     let zram = match writeback::apply(cap_bytes) {
-        Ok(()) => zram::enable(zram_bytes(nominal_ram_bytes(total_bytes))),
+        Ok(()) if sizing_applies(total_bytes) => zram::enable(zram_bytes(nominal)),
+        Ok(()) => Zram::NotApplicable,
         Err(reason) => Zram::Failed(reason),
     };
     Report {
@@ -207,6 +219,7 @@ mod tests {
     #[test]
     fn the_writeback_cap_is_a_quarter_of_ram_with_a_four_gigabyte_ceiling() {
         assert_eq!(dirty_cap(GIB), 256 * 1024 * 1024);
+        assert_eq!(dirty_cap(2 * GIB), 512 * 1024 * 1024);
         assert_eq!(dirty_cap(16 * GIB), DIRTY_CAP_CEILING_BYTES);
         assert_eq!(dirty_cap(64 * GIB), DIRTY_CAP_CEILING_BYTES);
     }
@@ -214,6 +227,7 @@ mod tests {
     #[test]
     fn the_background_threshold_is_three_quarters_of_the_cap() {
         assert_eq!(dirty_background(DIRTY_CAP_CEILING_BYTES), 3 * GIB);
+        assert_eq!(dirty_background(dirty_cap(2 * GIB)), 384 * 1024 * 1024);
         assert_eq!(dirty_background(dirty_cap(GIB)), 192 * 1024 * 1024);
     }
 
@@ -224,9 +238,15 @@ mod tests {
     }
 
     #[test]
-    fn the_sizing_steps_are_gated_on_the_version_one_memory_ceiling() {
-        // 3 GiB is machine contract v1's `ram-max`; a machine above it can only be v2.
+    fn writeback_applies_from_one_gib_while_zram_stays_gated_above_three_gib() {
+        assert!(!writeback_applies(256 * 1024 * 1024));
+        assert!(!writeback_applies(512 * 1024 * 1024));
+        assert!(!writeback_applies(WRITEBACK_FLOOR_BYTES));
+        assert!(writeback_applies(960 * 1024 * 1024));
+        assert!(writeback_applies(2 * GIB - 40 * 1024 * 1024));
+        // 3 GiB is machine contract v1's `ram-max`; zram stays gated on v2 shapes above it.
         assert!(!sizing_applies(256 * 1024 * 1024));
+        assert!(!sizing_applies(2 * GIB));
         assert!(!sizing_applies(3 * GIB));
         assert!(sizing_applies(3 * GIB + 1));
         assert!(sizing_applies(16 * GIB));
@@ -234,33 +254,43 @@ mod tests {
 
     #[test]
     fn the_report_names_every_step_and_the_gate() {
-        let large = Report {
-            total_bytes: 16 * GIB,
-            cap_bytes: dirty_cap(16 * GIB),
-            zram: Zram::Enabled(4 * GIB),
-            lockdown: None,
-            hosts: None,
+        let report = |total_bytes, cap_bytes, zram| {
+            Report {
+                total_bytes,
+                cap_bytes,
+                zram,
+                lockdown: None,
+                hosts: None,
+            }
+            .to_string()
+        };
+        let large = report(16 * GIB, dirty_cap(16 * GIB), Zram::Enabled(4 * GIB));
+        for needle in [
+            "tune=large",
+            "dirty_bytes=4294967296",
+            "dirty_background_bytes=3221225472",
+            "dirty_expire_centisecs=360000",
+            "zram=enabled:4294967296",
+            "lockdown=ok",
+            "hosts=ok",
+        ] {
+            assert!(large.contains(needle), "{large}");
         }
-        .to_string();
-        assert!(large.contains("dirty_bytes=4294967296"), "{large}");
-        assert!(
-            large.contains("dirty_background_bytes=3221225472"),
-            "{large}"
-        );
-        assert!(large.contains("dirty_expire_centisecs=360000"), "{large}");
-        assert!(large.contains("zram=enabled:4294967296"), "{large}");
-        assert!(large.contains("lockdown=ok"), "{large}");
-        assert!(large.contains("hosts=ok"), "{large}");
 
-        let small = Report {
-            total_bytes: 256 * 1024 * 1024,
-            cap_bytes: 0,
-            zram: Zram::NotApplicable,
-            lockdown: None,
-            hosts: None,
+        let medium = report(2 * GIB, dirty_cap(2 * GIB), Zram::NotApplicable);
+        for needle in [
+            "tune=writeback",
+            "dirty_bytes=536870912",
+            "dirty_background_bytes=402653184",
+            "zram=n/a",
+        ] {
+            assert!(medium.contains(needle), "{medium}");
         }
-        .to_string();
-        assert!(small.contains("tune=none"), "{small}");
-        assert!(!small.contains("dirty_bytes"), "{small}");
+
+        let small = report(256 * 1024 * 1024, 0, Zram::NotApplicable);
+        assert!(
+            small.contains("tune=none") && !small.contains("dirty_bytes"),
+            "{small}"
+        );
     }
 }
