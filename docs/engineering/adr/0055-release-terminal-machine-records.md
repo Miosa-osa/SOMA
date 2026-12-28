@@ -43,6 +43,7 @@ The loopback service accepts a caller's operation and Instance identities, so a 
 3. The retention rule: a terminal record is released once it has been terminal for ten minutes, counted from the first sweep that saw it terminal.
    `soma-api` sweeps every minute on its own thread, whether or not the runner is configured, with facades leased from the request pool: one lease for the census and one per 256 releases, and a pool with nothing to lend skips the sweep.
    A record left by an earlier process is first seen by the new process's first sweep, so after a restart it is released ten minutes later rather than at once.
+   An identity that was launched and ended again starts a new window, also when no sweep ran in between: the census states the revision of each terminal record, and a sweep counts a record only from when it first saw that revision.
    One rule decides about the tenant recorded as a sandbox's owner: the owner is given back when no request holds the identity, no record of the sandbox is left, and no volume of that tenant is bound to the identity.
    Any record keeps the owner, also that of a destroyed sandbox or of a launch that failed, so a repeated destroy still replays its receipt to its tenant.
    Another tenant that names such an identity is refused for as long as the record stays, where before the owner of a failed launch was given back at once although its record stayed.

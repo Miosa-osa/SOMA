@@ -13,7 +13,9 @@
 //! A release removes a record only when it is terminal at the revision that was read, so a live
 //! record, or one that moved since it was judged, is never taken.
 
-use crate::{Backend, InstanceId, OperationKind, StateStore};
+use std::collections::BTreeMap;
+
+use crate::{Backend, InstanceId, OperationKind, StateRevision, StateStore};
 
 use super::{
     Engine, ManagedFailure,
@@ -28,13 +30,34 @@ use super::{
 pub struct TerminalCensus {
     records: usize,
     terminal: Vec<InstanceId>,
+    revisions: BTreeMap<InstanceId, StateRevision>,
 }
 
 impl TerminalCensus {
     /// Builds a census, for a facade that keeps its records somewhere other than this engine.
     #[must_use]
     pub const fn new(records: usize, terminal: Vec<InstanceId>) -> Self {
-        Self { records, terminal }
+        Self {
+            records,
+            terminal,
+            revisions: BTreeMap::new(),
+        }
+    }
+
+    /// States the revision a terminal record was read at.
+    #[must_use]
+    pub fn with_revision(mut self, instance_id: InstanceId, revision: StateRevision) -> Self {
+        self.revisions.insert(instance_id, revision);
+        self
+    }
+
+    /// The revision the Instance's terminal record was read at, when the census states one.
+    ///
+    /// An Instance that was launched and ended again has a later one, so a caller that remembers
+    /// when it first saw a record terminal can tell the two ends apart.
+    #[must_use]
+    pub fn revision(&self, instance_id: &InstanceId) -> Option<StateRevision> {
+        self.revisions.get(instance_id).copied()
     }
 
     /// Every record the store held, terminal or not, including one that could not be decoded.
@@ -83,14 +106,16 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         let mut census = TerminalCensus::default();
         for instance_id in identities {
             let terminal = match self.load_machine(&instance_id) {
-                Ok(Some(stored)) => matches!(stored.machine.phase, DurablePhase::Terminal { .. }),
+                Ok(Some(stored)) => matches!(stored.machine.phase, DurablePhase::Terminal { .. })
+                    .then_some(stored.revision),
                 // Released between the enumeration and this read, so it is not held any more.
                 Ok(None) => continue,
-                Err(ManagedFailure::StateStore(kind)) if is_unreadable_record(kind) => false,
+                Err(ManagedFailure::StateStore(kind)) if is_unreadable_record(kind) => None,
                 Err(failure) => return Err(failure),
             };
             census.records = census.records.saturating_add(1);
-            if terminal {
+            if let Some(revision) = terminal {
+                census.revisions.insert(instance_id.clone(), revision);
                 census.terminal.push(instance_id);
             }
         }

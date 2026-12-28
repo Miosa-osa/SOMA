@@ -188,6 +188,33 @@ fn a_long_run_of_create_and_destroy_with_release_leaves_the_store_empty() {
     }
 }
 
+/// What tells a sweep that an Instance ended a second time since it last looked.
+#[test]
+fn a_census_states_a_later_revision_once_the_instance_ended_again() {
+    let (backend, _) = TestBackend::new(Mode::Happy);
+    let mut engine = Engine::with_state_store(backend, MemoryStateStore::new());
+    let mut ended = |launch, end| {
+        engine
+            .launch_machine(launch_request(operation(launch), instance()))
+            .expect("launch");
+        engine
+            .destroy_machine(destroy(end, instance()))
+            .expect("destroy");
+        let mut read = || {
+            engine
+                .terminal_census()
+                .expect("census")
+                .revision(&instance())
+        };
+        let revision = read();
+        assert_eq!(revision, read(), "a census changes nothing");
+        revision.expect("ended")
+    };
+
+    let first = ended('1', '2');
+    assert!(ended('3', '4') > first);
+}
+
 /// SOMA#223: a destroyed Instance's identity is free for a new create at once, not only after
 /// the retention sweep released its record.
 #[test]

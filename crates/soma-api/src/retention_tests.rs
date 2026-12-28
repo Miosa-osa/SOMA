@@ -7,14 +7,20 @@ use std::{
     time::{Duration, Instant},
 };
 
-use soma::{InstanceId, MachineRelease, ManagedFailure, StateStoreFailureKind, TerminalCensus};
+use soma::{
+    InstanceId, MachineRelease, ManagedFailure, StateRevision, StateStoreFailureKind,
+    TerminalCensus,
+};
 
 use super::{Retention, Sweep, SweepFailure, TERMINAL_RETENTION, TerminalRecords, sweep};
+
+/// Whether each record is terminal, and its revision.
+type Held = BTreeMap<InstanceId, (bool, StateRevision)>;
 
 /// A durable store reduced to what a sweep reads: each record, and whether it is terminal.
 #[derive(Clone, Default)]
 struct Records {
-    held: Arc<Mutex<BTreeMap<InstanceId, bool>>>,
+    held: Arc<Mutex<Held>>,
     failing_releases: Arc<AtomicUsize>,
     leases: Arc<AtomicUsize>,
 }
@@ -22,10 +28,14 @@ struct Records {
 impl Records {
     fn hold(&self, digit: u32, terminal: bool) -> InstanceId {
         let instance_id = id(digit);
-        self.held
-            .lock()
-            .expect("records")
-            .insert(instance_id.clone(), terminal);
+        let mut held = self.held.lock().expect("records");
+        let revision = held
+            .get(&instance_id)
+            .map_or(Ok(StateRevision::INITIAL), |(_, before)| {
+                StateRevision::new(before.get() + 1)
+            })
+            .expect("revision");
+        held.insert(instance_id.clone(), (terminal, revision));
         instance_id
     }
 
@@ -45,12 +55,13 @@ impl Records {
 impl TerminalRecords for Records {
     fn terminal_census(&mut self) -> Result<TerminalCensus, ManagedFailure> {
         let held = self.held.lock().expect("records");
-        let terminal = held
-            .iter()
-            .filter(|(_, terminal)| **terminal)
-            .map(|(instance_id, _)| instance_id.clone())
-            .collect::<Vec<_>>();
-        Ok(census(held.len(), terminal))
+        let terminal = held.iter().filter(|(_, (terminal, _))| *terminal);
+        let named = terminal.clone().map(|(id, _)| id.clone()).collect();
+        Ok(
+            terminal.fold(census(held.len(), named), |census, (id, (_, revision))| {
+                census.with_revision(id.clone(), *revision)
+            }),
+        )
     }
 
     fn release(&mut self, instance_id: &InstanceId) -> Result<MachineRelease, ManagedFailure> {
@@ -68,8 +79,8 @@ impl TerminalRecords for Records {
         let mut held = self.held.lock().expect("records");
         Ok(match held.get(instance_id) {
             None => MachineRelease::Absent,
-            Some(false) => MachineRelease::Kept,
-            Some(true) => {
+            Some((false, _)) => MachineRelease::Kept,
+            Some((true, _)) => {
                 held.remove(instance_id);
                 MachineRelease::Released
             }
@@ -208,6 +219,29 @@ fn an_identity_released_elsewhere_and_ended_again_starts_a_new_window() {
             .released,
         1
     );
+}
+
+/// No sweep ran while it was up, so none saw it leave the terminal records.
+#[test]
+fn an_identity_launched_and_ended_again_between_two_sweeps_starts_a_new_window() {
+    let records = Records::default();
+    let ended = records.hold(1, true);
+    let mut retention = Retention::new(TERMINAL_RETENTION);
+    let start = Instant::now();
+    let open = records.opener();
+    sweep(&mut retention, &open, start).expect("first end");
+
+    records.hold(1, false);
+    records.hold(1, true);
+    let ended_again = after(start, Duration::from_mins(1));
+    sweep(&mut retention, &open, ended_again).expect("second end");
+
+    let first_window = after(start, TERMINAL_RETENTION);
+    let released = |retention: &mut Retention, now| sweep(retention, &open, now).expect("sweep");
+    assert_eq!(released(&mut retention, first_window).released, 0);
+    assert!(records.holds(&ended), "its last answer may still be asked");
+    let second_window = after(ended_again, TERMINAL_RETENTION);
+    assert_eq!(released(&mut retention, second_window).released, 1);
 }
 
 #[test]
