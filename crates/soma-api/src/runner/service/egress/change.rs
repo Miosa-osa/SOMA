@@ -11,6 +11,7 @@ use soma::InstanceId;
 use soma_local::{EgressSetFailure, EgressSetOutcome, EgressSetRequest};
 
 use crate::{
+    egress::OWED_DENY,
     facade::SandboxFacade,
     runner::{
         ids::SandboxId,
@@ -36,6 +37,21 @@ fn flip(
     match facade.set_egress(instance, request) {
         Ok(outcome) if outcome.open && !request.open => Err(EgressSetFailure::FlipFailed),
         answered => answered,
+    }
+}
+
+/// Records that `id` is owed a deny, due now, unless a window is on record: that one has its own
+/// end.
+pub(super) fn owe_deny(windows: &Windows, id: &SandboxId) {
+    let owed = Window {
+        id: OWED_DENY.to_owned(),
+        dns: false,
+        expires: Instant::now(),
+        opening: false,
+    };
+    if matches!(windows.begin_open(id, owed), Opening::Fresh) {
+        // Due, and not an open in flight.
+        windows.expire_now(id);
     }
 }
 
@@ -135,8 +151,10 @@ impl Change<'_> {
     /// flushes tracked flows each time, and a runner that lost its record still shuts the window.
     pub(super) fn close(&mut self, window_id: &str) -> Result<bool, PlatformError> {
         // Another window's id is not this window's to close.
+        // A deny this runner owes is anyone's.
         if let Some(open) = self.windows.current(self.id)
             && open.id != window_id
+            && open.id != OWED_DENY
         {
             return Err(PlatformError::new(
                 409,
@@ -191,17 +209,23 @@ impl Change<'_> {
     ///
     /// The runner may be serving, so a window on record is one this process opened since: its
     /// open asked the host itself and the sweep owns its end, and it is not denied here.
-    pub(super) fn recover(&mut self) {
+    ///
+    /// Answers whether nothing is left to do: `false` is a deny the host did not confirm, which is
+    /// then on record as owed, so the sweep asks for it again.
+    pub(super) fn recover(&mut self) -> bool {
         if self.windows.current(self.id).is_some() {
-            return;
+            return true;
         }
         if !self.facade.holds_egress_windows() {
             self.windows.not_windowed(self.id);
-            return;
+            return true;
         }
         match self.deny() {
-            Ok(_) | Err(EgressSetFailure::NotWindowed) => {}
-            Err(EgressSetFailure::NotFound) => self.windows.forget(self.id),
+            Ok(_) | Err(EgressSetFailure::NotWindowed) => return true,
+            Err(EgressSetFailure::NotFound) => {
+                self.windows.forget(self.id);
+                return true;
+            }
             Err(EgressSetFailure::FlipFailed) => {
                 self.proven_windowed();
                 eprintln!(
@@ -214,6 +238,8 @@ impl Change<'_> {
                 self.id
             ),
         }
+        owe_deny(self.windows, self.id);
+        false
     }
 
     /// Asks the host to deny, and forgets the window only when the host confirmed, or said the

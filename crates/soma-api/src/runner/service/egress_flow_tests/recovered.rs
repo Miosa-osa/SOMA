@@ -62,10 +62,10 @@ async fn a_sandbox_whose_host_could_not_be_asked_can_still_be_opened() {
 async fn a_sandbox_whose_host_says_it_is_not_windowed_is_refused_and_owed_nothing() {
     let engine = Arc::new(Engine::default());
     let (runner, id) = recovered(&engine, EgressSetFailure::Unavailable).await;
-    let not_windowed = || Err(EgressSetFailure::NotWindowed);
-    script(&engine, vec![not_windowed(), not_windowed()]);
+    // The open asks for the deny that is still owed first, and that answer is all it needs.
+    script(&engine, vec![Err(EgressSetFailure::NotWindowed)]);
 
-    for asked in [3, 3] {
+    for asked in [2, 2] {
         let refused = open(&runner, &id, "w1", 60_000).await;
         assert_eq!(refused.status, 409);
         assert_eq!(body_of(&refused)["error"]["code"], "egress_not_windowed");
@@ -81,6 +81,33 @@ async fn a_sandbox_whose_host_says_it_is_not_windowed_is_refused_and_owed_nothin
         1,
         "the host is not asked again"
     );
+}
+
+/// The timers died with the process before, and the recovery used to ask once and only log a
+/// failure, so the window stayed open until the machine host's own fifteen minutes were over.
+#[tokio::test]
+async fn a_recovered_sandbox_that_did_not_confirm_its_deny_is_asked_again_until_it_does() {
+    for failure in [
+        EgressSetFailure::Unavailable,
+        EgressSetFailure::NotActive,
+        EgressSetFailure::FlipFailed,
+    ] {
+        let engine = Arc::new(Engine::default());
+        let (runner, id) = recovered(&engine, failure).await;
+        let owed = network(&runner, &id).await;
+        assert!(owed["current"].is_null(), "{owed}");
+        assert!(owed["window_id"].is_null(), "{owed}");
+
+        script(&engine, vec![Err(failure)]);
+        swept(&runner).await;
+        assert_eq!(super::calls(&engine).len(), 2, "asked again");
+        swept(&runner).await;
+        assert_eq!(super::calls(&engine).len(), 3, "and until it confirms");
+        swept(&runner).await;
+        assert_eq!(super::calls(&engine).len(), 3, "and not after");
+        let denied = network(&runner, &id).await;
+        assert_eq!(denied["current"]["egress"], "denied");
+    }
 }
 
 /// A recovery that runs while the runner serves adopts every sandbox before it has asked any

@@ -135,7 +135,7 @@ impl Closing {
 
     /// Records how a close of `id` ended: a window still due waits for its retry from a sweep
     /// interval after now.
-    fn ended(&self, id: &SandboxId, settled: bool) {
+    pub(super) fn ended(&self, id: &SandboxId, settled: bool) {
         let mut state = self.lock();
         if settled {
             state.waiting.remove(id);

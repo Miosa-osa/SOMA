@@ -4,9 +4,12 @@ use std::time::{Instant, SystemTime};
 
 use serde_json::{Value, json};
 
-use crate::runner::{
-    clock::iso8601_micros, ids::SandboxId, keys::Principal, public_wire::PlatformError,
-    sandboxes::Held,
+use crate::{
+    egress::OWED_DENY,
+    runner::{
+        clock::iso8601_micros, ids::SandboxId, keys::Principal, public_wire::PlatformError,
+        sandboxes::Held,
+    },
 };
 
 use super::{Runner, RunnerResponse, Timing, forward, wire::json_body};
@@ -30,9 +33,13 @@ impl Runner {
         let windowed = self.windows.is_windowed(&id);
         let base = self.windows.base(&id);
         let window = self.windows.current(&id);
-        let open = window.as_ref().filter(|window| !window.opening);
+        // A deny still owed since a restart is no window of a caller's, and until the host confirms
+        // it nothing is known of what is in force.
+        let owed = window.as_ref().is_some_and(|window| window.id == OWED_DENY);
+        let open = window.as_ref().filter(|window| !window.opening && !owed);
         let current = match (base, open) {
             (None, _) => Value::Null,
+            _ if owed => Value::Null,
             (Some(_), Some(window)) => json!({"egress": "internet", "dns": window.dns}),
             (Some(base), None) => json!({"egress": base, "dns": base != "denied"}),
         };
