@@ -56,7 +56,7 @@ fn unprimed_spares(default_workers: usize, plans: &[host::TargetPlan]) -> usize 
     default_workers.saturating_sub(primed)
 }
 
-/// Applies the desired set at start.
+/// Applies the desired set at start, once the scratch disks of lost machines are gone.
 ///
 /// A persisted set wins over the environment. It is built in the background after start, one
 /// machine at a time, so launches in the first moments can miss until the refill catches up (the
@@ -65,6 +65,8 @@ fn unprimed_spares(default_workers: usize, plans: &[host::TargetPlan]) -> usize 
 /// one that cannot be applied, the environment applies, and a persisted set that could not be
 /// applied is reported instead of being half-applied.
 pub(crate) fn start(state_root: &Path, workers: usize) -> Result<(), BackendFailureKind> {
+    // Before this service launches anything, so no launch of it is making a disk meanwhile.
+    super::scratch_volume::sweep(crate::backend::machine_host_directory(state_root));
     let mut guard = lock();
     guard.state_root = Some(state_root.to_path_buf());
     guard.default_workers = workers;

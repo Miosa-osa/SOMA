@@ -143,6 +143,8 @@ As first built nothing was measured there, so launches went on until the writes 
 The disk is sparse and its size class is not set aside, so machines that are already running can still fill the head directory together.
 A launch that does not stand on a scratch disk removes one that a stopped host of the Instance left, so the presence of the file says what the machine runs on.
 A stop or destroy that finds no host removes the scratch disk too, once it is proven that no host and no jail is left; before, the disk of a killed host stayed in the head directory after its Instance was destroyed.
+The start of the service removes every scratch disk whose machine is gone, because after a reboot the state root may hold no record that a stop or a destroy could name.
+A disk is left alone while its lock is held, while a machine host answers for its Instance, and for two minutes after its last write, after which it is looked at once more.
 
 Limits of the record, stated and not fixed:
 

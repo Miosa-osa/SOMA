@@ -9,7 +9,8 @@
 //! The file belongs to the machine: it is made at launch, made again if a stopped host left it,
 //! kept while the machine's own guest restarts it, and removed with the machine. A launch that
 //! does not stand on it removes one a stopped host left, so the file is there only while the
-//! machine runs on it.
+//! machine runs on it. The file of a machine that was lost with its host is removed at the next
+//! start of the service ([`orphans`]).
 
 use std::fs::OpenOptions;
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
@@ -20,6 +21,9 @@ use soma_generation::generation_manifest::PersistenceBinding;
 
 use super::boot::head::head_root;
 use super::lifecycle::LaunchExtras;
+
+mod orphans;
+pub(super) use orphans::sweep;
 
 /// Free bytes a launch leaves on the head root for the heads and scratch disks already there.
 ///
@@ -174,9 +178,11 @@ fn unavailable<E>(_: E) -> BackendFailureKind {
 }
 
 fn path(instance: &InstanceId) -> PathBuf {
-    head_root()
-        .join("scratch-volumes")
-        .join(format!("{}.img", instance.as_str()))
+    directory().join(format!("{}.img", instance.as_str()))
+}
+
+fn directory() -> PathBuf {
+    head_root().join("scratch-volumes")
 }
 
 #[cfg(test)]
