@@ -70,6 +70,12 @@ impl Sandbox {
         )
     }
 
+    /// Whether the operation sent again is refused as one that already ran.
+    fn already_ran(&mut self, digit: char, limit: u64) -> bool {
+        let again = self.command_with_limit(digit, limit);
+        matches!(again, Err(ManagedFailure::ReplayUnavailable(_)))
+    }
+
     /// Force-destroys the sandbox and returns the receipt.
     fn destroy(&mut self, digit: char) -> Result<soma::ExecutionReceipt, ManagedFailure> {
         self.engine
@@ -167,6 +173,7 @@ fn a_command_the_guest_stopped_at_its_deadline_leaves_the_sandbox_serving() {
             .stdout(),
         b"v22.23.2\n"
     );
+    assert!(sandbox.already_ran('4', 16 * 1024 * 1024));
     sandbox.still_serves_commands();
 }
 
@@ -181,6 +188,7 @@ fn a_command_that_exhausted_its_output_allowance_leaves_the_sandbox_serving() {
         failure.receipt().terminal_status(),
         &TerminalStatus::OutputLimitExceeded
     );
+    assert!(sandbox.already_ran('4', 10));
     sandbox.still_serves_commands();
 }
 
@@ -220,10 +228,7 @@ fn a_signal_ended_command_is_a_completed_command_and_not_a_lost_sandbox() {
         &TerminalStatus::Signaled { signal: None }
     );
     // The result is remembered, so the same command is not run a second time.
-    let replay = sandbox
-        .command('4')
-        .expect_err("the operation was completed");
-    assert!(matches!(replay, ManagedFailure::ReplayUnavailable(_)));
+    assert!(sandbox.already_ran('4', 16 * 1024 * 1024));
     sandbox.command('9').expect("the sandbox is still there");
 }
 

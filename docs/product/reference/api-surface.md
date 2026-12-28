@@ -866,6 +866,7 @@ The longer time itself changed no code and no field, so it is the same whatever 
 
 `413 output_limit` and `504 guest_timeout` on `POST /v1/sandboxes/{instance}/commands` mean the command ran until the guest stopped it.
 The `result` of either refusal is the report a completed command returns, with `execution` reading `output_limit_exceeded` or `timed_out` and `stdout` and `stderr` holding what the command had written.
+The same operation id sent again is answered `409 replay_unavailable` and runs nothing, because the command may have done part of its work; before, it ran a second time.
 Every other refusal of the route has a null `result`.
 `400 workload_rejected` on that route means that the command was refused before a process started, by the host or by the guest, and that the sandbox was kept.
 A `user` the guest does not have is the common cause, and sending the same command again does not help.

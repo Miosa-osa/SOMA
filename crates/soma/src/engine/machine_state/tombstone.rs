@@ -28,11 +28,12 @@ impl ExecutionTombstone {
         })
     }
 
-    /// The tombstone of a command whose end nobody read, on a machine that is kept (ADR 0117).
+    /// The tombstone of a command that ran and left no result, on a machine that is kept: nobody
+    /// read its end (ADR 0117), or the guest stopped it at its deadline or output allowance.
     ///
     /// It says that the operation was sent and must not run again. Its status is the one that
     /// names no cause, a signal nobody could tell, because every build reads that one.
-    pub(in crate::engine) fn interrupted(
+    pub(in crate::engine) fn without_a_result(
         receipt: &ExecutionReceipt,
     ) -> Result<Self, StateStoreFailure> {
         let encoded = serde_json::to_vec(receipt).map_err(|_| corrupt())?;

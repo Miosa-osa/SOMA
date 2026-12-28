@@ -61,7 +61,9 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             CleanupEvidence::not_owned(),
         );
         let mut active = active.clone();
-        active.record_completed(ExecutionTombstone::interrupted(&receipt).map_err(store_failure)?);
+        active.record_completed(
+            ExecutionTombstone::without_a_result(&receipt).map_err(store_failure)?,
+        );
         let machine = durable_with_phase(instance_id, DurablePhase::Active { active });
         let revision = self.persist_machine(stored.revision, &machine)?;
         Ok(VersionedMachine { revision, machine })

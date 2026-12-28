@@ -11,7 +11,7 @@ use super::{
 };
 use crate::engine::{
     Engine, ExecuteMachineRequest, ManagedFailure, RunFailureKind,
-    machine_state::{ActiveMachine, DurablePhase, TerminalBasis},
+    machine_state::{ActiveMachine, DurablePhase, ExecutionTombstone, TerminalBasis},
     managed_receipt::operation_failure,
 };
 
@@ -77,7 +77,9 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             output_evidence,
             evidence,
         );
-        if let Err(failure) = self.settle_machine(request, admission, &receipt, released) {
+        if let Err(failure) =
+            self.settle_machine(request, admission, &receipt, released, disposition)
+        {
             return store_operation_failure(&failure, receipt, output);
         }
         ManagedFailure::operation(operation_failure(kind, receipt, output))
@@ -87,12 +89,15 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
     ///
     /// A released machine gets its terminal phase, with the receipt as the durable record of why.
     /// A kept one goes back to active, which is where it was before the operation was admitted.
+    /// A command that ran until the guest stopped it is remembered there, so a caller that sends
+    /// the operation again is refused a replay and the command never runs twice.
     fn settle_machine(
         &mut self,
         request: &ExecuteMachineRequest,
         admission: ExecutionAdmission,
         receipt: &crate::ExecutionReceipt,
         released: bool,
+        disposition: CommandDisposition,
     ) -> Result<(), ManagedFailure> {
         let phase = if released {
             DurablePhase::Terminal {
@@ -105,8 +110,14 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 receipt: Box::new(receipt.clone()),
             }
         } else {
+            let mut active = admission.active;
+            if disposition == CommandDisposition::StoppedByTheGuest {
+                let tombstone = ExecutionTombstone::without_a_result(receipt)
+                    .map_err(|failure| ManagedFailure::StateStore(failure.kind()))?;
+                active.record_completed(tombstone);
+            }
             DurablePhase::Active {
-                active: Box::new(admission.active),
+                active: Box::new(active),
             }
         };
         let next = durable_with_phase(&request.instance_id, phase);
