@@ -100,6 +100,7 @@ impl KvmBackend {
         if live.windowed {
             return Err(crate::CheckpointFailure::Unsupported);
         }
+        super::super::checkpoint::require_room(instance, operation, live.memory_mib)?;
         self.capture_at_boot_memory(instance, |backend| {
             let live = backend.addressed(instance, NotFound, Unconfirmed)?;
             super::super::checkpoint::perform(

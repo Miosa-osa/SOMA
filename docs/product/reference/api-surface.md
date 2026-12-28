@@ -322,6 +322,7 @@ A request that states an earlier version, or no version, is answered `409 checkp
 `checkpoint_refused` remains for a cause the host does not name, and is the only one of the four that a later attempt may not meet.
 A machine whose holding process was built before 1.18 still answers `checkpoint_refused` for all four.
 The public runner's `POST /api/v1/sandboxes/{id}/checkpoints` takes no version, and answers `409 checkpoint_refused` for all four; for the three named causes `error.details.cause` is `sandbox_paused`, `memory_plugged` or `volume_not_attached`.
+Both routes answer the retryable `503 checkpoint_storage_unavailable`, and capture nothing, while the checkpoint root has less free space than the sandbox's memory and a reserve of 4 GiB; discard a checkpoint first.
 
 `GET /v1/sandboxes/{instance}/checkpoints` answers `instance_id` and `checkpoints`, the receipt of every checkpoint the sandbox has published on this host, ordered by `checkpoint_id`.
 Each entry is the receipt its capture answered, so a caller whose capture request timed out can record or discard what was published.

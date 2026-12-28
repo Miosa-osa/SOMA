@@ -13,7 +13,7 @@ use std::{
 };
 
 use super::{ImportRefusal, PREFIX, stage_names};
-use crate::CheckpointFailure;
+use crate::{CheckpointFailure, backend::kvm::checkpoint::free_bytes};
 
 /// The most imports one host holds open at a time.
 pub(super) const MAX_OPEN_IMPORTS: usize = 16;
@@ -52,9 +52,7 @@ pub(super) fn require_room(root: &Path, length: u64) -> Result<(), ImportRefusal
     if staged.saturating_add(length) > MAX_STAGED_BYTES {
         return Err(ImportRefusal::NoSpace);
     }
-    let fs = rustix::fs::statvfs(root).map_err(|_| CheckpointFailure::Storage)?;
-    let free = fs.f_bavail.saturating_mul(fs.f_frsize);
-    if free < length.saturating_add(FREE_MARGIN_BYTES) {
+    if free_bytes(root)? < length.saturating_add(FREE_MARGIN_BYTES) {
         return Err(ImportRefusal::NoSpace);
     }
     Ok(())
