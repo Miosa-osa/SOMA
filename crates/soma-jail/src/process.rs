@@ -93,6 +93,11 @@ fn observe(
 
 /// Releases the child, waits for `execveat`, and confirms the post-exec status.
 ///
+/// The VMM is already running with its descriptors when this status is read, because the
+/// credentials and the filter it states exist only after the exec. What keeps a VMM that is not
+/// contained from any work is that the caller asks nothing of it before this returns and before
+/// it has admitted the attestation the VMM sends first.
+///
 /// The report pipe reaches EOF when exec closes it, a moment before the kernel commits the
 /// post-exec credentials, so the status read retries briefly until it settles.
 fn release(
@@ -158,6 +163,8 @@ fn died_or(ledger: &mut JailLedger, error: LaunchError) -> LaunchError {
 }
 
 /// Builds the jail around `resources` and returns once the VMM has executed inside it.
+///
+/// The VMM runs from then on. The caller admits its attestation before it sends a request.
 ///
 /// # Errors
 ///
