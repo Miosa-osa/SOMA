@@ -23,7 +23,7 @@
 
 use crate::Error;
 
-use super::wire::Reader;
+use super::{HostLaunchMaterial, wire::Reader};
 
 #[cfg(test)]
 mod tests;
@@ -224,6 +224,19 @@ impl LaunchNetwork {
             && (resolver & mask != subnet.network || subnet.usable_host(resolver))
             && self.time_sample_nanos != 0;
         valid.then_some(()).ok_or(Error::InvalidLaunchNetwork)
+    }
+}
+
+impl HostLaunchMaterial {
+    /// Replaces the wall-clock sample the network was assigned with, which the guest sets its
+    /// clock to, by one taken when the page is about to be delivered. Zero is no valid sample
+    /// and changes nothing.
+    #[must_use]
+    pub const fn with_time_sample(mut self, nanos: u64) -> Self {
+        if nanos != 0 {
+            self.network.time_sample_nanos = nanos;
+        }
+        self
     }
 }
 

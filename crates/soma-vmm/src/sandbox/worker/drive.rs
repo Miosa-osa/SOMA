@@ -18,7 +18,7 @@ use super::super::session::{BOOT_DEADLINE, Request, Response, SessionError};
 use super::activation::open_network;
 use super::commands::serve_commands;
 use super::finish::Ending;
-use super::inputs::LaunchInputs;
+use super::inputs::{LaunchInputs, deliver};
 
 /// Boots a machine from nothing and drives it to Ready, then serves commands.
 pub(super) fn drive_cold(
@@ -28,9 +28,7 @@ pub(super) fn drive_cold(
     requests: &Receiver<Request>,
     responses: &Sender<Response>,
 ) -> Result<Ending, SessionError> {
-    let delivered = inputs
-        .material
-        .deliver_with(|page| sandbox.write_launch_page(page))
+    let delivered = deliver(inputs.material, |page| sandbox.write_launch_page(page))
         .map_err(|_| SessionError::LaunchPage)?;
     sandbox.start().map_err(|_| SessionError::Create)?;
     let repaired = reach_session(sandbox, delivered)?;
@@ -58,9 +56,7 @@ pub fn drive_restored(
 ) -> Result<Ending, SessionError> {
     let (instance, operation, activation) = identity;
     let suspendable = inputs.suspendable;
-    let delivered = inputs
-        .material
-        .deliver_with(|page| restored.resume(page))
+    let delivered = deliver(inputs.material, |page| restored.resume(page))
         .map_err(|_| SessionError::LaunchPage)?;
     let machine = &restored.machine;
     let repaired = reach_session(machine, delivered)?;
