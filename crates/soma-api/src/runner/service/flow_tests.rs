@@ -54,8 +54,7 @@ pub(super) struct Engine {
     pub(super) destroys_held: AtomicUsize,
     /// How many commands reached the facade. A refused command must leave this where it was.
     pub(super) execs: AtomicUsize,
-    /// A refusal the next command gets instead of running, so a test can drive the failure paths
-    /// the engine reports after it has taken an operation.
+    /// The failure the next command reports, as the engine does after it has taken an operation.
     pub(super) exec_refusal: Mutex<Option<BackendFailureKind>>,
     pub(super) listed: Mutex<Vec<SandboxEntry>>,
     /// Suspended sandboxes: only the owner of their checkpoints is still answered for.

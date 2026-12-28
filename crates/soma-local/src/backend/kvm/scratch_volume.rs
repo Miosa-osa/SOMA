@@ -27,8 +27,7 @@ pub(super) use orphans::sweep;
 
 /// Free bytes a launch leaves on the head root for the heads and scratch disks already there.
 ///
-/// They are sparse and grow into the same free space, so on a root below this one more machine
-/// would fail the writes of others. The volume store keeps as much on its own root.
+/// They are sparse and all grow into it. The volume store keeps as much on its own root.
 const HEAD_ROOT_RESERVE: u64 = 1 << 30;
 
 /// Removes a newly created scratch disk if the launch fails before owning the machine.
