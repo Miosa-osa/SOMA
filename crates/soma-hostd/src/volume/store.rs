@@ -8,6 +8,7 @@
 //! the [`VolumeRepair`] seam, whose real implementation invokes `e2fsck` on a real detached file.
 
 use std::{
+    cmp::Ordering,
     fs, io,
     io::Write,
     path::{Path, PathBuf},
@@ -238,13 +239,16 @@ impl DirectoryVolumes {
             {
                 Err(VolumeError::Busy("the volume belongs to another Instance"))
             }
+            // A volume is never resized, so a larger class is not one the attach could give either.
             VolumeState::Attached | VolumeState::Detached => {
-                if request.size_class_gib < sidecar.size_class_gib {
-                    Err(VolumeError::Geometry(
+                match request.size_class_gib.cmp(&sidecar.size_class_gib) {
+                    Ordering::Equal => Ok(()),
+                    Ordering::Less => Err(VolumeError::Geometry(
                         "the requested class is below the volume's own",
-                    ))
-                } else {
-                    Ok(())
+                    )),
+                    Ordering::Greater => Err(VolumeError::Geometry(
+                        "the requested class is above the volume's own",
+                    )),
                 }
             }
         }

@@ -128,3 +128,28 @@ fn a_destroy_naming_another_instance_is_refused_and_changes_nothing() {
     // Nothing is left to protect, so a replay succeeds whoever it names.
     volumes.destroy(volume(1), instance(8)).expect("replays");
 }
+
+#[test]
+fn a_class_above_the_volume_own_is_refused_and_leaves_the_volume_as_it_was() {
+    let (_work, volumes) = store();
+    volumes.attach(&attach(1, 9, 1, 10)).expect("attaches");
+    fs::File::create(volumes.file(volume(1))).expect("volume file");
+    volumes.detach(&detach(1, 9, 2)).expect("detaches");
+    // Also for an Instance that would take the volume over.
+    #[cfg(target_os = "linux")]
+    let asking = [9, 8];
+    #[cfg(not(target_os = "linux"))]
+    let asking = [9];
+    for (operation, instance) in (3..).zip(asking) {
+        assert_eq!(
+            volumes.attach(&attach(1, instance, operation, 20)),
+            Err(VolumeError::Geometry(
+                "the requested class is above the volume's own"
+            ))
+        );
+    }
+    let kept = volumes.inspect(volume(1)).expect("exists");
+    assert_eq!(kept.instance, instance(9));
+    assert_eq!(kept.state, VolumeState::Detached);
+    assert_eq!(kept.size_class_gib, 10);
+}

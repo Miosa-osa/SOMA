@@ -164,10 +164,7 @@ fn exact_workspace<'a>(
         .get(&request.volume)
         .ok_or(VolumeError::Missing("the workspace does not exist"))?;
     DirectoryVolumes::admit(Some(existing), request)?;
-    if existing.size_class_gib != request.size_class_gib
-        || existing.generation != request.generation
-        || existing.tenant != request.tenant
-    {
+    if existing.generation != request.generation || existing.tenant != request.tenant {
         return Err(VolumeError::ChangedIntent);
     }
     Ok(existing)

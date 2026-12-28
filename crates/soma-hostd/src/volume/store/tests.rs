@@ -272,7 +272,7 @@ fn a_live_attach_cannot_change_the_workspace_geometry_or_owner() {
     volumes.attach(&attach(1, 9, 1, 10)).unwrap();
     assert!(matches!(
         volumes.stage_live_attach(&attach(1, 9, 2, 20)),
-        Err(VolumeError::ChangedIntent)
+        Err(VolumeError::Geometry(_))
     ));
     assert!(matches!(
         volumes.stage_live_attach(&attach(1, 8, 3, 10)),

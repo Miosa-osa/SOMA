@@ -18,7 +18,7 @@ pub enum VolumeError {
     RepairRefused(&'static str),
     /// The host has no encrypted data mount, or the volume's key could not be made or removed.
     Encryption(&'static str),
-    /// The requested class is below the volume's own, or its geometry disagrees with its sidecar.
+    /// The requested class is not the volume's own, or its geometry disagrees with its sidecar.
     Geometry(&'static str),
     /// A replay presented a changed intent under an operation that already ran.
     ChangedIntent,
