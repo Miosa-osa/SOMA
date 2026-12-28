@@ -308,6 +308,11 @@ Retry with the same operation ID and request on the same source to address the s
 The source may be active or stopped.
 The request must use the source owner's bearer key and an isolated shape.
 
+A fork, and a restore of a checkpoint, continue the programs that were running when the checkpoint was made.
+The guest refreshes the kernel's random source before the sandbox reports ready, but those programs already run in the moments before that, and in two copies of one checkpoint they can draw the same random values then.
+A program that keeps a random generator of its own, seeded before the checkpoint, repeats its values in every copy until it is seeded again.
+Create keys, tokens and identifiers that must be unique in a process started after the copy reports ready, or have the program seed its generator again then.
+
 
 ## Capture refusals and the list of published checkpoints
 

@@ -27,6 +27,19 @@ The limitation is stated in `crates/soma/src/engine/managed_inspection/executing
 [ADR 0095](0095-terminal-turn-wait-and-stopped-command-output.md) proposes `StateStore::turn_within`, which is that turn, and uses it for terminal calls only.
 Using it in an inspection is still undecided.
 
+### Keep copies of one checkpoint from drawing the same random values
+
+Until the guest agent has refreshed the kernel's random generator, the processes of two forks or restores of one checkpoint can draw the same values ([ADR 0058](0058-resident-checkpoints.md)).
+Decide between two ways to close it.
+A VM generation identifier device lets the guest kernel refresh itself on restore, and needs ACPI in a guest kernel built without it, a new device in the machine contract, and new Generations; its driver also runs on an interrupt, so a short time remains.
+Freezing the customer's processes before every capture, and thawing them after the refresh, leaves no such time, and needs a new guest request and a pause the running source notices at each checkpoint.
+
+### Say in the answer of a suspend that writes were lost
+
+When the host's disk refuses the last writes of a guest that is being suspended, the sandbox is still answered as suspended, and only the host's log says so.
+A guest that acknowledged Suspend cannot be given back, so refusing at that point would destroy the sandbox.
+Decide whether the answer gains a field that says it, which changes a public interface.
+
 ### Narrow the system call filter before the guest runs
 
 A jailed worker narrows its filter only when the broker sends `Seal`, which is after the machine has reported Ready, so the guest first runs under the wide startup filter.
