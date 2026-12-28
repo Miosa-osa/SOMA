@@ -70,7 +70,7 @@ fn a_volume_whose_sidecar_cannot_be_read_is_kept_and_served_to_nobody() {
 /// stopped after it, or an older volume, loses nothing.
 #[test]
 fn opening_takes_back_a_create_that_did_not_end() {
-    for (ended, expected) in [(false, vec!["create", "repair"]), (true, vec!["repair"])] {
+    for (ended, expected) in [(false, vec!["create"]), (true, vec!["repair"])] {
         let directory = tempfile::tempdir().expect("temp dir");
         let volumes = with_repairs(&directory, Box::new(CleanRepair));
         volumes.attach(&attach(1, 9, 1, 10)).expect("attaches");

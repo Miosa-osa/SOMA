@@ -42,13 +42,20 @@ impl Ext4 {
         }
     }
 
-    /// The argument vector one repair runs: a forced check under the automatic policy.
+    /// The argument vector one forced repair runs (`e2fsck -f -p`), for unclean/crash recovery.
     ///
     /// The policy is `-p`, never `-y`: a preen repairs what is unambiguously damaged and leaves
     /// everything else for a human, which is the behavior the repair receipt reports.
     #[must_use]
     pub fn fsck_argv(&self, file: &Path) -> Vec<OsString> {
         vec!["-f".into(), "-p".into(), file.into()]
+    }
+
+    /// The argument vector one clean-reattach check runs (`e2fsck -p`), without forcing a full
+    /// scan on a cleanly detached filesystem.
+    #[must_use]
+    pub fn fsck_clean_argv(&self, file: &Path) -> Vec<OsString> {
+        vec!["-p".into(), file.into()]
     }
 
     /// The argument vector one create runs, on a file the caller has already sized.
@@ -59,8 +66,22 @@ impl Ext4 {
             "-F".into(),
             "-t".into(),
             "ext4".into(),
+            "-E".into(),
+            "lazy_itable_init=1,lazy_journal_init=1,nodiscard".into(),
             file.into(),
         ]
+    }
+
+    fn run_fsck(&self, volume: VolumeId, argv: Vec<OsString>, file: &Path) -> RepairReceipt {
+        // A sealed worker holds this same inode lock for the lifetime of its volume.
+        // Running e2fsck on a mounted guest filesystem would modify it behind the guest's back.
+        let code = tool::check(&self.fsck, argv, file);
+        RepairReceipt::new(
+            volume,
+            outcome_from_exit(code),
+            exit_byte(code),
+            now_nanos(),
+        )
     }
 
     /// Sizes the path for creation, or refuses it because it already holds data.
@@ -135,15 +156,11 @@ impl VolumeRepair for Ext4 {
     }
 
     fn repair(&self, volume: VolumeId, file: &Path) -> RepairReceipt {
-        // A sealed worker holds this same inode lock for the lifetime of its volume.
-        // Running e2fsck on a mounted guest filesystem would modify it behind the guest's back.
-        let code = tool::check(&self.fsck, self.fsck_argv(file), file);
-        RepairReceipt::new(
-            volume,
-            outcome_from_exit(code),
-            exit_byte(code),
-            now_nanos(),
-        )
+        self.run_fsck(volume, self.fsck_argv(file), file)
+    }
+
+    fn repair_clean(&self, volume: VolumeId, file: &Path) -> RepairReceipt {
+        self.run_fsck(volume, self.fsck_clean_argv(file), file)
     }
 }
 
@@ -187,29 +204,32 @@ mod tests {
         let directory = tempfile::tempdir().expect("temp dir");
         let tools = tools(directory.path());
         let file = directory.path().join("volume.img");
-        let argv: Vec<String> = tools
-            .fsck_argv(&file)
-            .into_iter()
-            .map(|argument| argument.to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(
-            argv,
-            vec![
-                "-f".to_owned(),
-                "-p".to_owned(),
-                file.to_string_lossy().into_owned()
-            ]
-        );
+        let to_strings = |args: Vec<OsString>| -> Vec<String> {
+            args.into_iter()
+                .map(|argument| argument.to_string_lossy().into_owned())
+                .collect()
+        };
+        let path_str = file.to_string_lossy().into_owned();
+        let argv = to_strings(tools.fsck_argv(&file));
+        assert_eq!(argv, vec!["-f", "-p", path_str.as_str()]);
         assert!(!argv.iter().any(|argument| argument == "-y"));
 
-        let make: Vec<String> = tools
-            .make_argv(&file)
-            .into_iter()
-            .map(|argument| argument.to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(make[0], "-q");
-        assert!(make.contains(&"-F".to_owned()));
-        assert!(make.contains(&"ext4".to_owned()));
+        let clean = to_strings(tools.fsck_clean_argv(&file));
+        assert_eq!(clean, vec!["-p", path_str.as_str()]);
+
+        let make = to_strings(tools.make_argv(&file));
+        assert_eq!(
+            make,
+            vec![
+                "-q",
+                "-F",
+                "-t",
+                "ext4",
+                "-E",
+                "lazy_itable_init=1,lazy_journal_init=1,nodiscard",
+                path_str.as_str(),
+            ]
+        );
     }
 
     #[test]

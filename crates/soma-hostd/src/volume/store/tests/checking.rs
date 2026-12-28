@@ -80,7 +80,8 @@ fn slow() -> (
 fn a_slow_check_of_one_volume_holds_up_no_request_for_another() {
     let (_work, volumes, begun, end) = slow();
     volumes.attach(&attach(1, 1, 1, 10)).expect("attaches");
-    let checking = asked(&volumes, |volumes| volumes.attach(&attach(2, 2, 2, 10)));
+    volumes.attach(&attach(2, 2, 2, 10)).expect("creates");
+    let checking = asked(&volumes, |volumes| volumes.binding(instance(2)));
     begun.recv_timeout(ANSWERED).expect("the check began");
 
     let owned = asked(&volumes, |volumes| volumes.owned(instance(1)));
@@ -96,18 +97,14 @@ fn a_slow_check_of_one_volume_holds_up_no_request_for_another() {
     others.expect("each is served");
 
     end.send(()).expect("ends");
-    let attached = checking.recv_timeout(ANSWERED).expect("answered");
-    assert_eq!(attached.expect("attaches").volume, volume(2));
+    let bound = checking.recv_timeout(ANSWERED).expect("answered");
+    assert_eq!(bound.expect("binds").volume, volume(2));
 }
 
 #[test]
 fn nothing_reads_or_changes_a_volume_while_it_is_checked() {
     let (_work, volumes, begun, end) = slow();
-    let first = asked(&volumes, |volumes| volumes.attach(&attach(2, 2, 1, 10)));
-    begun.recv_timeout(ANSWERED).expect("the check began");
-    end.send(()).expect("ends");
-    let first = first.recv_timeout(ANSWERED).expect("answered");
-    first.expect("attaches");
+    volumes.attach(&attach(2, 2, 1, 10)).expect("attaches");
 
     let requests: [Request; 5] = [
         |volumes| volumes.owned(instance(2)).map(|_| ()),
@@ -171,6 +168,9 @@ fn a_request_that_waited_too_long_for_a_tool_is_refused_as_busy_and_the_tool_goe
     for held in [2, 9] {
         let (_work, mut volumes, begun, end) = slow();
         Arc::get_mut(&mut volumes).expect("one owner").patience = WATCHED;
+        if held == 2 {
+            volumes.attach(&attach(2, 2, 9, 10)).expect("creates");
+        }
         let hanging = asked(&volumes, move |volumes| {
             volumes.attach(&attach(held, held, 1, 10))
         });
@@ -201,7 +201,8 @@ fn a_volume_a_checkpoint_is_being_copied_to_is_busy_and_not_missing() {
         VolumeId::of_fork(instance(5)).expect("volume")
     }
     let (_work, volumes, begun, end) = slow();
-    let attaching = asked(&volumes, |volumes| volumes.attach(&attach(2, 2, 1, 10)));
+    volumes.attach(&attach(2, 2, 1, 10)).expect("creates");
+    let checking = asked(&volumes, |volumes| volumes.binding(instance(2)));
     begun.recv_timeout(ANSWERED).expect("the check began");
     // The copy waits for the check of its source, as it would for the disk.
     let copying = asked(&volumes, |volumes| {
@@ -228,8 +229,8 @@ fn a_volume_a_checkpoint_is_being_copied_to_is_busy_and_not_missing() {
     }
 
     end.send(()).expect("ends");
-    let attached = attaching.recv_timeout(ANSWERED).expect("answered");
-    attached.expect("attaches");
+    let bound = checking.recv_timeout(ANSWERED).expect("answered");
+    bound.expect("binds");
     // Its checkpoint is of another Generation than the source, so there will be no copy.
     let copied = copying.recv_timeout(ANSWERED).expect("answered");
     assert_eq!(copied.err(), Some(VolumeError::ChangedIntent));

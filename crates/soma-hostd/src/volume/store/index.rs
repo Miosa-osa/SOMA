@@ -125,9 +125,18 @@ pub(super) struct Check<'a> {
 }
 
 impl Check<'_> {
-    /// Checks and repairs the volume's filesystem, however long that takes.
-    pub(super) fn repair(&self, file: &Path) -> Result<RepairReceipt, VolumeError> {
-        let receipt = self.store.repairs.repair(self.volume, file);
+    /// Checks and repairs the volume's filesystem, using fast `e2fsck -p` when cleanly detached
+    /// and forced `e2fsck -f -p` otherwise.
+    pub(super) fn repair_for(
+        &self,
+        file: &Path,
+        clean_detach: bool,
+    ) -> Result<RepairReceipt, VolumeError> {
+        let receipt = if clean_detach {
+            self.store.repairs.repair_clean(self.volume, file)
+        } else {
+            self.store.repairs.repair(self.volume, file)
+        };
         if receipt.is_usable() {
             Ok(receipt)
         } else {

@@ -74,7 +74,7 @@ impl DirectoryVolumes {
         let path = self.file(existing.volume);
         require_unlocked(&path)?;
         let check = state.check(self, existing.volume, existing.instance);
-        let repair = check.repair(&path)?;
+        let repair = check.repair_for(&path, existing.state == VolumeState::Detached)?;
         // The guest writes this file before the attachment is committed. From here on no revision
         // an interrupted restore recorded may still describe the volume, or its reconciliation
         // would take those writes for the restore's own.

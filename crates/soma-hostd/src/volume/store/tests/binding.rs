@@ -48,8 +48,14 @@ fn a_binding_opens_the_volume_attached_to_its_instance_and_reports_this_starts_r
         volumes.inspect(volume(1)).expect("exists").state,
         VolumeState::Detached
     );
+    calls.lock().expect("lock").clear();
     let reattached = volumes.binding(instance(1)).expect("reattaches");
     assert_eq!(reattached.volume, volume(1));
+    assert_eq!(
+        *calls.lock().expect("lock"),
+        vec!["repair_clean"],
+        "a cleanly detached volume runs fast e2fsck -p on start"
+    );
     assert_eq!(
         volumes.inspect(volume(1)).expect("exists").state,
         VolumeState::Attached,

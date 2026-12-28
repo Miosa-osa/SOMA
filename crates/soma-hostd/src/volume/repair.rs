@@ -55,8 +55,16 @@ pub trait VolumeRepair {
         Ok(())
     }
 
-    /// Repairs one volume file and returns the receipt, whatever the outcome.
+    /// Repairs one volume file with a forced check (`e2fsck -f -p`) and returns the receipt.
     fn repair(&self, volume: VolumeId, file: &Path) -> RepairReceipt;
+
+    /// Checks a cleanly detached volume file without forcing a full scan (`e2fsck -p`).
+    ///
+    /// Defaults to [`Self::repair`] so test doubles only implement one method unless they
+    /// distinguish forced crash-recovery repairs from clean reattach checks.
+    fn repair_clean(&self, volume: VolumeId, file: &Path) -> RepairReceipt {
+        self.repair(volume, file)
+    }
 }
 
 /// How one offline repair ended.

@@ -14,8 +14,9 @@ pub(super) use owner::{owned_volume, refusal};
 pub(super) use takeover::require_unlocked;
 
 use super::{
-    AttachOutcome, AttachRequest, DetachOutcome, DetachRequest, DirectoryVolumes, VOLUME_DEVICE,
-    VolumeError, VolumeRecordKind, VolumeSidecar, VolumeState, VolumeStore, fs, now_nanos,
+    AttachOutcome, AttachRequest, DetachOutcome, DetachRequest, DirectoryVolumes, RepairOutcome,
+    RepairReceipt, VOLUME_DEVICE, VolumeError, VolumeRecordKind, VolumeSidecar, VolumeState,
+    VolumeStore, fs, now_nanos,
 };
 use crate::volume::service::VolumeBinding;
 use crate::{InstanceId, VolumeId};
@@ -146,9 +147,11 @@ impl VolumeStore for DirectoryVolumes {
             last_transition_nanos: now_nanos(),
         };
         let file = self.file(request.volume);
-        let exists = existing.is_some();
+        let prior_state = existing.map(|value| value.state);
         let check = state.check(self, request.volume, request.instance);
-        if !exists {
+        let receipt = if let Some(prior) = prior_state {
+            check.repair_for(&file, prior == VolumeState::Detached)?
+        } else {
             self.create_volume(request.volume, &mut sidecar, &file)?;
             // It exists from here on, whatever the rest of this attach answers. One the index did
             // not hold could be neither attached again nor destroyed before a restart.
@@ -156,8 +159,9 @@ impl VolumeStore for DirectoryVolumes {
                 state: VolumeState::Detached,
                 ..sidecar.clone()
             })?;
-        }
-        let receipt = check.repair(&file)?;
+            // Freshly formatted under the volume lock and never mounted; skip redundant e2fsck.
+            RepairReceipt::new(request.volume, RepairOutcome::Clean, 0, now_nanos())
+        };
         self.transition(VolumeRecordKind::AttachBegin, request.volume)?;
         self.write_sidecar(&sidecar)?;
         self.transition(VolumeRecordKind::AttachEnd, request.volume)?;
@@ -189,7 +193,7 @@ impl VolumeStore for DirectoryVolumes {
         // The repair runs here rather than in the guest, on a file no machine holds yet: this is
         // the one place a start can check the filesystem without racing a running guest.
         let check = state.check(self, sidecar.volume, instance);
-        let repair = check.repair(&file)?;
+        let repair = check.repair_for(&file, sidecar.state == VolumeState::Detached)?;
         // The start reattaches: the sidecar says attached before the machine exists, so a start
         // interrupted between here and a running guest leaves a volume the next start finds and
         // attaches again, rather than one no Instance owns.
