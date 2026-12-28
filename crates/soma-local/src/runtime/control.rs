@@ -164,9 +164,12 @@ impl LocalRuntime {
     ) -> Result<MachineDestroy, ManagedFailure> {
         let instance = request.instance_id().clone();
         let hosted = self.host_directory.is_some();
-        let destroyed = self.engine.destroy_machine_unless_kept(request, || {
-            super::published::has_published_checkpoints(hosted, &instance)
-        })?;
+        let destroyed = super::publication::destroy_unless_published(
+            &mut self.engine,
+            hosted.then_some(self.state_root.as_path()),
+            request,
+            || super::published::has_published_checkpoints(hosted, &instance),
+        )?;
         if let Err(failure) = self.finish_checkpoint_discards(&instance) {
             eprintln!(
                 "soma: a discarded checkpoint of destroyed {} was not removed: {failure:?}",
@@ -215,6 +218,8 @@ impl LocalRuntime {
         &mut self,
         instance: &soma::InstanceId,
     ) -> Result<soma::MachineRelease, ManagedFailure> {
+        let importing = self.host_directory.as_ref().map(|_| &*self.state_root);
+        let _settled = super::publication::settle(importing, instance)?;
         self.engine.release_machine(instance)
     }
 }

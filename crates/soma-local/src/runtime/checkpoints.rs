@@ -79,7 +79,16 @@ impl LocalRuntime {
         stage: &std::path::Path,
     ) -> Result<(), crate::CheckpointFailure> {
         let _lease = self.authorize_checkpoint(owner, expected)?;
-        crate::backend::install_import(stage, expected)
+        // Read in full first, which can take minutes, and then published for an owner that may
+        // have been destroyed meanwhile.
+        let publication = crate::backend::verify_import(stage, expected)?;
+        super::publication::publish_owned(
+            &mut self.engine,
+            &self.state_root,
+            owner,
+            expected,
+            || publication.install(),
+        )
     }
 
     /// Imports the workspace of a verified backup without restoring its CPU or memory.
@@ -179,29 +188,8 @@ impl LocalRuntime {
         owner: &soma::MachineName,
         expected: &crate::CheckpointReceipt,
     ) -> Result<std::fs::File, crate::CheckpointFailure> {
-        use crate::CheckpointFailure;
-
         let lease = self.checkpoint_lease(expected)?;
-        let recorded = self
-            .engine
-            .restore_owner(&expected.instance_id)
-            .map_err(|_| CheckpointFailure::Unconfirmed)?;
-        if recorded.as_ref() != Some(owner) {
-            return Err(CheckpointFailure::NotFound);
-        }
-        let digest = receipt_digest(expected)?;
-        if !self
-            .engine
-            .permits_checkpoint_transfer(
-                &expected.instance_id,
-                &expected.checkpoint_id,
-                &expected.generation_id,
-                &digest,
-            )
-            .map_err(|_| CheckpointFailure::Unconfirmed)?
-        {
-            return Err(CheckpointFailure::NotFound);
-        }
+        check_owner(&mut self.engine, owner, expected)?;
         Ok(lease)
     }
 
@@ -247,6 +235,36 @@ impl LocalRuntime {
             Err(crate::CheckpointFailure::Unsupported)
         }
     }
+}
+
+/// Refuses a transfer of `expected` that is not `owner`'s, or that the record does not permit.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(super) fn check_owner<B: soma::Backend, S: soma::StateStore>(
+    engine: &mut soma::Engine<B, S>,
+    owner: &soma::MachineName,
+    expected: &crate::CheckpointReceipt,
+) -> Result<(), crate::CheckpointFailure> {
+    use crate::CheckpointFailure;
+
+    let recorded = engine
+        .restore_owner(&expected.instance_id)
+        .map_err(|_| CheckpointFailure::Unconfirmed)?;
+    if recorded.as_ref() != Some(owner) {
+        return Err(CheckpointFailure::NotFound);
+    }
+    let digest = receipt_digest(expected)?;
+    if !engine
+        .permits_checkpoint_transfer(
+            &expected.instance_id,
+            &expected.checkpoint_id,
+            &expected.generation_id,
+            &digest,
+        )
+        .map_err(|_| CheckpointFailure::Unconfirmed)?
+    {
+        return Err(CheckpointFailure::NotFound);
+    }
+    Ok(())
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

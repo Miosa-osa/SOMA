@@ -7,13 +7,6 @@ use super::{
     published_path, rename_new, require_encrypted, sync_directory,
 };
 
-pub(crate) fn install_import(
-    stage: &Path,
-    expected: &CheckpointReceipt,
-) -> Result<(), CheckpointFailure> {
-    verify_import(stage, expected)?.install()
-}
-
 pub(crate) struct VerifiedImport<'a> {
     root: std::path::PathBuf,
     target: std::path::PathBuf,
