@@ -94,14 +94,22 @@ fn a_service_killed_during_a_suspension_gives_the_memory_back_when_it_starts_aga
     assert!(!give_back(&machine));
 
     // Refused because another caller holds the machine, which then takes no memory back either.
-    facade.suspends = Some(Box::new(|| {
+    let held = || {
         Err(soma_local::SuspensionFailure::Managed(
             soma::ManagedFailure::StateStore(soma::StateStoreFailureKind::Conflict),
         ))
-    }));
+    };
+    facade.suspends = Some(Box::new(held));
     let (status, body) = call(&mut facade, &identified("POST", &path, ""));
     assert_ne!(status, 200, "{body}");
     assert!(give_back(&machine), "it is still owed, and asked for again");
+
+    // Suspended again before it has its memory back, and refused with only a part of it taken.
+    let mut partly = FakeFacade::new(Mode::Succeed).resizing(sized(1_500));
+    partly.suspends = Some(Box::new(held));
+    let (status, body) = call(&mut partly, &identified("POST", &path, ""));
+    assert_ne!(status, 200, "{body}");
+    assert!(give_back(&machine), "still owed");
     *machine.busy.lock().expect("busy") = false;
     assert!(!give_back(&machine));
     assert_eq!(*machine.total_mb.lock().expect("size"), 4_096);

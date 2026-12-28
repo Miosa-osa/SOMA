@@ -629,7 +629,8 @@ A sandbox created with `network.windowed` was suspended before, and what resumed
 That still holds for a sandbox whose machine host was started by such an earlier build, until the sandbox is launched again.
 A paused sandbox stays paused.
 The service takes a resized sandbox back to its starting memory before it suspends it, and asks for the earlier size again when the sandbox was not suspended.
-A service that stops while the suspension is at work does not ask for it: a sandbox that then runs on may be left with its starting memory, which `GET /v1/sandboxes/{instance}/resources` shows, until its owner sends a `PATCH .../resources`.
+A service that stops while the suspension is at work asks for it when it runs again, and a machine that does not answer is asked again until it does.
+Until then the sandbox may have less memory, which `GET /v1/sandboxes/{instance}/resources` shows.
 What the owner sets on the same service while the suspension is at work stands: after a `PATCH .../resources` that names `memory_mb` the service asks for that size and not the earlier one, unless that change was refused, and a range set or turned off through `PUT .../autosize` stays as it was set.
 Automatic sizing changes nothing while the suspension is at work, and `GET .../autosize` still shows the range.
 A guest that does not take that memory again is left with less, which `GET /v1/sandboxes/{instance}/resources` shows, and an earlier resize it had not finished is not taken up again.

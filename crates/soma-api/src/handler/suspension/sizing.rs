@@ -33,8 +33,10 @@ impl Lowered {
             && current.memory.ceiling_mb > current.memory.booted_mb
         {
             // On disk before it is taken, for a service that is killed before it gives it back.
+            // One still owed more has not got back what an earlier suspension took.
             if current.memory.plugged_mb > 0 {
-                owed::owe(instance, current.memory.total_mb);
+                let still_owed = owed::size(instance).unwrap_or(0);
+                owed::owe(instance, current.memory.total_mb.max(still_owed));
             }
             grown_mb = owed::size(instance);
             lowered_to_mb = Some(current.memory.booted_mb);
