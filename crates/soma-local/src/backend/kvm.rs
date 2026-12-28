@@ -103,9 +103,15 @@ pub(crate) fn prewarm_machine_hosts(target: usize) -> Result<(), soma::BackendFa
                 .filter(|value| *value > 0)
                 .unwrap_or(1024);
             let root = prepared::store_root().ok_or(soma::BackendFailureKind::Unavailable)?;
-            let prepared = prepared::find(Some(&root), reference.trim())
-                .map_err(|_| soma::BackendFailureKind::Unavailable)?;
-            Some(host::PrewarmPlan::new(prepared, memory_mib))
+            match prepared::find(Some(&root), reference.trim()) {
+                Ok(prepared) => Some(host::PrewarmPlan::new(prepared, memory_mib)),
+                // The hosts are still prepared, without a machine of this image in them.
+                Err(error) if error.is_of_one_entry() => {
+                    eprintln!("soma: {PREWARM_REFERENCE} cannot be prepared: {error:?}");
+                    None
+                }
+                Err(_) => return Err(soma::BackendFailureKind::Unavailable),
+            }
         }
         _ => None,
     };

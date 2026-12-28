@@ -89,6 +89,14 @@ Both fields have defaults and the summary only gains a field, so a caller writte
 Every name under the prepared root that starts with `.incoming` is staging.
 The lookup, the preload, the catalog, the publisher's search for an existing claimant and the prune survey all pass over it.
 
+### One entry that cannot launch does not stop the service
+
+The preload logs an entry that is uncertified, damaged, linked or ambiguous, and passes over it.
+A request for its reference is refused with the same reason, and every other sandbox of the host is served.
+As first built the preload failed on it, so one image that was prepared and never certified kept the whole service down after a restart.
+An image named by `SOMA_PREWARM_REFERENCE` that is in such a state is logged too, and the machine hosts are prepared without a machine of it.
+The service still refuses to start when the root is missing, unreadable or a link, and when an entry whose name is not derived from its reference has a reference that cannot be read, because that refuses every lookup.
+
 ## Consequences
 
 - A control plane can publish a rootfs archive without knowing how SOMA wraps it, and a truncated or replaced archive is refused by its digest.
