@@ -1,4 +1,4 @@
-//! `PATCH /api/v1/sandboxes/{id}` with `{"timeout": N}`: reset or extend the idle timer (C7).
+//! `PATCH /api/v1/sandboxes/{id}` with `{"timeout": N}`: set when the sandbox ends, N seconds from now whatever it does (C7).
 
 use std::time::{Instant, SystemTime};
 
@@ -45,7 +45,7 @@ impl Runner {
         let Some(seconds) = timeout(body) else {
             return RunnerResponse::platform(&PlatformError::invalid_param(
                 "timeout",
-                "timeout must be an integer between 0 and 86400 seconds; 0 is no idle timeout",
+                "timeout must be an integer between 0 and 86400: the seconds from now until the sandbox ends, which activity does not extend; 0 removes this limit and the idle timeout",
             ));
         };
         let idle = (seconds > 0).then(|| std::time::Duration::from_secs(seconds));

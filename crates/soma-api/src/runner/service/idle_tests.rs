@@ -138,6 +138,9 @@ async fn patch_replaces_the_idle_timeout_and_zero_means_none() {
         )
         .await;
         assert_eq!(refused.status, 400, "{bad}");
+        // A client reads here what the field does: it ends the sandbox at a time, busy or not.
+        let said = String::from_utf8_lossy(&refused.body).into_owned();
+        assert!(said.contains("activity does not extend"), "{said}");
     }
 }
 
