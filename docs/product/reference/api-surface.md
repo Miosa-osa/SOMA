@@ -376,6 +376,7 @@ The trusted host control plane can move a published capture to its object store 
 POST /v1/checkpoints/export takes `owner`, the full capture `receipt`, and one `artifact` (`state`, `memory`, `overlay` or `workspace`), and answers the raw artifact as `application/octet-stream` with its exact `content-length` and the receipt's digest in `soma-artifact-digest`.
 A body shorter than its `content-length` is a failed export, and the caller must discard it.
 PUT /v1/checkpoints/imports/{import}/{artifact} receives one raw artifact with a `content-length` into a private import stage on the encrypted checkpoint root, and answers its `bytes` and `digest`.
+The body may take one minute in all and one second more for each 256 KiB of its `content-length`, and a sender that sends nothing for a minute is cut off.
 POST /v1/checkpoints/imports/{import}/commit takes `owner`, the full `receipt`, `absent` (true for an Instance this host does not hold) and, for an absent Instance, the owning `tenant`; it verifies every artifact against the receipt and publishes the checkpoint for a same-Instance restore.
 The routes answer only a loopback peer; a receive that does not fit answers `507 insufficient_storage`, a new import beyond the host's cap `429 import_capacity`, and a second request on one import `409 import_busy`.
 DELETE /v1/checkpoints/imports/{import} removes the stage and what it received.

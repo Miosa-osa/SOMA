@@ -1,4 +1,6 @@
-use super::{MAX_ARTIFACT_BYTES, announced_length, platform_only};
+use std::time::Duration;
+
+use super::{MAX_ARTIFACT_BYTES, announced_length, platform_only, receive_limit};
 use crate::envelope::ApiError;
 use crate::http::request::{Method, Request};
 
@@ -48,4 +50,17 @@ fn a_received_artifact_needs_an_exact_bounded_length() {
         announced_length(&request(&[("content-length", "ten")])).map_err(ApiError::status),
         Err(400)
     );
+}
+
+/// The body of an artifact had no total limit at all, so a sender could drip it for ever.
+#[test]
+fn an_artifact_has_a_total_time_that_grows_with_its_announced_length() {
+    let minute = Duration::from_secs(60);
+    assert_eq!(receive_limit(0), minute);
+    // 8 GiB at the slowest speed that is still served.
+    assert_eq!(
+        receive_limit(8 << 30),
+        minute + Duration::from_secs(8 * 4_096)
+    );
+    assert!(receive_limit(MAX_ARTIFACT_BYTES) > receive_limit(8 << 30));
 }
