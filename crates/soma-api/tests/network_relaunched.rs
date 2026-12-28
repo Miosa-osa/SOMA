@@ -1,4 +1,4 @@
-//! What a create that replaced a lost machine does to a window of the old one (ADR 0096).
+//! What a create or a restore that replaced a lost machine does to a window of the old one (ADR 0096).
 
 #[allow(
     dead_code,
@@ -59,4 +59,43 @@ fn a_window_of_a_lost_machine_is_not_open_on_the_one_that_replaced_it() {
     facade.egress.open = false;
     assert_eq!(open(&mut facade, &id), (200, json!(true)));
     assert_eq!(facade.egress.requests, vec![OPEN, CLOSED, OPEN]);
+}
+
+/// The network a sandbox shows, as its status route answers it.
+fn shown(facade: &mut FakeFacade, id: &str) -> Value {
+    let path = format!("/v1/sandboxes/{id}/network");
+    call(facade, &as_tenant(OWNER, "GET", &path, "")).1["result"].clone()
+}
+
+/// The restored machine is denied, whatever window the one before it had when it was lost.
+#[test]
+fn a_window_of_a_lost_machine_is_not_open_on_the_restored_one() {
+    let id = "7".repeat(32);
+    let mut facade = FakeFacade::new(Mode::Succeed);
+    facade.checkpoints.recorded_shape =
+        Some(soma::MachineShape::new(2, 2_048, 8_192).expect("shape"));
+    let restore = |facade: &mut FakeFacade, operation: &str| {
+        let body = json!({
+            "operation_id": operation.repeat(32),
+            "checkpoint_id": "e".repeat(32),
+            "image": "node:22",
+        });
+        let path = format!("/v1/sandboxes/{id}/restore");
+        let request = as_tenant("soma-platform", "POST", &path, &body.to_string());
+        let (status, body) = call(facade, &request);
+        assert_eq!(status, 200, "{body}");
+    };
+    launch(&mut facade, &id, "a");
+    assert_eq!(open(&mut facade, &id), (200, json!(true)));
+
+    restore(&mut facade, "b");
+    facade.egress.open = false;
+    assert_eq!(shown(&mut facade, &id)["base"], Value::Null);
+    assert_eq!(open(&mut facade, &id), (200, json!(true)));
+    assert_eq!(facade.egress.requests, vec![OPEN, CLOSED, OPEN]);
+
+    // The same restore again is a replay, and the window opened since stays.
+    restore(&mut facade, "b");
+    assert_eq!(open(&mut facade, &id), (200, json!(false)));
+    assert_eq!(shown(&mut facade, &id)["window_id"], "call-1");
 }

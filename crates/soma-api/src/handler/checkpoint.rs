@@ -114,11 +114,13 @@ fn try_restore<F: SandboxFacade + ?Sized>(
         .map_err(|_| ApiError::invalid("the image reference is not a valid OCI reference"))?;
     let shape = launched::shape(facade, &instance, body.shape)?;
     // A restored machine is the runner's to end as a created one is, so its host never does.
-    let keep_alive = body.keep_alive || owner.is_some();
+    let by_runner = owner.is_some();
+    let keep_alive = body.keep_alive || by_runner;
     let name = match owner {
         Some(owner) => Some(owner),
         None => launched::name(facade, &instance, body.name)?,
     };
+    let operation = body.operation_id.clone();
     let mut request = soma::LaunchMachineRequest::new(body.operation_id, instance, image, shape)
         .with_keep_alive(keep_alive);
     if let Some(name) = name {
@@ -130,6 +132,10 @@ fn try_restore<F: SandboxFacade + ?Sized>(
             failed(facade, &failure);
             super::managed_error(&failure)
         })?;
+    // What is on record here is of the machine that ended. The runner keeps a record of its own.
+    if !by_runner {
+        crate::egress::launched(&result.instance_id, &operation, None);
+    }
     Ok(super::lifecycle(
         "sandbox.restore",
         "ready",
