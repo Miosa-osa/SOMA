@@ -14,14 +14,16 @@ use std::{
 
 use soma_hostd::{
     Admission, AssignedResources, AssignmentIntent, BootMark, ConstructFault, DestroyOutcome,
-    Liveness, Pool, PoolAdmission, PoolKey, ResourceBroker, ResourceFault, ResourceLiveness,
-    ResourceRefs, ResourceRelease, Runtime, SingleNode, WorkerId, WorkerIdentity, WorkerLauncher,
+    Liveness, Pool, PoolAdmission, PoolKey, Resource, ResourceBroker, ResourceFault,
+    ResourceFaultKind, ResourceLiveness, ResourceRefs, ResourceRelease, Runtime, SingleNode,
+    TransferFault, WorkerId, WorkerIdentity, WorkerLauncher,
     testing::{
         InProcessBroker, InProcessHandle, InProcessLauncher, ProcessTable, SterileResources,
     },
 };
 use support::{
-    admission, host_profile, instance, intent, key, ledger_dir, limits, op, open_with, shape,
+    admission, harness, host_profile, instance, intent, key, ledger_dir, limits, op, open_with,
+    shape,
 };
 
 type Interruption = Box<dyn FnOnce() + Send>;
@@ -222,4 +224,30 @@ fn a_claim_whose_teardown_left_something_gives_its_launch_slot_back() {
     assert_eq!((usage.launches, usage.residents), (0, 1));
     pool.claim(op(2), intent(2).fingerprint())
         .expect("no Launch is in progress, so another one is admitted");
+}
+
+/// 2 is the vsock address of the host itself, which no guest may be given.
+#[test]
+fn a_launch_refused_for_its_machine_number_leaves_no_disk_or_network_reserved() {
+    let harness = harness(limits(1, 1));
+    harness.pool.replenish_blocking().expect("replenish");
+    let mut refused = intent(1);
+    refused.vsock_cid = 2;
+    let claim = harness
+        .pool
+        .claim(refused.operation, refused.fingerprint())
+        .expect("claim");
+    let failure = harness
+        .pool
+        .transfer(claim.grant.expect("grant"), &refused)
+        .expect_err("no guest has this number");
+    assert_eq!(
+        failure.fault,
+        TransferFault::Resource(ResourceFault {
+            resource: Resource::Network,
+            kind: ResourceFaultKind::Denied,
+        })
+    );
+    assert_eq!(harness.pool.broker().leased_heads(), 0);
+    assert_eq!(harness.pool.broker().live_bundles(), 0);
 }
