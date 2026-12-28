@@ -59,8 +59,8 @@ impl CgroupLeaf {
     /// # Errors
     ///
     /// Returns a [`CgroupError`] when the root is not cgroup2, a needed controller is missing or
-    /// undelegated, the leaf exists, or a limit cannot be written; a leaf whose limits could
-    /// not be written is removed again before the error is returned.
+    /// undelegated, the leaf exists, or a limit cannot be written or reads back differently; a
+    /// leaf without its limits is removed again before the error is returned.
     pub fn create(
         root: &Path,
         leaf: &LeafName,
@@ -138,6 +138,7 @@ impl CgroupLeaf {
         Ok(Self { path, leaf, dir })
     }
 
+    /// Writes every limit and proves by reading them back that the kernel holds them.
     pub(crate) fn write_limits(&self, limits: &CgroupLimits) -> Result<(), CgroupError> {
         self.write("memory.max", &limits.memory_max_bytes.to_string())?;
         self.write("memory.swap.max", "0")?;
@@ -159,7 +160,7 @@ impl CgroupLeaf {
         if let Some(io) = limits.io_max {
             self.write("io.max", &io_max_line(io))?;
         }
-        Ok(())
+        self.verify(limits).map(|_| ())
     }
 
     fn write(&self, file: &'static str, value: &str) -> Result<(), CgroupError> {

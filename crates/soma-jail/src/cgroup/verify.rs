@@ -6,6 +6,9 @@ use super::{
 };
 use crate::spec::{CgroupLimits, CpuMax};
 
+/// The kernel holds `memory.max` in whole pages and rounds what it is given down to one.
+const PAGE: u64 = 4096;
+
 impl CgroupLeaf {
     /// Reads every limit back from the kernel.
     ///
@@ -60,7 +63,7 @@ impl CgroupLeaf {
                 })
             }
         };
-        let memory = limits.memory_max_bytes;
+        let memory = limits.memory_max_bytes - limits.memory_max_bytes % PAGE;
         expect(
             "memory.max",
             found.memory_max == memory,
@@ -106,18 +109,21 @@ impl CgroupLeaf {
             found.pids_max.to_string(),
         )?;
         if let Some(io) = limits.io_max {
-            let device = format!("{}:{}", io.major, io.minor);
+            let expected = io_max_line(io);
             let present = found
                 .io_max
                 .as_deref()
-                .is_some_and(|line| line.starts_with(&device));
+                .is_some_and(|held| held.lines().any(|line| line == expected));
             expect(
                 "io.max",
                 present,
-                io_max_line(io),
+                expected,
                 found.io_max.clone().unwrap_or_default(),
             )?;
         }
         Ok(found)
     }
 }
+
+#[cfg(test)]
+mod tests;
