@@ -7,11 +7,11 @@
 
 use soma::{
     BackendFailure, BackendFailureKind, CleanupDisposition, CleanupEvidence, CleanupMethod,
-    InstanceId,
+    CleanupReason, InstanceId,
 };
 
 use super::{KvmBackend, Live};
-use crate::backend::kvm::held::Held;
+use crate::backend::kvm::{held::Held, host::Role};
 
 impl KvmBackend {
     pub(in crate::backend::kvm) fn fail(
@@ -20,6 +20,31 @@ impl KvmBackend {
         kind: BackendFailureKind,
     ) -> BackendFailure {
         BackendFailure::new(kind, self.clocks.elapsed_ns(operation))
+    }
+
+    /// Remembers a launch that was refused because another machine has the Instance.
+    ///
+    /// Only for a machine this process would hold itself: a hosted launch settles its own.
+    pub(in crate::backend::kvm) fn note_taken<T>(
+        &mut self,
+        instance: &InstanceId,
+        launched: &Result<T, BackendFailure>,
+    ) {
+        let refused = launched
+            .as_ref()
+            .is_err_and(|failure| failure.kind() == BackendFailureKind::ResourceConflict);
+        let made_nothing = matches!(self.role, Role::Resident) && self.held_for(instance).is_none();
+        self.taken = (refused && made_nothing).then(|| instance.clone());
+    }
+
+    /// Whether this is the rollback of such a launch. Everything there is under the Instance then
+    /// belongs to the machine that has it, the Host's record of it included.
+    pub(in crate::backend::kvm) fn rolls_back_nothing(
+        &mut self,
+        instance: &InstanceId,
+        reason: CleanupReason,
+    ) -> bool {
+        self.taken.take().as_ref() == Some(instance) && reason == CleanupReason::Rollback
     }
 
     /// What an operation naming an Instance this process is not driving reports.

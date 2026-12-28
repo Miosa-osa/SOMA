@@ -22,7 +22,10 @@ use soma_generation::generation_manifest::PersistenceBinding;
 use super::boot::head::head_root;
 use super::lifecycle::LaunchExtras;
 
+mod held;
 mod orphans;
+pub(super) use held::exists;
+use held::refuse_held;
 pub(super) use orphans::sweep;
 
 /// Free bytes a launch leaves on the head root for the heads and scratch disks already there.
@@ -69,10 +72,12 @@ pub(super) fn resolve<'a>(
             .as_ref()
             .is_some_and(|volume| volume.path == path);
         if !armed {
+            refuse_held(&path)?;
             remove(instance);
         }
         return Ok((extras.volume.clone(), Guard { instance, armed }));
     }
+    refuse_held(&path)?;
     create_empty(&path, persistence.size_class_gib, HEAD_ROOT_RESERVE)?;
     let guard = Guard {
         instance,
@@ -102,11 +107,6 @@ fn require_room(path: &Path, bytes: u64) -> Result<(), BackendFailureKind> {
         return Err(BackendFailureKind::CapacityExhausted);
     }
     Ok(())
-}
-
-/// Returns whether `instance` currently owns an ephemeral scratch disk on this host.
-pub(super) fn exists(instance: &InstanceId) -> bool {
-    path(instance).is_file()
 }
 
 /// The scratch disk `instance` already has, with what is on it.

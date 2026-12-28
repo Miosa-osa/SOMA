@@ -19,7 +19,7 @@ use super::{
     KvmBackend,
     evidence::{command_parts, effective_shape, observation},
     host::{self, HostFailure, Role},
-    lifecycle::{LaunchExtras, LaunchTuning},
+    lifecycle::{LaunchExtras, LaunchTuning, lookup::not_owned_evidence},
     prepared::PreparedGeneration,
 };
 
@@ -28,7 +28,9 @@ impl KvmBackend {
         &mut self,
         request: &LaunchRequest<'_, Box<dyn Any + Send>>,
     ) -> Result<LaunchObservation, BackendFailure> {
-        self.launch_using(request, None)
+        let launched = self.launch_using(request, None);
+        self.note_taken(request.instance_id(), &launched);
+        launched
     }
 
     pub(in crate::backend) fn acquire_restore(
@@ -227,9 +229,12 @@ impl KvmBackend {
         let operation = request.operation_id();
         let started = self.clocks.elapsed_ns(operation);
         let instance = request.instance_id().clone();
-        let evidence = self
-            .release_for(&instance, request.reason())
-            .map_err(|kind| self.fail(operation, kind))?;
+        let evidence = if self.rolls_back_nothing(&instance, request.reason()) {
+            not_owned_evidence()
+        } else {
+            self.release_for(&instance, request.reason())
+                .map_err(|kind| self.fail(operation, kind))?
+        };
         let finished = self.clocks.elapsed_ns(operation);
         Ok(CleanupObservation::new(
             operation.clone(),

@@ -17,6 +17,8 @@ use super::MacOsBackend;
 const OWNERSHIP_TIMEOUT_MILLIS: u64 = 30_000;
 const OWNERSHIP_OUTPUT_BYTES: u64 = 65_536;
 const OWNERSHIP_LABEL: &str = "io.miosa.soma.instance";
+/// The label that holds the mark of the launch a container was created for.
+pub(super) const LAUNCH_LABEL: &str = "io.miosa.soma.launch";
 
 pub(super) struct OwnedInspection {
     pub(super) document: Value,
@@ -25,6 +27,16 @@ pub(super) struct OwnedInspection {
 }
 
 impl OwnedInspection {
+    /// The mark of the launch that made the container, when it was given one.
+    pub(super) fn launch(&self) -> Option<&str> {
+        self.document
+            .get(0)?
+            .get("configuration")?
+            .get("labels")?
+            .get(LAUNCH_LABEL)?
+            .as_str()
+    }
+
     pub(super) fn is_running(&self) -> bool {
         self.document
             .pointer("/0/status/state")

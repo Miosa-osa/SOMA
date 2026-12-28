@@ -5,7 +5,11 @@ use crate::{
     CreateMachine, CreatedMachine, InspectedMachine, InstanceId, Operation, StopOptions,
 };
 
-use super::{MacOsBackend, network::append_network, ownership::nothing_was_made};
+use super::{
+    MacOsBackend,
+    network::append_network,
+    ownership::{LAUNCH_LABEL, nothing_was_made},
+};
 
 impl MacOsBackend {
     /// Creates a stopped OCI-backed virtual machine with a caller-selected init command.
@@ -30,9 +34,9 @@ impl MacOsBackend {
                     Operation::Create,
                     CommandFailureReason::Status(output.status()),
                 );
-                self.failed_create(request.instance_id(), primary)
+                self.failed_create(request, primary)
             }
-            Err(primary) => self.failed_create(request.instance_id(), primary),
+            Err(primary) => self.failed_create(request, primary),
         }
     }
 
@@ -137,9 +141,18 @@ impl MacOsBackend {
 
     fn failed_create(
         &self,
-        instance_id: &InstanceId,
+        request: &CreateMachine,
         primary: CommandFailure,
     ) -> Result<CreatedMachine, BackendError> {
+        let instance_id = request.instance_id();
+        if let Some(mark) = request.launch()
+            && let Ok(found) = self.inspect_owned(instance_id)
+            && found.launch() != Some(mark)
+        {
+            return Err(BackendError::InstanceInUse {
+                instance_id: instance_id.clone(),
+            });
+        }
         match self.force_delete_owned(instance_id) {
             Ok(_) => Err(BackendError::command(primary)),
             Err(cleanup) if nothing_was_made(primary.reason(), cleanup) => {
@@ -162,11 +175,17 @@ fn create_arguments(request: &CreateMachine) -> Vec<OsString> {
         OsString::from(request.instance_id().container_name()),
         OsString::from("--label"),
         OsString::from(request.instance_id().ownership_label()),
+    ];
+    if let Some(mark) = request.launch() {
+        arguments.push(OsString::from("--label"));
+        arguments.push(OsString::from(format!("{LAUNCH_LABEL}={mark}")));
+    }
+    arguments.extend([
         OsString::from("--cpus"),
         OsString::from(shape.vcpus().to_string()),
         OsString::from("--memory"),
         OsString::from(format!("{}M", shape.memory_mebibytes())),
-    ];
+    ]);
     append_network(&mut arguments, request.network());
     arguments.extend([
         OsString::from("--entrypoint"),

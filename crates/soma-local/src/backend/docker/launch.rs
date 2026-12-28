@@ -4,10 +4,10 @@ use soma::{
     PreparationClass,
 };
 
-use super::super::launch_refusal;
+use super::super::{launch_mark::launch_mark, launch_refusal};
 use super::DockerBackend;
 use super::command::{CONTROL_OUTPUT_LIMIT, CONTROL_TIMEOUT, command, command_owned};
-use super::container::{container_name, remove};
+use super::container::{LAUNCH_LABEL, Maker, container_name, maker, remove};
 use super::network::{effective_network, network_mode};
 use super::resolve::DockerPreparedWorkload;
 
@@ -31,6 +31,7 @@ const ECO_CPU_SHARES: &str = "512";
 struct Create<'a> {
     name: &'a str,
     instance: &'a str,
+    mark: &'a str,
     vcpus: u16,
     memory_mib: u64,
     eco_cpu: bool,
@@ -52,6 +53,8 @@ fn create_arguments(create: &Create<'_>) -> Vec<String> {
         create.name.to_owned(),
         "--label".to_owned(),
         format!("com.miosa.soma.instance={}", create.instance),
+        "--label".to_owned(),
+        format!("{LAUNCH_LABEL}={}", create.mark),
         "--cpus".to_owned(),
         create.vcpus.to_string(),
         "--memory".to_owned(),
@@ -104,9 +107,11 @@ impl DockerBackend {
         let name = container_name(request.instance_id());
         let network_mode = network_mode(request.shape().capabilities().network_policy())
             .ok_or_else(|| self.failure(operation, BackendFailureKind::Unsupported))?;
+        let mark = launch_mark();
         let args = create_arguments(&Create {
             name: &name,
             instance: request.instance_id().as_str(),
+            mark: &mark,
             vcpus: request.shape().vcpu_count(),
             memory_mib: request.shape().memory_mib(),
             eco_cpu: request.cpu_tier().is_eco(),
@@ -118,7 +123,13 @@ impl DockerBackend {
         }
         let created = command_owned(&args, CONTROL_TIMEOUT, CONTROL_OUTPUT_LIMIT);
         if !created.succeeded() {
-            return Err(self.failure(operation, BackendFailureKind::GuestFailure));
+            let kind = if maker(&name, &mark) == Maker::Another {
+                BackendFailureKind::ResourceConflict
+            } else {
+                BackendFailureKind::GuestFailure
+            };
+            self.uncreated.insert(request.instance_id().clone(), mark);
+            return Err(self.failure(operation, kind));
         }
         let started = command(&["start", &name], CONTROL_TIMEOUT);
         if !started.succeeded() {
@@ -178,6 +189,7 @@ mod tests {
         let volume = VolumeAttachment::new([5; 16], "/volume.img");
         let mut backend = DockerBackend {
             clocks: OperationClocks::new(),
+            uncreated: std::collections::BTreeMap::new(),
         };
         let mut refused = |request| backend.launch(&request).expect_err("refused").kind();
 
@@ -199,6 +211,7 @@ mod tests {
         create_arguments(&Create {
             name: "soma-one",
             instance: "0123456789abcdef0123456789abcdef",
+            mark: "1-1",
             vcpus: 2,
             memory_mib: 512,
             eco_cpu,
@@ -226,6 +239,6 @@ mod tests {
         let mut without = eco.clone();
         without.drain(at..at + 2);
         assert_eq!(without, shared, "and the tier changes nothing else");
-        assert_eq!(&shared[7..11], ["--cpus", "2", "--memory", "512m"]);
+        assert_eq!(&shared[9..13], ["--cpus", "2", "--memory", "512m"]);
     }
 }
