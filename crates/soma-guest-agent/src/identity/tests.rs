@@ -34,23 +34,9 @@ fn time_samples_split_into_seconds_and_nanoseconds() {
 }
 
 #[test]
-fn writable_overlay_machines_keep_scratch_on_disk_at_every_memory_size() {
-    // Base snapshots boot at small memory (e.g. 1 GiB) and grow via virtio-mem after identity
-    // repair, so any writable overlay puts `/tmp` on disk regardless of reported boot RAM.
-    assert!(scratch_on_disk(true, Some(256 * 1024 * 1024)));
-    assert!(scratch_on_disk(true, Some(1024 * 1024 * 1024)));
-    assert!(scratch_on_disk(true, Some(3 * 1024 * 1024 * 1024)));
-    assert!(scratch_on_disk(true, Some(3 * 1024 * 1024 * 1024 + 1)));
-    assert!(scratch_on_disk(
-        true,
-        Some(16 * 1024 * 1024 * 1024 - 4096 * 1024)
-    ));
-    assert!(scratch_on_disk(true, None));
-    // A read-only root has no writable disk for `/tmp`, so it still receives a writable tmpfs.
-    assert!(!scratch_on_disk(false, Some(256 * 1024 * 1024)));
-    assert!(!scratch_on_disk(false, Some(1024 * 1024 * 1024)));
-    assert!(!scratch_on_disk(false, Some(16 * 1024 * 1024 * 1024)));
-    assert!(!scratch_on_disk(false, None));
+fn scratch_mount_uses_bounded_half_ram_tmpfs_options() {
+    assert_eq!(SCRATCH_DIRECTORY, "/tmp");
+    assert_eq!(SCRATCH_TMPFS_OPTIONS, "size=50%,mode=1777");
 }
 
 #[test]
@@ -110,30 +96,6 @@ fn unmount_existing_clears_stale_mounts_and_fails_closed_when_busy() {
 
     let runaway = unmount_existing_with("/tmp", || Ok(true), |_| Ok(()));
     assert_eq!(runaway, Err(IdentityError::SessionState(libc::EBUSY)));
-}
-
-#[test]
-fn reset_scratch_directory_clears_prior_contents_and_sets_sticky_mode() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let scratch = dir.path().join("tmp");
-    fs::create_dir_all(scratch.join("stale")).expect("seed stale dir");
-    fs::write(scratch.join("stale/file"), b"captured").expect("seed stale file");
-
-    let target = scratch.to_str().expect("utf8 path");
-    reset_scratch_directory(target).expect("reset scratch directory");
-
-    let meta = fs::symlink_metadata(&scratch).expect("scratch exists");
-    assert!(meta.is_dir());
-    assert_eq!(meta.permissions().mode() & 0o7777, SCRATCH_MODE);
-    assert!(fs::read_dir(&scratch).expect("read dir").next().is_none());
-
-    // A non-directory entry at the target path is replaced cleanly as well.
-    fs::remove_dir(&scratch).expect("remove dir");
-    fs::write(&scratch, b"not a dir").expect("seed file");
-    reset_scratch_directory(target).expect("replace file with scratch directory");
-    let meta = fs::symlink_metadata(&scratch).expect("scratch recreated");
-    assert!(meta.is_dir());
-    assert_eq!(meta.permissions().mode() & 0o7777, SCRATCH_MODE);
 }
 
 #[test]

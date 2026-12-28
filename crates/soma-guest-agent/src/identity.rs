@@ -8,14 +8,13 @@
 use std::fmt::Write;
 use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use crate::boot::Declared;
 use crate::contained_read;
 use crate::mounts;
 use crate::processes;
-use crate::sizing::{SHM_DIRECTORY, scratch_tmpfs_options, shm_options};
+use crate::sizing::{SCRATCH_TMPFS_OPTIONS, SHM_DIRECTORY, shm_options};
 use crate::tuning;
 
 const HOSTNAME_SYSCTL: &str = "/proc/sys/kernel/hostname";
@@ -30,10 +29,8 @@ const RUN_DIRECTORY: &str = "/run";
 const AGENT_RUN_DIRECTORY: &str = "/run/soma";
 /// The options `/run` is mounted with.
 const RUN_OPTIONS: &str = "mode=0755,size=16m";
-/// The shared scratch filesystem, where a workload writes its workspace.
+/// The shared scratch filesystem, mounted as a bounded tmpfs per Instance.
 const SCRATCH_DIRECTORY: &str = "/tmp";
-/// The permissions the scratch directory is given.
-const SCRATCH_MODE: u32 = 0o1777;
 const MOUNTINFO: &str = "/proc/self/mountinfo";
 /// Upper bound on stacked mounts unmounted from `/tmp` before failing closed.
 const MAX_STACKED_MOUNTS: usize = 16;
@@ -100,14 +97,13 @@ pub fn repair(
     // under this agent, whatever PID 1's name happens to be.
     fs::create_dir_all(AGENT_RUN_DIRECTORY)
         .map_err(|error| IdentityError::SessionState(errno(&error)))?;
-    // `/tmp` is where a workload writes its workspace, so any machine with a writable root keeps
-    // it on disk; only a read-only machine needs a tmpfs. See [`scratch_on_disk`].
+    // `/tmp` is mounted as a fresh bounded tmpfs (`size=50%,mode=1777`) on every Instance:
+    // 1 GiB on 2 GiB boxes and 8 GiB on 16 GiB boxes. Keeping `/tmp` off the root OverlayFS
+    // avoids nested overlayfs EINVAL (container preflights) and OverlayFS I/O overhead on scratch
+    // databases, while hiding anything the image or capture warm commands left in `/tmp`.
     let total_memory = tuning::total_memory_bytes();
-    if scratch_on_disk(declared.overlay, total_memory) {
-        reset_scratch_directory(SCRATCH_DIRECTORY)?;
-    } else {
-        reset_session_directory(SCRATCH_DIRECTORY, &scratch_tmpfs_options(total_memory))?;
-    }
+    unmount_existing(SCRATCH_DIRECTORY)?;
+    reset_session_directory(SCRATCH_DIRECTORY, SCRATCH_TMPFS_OPTIONS)?;
     // Shared memory is a tmpfs on every machine, whatever the root is made of, and it is
     // mounted per Instance for the same reason `/run` is: a captured one would hand every clone
     // the files of the machine that was captured.
@@ -153,21 +149,6 @@ fn write_identity_files(directory: &Path, instance: &[u8; 16]) -> Result<(), Ide
         .map_err(|error| IdentityError::MachineId(errno(&error)))
 }
 
-/// Whether this machine keeps `/tmp` on its writable root rather than in RAM.
-///
-/// A tmpfs is charged to guest RAM and capped well below the writable overlay's capacity. Base
-/// snapshots are also captured at boot memory (often 1 GiB) and grown later via virtio-mem after
-/// identity repair has already run, so gating `/tmp` on `MemTotal` left resized large shapes with
-/// a small tmpfs on `/tmp` (causing ENOSPC on builds and EXDEV across `/tmp` and `/`).
-///
-/// Every machine with a writable root overlay keeps `/tmp` on that overlay so `/tmp` shares the
-/// root device and full overlay capacity without consuming guest RAM. A read-only machine
-/// (`overlay == false`) has no writable root, so it still gets a writable tmpfs on `/tmp`.
-#[must_use]
-pub const fn scratch_on_disk(overlay: bool, _total_bytes: Option<u64>) -> bool {
-    overlay
-}
-
 /// Whether `directory` appears as a mount point in a Linux `/proc/self/mountinfo` table.
 fn is_mountpoint_in(mountinfo: &str, directory: &str) -> bool {
     let target = directory.trim_end_matches('/');
@@ -177,8 +158,8 @@ fn is_mountpoint_in(mountinfo: &str, directory: &str) -> bool {
         .any(|line| line.split(' ').nth(4) == Some(target))
 }
 
-/// Unmounts any filesystem already stacked on `directory` (such as a stale tmpfs) so the
-/// writable root beneath it is exposed before the directory is emptied and recreated.
+/// Unmounts any filesystem already stacked on `directory` (such as a stale tmpfs) before mounting
+/// a fresh per-Instance tmpfs.
 fn unmount_existing(directory: &str) -> Result<(), IdentityError> {
     unmount_existing_with(
         directory,
@@ -206,28 +187,6 @@ fn unmount_existing_with(
         return Err(IdentityError::SessionState(libc::EBUSY));
     }
     Ok(())
-}
-
-/// Empties the scratch directory and gives it back at the mode a tmpfs would have had.
-///
-/// Any stale mount stacked over `directory` (such as a tmpfs left by an earlier step or a
-/// hot-resized guest) is unmounted first so the writable root directory underneath is exposed.
-/// A tmpfs mounted over `/tmp` hid whatever the image and the Generation's warm commands left
-/// there, so no Instance ever saw it. A directory on the writable root has to be emptied for the
-/// same reason, or a warmed file becomes captured state that every Instance inherits.
-fn reset_scratch_directory(directory: &str) -> Result<(), IdentityError> {
-    unmount_existing(directory)?;
-    match fs::symlink_metadata(directory) {
-        Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(directory)
-            .map_err(|error| IdentityError::SessionState(errno(&error)))?,
-        Ok(_) => fs::remove_file(directory)
-            .map_err(|error| IdentityError::SessionState(errno(&error)))?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(IdentityError::SessionState(errno(&error))),
-    }
-    fs::create_dir_all(directory).map_err(|error| IdentityError::SessionState(errno(&error)))?;
-    fs::set_permissions(directory, fs::Permissions::from_mode(SCRATCH_MODE))
-        .map_err(|error| IdentityError::SessionState(errno(&error)))
 }
 
 fn reset_session_directory(directory: &str, options: &str) -> Result<(), IdentityError> {
