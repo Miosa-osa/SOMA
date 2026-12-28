@@ -271,8 +271,10 @@ fn a_launch_does_not_kill_what_a_leaf_no_record_names_holds() {
     let jail_root = jail_roots.path().join(jailed::leaf_of(ONE));
     fs::create_dir(&leaf).expect("the leaf an older host built");
     fs::create_dir(&jail_root).expect("and its jail root");
-    // Outside cgroupfs the kill is a plain file the write leaves, which is what is looked for.
-    let killed = leaf.join("cgroup.kill");
+    // Outside cgroupfs the kill file is a plain one that keeps what is written to it.
+    let kill = leaf.join("cgroup.kill");
+    fs::write(&kill, "").expect("the leaf's kill file");
+    let killed = || !fs::read(&kill).expect("the leaf's kill file").is_empty();
 
     for events in [Some("populated 1\n"), None] {
         match events {
@@ -285,9 +287,9 @@ fn a_launch_does_not_kill_what_a_leaf_no_record_names_holds() {
             anchors.as_ref(),
             Asked::ToLaunch
         ));
-        assert!(!killed.exists() && jail_root.exists());
+        assert!(!killed() && jail_root.exists());
     }
 
     let _unproven = jail_record::settled(&socket, anchors.as_ref(), Asked::ToRelease);
-    assert!(killed.exists(), "a release ends what the leaf holds");
+    assert!(killed(), "a release ends what the leaf holds");
 }
