@@ -26,9 +26,10 @@ pub(crate) use resize::resize_container;
 
 pub(crate) struct DockerBackend {
     clocks: OperationClocks,
-    /// The mark of the last launch of each Instance whose `docker create` did not succeed. The
-    /// container under that name can be another launch's, and only one with the mark is released.
-    uncreated: BTreeMap<InstanceId, String>,
+    /// Each Instance whose last launch did not get as far as a started container, with the mark of
+    /// the container it asked for, if it asked for one. What is there under the name can be
+    /// another launch's, and only a container with the mark is released.
+    unstarted: BTreeMap<InstanceId, Option<String>>,
 }
 
 impl DockerBackend {
@@ -36,7 +37,7 @@ impl DockerBackend {
         probe()?;
         Ok(Self {
             clocks: OperationClocks::new(),
-            uncreated: BTreeMap::new(),
+            unstarted: BTreeMap::new(),
         })
     }
 

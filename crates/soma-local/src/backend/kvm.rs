@@ -128,8 +128,8 @@ pub(crate) struct KvmBackend {
     live: Option<lifecycle::Live>,
     /// The networks of machines that are gone whose release the broker has not confirmed.
     owed: Vec<(soma::InstanceId, network::Egress)>,
-    /// The Instance a launch in this process was refused for because another machine has it.
-    taken: Option<soma::InstanceId>,
+    /// The Instance of the last launch in this process, until that launch claimed it.
+    unclaimed: Option<soma::InstanceId>,
     /// Machines restored before a request asked for one.
     machines: MachinePool,
     /// The one identity-free restored machine a per-Instance host prepared before its request.
@@ -227,7 +227,7 @@ impl KvmBackend {
             ownership,
             live: None,
             owed: Vec::new(),
-            taken: None,
+            unclaimed: None,
             primed: None,
             primed_jailed: None,
             machines: MachinePool::open(limits(prepared_target))

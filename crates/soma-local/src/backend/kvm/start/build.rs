@@ -101,9 +101,7 @@ impl KvmBackend {
         }
         let generation_bytes =
             generation_bytes(&prepared.id).map_err(|kind| self.fail(operation, kind))?;
-        self.ownership
-            .register(instance, identity)
-            .map_err(|kind| self.fail(operation, kind))?;
+        self.register(operation, instance, identity)?;
         let launched = self.clocks.elapsed_ns(operation);
         let jailed_launching = JailedLaunching {
             operation,

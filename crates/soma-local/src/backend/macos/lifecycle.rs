@@ -47,10 +47,11 @@ impl MacBackend {
         )
         .with_network(prepared_network.configuration().clone())
         .with_launch(launch_mark());
-        if let Err(error) = self.backend.create(&create) {
-            if matches!(error, BackendError::InstanceInUse { .. }) {
-                self.taken.insert(request.instance_id().as_str().to_owned());
-            }
+        let created = self.backend.create(&create);
+        if !matches!(created, Err(BackendError::InstanceInUse { .. })) {
+            self.uncreated.remove(request.instance_id().as_str());
+        }
+        if let Err(error) = created {
             // Whether a container was made is left for the release that follows to find out, so
             // it does not say that one was removed when there was none.
             return Err(self.map_error(operation, &error));
@@ -156,10 +157,10 @@ impl MacBackend {
         let operation = request.operation_id();
         let started = self.clocks.elapsed_ns(operation);
         let key = request.instance_id().as_str();
-        let taken = self.taken.remove(key);
+        let uncreated = self.uncreated.remove(key);
         let method = if self.already_cleaned.remove(key) {
             Some(CleanupMethod::Forced)
-        } else if taken && request.reason() == CleanupReason::Rollback {
+        } else if uncreated && request.reason() == CleanupReason::Rollback {
             // The launch being rolled back made nothing: the container there is another's.
             None
         } else {

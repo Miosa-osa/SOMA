@@ -7,9 +7,9 @@
 use std::{fs, os::unix::fs::PermissionsExt as _, path::Path, process::Command};
 
 use soma::{
-    BackendFailureKind, CleanupDisposition, DirectCommand, ExecutionLimits, FailurePhase,
-    InstanceId, LaunchMachineRequest, MachineShape, OciImage, OperationId, RunFailureKind,
-    RunRequest,
+    BackendFailureKind, Capabilities, CleanupDisposition, DirectCommand, DnsPolicy, EgressPolicy,
+    ExecutionLimits, FailurePhase, InstanceId, LaunchMachineRequest, MachineShape, NetworkPolicy,
+    OciImage, OperationId, RunFailureKind, RunRequest,
 };
 use soma_local::{BackendSelection, LocalRuntime, LocalRuntimeConfig};
 
@@ -81,12 +81,14 @@ fn runtime(state: &Path) -> LocalRuntime {
     LocalRuntime::open(config).expect("runtime")
 }
 
-fn run_request() -> RunRequest {
+fn run_request(capabilities: Capabilities) -> RunRequest {
     RunRequest::new(
         OperationId::new("02".repeat(16)).expect("operation"),
         InstanceId::new(INSTANCE).expect("instance"),
         OciImage::parse("one").expect("image"),
-        MachineShape::new(1, 128, 1_024).expect("shape"),
+        MachineShape::new(1, 128, 1_024)
+            .expect("shape")
+            .with_capabilities(capabilities),
         DirectCommand::new("/bin/true", Vec::<String>::new()).expect("command"),
         ExecutionLimits::new(10_000, 1_024).expect("limits"),
     )
@@ -116,20 +118,37 @@ fn refused_over_a_running_sandbox() {
         ))
         .expect("the sandbox");
 
-    let failure = runtime.run(run_request()).expect_err("the id is in use");
+    // Docker cannot give a machine the public internet alone, so that run is refused before a
+    // container is asked for.
+    let internet = NetworkPolicy::new(EgressPolicy::PublicInternet, DnsPolicy::System, Vec::new())
+        .expect("policy");
+    for (capabilities, kind) in [
+        (
+            Capabilities::isolated(),
+            BackendFailureKind::ResourceConflict,
+        ),
+        (
+            Capabilities::isolated().with_network_policy(internet),
+            BackendFailureKind::Unsupported,
+        ),
+    ] {
+        let failure = runtime
+            .run(run_request(capabilities))
+            .expect_err("the run is refused");
 
-    assert!(held.join("container").exists(), "the sandbox still runs");
-    assert_eq!(
-        failure.kind(),
-        RunFailureKind::Backend {
-            phase: FailurePhase::Launch,
-            kind: BackendFailureKind::ResourceConflict,
-        }
-    );
-    assert_eq!(
-        failure.receipt().cleanup().machine(),
-        CleanupDisposition::NotOwned
-    );
+        assert!(held.join("container").exists(), "the sandbox still runs");
+        assert_eq!(
+            failure.kind(),
+            RunFailureKind::Backend {
+                phase: FailurePhase::Launch,
+                kind,
+            }
+        );
+        assert_eq!(
+            failure.receipt().cleanup().machine(),
+            CleanupDisposition::NotOwned
+        );
+    }
 }
 
 #[test]
@@ -137,7 +156,7 @@ fn refused_over_a_running_sandbox() {
 fn rolled_back_after_a_late_failure() {
     let held = std::path::PathBuf::from(std::env::var_os(HELD).expect("stand-in"));
     let failure = runtime(&held.join("state"))
-        .run(run_request())
+        .run(run_request(Capabilities::isolated()))
         .expect_err("the create failed");
 
     assert!(

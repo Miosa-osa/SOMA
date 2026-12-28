@@ -200,8 +200,10 @@ impl KvmBackend {
         instance: &InstanceId,
         reason: CleanupReason,
     ) -> Result<CleanupEvidence, BackendFailureKind> {
-        // Rollback and uncertain command cleanup require a forced receipt, even if this
-        // particular guest would answer a graceful shutdown request.
+        if self.rolls_back_nothing(instance, reason) {
+            return Ok(lookup::not_owned_evidence());
+        }
+        // Rollback and uncertain command cleanup require a forced receipt, whatever the guest does.
         let force = match reason {
             CleanupReason::ForcedDestroy
             | CleanupReason::Suspended

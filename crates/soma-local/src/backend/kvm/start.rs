@@ -214,20 +214,6 @@ impl KvmBackend {
         }
     }
 
-    /// Gives the Host Runtime, where one is configured, ownership of the Instance identity from
-    /// before the machine exists, so a later process can address and end this Instance rather
-    /// than finding nothing once this process is gone.
-    fn register(
-        &mut self,
-        operation: &OperationId,
-        instance: &InstanceId,
-        identity: LaunchIdentity,
-    ) -> Result<(), BackendFailure> {
-        self.ownership
-            .register(instance, identity)
-            .map_err(|kind| self.fail(operation, kind))
-    }
-
     /// Ends the ownership of an Instance whose machine never reached Ready.
     ///
     /// A launch that ends here drops the lease, and dropping a lease releases it, so a guest

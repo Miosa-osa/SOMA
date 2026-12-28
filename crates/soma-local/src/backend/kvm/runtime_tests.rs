@@ -35,6 +35,8 @@ use crate::backend::kvm::identity::LaunchIdentity;
 pub(in crate::backend::kvm) mod host;
 #[path = "runtime/refusal_tests.rs"]
 mod refusal;
+#[path = "runtime/refused_launch_tests.rs"]
+mod refused_launch;
 #[path = "runtime/restart_tests.rs"]
 mod restart;
 

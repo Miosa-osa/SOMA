@@ -94,6 +94,7 @@ impl DockerBackend {
     ) -> Result<LaunchObservation, BackendFailure> {
         let operation = request.operation_id();
         let admitted = self.clocks.elapsed_ns(operation);
+        self.unstarted.insert(request.instance_id().clone(), None);
         if let Some(kind) = launch_refusal::refusal(request) {
             return Err(self.failure(operation, kind));
         }
@@ -121,6 +122,8 @@ impl DockerBackend {
         if crate::interrupt::raised() {
             return Err(self.failure(operation, BackendFailureKind::Unavailable));
         }
+        self.unstarted
+            .insert(request.instance_id().clone(), Some(mark.clone()));
         let created = command_owned(&args, CONTROL_TIMEOUT, CONTROL_OUTPUT_LIMIT);
         if !created.succeeded() {
             let kind = if maker(&name, &mark) == Maker::Another {
@@ -128,7 +131,6 @@ impl DockerBackend {
             } else {
                 BackendFailureKind::GuestFailure
             };
-            self.uncreated.insert(request.instance_id().clone(), mark);
             return Err(self.failure(operation, kind));
         }
         let started = command(&["start", &name], CONTROL_TIMEOUT);
@@ -136,6 +138,7 @@ impl DockerBackend {
             let _ = remove(&name);
             return Err(self.failure(operation, BackendFailureKind::GuestFailure));
         }
+        self.unstarted.remove(request.instance_id());
         let launched = self.clocks.elapsed_ns(operation);
         let ready = self.clocks.elapsed_ns(operation);
         let shape = EffectiveShape::new(
@@ -189,7 +192,7 @@ mod tests {
         let volume = VolumeAttachment::new([5; 16], "/volume.img");
         let mut backend = DockerBackend {
             clocks: OperationClocks::new(),
-            uncreated: std::collections::BTreeMap::new(),
+            unstarted: std::collections::BTreeMap::new(),
         };
         let mut refused = |request| backend.launch(&request).expect_err("refused").kind();
 

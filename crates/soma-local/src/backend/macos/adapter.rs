@@ -16,8 +16,8 @@ pub(crate) struct MacBackend {
     pub(super) backend: MacOsBackend,
     pub(super) clocks: OperationClocks,
     pub(super) already_cleaned: BTreeSet<String>,
-    /// The Instances whose last launch was refused because another launch's container has them.
-    pub(super) taken: BTreeSet<String>,
+    /// The Instances whose last launch made no container, so one that is there is another's.
+    pub(super) uncreated: BTreeSet<String>,
     runtime_version: String,
 }
 
@@ -31,7 +31,7 @@ impl MacBackend {
             backend,
             clocks: OperationClocks::new(),
             already_cleaned: BTreeSet::new(),
-            taken: BTreeSet::new(),
+            uncreated: BTreeSet::new(),
             runtime_version: report.cli().version().to_owned(),
         })
     }

@@ -16,11 +16,12 @@ impl DockerBackend {
     ) -> CleanupObservation {
         let started = self.clocks.elapsed_ns(request.operation_id());
         let name = container_name(request.instance_id());
-        let uncreated = self
-            .uncreated
+        let unstarted = self
+            .unstarted
             .remove(request.instance_id())
-            .filter(|_| request.reason() == CleanupReason::Rollback);
-        let evidence = match uncreated.map(|mark| maker(&name, &mark)) {
+            .filter(|_| request.reason() == CleanupReason::Rollback)
+            .map(|asked| asked.map_or(Maker::Absent, |mark| maker(&name, &mark)));
+        let evidence = match unstarted {
             None | Some(Maker::ThisLaunch) => release(&name, request.reason()),
             // The launch being rolled back made no container, so one under its name is somebody
             // else's sandbox.
