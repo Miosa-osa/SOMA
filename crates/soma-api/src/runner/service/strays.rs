@@ -101,7 +101,7 @@ fn destroy(facade: &mut dyn SandboxFacade, id: &SandboxId) -> Result<(), &'stati
 
 impl Runner {
     /// Asks again for the end of every machine whose destroy failed in [`take_down`].
-    pub(super) async fn end_strays(&self) {
+    pub(in crate::runner) async fn end_strays(&self) {
         for id in self.sandboxes.strays() {
             let stray = id.clone();
             let ended = self

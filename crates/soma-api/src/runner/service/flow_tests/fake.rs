@@ -250,7 +250,11 @@ impl SandboxFacade for Fake {
         unreachable!("not a runner route")
     }
 
-    fn destroy(&mut self, _: DestroyMachineRequest) -> Result<LifecycleOutcome, ManagedFailure> {
+    fn destroy(
+        &mut self,
+        request: DestroyMachineRequest,
+    ) -> Result<LifecycleOutcome, ManagedFailure> {
+        self.0.ask_egress_host(request.instance_id());
         if self.0.holds_destroy() {
             return Err(ManagedFailure::StateStore(
                 soma::StateStoreFailureKind::Conflict,

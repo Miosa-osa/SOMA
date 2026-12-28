@@ -11,13 +11,15 @@ use crate::{
     runner::{
         backend::{Backend, CallTiming},
         ids::SandboxId,
-        journal::{Entry, EntryKind},
+        journal::EntryKind,
         keys::Principal,
         public_wire::{self, PlatformError},
         sandboxes::{Owner, Unavailable},
     },
     wire::operation_id,
 };
+
+mod reap;
 
 use super::{
     Runner, RunnerResponse, Timing, detached, entry, failure_code, millis, outcome,
@@ -203,52 +205,6 @@ impl Runner {
                         timing: None,
                     }
                 }
-            }
-        }
-    }
-
-    /// One sweep of contract C7: destroys every sandbox whose lifetime has run out or whose
-    /// tenant is suspended, and forgets old destroyed ones.
-    ///
-    /// Egress windows are not closed here. A destroy can wait for its sandbox's turn, and a
-    /// window that has run out does not wait behind it: see [`Self::sweep_windows`].
-    ///
-    /// The fast lane's sandboxes expired on the control plane's schedule; a runner sandbox has
-    /// no one else to end it, so the runner does, and journals it as `expire`.
-    /// The control plane's own reaper stays as a backstop.
-    pub async fn reap(&self) {
-        let now = Instant::now();
-        self.sandboxes.sweep(now);
-        self.end_strays().await;
-        // A sandbox whose record is gone takes its network record with it.
-        self.forget_gone_windows();
-        let keys = &self.keys;
-        self.sandboxes
-            .cap_unrecorded(|tenant| keys.max_lifetime(tenant));
-        let claimed = self
-            .sandboxes
-            .claim_expired(now, |tenant| keys.reap_reason(tenant));
-        for (id, owner, reason) in claimed {
-            // The runner's own work, one sandbox at a time: it takes no tenant's place.
-            let result = self.release(&id, self.backend.clone()).await;
-            if let Released::Gone(at) = result.outcome {
-                self.journal.record(Entry {
-                    kind: EntryKind::Expire,
-                    tenant_id: owner.tenant_id.clone(),
-                    key_id: owner.key_id.clone(),
-                    project_id: owner.project_id.clone(),
-                    sandbox_id: Some(id.to_string()),
-                    status: 200,
-                    ms: result
-                        .timing
-                        .map_or(0, |call| millis(call.pool + call.exec)),
-                    exit_code: None,
-                    cpu_ms: None,
-                    lifetime_ms: Some(millis(at.saturating_duration_since(owner.created))),
-                    reason: Some(reason),
-                    launch: None,
-                    refusal: None,
-                });
             }
         }
     }

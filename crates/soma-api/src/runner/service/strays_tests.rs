@@ -51,9 +51,9 @@ async fn an_abandoned_machine_whose_destroy_failed_is_destroyed_by_a_later_sweep
     assert_eq!(engine.destroys_held.load(Ordering::SeqCst), 0);
     assert_eq!(engine.destroys.load(Ordering::SeqCst), 0, "it failed");
 
-    runner.reap().await;
+    runner.end_strays().await;
     assert_eq!(engine.destroys.load(Ordering::SeqCst), 1);
-    runner.reap().await;
+    runner.end_strays().await;
     assert_eq!(engine.destroys.load(Ordering::SeqCst), 1, "and only once");
 }
 
