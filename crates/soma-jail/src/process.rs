@@ -32,7 +32,7 @@ use self::{
 };
 use crate::{
     cgroup::{CgroupError, CgroupLeaf},
-    evidence::{JailEvidence, NamespaceIds, ProcessStatus},
+    evidence::{ExitReason, JailEvidence, NamespaceIds, ProcessStatus},
     manifest::{DescriptorRole, STANDARD_STREAMS},
     namespaces::{
         NamespaceError, has_supplementary_groups, launcher_can_set_groups, namespace_ids_of,
@@ -46,6 +46,8 @@ use crate::{
 const CLEANUP_DEADLINE: Duration = Duration::from_secs(5);
 const CHILD_REPORT_DEADLINE: Duration = Duration::from_secs(10);
 const STATUS_SETTLE: Duration = Duration::from_millis(250);
+/// How long a child that already exited takes to be seen.
+const EXIT_SEEN: Duration = Duration::from_millis(10);
 
 /// Privileged-side locations that never reach the child.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -132,17 +134,26 @@ fn release(
     }
 }
 
-/// Replaces `error` with the child's exit reason when it has already died.
+/// Ends the child, and replaces `error` with its exit reason when it had already died.
+///
+/// Killing it first costs a dead child nothing, and one that is alive is not waited for.
 fn died_or(ledger: &mut JailLedger, error: LaunchError) -> LaunchError {
     let Some(pidfd) = ledger.pidfd() else {
         return error;
     };
-    match wait_exit(pidfd, Instant::now() + STATUS_SETTLE) {
-        Ok(exit) => {
-            ledger.record_reaped();
-            LaunchError::Died(exit)
-        }
-        Err(_) => error,
+    let mut killed = false;
+    let exit = wait_exit(pidfd, Instant::now() + EXIT_SEEN).or_else(|_| {
+        killed = true;
+        let _ = send_signal(pidfd, libc::SIGKILL);
+        wait_exit(pidfd, Instant::now() + STATUS_SETTLE)
+    });
+    let Ok(exit) = exit else {
+        return error;
+    };
+    ledger.record_reaped();
+    match exit {
+        ExitReason::Signaled { signal, .. } if killed && signal == libc::SIGKILL => error,
+        _ => LaunchError::Died(exit),
     }
 }
 
@@ -250,3 +261,6 @@ pub fn launch(
     };
     Ok(JailHandle::new(ledger, pid, evidence))
 }
+
+#[cfg(test)]
+mod tests;
