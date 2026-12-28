@@ -230,6 +230,16 @@ Decide whether that should be the default, which changes what a host that regist
 SOMA#216 stays open until then: a host with the socket alone behaves as before, and its deployment drop-in must add the variable.
 The KVM-gated create with the socket set and the switch off, which SOMA#217 names as missing, is not written.
 
+### Limit the disk speed of a machine
+
+A jailed machine has no `io.max`, so one guest can take the whole disk speed of its host and slow every other sandbox there.
+The jail can write the limit and reads it back, but no launch sets one (`cgroup_limits` in `crates/soma-local/src/backend/kvm/jailed/build.rs`).
+Decide the bytes and operations per second for each machine shape or tier, whether an idle disk may be used beyond them, and where an operator sets them.
+Two facts limit the choice.
+The jail refuses a limit when the `io` controller is not delegated to its cgroup root, so every host has to delegate it before a build that sets one, or its launches fail.
+The limit names one block device, while the head directory and the volume root can be on different ones, so the jail has to take a limit for each.
+Whether buffered writes of a guest are charged to its own cgroup depends on the filesystem of the host, and needs a run on a KVM host.
+
 ### State the CPU weight a machine was given
 
 `result.cpu_tier` on a create states the tier the launch was admitted with.
