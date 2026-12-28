@@ -13,7 +13,10 @@ pub mod host;
 mod limits;
 pub mod publish;
 
-pub use limits::{NEW_CONNECTION_BURST, NEW_CONNECTIONS_PER_SECOND, TRACKED_CONNECTIONS};
+pub use limits::{
+    GATEWAY_PING_BURST, GATEWAY_PINGS_PER_SECOND, NEW_CONNECTION_BURST, NEW_CONNECTIONS_PER_SECOND,
+    TRACKED_CONNECTIONS,
+};
 
 /// The kernel-facing names of one bundle.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -186,6 +189,7 @@ impl SandboxRuleset<'_> {
             out,
             "\t\ttype filter hook input priority filter; policy drop;"
         );
+        self.render_ping_limit(&mut out);
         let _ = writeln!(
             out,
             "\t\tiifname \"{tap}\" ether saddr {mac} ip saddr {guest} ip daddr {gateway} icmp type echo-request accept"

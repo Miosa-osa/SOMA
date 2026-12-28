@@ -103,7 +103,7 @@ fn denied_ruleset_matches_golden_and_accepts_no_forwarding() {
         "denied mode forwards nothing"
     );
     assert!(!ruleset.contains("resolvers4"));
-    let expected_input = "\tchain input {\n\t\ttype filter hook input priority filter; policy drop;\n\t\tiifname \"tap0\" ether saddr 02:01:02:03:04:05 ip saddr 10.200.0.22 ip daddr 10.200.0.21 icmp type echo-request accept";
+    let expected_input = "\tchain input {\n\t\ttype filter hook input priority filter; policy drop;\n\t\tiifname \"tap0\" icmp type echo-request limit rate over 10/second burst 20 packets drop\n\t\tiifname \"tap0\" ether saddr 02:01:02:03:04:05 ip saddr 10.200.0.22 ip daddr 10.200.0.21 icmp type echo-request accept";
     assert_eq!(chain(&ruleset, "input"), expected_input);
     assert!(ruleset.starts_with(
         "table inet soma_0a0b0c0d\ndelete table inet soma_0a0b0c0d\ntable inet soma_0a0b0c0d {\n"
