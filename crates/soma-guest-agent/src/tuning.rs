@@ -25,6 +25,7 @@ mod writeback;
 mod zram;
 
 pub use hardening::clear_boot_log;
+pub use writeback::write_back_soon;
 pub use zram::Zram;
 
 /// The guest RAM above which the large-only sizing steps apply.
@@ -52,11 +53,13 @@ const DIRTY_BACKGROUND_DENOMINATOR: u64 = 4;
 /// large shape wrote 1.97 GB to the workspace mid-run under stock thresholds, while the install's
 /// own peak dirty set was about 1.3 GB. The byte cap is what actually bounds the dirty set;
 /// raising the age only stops the background flusher from running under a workload that writes a
-/// tree and immediately reads it back.
+/// tree and immediately reads it back. A machine that mounts a durable volume gives the hour up
+/// (see [`write_back_soon`]).
 const DIRTY_EXPIRE_CENTISECS: u64 = 360_000;
 /// zram is sized to this share of guest RAM.
 const ZRAM_DIVISOR: u64 = 4;
 
+const SYSCTLS: &str = "/proc/sys";
 const MEMINFO: &str = "/proc/meminfo";
 const GIB: u64 = 1024 * 1024 * 1024;
 
@@ -154,8 +157,11 @@ pub(crate) fn total_memory_bytes() -> Option<u64> {
 
 /// Writes one integer sysctl named by `name` below `/proc/sys`, returning a short reason on failure.
 pub(crate) fn write_sysctl(name: &str, value: u64) -> Result<(), String> {
-    let path = Path::new("/proc/sys").join(name);
-    fs::write(&path, value.to_string())
+    write_sysctl_in(Path::new(SYSCTLS), name, value)
+}
+
+fn write_sysctl_in(sysctls: &Path, name: &str, value: u64) -> Result<(), String> {
+    fs::write(sysctls.join(name), value.to_string())
         .map_err(|error| format!("{name}:{}", error.raw_os_error().unwrap_or(0)))
 }
 

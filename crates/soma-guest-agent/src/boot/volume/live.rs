@@ -41,6 +41,9 @@ impl Workspace {
         if matches!(self.0, State::Declared) {
             // A launch that named no volume has none to change later either.
             self.0 = if compose()? {
+                if let Err(reason) = crate::tuning::write_back_soon() {
+                    crate::console::report(&format!("volume write-back age not set: {reason}"));
+                }
                 State::Mounted
             } else {
                 State::Undeclared
