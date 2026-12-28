@@ -3,12 +3,14 @@
 //! A capture holds no plugged memory, so a sandbox is first brought to its boot size. Its
 //! automatic sizing rests while the suspension is at work ([`super::at_work::suspending`]), so
 //! nothing grows it again meanwhile, and its range is never touched: it stays as its owner has it,
-//! on disk too, whatever becomes of the suspension or of this process.
+//! on disk too, whatever becomes of the suspension or of this process. What the sandbox had is on
+//! disk as well until it has it back ([`crate::autosize::owed`]).
 
 use soma::InstanceId;
 use soma_local::{ResizeRequest, SuspensionFailure};
 
 use super::at_work::Suspending;
+use crate::autosize::owed;
 use crate::facade::SandboxFacade;
 
 /// What a suspension took from a sandbox before it asked for the capture.
@@ -30,7 +32,11 @@ impl Lowered {
         if let Ok(current) = facade.resize(instance, ResizeRequest::default())
             && current.memory.ceiling_mb > current.memory.booted_mb
         {
-            grown_mb = (current.memory.plugged_mb > 0).then_some(current.memory.total_mb);
+            // On disk before it is taken, for a service that is killed before it gives it back.
+            if current.memory.plugged_mb > 0 {
+                owed::owe(instance, current.memory.total_mb);
+            }
+            grown_mb = owed::size(instance);
             lowered_to_mb = Some(current.memory.booted_mb);
             let _ignored = facade.resize(instance, total(current.memory.booted_mb));
         }
@@ -71,6 +77,7 @@ impl Lowered {
                 );
             }
         }
+        owed::settle(instance);
     }
 }
 

@@ -26,11 +26,14 @@ static PATH: OnceLock<PathBuf> = OnceLock::new();
 /// Serialises writers, so two changes never interleave their writes.
 static WRITING: Mutex<()> = Mutex::new(());
 
-/// The saved form: each sized sandbox's range.
+/// The saved form: each sized sandbox's range, and what a sandbox being suspended is owed.
 #[derive(Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Saved {
     #[serde(default)]
     pub sized: BTreeMap<String, Policy>,
+    /// The memory each sandbox had before a suspension lowered it, in MiB ([`super::owed`]).
+    #[serde(default)]
+    pub owed_mb: BTreeMap<String, u64>,
 }
 
 /// Keeps the sizing in `path` from now on, and restores what it already holds.
@@ -39,6 +42,7 @@ pub struct Saved {
 pub fn remember_in(path: PathBuf) -> usize {
     let saved = read(&path);
     let _ = PATH.set(path);
+    super::owed::restore(saved.owed_mb);
     let mut restored = 0;
     for (instance, policy) in saved.sized {
         if let Ok(instance) = InstanceId::new(instance) {
@@ -111,6 +115,7 @@ pub fn save() {
             .iter()
             .filter_map(|(instance, entry)| Some((instance.clone(), entry.policy?)))
             .collect(),
+        owed_mb: super::owed::all(),
     };
     if let Err(error) = write(path, &saved) {
         eprintln!("soma-api: the autosize settings could not be saved: {error}");

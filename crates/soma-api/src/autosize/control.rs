@@ -49,6 +49,7 @@ pub trait Machines: Send + Sync {
 ///
 /// Returns the failure to start the thread.
 pub fn spawn(machines: Arc<dyn Machines>) -> std::io::Result<thread::JoinHandle<()>> {
+    super::owed::start(Arc::clone(&machines));
     thread::Builder::new()
         .name("soma-autosize".to_owned())
         .spawn(move || {

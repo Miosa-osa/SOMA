@@ -11,6 +11,7 @@
 mod control;
 mod decide;
 mod guest;
+pub(crate) mod owed;
 mod route;
 mod saved;
 
@@ -28,6 +29,7 @@ use guest::Reading;
 pub(crate) use control::size_changed;
 pub use control::{INTERVAL, Machines, round, spawn, tick};
 pub use decide::{Policy, Sample};
+pub use owed::give_back;
 pub use route::{AutosizeBody, serve};
 pub use saved::{FILE as SAVED_FILE, adopt_legacy, remember_in};
 
@@ -83,7 +85,7 @@ pub fn set(instance: &InstanceId, policy: Option<Policy>) {
 /// Drops what is held for a sandbox that is gone for good: destroyed, or its record released.
 pub fn forget(instance: &InstanceId) {
     let held = sandboxes().remove(instance.as_str()).is_some();
-    if held {
+    if owed::remove(instance) || held {
         saved::save();
     }
 }

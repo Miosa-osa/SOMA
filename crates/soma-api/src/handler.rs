@@ -193,6 +193,14 @@ fn resources<F: SandboxFacade + ?Sized>(
         if let Some(owners_size) = owners_size {
             owners_size.answered(&resized);
         }
+        if let (Some(size), Ok(outcome)) = (request.memory_mb, &resized)
+            && !matches!(
+                outcome.memory.state,
+                soma_local::DimensionState::Unsupported | soma_local::DimensionState::Failed
+            )
+        {
+            crate::autosize::owed::owner_set(instance_id, size);
+        }
         let outcome = resized.map_err(resize_refusal)?;
         let report = ResourcesReport::new(instance_id, operation_id.as_deref(), &outcome);
         if change && nothing_applied(&outcome) {
