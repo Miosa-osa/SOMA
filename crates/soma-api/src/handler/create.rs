@@ -53,9 +53,12 @@ fn launch<F: SandboxFacade + ?Sized>(
     // A start that names its volume binds that file and no other: the host resolves it from the
     // volume this Instance owns, and a disagreement between the two is refused rather than
     // resolved by guessing which is right.
-    let (request, volume, fsck) = match named_volume {
+    let (request, volume, fsck, _starting) = match named_volume {
         Some(named) => {
             super::scope::require(facade, Resource::Volume, named, tenant)?;
+            // Until the machine is up nothing on the host says that the volume is in use, and the
+            // stop of the machine before this one detaches it.
+            let starting = super::volumes::changing(facade, named)?;
             let (attachment, fsck) = volume_binding(facade, instance_id, named)?;
             (
                 request.with_volume(attachment),
@@ -65,9 +68,10 @@ fn launch<F: SandboxFacade + ?Sized>(
                     device: VOLUME_DEVICE,
                 }),
                 Some(fsck),
+                Some(starting),
             )
         }
-        None => (request, None, None),
+        None => (request, None, None, None),
     };
     // Refused before a machine is built rather than answered 201 with an identity that dies
     // with this connection. A caller that keeps the identity and returns is the whole point of
