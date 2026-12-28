@@ -17,6 +17,22 @@ fn tear_end_record(records: &std::path::Path) {
     fs::write(&end, b"").unwrap();
 }
 
+/// Opens the archive as the copy starts, when a caller told that there is no volume forgets it.
+fn open_while_coming(
+    store: &DirectoryVolumes,
+    request: &WorkspaceImportRequest,
+    archive: &std::path::Path,
+) -> Result<File, VolumeError> {
+    let (volume, instance) = (request.destination.volume, request.destination.instance);
+    let busy = Err(VolumeError::Busy(
+        "a checkpoint is being copied to the volume",
+    ));
+    assert_eq!(store.inspect(volume).map(|_| ()), busy);
+    assert_eq!(store.owned(instance).map(|_| ()), busy);
+    assert_eq!(store.destroy(volume, instance), busy);
+    File::open(archive).map_err(|_| IO_FAILURE)
+}
+
 #[test]
 fn verified_cold_import_is_detached_durable_and_cannot_overwrite_later_data() {
     let root = tempfile::tempdir().unwrap();
@@ -77,7 +93,7 @@ fn verified_cold_import_is_detached_durable_and_cannot_overwrite_later_data() {
     assert_eq!(fs::read_dir(&volumes).unwrap().count(), 0);
 
     let binding = store
-        .install_verified_workspace(&request, || File::open(&archive).map_err(|_| IO_FAILURE))
+        .install_verified_workspace(&request, || open_while_coming(&store, &request, &archive))
         .unwrap();
     let sidecar = store.inspect(target).unwrap();
     assert_eq!(sidecar.state, VolumeState::Detached);
