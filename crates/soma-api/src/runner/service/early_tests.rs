@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use soma::{BackendFailureKind, TerminalStatus};
+use soma::{BackendFailureKind, ManagedFailure, TerminalStatus};
 
 use super::{
     RunnerResponse,
@@ -188,7 +188,8 @@ async fn a_launch_that_failed_after_an_early_answer_answers_the_next_call_with_t
     let engine = Arc::new(Engine::default());
     let (release, gate) = mpsc::channel();
     *engine.launch_gate.lock().expect("gate") = Some(gate);
-    *engine.launch_refusal.lock().expect("refusal") = Some(BackendFailureKind::Unavailable);
+    *engine.launch_refusal.lock().expect("refusal") =
+        Some(ManagedFailure::Backend(BackendFailureKind::Unavailable));
     let runner = runner(&engine, r#""*""#, "null");
 
     let created = create(&runner, r#"{"wait_ready":false}"#).await;
@@ -259,7 +260,8 @@ async fn an_abandoned_create_whose_launch_fails_gives_its_tenant_slot_back() {
     let engine = Arc::new(Engine::default());
     let (release, gate) = mpsc::channel();
     *engine.launch_gate.lock().expect("gate") = Some(gate);
-    *engine.launch_refusal.lock().expect("refusal") = Some(BackendFailureKind::Unavailable);
+    *engine.launch_refusal.lock().expect("refusal") =
+        Some(ManagedFailure::Backend(BackendFailureKind::Unavailable));
     let runner = runner(&engine, r#""*""#, "1");
     let abandoned = tokio::time::timeout(Duration::from_millis(200), create(&runner, "{}")).await;
     assert!(abandoned.is_err(), "the create waits on its launch");

@@ -30,7 +30,7 @@ use super::{
     length::{Length, unread_answers},
     millis,
     params::{CreateParams, EgressRequest},
-    strays::abandoned_launch,
+    strays::{self, abandoned_launch},
     timing::LaunchPhases,
     with_journal,
 };

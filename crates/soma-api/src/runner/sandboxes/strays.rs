@@ -1,5 +1,5 @@
-//! Machines no record will end: a launch built one nobody was waiting for any more, and the
-//! destroy that followed failed. Its host never ends it by itself, so the reaper asks again.
+//! Machines no record will end: a launch built one and then failed, or nobody was waiting for it
+//! any more, and the destroy that followed failed. Its host never ends it by itself, so the reaper asks again.
 
 use std::{collections::HashSet, sync::PoisonError};
 

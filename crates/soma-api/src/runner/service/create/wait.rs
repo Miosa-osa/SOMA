@@ -125,7 +125,9 @@ impl Runner {
                     let receipt = facade
                         .launch(launch)
                         .map(|launched| launched.receipt)
-                        .map_err(|failure| failure::launch_failed(&owned, started, &failure))?;
+                        .map_err(|failure| {
+                            failure::launch_failed(facade, &sandboxes, &owned, started, &failure)
+                        })?;
                     if request_is.strong_count() == 0 {
                         return Err(abandoned_launch(facade, &sandboxes, &owned));
                     }

@@ -39,9 +39,7 @@ impl SandboxFacade for Fake {
         self.0.launches.fetch_add(1, Ordering::SeqCst);
         self.0.launched.lock().expect("launched").push(request);
         self.0.hold_launch();
-        if let Some(kind) = self.0.launch_refusal.lock().expect("refusal").take() {
-            return Err(ManagedFailure::Backend(kind));
-        }
+        self.0.refuse_launch()?;
         Ok(lifecycle())
     }
 
@@ -97,6 +95,7 @@ impl SandboxFacade for Fake {
             .push(request.machine_name().cloned());
         let shape = self.0.recorded_shape.lock().expect("shape").clone();
         self.0.restored.lock().expect("restored").push(request);
+        self.0.refuse_launch()?;
         Ok(launched(shape.as_ref()))
     }
 

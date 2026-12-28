@@ -9,7 +9,6 @@ use crate::{
     handler::checkpoint,
     http::response::Response,
     runner::{
-        idle::Lifetime,
         ids::SandboxId,
         keys::Principal,
         principal::Placement,
@@ -21,6 +20,7 @@ use crate::{
 
 use super::{
     Runner, RunnerResponse, TENANT_LABEL_PREFIX, Timing, forward, restore::destroyed_meanwhile,
+    strays::unrecorded_failure,
 };
 
 #[derive(serde::Deserialize)]
@@ -131,6 +131,7 @@ impl Runner {
                     &source,
                     &checkpoint_id,
                     destination.as_str(),
+                    unrecorded_failure(&registry, &destination, reservation.is_some()),
                 );
                 if response.status == 200 {
                     if let Some(reservation) = reservation {
@@ -219,15 +220,7 @@ impl Runner {
             return Err(Box::new(RunnerResponse::refusal(429, "rate_limited")));
         }
         let owner = super::restore::readmitted(principal, placed);
-        let lifetime = Lifetime::for_create(
-            principal
-                .tenant
-                .policy
-                .default_timeout_seconds
-                .unwrap_or(self.config.launch.default_timeout_seconds),
-            None,
-            principal.tenant.policy.max_lifetime_seconds,
-        );
+        let lifetime = self.readmitted_lifetime(principal);
         if !self
             .sandboxes
             .reserve_restore(destination.clone(), owner.clone(), lifetime)

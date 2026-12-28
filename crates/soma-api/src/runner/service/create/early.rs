@@ -125,7 +125,9 @@ impl Runner {
                             .launch(launch)
                             .map(|launched| launched.receipt)
                             .map_err(|failure| {
-                                super::failure::launch_failed(&launch_id, started, &failure)
+                                failure::launch_failed(
+                                    facade, &registry, &launch_id, started, &failure,
+                                )
                             })?;
                         if !registry.confirm(&launch_id) {
                             return Err(abandoned_launch(facade, &registry, &launch_id));

@@ -32,6 +32,12 @@ impl Engine {
         }
     }
 
+    /// Ends a launch, a restore or a fork with the failure a test left for it.
+    pub(super) fn refuse_launch(&self) -> Result<(), ManagedFailure> {
+        let refusal = self.launch_refusal.lock().expect("refusal").take();
+        refusal.map_or(Ok(()), Err)
+    }
+
     pub(super) fn fake_inspect(
         &self,
         request: &InspectMachineRequest,
@@ -158,6 +164,7 @@ impl Engine {
         self.hold_launch();
         self.forks.fetch_add(1, Ordering::SeqCst);
         self.forked.lock().expect("forked").push(request.clone());
+        self.refuse_launch()?;
         outcome.instance_id = request.instance_id().clone();
         Ok(outcome)
     }

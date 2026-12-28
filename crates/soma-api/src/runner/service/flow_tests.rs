@@ -85,8 +85,8 @@ pub(super) struct Engine {
     /// A launch holds here until the test releases it, so a create's answer can be observed while
     /// the launch it started is still in flight.
     pub(super) launch_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
-    /// The refusal the next launch gets instead of a machine, taken one at a time.
-    pub(super) launch_refusal: Mutex<Option<BackendFailureKind>>,
+    /// The failure the next launch, restore or fork ends with, taken one at a time.
+    pub(super) launch_refusal: Mutex<Option<ManagedFailure>>,
     /// What the next command reports as its terminal status, taken one at a time.
     pub(super) exec_status: Mutex<Option<TerminalStatus>>,
     /// Every egress change that reached the facade, in order.

@@ -5,6 +5,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod left_machines;
+
 use super::flow_tests::{Engine, call, runner};
 use crate::runner::{idle::Lifetime, ids::SandboxId, sandboxes::Owner};
 
