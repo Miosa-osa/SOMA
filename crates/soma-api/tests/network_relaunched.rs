@@ -22,13 +22,18 @@ const CLOSED: EgressSetRequest = EgressSetRequest {
 };
 
 fn launch(facade: &mut FakeFacade, id: &str, operation: &str) {
+    let network = json!({"egress": "denied", "windowed": true});
+    launch_with(facade, id, operation, &network);
+}
+
+fn launch_with(facade: &mut FakeFacade, id: &str, operation: &str, network: &Value) {
     let operation = soma::OperationId::new(operation.repeat(32)).expect("an operation");
     facade.egress.launch_receipt = Some(receipt_of(&operation));
     let body = json!({
         "image": "node:22",
         "instance_id": id,
         "operation_id": operation.as_str(),
-        "network": {"egress": "denied", "windowed": true},
+        "network": network,
     });
     let request = as_tenant(OWNER, "POST", "/v1/sandboxes", &body.to_string());
     assert_eq!(call(facade, &request).0, 201);
@@ -100,6 +105,21 @@ fn a_window_of_a_lost_machine_is_not_open_on_the_restored_one() {
     restore(&mut facade, &id, "b");
     assert_eq!(open(&mut facade, &id), (200, json!(false)));
     assert_eq!(shown(&mut facade, &id)["window_id"], "call-1");
+}
+
+/// A restore is given the network the sandbox was created with, and its status still says so.
+#[test]
+fn a_restored_sandbox_still_shows_the_network_it_was_created_with() {
+    let id = "4".repeat(32);
+    let mut facade = FakeFacade::new(Mode::Succeed);
+    facade.checkpoints.recorded_shape =
+        Some(soma::MachineShape::new(2, 2_048, 8_192).expect("shape"));
+    launch_with(&mut facade, &id, "a", &json!({"egress": "internet"}));
+    let before = shown(&mut facade, &id);
+    assert_eq!(before["base"]["egress"], "internet");
+
+    restore(&mut facade, &id, "b");
+    assert_eq!(shown(&mut facade, &id), before);
 }
 
 /// A sandbox from before the service started, or a fork, was not launched as far as the service

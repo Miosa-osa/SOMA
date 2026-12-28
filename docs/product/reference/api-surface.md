@@ -531,6 +531,7 @@ A close that is not answered `200` leaves the egress possibly open, and the serv
 
 `GET /v1/sandboxes/{instance}/network` answers `instance_id`, `base`, `current`, `window_id` and `expires_at`.
 `base` is the `egress` and `windowed` the create named, and is null for a sandbox whose create named no network or that this process did not create and found holding no bundle after a restart.
+A restore keeps it, except for a sandbox created `windowed`, whose `base` is null from then on.
 It is the service's record and not a reading of the kernel, so a null `base` proves nothing about the sandbox's egress.
 A create that replaces a machine that was lost makes a window of the old machine due at once, and this read can show that window for about a second more.
 A suspension that ends the sandbox ends its record too, also when the suspension store then refuses it, and leaves the record of a sandbox created under the same identity meanwhile ([ADR 0096](../../engineering/adr/0096-egress-windows-on-the-loopback-listener.md)).

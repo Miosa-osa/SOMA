@@ -47,7 +47,12 @@ impl<K: Clone + Eq + Hash> Windows<K> {
         entry.launch = Some(launch.clone());
     }
 
-    /// Records the restore `launch` of a sandbox, which starts denied whatever is on record.
+    /// Records the restore `launch` of a sandbox, whose machine has no window open whatever is on
+    /// record.
+    ///
+    /// A restore is admitted only for the shape the sandbox was launched with, so the network a
+    /// create named is the restored machine's too. A windowed one is the exception: a restored
+    /// machine is not known to hold a bundle, and what it can open is its host's to answer.
     ///
     /// As [`Self::launched`], except that an entry of an unknown launch, which is one from before
     /// this service started or of a fork, is of the machine that is gone. Were this a replay
@@ -58,7 +63,9 @@ impl<K: Clone + Eq + Hash> Windows<K> {
         if let Some(entry) = windows.get_mut(id)
             && entry.launch.as_ref() != Some(launch)
         {
+            let base = entry.base.filter(|_| !entry.windowed);
             entry.replaced();
+            entry.base = base;
             entry.creation = Some(self.creations.fetch_add(1, Ordering::Relaxed));
             entry.launch = Some(launch.clone());
         }
