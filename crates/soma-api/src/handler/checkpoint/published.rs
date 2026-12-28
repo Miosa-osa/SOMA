@@ -4,7 +4,54 @@ use serde::Serialize;
 use soma::InstanceId;
 use soma_local::CheckpointReceipt;
 
-use crate::{envelope::ApiError, facade::SandboxFacade, http::response::Response};
+use crate::{
+    envelope::ApiError,
+    facade::SandboxFacade,
+    http::response::Response,
+    owners::{Access, Resource},
+    route::Route,
+    tenant::TenantId,
+};
+
+/// Keeps the recorded owner of each sandbox beside its checkpoints, which outlive the record.
+pub(in crate::handler) fn keep_owners<F: SandboxFacade + ?Sized>(facade: &F) {
+    if let Some(owners) = facade.owners() {
+        facade.record_checkpoint_tenants(&|sandbox| {
+            let owner = owners.owner(Resource::Sandbox, sandbox.as_str());
+            owner.ok().flatten()
+        });
+    }
+}
+
+/// Whether the route lists or discards checkpoints `tenant` captured of a sandbox that has no
+/// owner record any more, as after a reboot of the host.
+///
+/// # Errors
+///
+/// Returns a refusal when that cannot be read: answered as absent, a caller would forget a
+/// checkpoint whose files are still on the host.
+pub(in crate::handler) fn kept_for<F: SandboxFacade + ?Sized>(
+    facade: &F,
+    route: &Route,
+    tenant: &TenantId,
+) -> Result<bool, ApiError> {
+    let (Route::ListCheckpoints(sandbox) | Route::DiscardCheckpoint(sandbox)) = route else {
+        return Ok(false);
+    };
+    let Some(owners) = facade.owners() else {
+        return Ok(false);
+    };
+    let access = owners
+        .access(Resource::Sandbox, sandbox.as_str(), tenant.as_str())
+        .map_err(|_| crate::handler::scope::unavailable())?;
+    if access != Access::Unclaimed || tenant.is_platform() {
+        return Ok(false);
+    }
+    let kept = facade
+        .checkpoint_tenant(sandbox)
+        .map_err(super::refusal::listing)?;
+    Ok(kept.as_deref() == Some(tenant.as_str()))
+}
 
 #[derive(Serialize)]
 struct Published<'a> {

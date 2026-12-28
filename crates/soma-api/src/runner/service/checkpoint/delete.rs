@@ -113,15 +113,23 @@ impl Runner {
         else {
             return Err(Box::new(checkpoint_not_found()));
         };
-        let probe = instance_id.clone();
+        let (probe, tenant) = (instance_id.clone(), tenant.clone());
         match self
             .backend
-            .call(move |facade| facade.checkpoint_owner(&probe))
+            .call(move |facade| match facade.checkpoint_owner(&probe) {
+                Ok(Some(label)) => Ok(label == owner),
+                // A reboot of the host clears the sandbox's record and not its checkpoints.
+                Ok(None) => facade
+                    .checkpoint_tenant(&probe)
+                    .map(|kept| kept.as_ref() == Some(&tenant))
+                    .map_err(|_| ()),
+                Err(_) => Err(()),
+            })
             .await
         {
-            Ok((Ok(Some(label)), _)) if label == owner => Ok((instance_id, state_digest)),
+            Ok((Ok(true), _)) => Ok((instance_id, state_digest)),
             Ok((Ok(_), _)) => Err(Box::new(checkpoint_not_found())),
-            Ok((Err(_), _)) | Err(_) => Err(Box::new(RunnerResponse::runtime_busy())),
+            Ok((Err(()), _)) | Err(_) => Err(Box::new(RunnerResponse::runtime_busy())),
         }
     }
 }

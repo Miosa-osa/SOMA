@@ -8,7 +8,7 @@ pub(super) mod cloned;
 mod launched;
 mod published;
 pub(crate) mod refusal;
-pub(super) use published::list;
+pub(super) use published::{keep_owners, kept_for, list};
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -25,6 +25,7 @@ pub(super) fn serve<F: SandboxFacade + ?Sized>(
     let receipt = facade
         .checkpoint(instance, &body.operation_id)
         .map_err(refusal::capture)?;
+    keep_owners(facade);
     Ok(super::success(200, "sandbox.checkpoint", &receipt, None))
 }
 

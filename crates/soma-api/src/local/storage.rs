@@ -76,6 +76,17 @@ impl SandboxStorage for LocalFacade {
         self.runtime.published_checkpoints(instance)
     }
 
+    fn record_checkpoint_tenants(&self, owner: &dyn Fn(&soma::InstanceId) -> Option<String>) {
+        self.runtime.record_checkpoint_tenants(owner);
+    }
+
+    fn checkpoint_tenant(
+        &self,
+        instance: &soma::InstanceId,
+    ) -> Result<Option<String>, soma_local::CheckpointFailure> {
+        self.runtime.checkpoint_tenant(instance)
+    }
+
     fn discard_checkpoint(
         &mut self,
         instance: &soma::InstanceId,

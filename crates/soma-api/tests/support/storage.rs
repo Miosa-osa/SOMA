@@ -45,6 +45,23 @@ impl SandboxStorage for FakeFacade {
         Ok(published)
     }
 
+    fn record_checkpoint_tenants(&self, owner: &dyn Fn(&soma::InstanceId) -> Option<String>) {
+        if let Some(receipt) = self.checkpoints.published.first() {
+            let mut tenant = self.checkpoints.tenant.lock().expect("tenant");
+            *tenant = tenant.take().or_else(|| owner(&receipt.instance_id));
+        }
+    }
+
+    fn checkpoint_tenant(
+        &self,
+        _instance: &soma::InstanceId,
+    ) -> Result<Option<String>, soma_local::CheckpointFailure> {
+        if self.checkpoints.unlisted {
+            return Err(soma_local::CheckpointFailure::Storage);
+        }
+        Ok(self.checkpoints.tenant.lock().expect("tenant").clone())
+    }
+
     fn discard_checkpoint(
         &mut self,
         _instance: &soma::InstanceId,

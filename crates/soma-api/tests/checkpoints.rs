@@ -7,7 +7,11 @@
 )]
 mod support;
 
-use support::{Call, FIXTURE_INSTANCE_ID, FakeFacade, Mode, call, identified, stating};
+use soma_api::{
+    owners::{Owners, Resource},
+    retention::TerminalRecords as _,
+};
+use support::{Call, FIXTURE_INSTANCE_ID, FakeFacade, Mode, as_tenant, call, identified, stating};
 
 const CHECKPOINT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const OTHER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -236,4 +240,45 @@ fn a_capture_refusal_is_named_as_the_callers_api_version_names_it() {
             (409, named.into(), false.into())
         );
     }
+}
+
+/// A reboot clears the owner records and leaves the checkpoints. Their owner was then told `404`,
+/// took them for gone and forgot them, and their files stayed on the host.
+#[test]
+fn after_a_reboot_a_checkpoint_still_answers_the_tenant_that_captured_it_and_no_other() {
+    const OWNER: &str = "tenant-a";
+    let mut facade = FakeFacade::new(Mode::Succeed);
+    facade
+        .owners
+        .claim(Resource::Sandbox, FIXTURE_INSTANCE_ID, OWNER)
+        .expect("claim");
+    facade.checkpoints.publish(CHECKPOINT);
+    facade.reconcile_owners(&mut None);
+    facade.owners = Owners::in_memory();
+    let list = format!("/v1/sandboxes/{FIXTURE_INSTANCE_ID}/checkpoints");
+    let discard = format!("{list}/discard");
+    let body = format!(
+        r#"{{"checkpoint_id":"{CHECKPOINT}","state_digest":"sha256:{}"}}"#,
+        "2".repeat(64)
+    );
+
+    for (method, path, body) in [("GET", &list, ""), ("POST", &discard, body.as_str())] {
+        let (status, answer) = call(&mut facade, &as_tenant("tenant-b", method, path, body));
+        assert_eq!(status, 404, "{answer}");
+        assert_eq!(answer["error"]["code"], "machine_not_found");
+    }
+    facade.checkpoints.unlisted = true;
+    let unread = call(&mut facade, &as_tenant(OWNER, "GET", &list, ""));
+    assert_eq!(unread.0, 503, "not read is not gone: {}", unread.1);
+    facade.checkpoints.unlisted = false;
+
+    let (status, answer) = call(&mut facade, &as_tenant(OWNER, "GET", &list, ""));
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(
+        answer["result"]["checkpoints"][0]["checkpoint_id"],
+        CHECKPOINT
+    );
+    let (status, answer) = call(&mut facade, &as_tenant(OWNER, "POST", &discard, &body));
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(facade.checkpoints.discarded.len(), 1);
 }

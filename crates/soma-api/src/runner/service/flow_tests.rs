@@ -109,6 +109,7 @@ pub(super) struct Engine {
     /// Enables checkpoint/fork/discard simulation on the fake facade.
     pub(super) checkpoint_enabled: std::sync::atomic::AtomicBool,
     pub(super) checkpoints: Mutex<std::collections::HashMap<String, soma_local::CheckpointReceipt>>,
+    pub(super) checkpoint_tenants: Mutex<std::collections::HashMap<soma::InstanceId, String>>,
     /// Makes the facade one that captures and discards but leaves the listing as the trait
     /// gives it, as a facade written before the listing existed does.
     pub(super) checkpoints_unlisted: std::sync::atomic::AtomicBool,

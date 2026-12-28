@@ -30,9 +30,13 @@ pub(crate) fn admit<F: SandboxFacade + ?Sized>(
     route: &Route,
     tenant: &TenantId,
 ) -> Result<(), ApiError> {
-    route.addressed().map_or(Ok(()), |id| {
-        require(facade, Resource::Sandbox, id.as_str(), tenant)
-    })
+    let Some(id) = route.addressed() else {
+        return Ok(());
+    };
+    if super::checkpoint::kept_for(facade, route, tenant)? {
+        return Ok(());
+    }
+    require(facade, Resource::Sandbox, id.as_str(), tenant)
 }
 
 /// Refuses the sandbox a volume request names when another tenant owns it.

@@ -73,6 +73,7 @@ fn commit<F: SandboxFacade + ?Sized>(
     owned_by(facade, instance, tenant.as_ref(), |facade| {
         facade.commit_checkpoint_import(&body.owner, &body.receipt, &stage, body.absent)
     })?;
+    super::checkpoint::keep_owners(facade);
     Ok(success(
         200,
         operation,

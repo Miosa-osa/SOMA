@@ -47,6 +47,7 @@ impl Runner {
             eprintln!("soma-api: runner could not read back its sandboxes' checkpoints");
             return;
         };
+        self.keep_tenants(&instances).await;
         for (id, instance) in instances {
             let (Some(receipts), Some(owner)) =
                 (published.remove(&instance), self.sandboxes.owner_of(&id))
@@ -68,6 +69,24 @@ impl Runner {
                 });
             }
         }
+    }
+
+    /// Keeps the tenant of each of `instances` beside its checkpoints, for those an earlier build
+    /// captured.
+    async fn keep_tenants(&self, instances: &[(SandboxId, InstanceId)]) {
+        let tenants: HashMap<InstanceId, String> = instances
+            .iter()
+            .filter_map(|(id, instance)| {
+                let owner = self.sandboxes.owner_of(id)?;
+                Some((instance.clone(), owner.tenant_id))
+            })
+            .collect();
+        let _busy = self
+            .backend
+            .call(move |facade| {
+                facade.record_checkpoint_tenants(&|instance| tenants.get(instance).cloned());
+            })
+            .await;
     }
 
     /// Drops every indexed checkpoint the host no longer holds.
