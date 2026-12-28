@@ -101,7 +101,7 @@ mod backend;
 mod failure;
 mod results;
 
-use self::backend::{request_backend, selection};
+use self::backend::{request_backend, selection, served_by};
 use self::failure::{map_managed_failure, map_run_failure, map_stop_failure, map_store_failure};
 use self::results::{command_result, ended_result, machine_result, machine_state, receipt};
 
@@ -181,6 +181,7 @@ fn invoke_runtime(
             runtime
                 .inspect_machine(request.into_facade())
                 .map(|outcome| {
+                    let backend = served_by(outcome.receipt().backend()).unwrap_or(backend);
                     receipt(outcome.receipt()).map(|receipt| {
                         RuntimeResponse::Inspect(InspectResult::new(
                             instance,
