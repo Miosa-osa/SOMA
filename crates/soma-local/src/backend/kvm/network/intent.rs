@@ -12,7 +12,7 @@ use std::{
 };
 
 use soma::{EgressPolicy, NetworkPolicy};
-use soma_netd::{InterfaceName, NetworkIntent, NetworkProfile, SubnetPlan};
+use soma_netd::{Cidr, InterfaceName, NetworkIntent, NetworkProfile, SubnetPlan};
 
 /// The environment variable naming the broker's control socket.
 const SOCKET: &str = "SOMA_NETD_SOCKET";
@@ -22,6 +22,8 @@ const UPLINK: &str = "SOMA_NETD_UPLINK";
 const RESOLVERS: &str = "SOMA_NETD_RESOLVERS";
 /// The environment variable listing host addresses the broker protects.
 const HOST_ADDRESSES: &str = "SOMA_NETD_HOST_ADDRESSES";
+/// The environment variable listing the other address ranges the broker protects.
+const PROTECTED_RANGES: &str = "SOMA_NETD_PROTECTED_RANGES";
 
 /// The guest lease plan every broker serves; it must match the broker's own.
 const LEASES: (Ipv4Addr, u8) = (Ipv4Addr::new(10, 200, 0, 0), 16);
@@ -45,14 +47,19 @@ impl BrokerConfiguration {
     /// network is a placeholder.
     pub(crate) fn from_environment() -> Option<Self> {
         let socket = PathBuf::from(std::env::var_os(SOCKET)?);
-        let uplink = std::env::var(UPLINK).ok()?;
+        Self::at(socket, |variable| std::env::var(variable).ok())
+    }
+
+    /// The broker at `socket`, with the profile the variables `named` reads describe.
+    fn at(socket: PathBuf, named: impl Fn(&str) -> Option<String>) -> Option<Self> {
+        let uplink = named(UPLINK)?;
         let profile = NetworkProfile::new(
             InterfaceName::new(&uplink).ok()?,
             SubnetPlan::new(LEASES.0, LEASES.1).ok()?,
             SubnetPlan::new(TRANSIT.0, TRANSIT.1).ok()?,
-            addresses::<Ipv4Addr>(RESOLVERS),
-            &addresses::<IpAddr>(HOST_ADDRESSES),
-            &[],
+            addresses::<Ipv4Addr>(named(RESOLVERS)),
+            &addresses::<IpAddr>(named(HOST_ADDRESSES)),
+            &addresses::<Cidr>(named(PROTECTED_RANGES)),
         )
         .ok()?;
         Some(Self { socket, profile })
@@ -80,8 +87,8 @@ pub(crate) fn serves(configuration: Option<&BrokerConfiguration>, policy: &Netwo
 ///
 /// An unparseable entry yields an empty list rather than a shorter one: a resolver list the
 /// operator half-wrote would otherwise become a profile digest nothing else agrees with.
-fn addresses<A: FromStr>(variable: &str) -> Vec<A> {
-    std::env::var(variable).map_or_else(|_| Vec::new(), |value| parse_addresses(&value))
+fn addresses<A: FromStr>(value: Option<String>) -> Vec<A> {
+    value.map_or_else(Vec::new, |value| parse_addresses(&value))
 }
 
 /// Parses one comma-separated list, or nothing at all when any entry is not an address.
@@ -124,6 +131,41 @@ mod tests {
         let intent = configuration().admit(&policy).expect("admitted");
         assert_eq!(intent.egress(), EgressClass::PublicInternet);
         assert_eq!(intent.resolvers(), [Ipv4Addr::new(1, 1, 1, 1)]);
+    }
+
+    /// The broker refuses the claim of a host that names another profile than its own.
+    #[test]
+    fn a_host_names_the_protected_ranges_of_its_broker() {
+        let named = |ranges: Option<&str>| {
+            BrokerConfiguration::at("/run/broker.sock".into(), |variable| match variable {
+                UPLINK => Some("eth0".to_owned()),
+                RESOLVERS => Some("1.1.1.1".to_owned()),
+                PROTECTED_RANGES => ranges.map(str::to_owned),
+                _ => None,
+            })
+            .expect("configured")
+            .profile
+        };
+        let host = named(Some("198.51.100.0/24, 2001:db8::/32"));
+        let ranges =
+            ["198.51.100.0/24", "2001:db8::/32"].map(|range| range.parse().expect("range"));
+        let broker = NetworkProfile::new(
+            InterfaceName::new("eth0").expect("interface"),
+            SubnetPlan::new(LEASES.0, LEASES.1).expect("leases"),
+            SubnetPlan::new(TRANSIT.0, TRANSIT.1).expect("transit"),
+            vec![Ipv4Addr::new(1, 1, 1, 1)],
+            &[],
+            &ranges,
+        )
+        .expect("profile");
+        assert_eq!(host.digest(), broker.digest());
+        assert!(
+            host.protected()
+                .contains("198.51.100.7".parse().expect("literal"))
+        );
+        let unset = configuration().profile.digest();
+        assert_eq!(named(None).digest(), unset, "unset changes no profile");
+        assert_eq!(named(Some("198.51.100.0/24,x")).digest(), unset);
     }
 
     /// An unstated dimension is never guessed at, because guessing would open something.

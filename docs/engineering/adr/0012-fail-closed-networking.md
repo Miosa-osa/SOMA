@@ -235,6 +235,7 @@ The VMM cannot use that descriptor to create or reconfigure other host network d
 
 The protected-destination set includes the host, gateways, other tenants, control-plane endpoints, and every metadata endpoint defined by the certified substrate.
 It includes the applicable AWS, Google Cloud, and Azure metadata addresses on those substrates.
+The operator names the control-plane ranges with `--protected-range` on the broker and `SOMA_NETD_PROTECTED_RANGES` on the host.
 These denials remain active for `PublicInternet` and `Unrestricted` egress.
 
 Port reservations are transactional across the complete request.

@@ -87,7 +87,7 @@ pub(super) fn claim(
     // After the earlier bundle, which is given back whatever profile the claim names.
     if let Err(error) = state.broker.admits(instance, peer.uid(), intent) {
         eprintln!(
-            "soma-netd: claim refused: {error}; the host's SOMA_NETD_UPLINK, SOMA_NETD_RESOLVERS and SOMA_NETD_HOST_ADDRESSES must name what --uplink, --resolver and --host-address do, in the same order"
+            "soma-netd: claim refused: {error}; the host's SOMA_NETD_UPLINK, SOMA_NETD_RESOLVERS, SOMA_NETD_HOST_ADDRESSES and SOMA_NETD_PROTECTED_RANGES must name what --uplink, --resolver, --host-address and --protected-range do, in the same order"
         );
         abandon(state);
         return Reply::Failed(error_code(&error));
