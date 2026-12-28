@@ -28,6 +28,8 @@ mod resume;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod seal;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod size;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod store;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod sweep;
@@ -37,6 +39,7 @@ mod tests;
 pub(crate) use {
     custody::Mark,
     ready::not_suspended,
+    size::note as note_vcpus,
     store::{Suspensions, now_unix, suspension_id},
     sweep::begin as begin_sweeping,
 };
