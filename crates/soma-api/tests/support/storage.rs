@@ -91,7 +91,15 @@ impl SandboxStorage for FakeFacade {
         _request: &soma_local::SuspendRequest,
     ) -> Result<soma_local::Suspended, soma_local::SuspensionFailure> {
         if let Some(ends) = self.suspends.take() {
-            ends()?;
+            let ended = ends();
+            // A sandbox another caller holds does not answer a resize either.
+            if let Err(soma_local::SuspensionFailure::Managed(ManagedFailure::StateStore(
+                soma::StateStoreFailureKind::Conflict,
+            ))) = &ended
+            {
+                self.resize_outcome = None;
+            }
+            ended?;
             return Ok(soma_local::Suspended {
                 suspension_id: "ab".repeat(16),
                 expires_unix: 1,

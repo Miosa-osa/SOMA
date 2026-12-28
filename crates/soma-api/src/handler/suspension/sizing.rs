@@ -7,7 +7,7 @@
 //! disk as well until it has it back ([`crate::autosize::owed`]).
 
 use soma::InstanceId;
-use soma_local::{ResizeRequest, SuspensionFailure};
+use soma_local::{ResizeFailure, ResizeRequest, SuspensionFailure};
 
 use super::at_work::Suspending;
 use crate::autosize::owed;
@@ -51,7 +51,7 @@ impl Lowered {
     /// then took it away again. One asked for while this one is given back is asked for once more.
     ///
     /// Every other failure may have left it running, and one that is gone answers a resize as
-    /// not found.
+    /// not found. A machine that does not answer stays owed, and is asked again until it does.
     pub(super) fn give_back<F: SandboxFacade + ?Sized>(
         self,
         facade: &mut F,
@@ -65,11 +65,13 @@ impl Lowered {
         if failure.ended() {
             return;
         }
+        let mut unanswered = None;
         while let Some(owed_mb) = suspending.owners_size().or(self.grown_mb)
             && owed_mb != asked_mb
         {
             asked_mb = owed_mb;
             let regrown = facade.resize(instance, total(owed_mb));
+            unanswered = matches!(regrown, Err(ResizeFailure::Unavailable)).then_some(owed_mb);
             if !regrown.is_ok_and(|now| now.memory.total_mb == owed_mb) {
                 eprintln!(
                     "soma-api: {} was not suspended and did not get its {owed_mb} MiB back",
@@ -77,7 +79,10 @@ impl Lowered {
                 );
             }
         }
-        owed::settle(instance);
+        match unanswered {
+            Some(owed_mb) => owed::owe(instance, owed_mb),
+            None => owed::settle(instance),
+        }
     }
 }
 

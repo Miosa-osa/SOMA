@@ -1,4 +1,4 @@
-//! The memory a suspension takes, when the service is killed before it can give it back.
+//! The memory a suspension takes, when it cannot give it back itself.
 
 #[allow(
     dead_code,
@@ -93,6 +93,23 @@ fn a_service_killed_during_a_suspension_gives_the_memory_back_when_it_starts_aga
     };
     assert!(!give_back(&machine));
 
+    // Refused because another caller holds the machine, which then takes no memory back either.
+    facade.suspends = Some(Box::new(|| {
+        Err(soma_local::SuspensionFailure::Managed(
+            soma::ManagedFailure::StateStore(soma::StateStoreFailureKind::Conflict),
+        ))
+    }));
+    let (status, body) = call(&mut facade, &identified("POST", &path, ""));
+    assert_ne!(status, 200, "{body}");
+    assert!(give_back(&machine), "it is still owed, and asked for again");
+    *machine.busy.lock().expect("busy") = false;
+    assert!(!give_back(&machine));
+    assert_eq!(*machine.total_mb.lock().expect("size"), 4_096);
+
+    let machine = Machine {
+        total_mb: Mutex::new(1_024),
+        busy: Mutex::new(true),
+    };
     std::fs::write(&file, &*left.lock().expect("left")).expect("the file of the killed one");
     // Read by the start of the next service.
     remember_in(file.clone());

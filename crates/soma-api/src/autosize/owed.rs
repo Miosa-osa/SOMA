@@ -1,8 +1,9 @@
 //! The memory a sandbox is owed while a suspension holds it at its boot size.
 //!
-//! A suspension that is refused gives the memory back itself. One whose service was killed in
-//! between cannot, and nothing else knows what the owner had set, so the size is kept with the
-//! saved sizing until it is settled and given back when the service starts again.
+//! A suspension that is refused gives the memory back itself. One whose machine did not answer
+//! then, or whose service was killed in between, cannot, and nothing else knows what the owner had
+//! set, so the size is kept with the saved sizing until it is settled, and the machine is asked
+//! again meanwhile, by the next service too.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -36,7 +37,8 @@ pub(crate) fn size(instance: &InstanceId) -> Option<u64> {
     table().get(instance.as_str()).copied()
 }
 
-/// Saves that `instance` is owed `memory_mb`, before it is lowered.
+/// Saves that `instance` is owed `memory_mb`: before it is lowered, and when it could not be asked
+/// to take it back.
 pub(crate) fn owe(instance: &InstanceId, memory_mb: u64) {
     table().insert(instance.as_str().to_owned(), memory_mb);
     saved::save();
@@ -64,15 +66,14 @@ pub(super) fn remove(instance: &InstanceId) -> bool {
     table().remove(instance.as_str()).is_some()
 }
 
-/// Gives back what an earlier service owed, asking a machine that is busy again until it answers.
+/// Gives back what a suspension or an earlier service still owes, for the life of the process,
+/// asking a machine that is busy again until it answers.
 pub(super) fn start(machines: Arc<dyn Machines>) {
-    if table().is_empty() {
-        return;
-    }
     let started = thread::Builder::new()
         .name("soma-size-owed".to_owned())
         .spawn(move || {
-            while give_back(machines.as_ref()) {
+            loop {
+                give_back(machines.as_ref());
                 thread::sleep(INTERVAL);
             }
         });
@@ -94,7 +95,12 @@ pub fn give_back<M: Machines + ?Sized>(machines: &M) -> bool {
         if suspending(&instance) {
             continue;
         }
-        match machines.resize(&instance, ResizeRequest::default()) {
+        let now = machines.resize(&instance, ResizeRequest::default());
+        // One that began meanwhile lowered it, and owes it what it had.
+        if suspending(&instance) {
+            continue;
+        }
+        match now {
             // Read only now: the owner may have set another size while the host was asked.
             Ok(now) => match size(&instance).filter(|owed| now.memory.total_mb < *owed) {
                 Some(owed) => grow(machines, &instance, owed),
