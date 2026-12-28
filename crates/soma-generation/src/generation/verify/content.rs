@@ -98,6 +98,7 @@ pub fn verify_generation(
         &store,
         manifest.snapshot,
         &candidate,
+        &manifest.shape,
         CompilePhase::VerifyGeneration,
     )?;
     Ok(VerifiedGeneration {

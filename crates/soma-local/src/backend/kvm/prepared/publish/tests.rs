@@ -30,7 +30,7 @@ fn publish_makes_generation_immediately_visible_in_catalog_and_is_idempotent_and
         Some(first.generation_id.as_str())
     );
     assert_eq!(created.summary.vcpus, Some(1));
-    assert_eq!(created.summary.memory_mib, Some(256));
+    assert_eq!(created.summary.memory_mib, Some(128));
     assert_eq!(created.summary.disk_mib, Some(256));
     assert_eq!(created.summary.compiler_policy, Some(1));
     assert_eq!(created.summary.refusal, None);

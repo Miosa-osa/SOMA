@@ -21,12 +21,14 @@ use soma_generation::{
 use super::generation::{kernel_config, synthetic_kernel};
 use images::{
     build_snapshot_state, desc, minimal_erofs_image, minimal_root_tree_manifest, write_blob,
-    write_sparse_ext4_blob,
+    write_empty_memory, write_sparse_ext4_blob,
 };
 
 const MIB: u64 = 1024 * 1024;
 pub const EXT4_LOG_BLOCK_SIZE_4K: u32 = 2;
 const OVERLAY_BYTES: u64 = 256 * MIB;
+/// The memory of the machine every fixture declares, the least a profile admits.
+pub const MEMORY_BYTES: u64 = 128 * MIB;
 
 /// A real, self-contained certified Generation bundle that passes both `verify_generation` and
 /// `admit_installed_generation` without needing external formatters or KVM.
@@ -43,15 +45,17 @@ impl CertifiedBundleFixture {
     /// Builds one complete certified Generation bundle seeded by `tag` so distinct fixtures yield
     /// distinct `GenerationId` and OCI manifest digests.
     pub fn build(tag: &[u8]) -> Self {
-        Self::build_with(tag, EXT4_LOG_BLOCK_SIZE_4K, None)
+        Self::build_with(tag, EXT4_LOG_BLOCK_SIZE_4K, None, MEMORY_BYTES)
     }
 
     /// Builds the same self-consistent bundle with a chosen overlay `s_log_block_size`, and with a
-    /// snapshot captured from `snapshot_candidate` instead of this bundle's own Candidate.
+    /// snapshot captured from `snapshot_candidate` instead of this bundle's own Candidate, on a
+    /// machine of `captured_memory` bytes.
     pub fn build_with(
         tag: &[u8],
         overlay_log_block_size: u32,
         snapshot_candidate: Option<Sha256Digest>,
+        captured_memory: u64,
     ) -> Self {
         let dir = tempfile::tempdir().expect("fixture tempdir");
         let bundle_dir = dir.path().join("bundle");
@@ -105,8 +109,7 @@ impl CertifiedBundleFixture {
         let candidate_digest = Sha256Digest::of(&candidate_bytes);
         fs::write(bundle_dir.join("candidate.somacan"), &candidate_bytes).expect("write candidate");
 
-        let mem_bytes = vec![0x11_u8; 4096];
-        let mem_desc = desc(&blobs, ArtifactRole::MemorySnapshot, &mem_bytes);
+        let mem_desc = write_empty_memory(&blobs, captured_memory);
         let snap_overlay_bytes = vec![0x22_u8; 4096];
         let snap_overlay_desc = desc(&blobs, ArtifactRole::OverlaySnapshot, &snap_overlay_bytes);
         let state_bytes = build_snapshot_state(
@@ -208,9 +211,9 @@ fn base_manifest(
         device_contract: contracts::device_contract_v1(soma_kvm::DeviceSet::new(true, false)),
         cpu_template: contracts::cpu_template_v1(),
         shape: MachineShapeBinding {
-            memory_bytes: 256 * MIB,
+            memory_bytes: MEMORY_BYTES,
             vcpu_count: 1,
-            memory_slot_layout_version: contracts::memory_slot_layout_version(256 * MIB),
+            memory_slot_layout_version: contracts::memory_slot_layout_version(MEMORY_BYTES),
             launch_page_layout_version: contracts::LAUNCH_PAGE_LAYOUT_VERSION,
             hotplug_bytes: 0,
         },

@@ -18,6 +18,7 @@ use super::{
     SnapshotBinding,
     candidate::{Certification, PublishedCandidate, PublishedGeneration},
     error::{CompileError, CompileErrorKind, CompilePhase},
+    manifest::MachineShapeBinding,
     publish::publish_certified,
     request::CompilerProfile,
     verify::verify_candidate,
@@ -48,15 +49,23 @@ pub fn certify_candidate(
     }
     let store = Store::open(store)
         .map_err(|error| CompileError::from_import(CompilePhase::Certify, error))?;
-    verify_snapshot_binding(&store, snapshot, &candidate.id, CompilePhase::Certify)?;
+    verify_snapshot_binding(
+        &store,
+        snapshot,
+        &candidate.id,
+        &candidate.manifest.shape,
+        CompilePhase::Certify,
+    )?;
     Ok(Certification::new(candidate.id.clone(), snapshot))
 }
 
-/// Requires the snapshot artifacts to exist and to have been captured from exactly `candidate`.
+/// Requires the snapshot artifacts to exist and to have been captured from exactly `candidate`,
+/// on a machine with the memory `shape` declares: every restore maps that much and no other size.
 pub(crate) fn verify_snapshot_binding(
     store: &Store,
     snapshot: SnapshotBinding,
     candidate: &super::candidate::CandidateId,
+    shape: &MachineShapeBinding,
     phase: CompilePhase,
 ) -> Result<(), CompileError> {
     let SnapshotBinding::Captured {
@@ -71,6 +80,7 @@ pub(crate) fn verify_snapshot_binding(
     };
     if format_version != super::contracts::SNAPSHOT_FORMAT_VERSION
         || capture_point_version != super::contracts::SNAPSHOT_CAPTURE_POINT_VERSION
+        || memory.size != shape.memory_bytes
         || memory.role != super::artifacts::ArtifactRole::MemorySnapshot
         || overlay.role != super::artifacts::ArtifactRole::OverlaySnapshot
         || state.role != super::artifacts::ArtifactRole::StateManifest

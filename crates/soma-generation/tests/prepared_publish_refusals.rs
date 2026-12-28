@@ -8,7 +8,7 @@ use soma_generation::{
     CompileErrorKind, CompilePhase, CompilerProfile, PreparedBundleSource,
     PreparedPublishErrorKind, Sha256Digest, publish_prepared_bundle, verify_generation,
 };
-use support::prepared_fixture::{CertifiedBundleFixture, EXT4_LOG_BLOCK_SIZE_4K};
+use support::prepared_fixture::{CertifiedBundleFixture, EXT4_LOG_BLOCK_SIZE_4K, MEMORY_BYTES};
 
 fn copy_dir(from: &Path, to: &Path) {
     fs::create_dir_all(to).expect("mkdir");
@@ -166,16 +166,25 @@ fn tampered_truncated_symlinked_and_uncertified_bundles_are_refused_with_clean_s
 }
 
 #[test]
-fn self_consistent_bundles_with_a_foreign_snapshot_or_hostile_superblock_fail_verification() {
+fn self_consistent_bundles_with_an_unusable_snapshot_or_superblock_fail_verification() {
     let foreign = CertifiedBundleFixture::build_with(
         b"foreign-snapshot",
         EXT4_LOG_BLOCK_SIZE_4K,
         Some(Sha256Digest::of(b"another candidate")),
+        MEMORY_BYTES,
     );
     // 66 is 2 modulo the width of a `u64`, so a masked shift reads it as a 4 KiB block.
-    let superblock = CertifiedBundleFixture::build_with(b"hostile-superblock", 66, None);
+    let superblock =
+        CertifiedBundleFixture::build_with(b"hostile-superblock", 66, None, MEMORY_BYTES);
+    // Every start of it is refused, so it must not pass for a ready image before the first.
+    let resized = CertifiedBundleFixture::build_with(
+        b"captured-with-other-memory",
+        EXT4_LOG_BLOCK_SIZE_4K,
+        None,
+        MEMORY_BYTES / 2,
+    );
 
-    for fixture in [foreign, superblock] {
+    for fixture in [foreign, superblock, resized] {
         let error = verify_generation(
             &fixture.bundle_dir.join("store"),
             &fixture.generation_id,
