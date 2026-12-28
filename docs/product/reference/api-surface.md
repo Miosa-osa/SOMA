@@ -657,6 +657,7 @@ The resumed sandbox has no open terminal: a suspension ends the shell of the one
 A terminal call after the resume needs a new `terminal/open`, and output the old terminal had not delivered is lost.
 The resumed sandbox's `/etc/hosts` keeps the workload's own lines, and only the line that names the suspended sandbox is replaced ([ADR 0106](../../engineering/adr/0106-a-command-ends-when-its-group-lets-go-of-its-output.md)).
 A resume that answered has spent its Suspension, so the same request sent again answers `404 suspension_not_found`.
+That answer does not name the sandbox the first request started, and a sandbox whose `instance_id` the host chose is then found only among the caller's running sandboxes, so a caller that must not lose it states its own `instance_id`.
 A resume whose answer was lost while the Suspension is still held is sent again with the same `operation_id` and `instance_id`.
 It starts no second sandbox over a record that says the first one ran: the exact request is replayed while that record is active, and anything else is refused with `409 state_conflict`.
 A resume whose machine ran and was not published leaves the Suspension in use: every other resume of it is answered `409 resource_conflict` until it is discarded or expires.

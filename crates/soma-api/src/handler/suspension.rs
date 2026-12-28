@@ -235,7 +235,8 @@ fn refusal(failure: &SuspensionFailure) -> ApiError {
         SuspensionFailure::Unknown => ApiError::new(
             404,
             "suspension_not_found",
-            "no suspension of that identity is held on this host",
+            "no suspension of that identity is held on this host; a resume that already succeeded \
+             has spent it, and the sandbox it started may be running",
             false,
         ),
         SuspensionFailure::Expired => ApiError::new(
