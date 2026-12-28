@@ -21,7 +21,8 @@ pub struct TerminalReceipt {
     ///
     /// A receipt that is not complete is not a failure to destroy. Either something of the worker
     /// may be left, and its capacity then stays counted for as long as this process runs, or the
-    /// ledger could not record the end, and a later start may then list the Instance again.
+    /// ledger could not record the end, and a later start may then list the Instance again. A
+    /// repeated destroy tries to record it again.
     pub complete: bool,
 }
 
@@ -67,6 +68,7 @@ impl<L: WorkerLauncher, R: ResourceBroker> Runtime<L, R> {
 
     /// Reads the terminal disposition of an Instance this Runtime no longer owns.
     fn recorded_terminal(&self, instance: InstanceId) -> Result<TerminalReceipt, InstanceError> {
+        self.pool().write_ends();
         let entry = self
             .pool()
             .ledger()
