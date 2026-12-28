@@ -171,18 +171,34 @@ pub(crate) fn run(broker: &Broker, config: &Config, pause: &dyn Fn(Duration) -> 
                 (named, counted)
             })
             .collect::<Vec<_>>();
-        let gone = RELEASED
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .due(Instant::now(), RELEASED_RETENTION);
-        let samples = assemble(&mut last, &read, gone);
-        if let Err(error) = write(&config.path, &render(&samples, now_millis())) {
+        if let Err(error) = publish(&config.path, &RELEASED, &mut last, &read, Instant::now()) {
             eprintln!(
                 "soma-netd: usage snapshot {} not written: {error}",
                 config.path.display()
             );
         }
     }
+}
+
+/// Writes one snapshot; `released` gives nothing up for one that did not reach its file.
+fn publish(
+    path: &Path,
+    released: &Mutex<Released>,
+    last: &mut BTreeMap<String, Sample>,
+    read: &[(Named, Option<Usage>)],
+    now: Instant,
+) -> std::io::Result<()> {
+    let gone = released
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .due(now, RELEASED_RETENTION);
+    let samples = assemble(last, read, gone);
+    write(path, &render(&samples, now_millis()))?;
+    released
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .written();
+    Ok(())
 }
 
 /// Puts one snapshot together: the released bundles, then every unreleased one that has counters.
