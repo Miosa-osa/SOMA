@@ -47,7 +47,16 @@ The code is in `crates/soma-api/src/runner/service/create/`, and the line has th
 - A create sent with `wait_ready` false waits only for its launch to begin, and a client that goes away in that wait leaves a sandbox, so the line has status 201 unless the launch could not begin.
 
 Before, none of these wrote a line, so a sandbox could be used and ended with no `create` in the journal.
-A fork and a restore write no line, whether or not they are answered.
+
+A fork that makes a sandbox writes a `create` line for it with status 201, whether or not it is answered.
+As this was first written a fork wrote none, so a forked sandbox ran uncounted.
+The same fork sent again while the runner holds that sandbox writes no second line, and a restore writes none.
+
+### What a create line says of the size
+
+A `create` line that got as far as a launch carries `cpu_count`, `memory_mb` and `disk_mb`, the size the launch asked for.
+A line without them is from an earlier build or a create refused before that, and a reader charges it as it did before.
+A later resize, pause or resume is on no line: a new `kind` can only be written once the control plane is known to accept it, because a line it cannot store stops the lines behind it.
 
 ### Which journal the shipper sends first
 

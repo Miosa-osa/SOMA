@@ -4,6 +4,8 @@ mod addressing;
 mod checkpoint;
 mod command;
 mod create;
+#[cfg(test)]
+mod created_size_tests;
 mod detached;
 #[cfg(test)]
 mod detached_tests;

@@ -13,7 +13,7 @@ use crate::{
         clock::iso8601_micros,
         idle::Lifetime,
         ids::SandboxId,
-        journal::{Entry, EntryKind, LaunchPreparation},
+        journal::{Entry, EntryKind, LaunchPreparation, Size},
         keys::Principal,
         public_wire::{self, PlatformError},
         sandboxes::{LaunchFailure, Owner},

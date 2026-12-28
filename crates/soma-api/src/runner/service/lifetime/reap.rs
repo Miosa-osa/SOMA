@@ -113,5 +113,6 @@ fn expired(
         reason: Some(reason),
         launch: None,
         refusal: None,
+        size: None,
     }
 }

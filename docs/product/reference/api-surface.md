@@ -66,6 +66,8 @@ Response fields and error codes are held to the rule above by each route's integ
 These rules belong to the public runner under `/api/v1` and to its feed and journal with the control plane, so they are versioned by the runner protocol and not by `soma-api-version`.
 A runner that enforces them names protocol 2 in the `soma-runner-protocol` header (ADRs 0088 and 0089).
 
+A `create` line of the journal carries `cpu_count`, `memory_mb` and `disk_mb`, and a fork that makes a sandbox writes one with status 201 ([ADR 0112](../../engineering/adr/0112-runner-streams-journal-feed-and-intake-bounds.md)).
+
 The runner counts its key table as current up to the last heartbeat, or the beginning of the last completed snapshot, with no line lost since ([ADR 0112](../../engineering/adr/0112-runner-streams-journal-feed-and-intake-bounds.md)).
 It answers every create, restore and fork `503 feed_stale` before the first snapshot has ended, once the table has not been current for `feed_stale_after_seconds`, and while a full snapshot it asked for over a lost line has not ended.
 A line it cannot use, or whose `seq` is not above the last one, makes it ask for that snapshot, at most once a minute.

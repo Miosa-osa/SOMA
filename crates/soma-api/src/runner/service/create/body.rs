@@ -54,13 +54,15 @@ pub(super) fn created_entry(
     prepared: &PreparedCreate,
     status: u16,
 ) -> Entry {
-    entry(
+    let mut entry = entry(
         EntryKind::Create,
         principal,
         prepared.project.clone(),
         Some(&prepared.id),
         status,
-    )
+    );
+    entry.size = Some(Size::of(&prepared.params.shape));
+    entry
 }
 
 /// What one create's facade call produced: its launch, and the command a create-and-run ran.

@@ -46,8 +46,10 @@ impl Reservation {
 
     /// Marks the reserved sandbox as created and ready for commands, by the launch that holds
     /// its reservation: a reservation leaves its record alone until it is dropped or confirmed.
-    pub(in crate::runner) fn confirm(mut self) {
+    /// Answers whether the sandbox still has its record.
+    pub(in crate::runner) fn confirm(mut self) -> bool {
         self.armed = !self.sandboxes.confirm(&self.id);
+        !self.armed
     }
 }
 
