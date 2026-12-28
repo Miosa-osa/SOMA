@@ -15,7 +15,7 @@ use soma_hostd::{
 use soma_vmm::sandbox::WorkspaceChange;
 
 use crate::backend::kvm::{
-    KvmBackend, held, jailed_volume::open_locked, runtime::SOCKET_VARIABLE, scratch_volume,
+    KvmBackend, held, jailed_volume::open_owned, runtime::SOCKET_VARIABLE, scratch_volume,
 };
 
 use super::Live;
@@ -180,7 +180,8 @@ fn attach(live: &mut Live, socket: &std::path::Path, frame: AttachFrame) -> Tran
         }
         let capacity = NonZeroU64::new(u64::from(size_class_gib) << 30)
             .ok_or(BackendFailureKind::WorkloadRejected)?;
-        let file = open_locked(&PathBuf::from(path), capacity)?;
+        let disk = VolumeAttachment::new(*volume.as_bytes(), path);
+        let file = open_owned(Some(socket), frame.instance, &disk, capacity)?;
         confirm_worker(live, WorkspaceChange::Attach(file))?;
         live.workspace_offline = false;
     }
