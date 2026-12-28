@@ -122,7 +122,15 @@ host() {
   env_ver="$(json_field "$KDIR/source.json" reproducible_env.KBUILD_BUILD_VERSION)"
   env_epoch="$(json_field "$KDIR/source.json" reproducible_env.SOURCE_DATE_EPOCH)"
 
+  # Rootless Podman answering as the docker CLI needs this to read the repository; see build.sh.
+  # The expansion below is also right in the bash 3.2 of macOS, which takes an empty array for unset.
+  local userns_args=()
+  if grep -qi podman <<< "$(docker --version 2>/dev/null)"; then
+    userns_args=(--userns=keep-id)
+  fi
+
   docker run --rm --platform linux/amd64 --network none \
+    ${userns_args[@]+"${userns_args[@]}"} \
     -u "$(id -u):$(id -g)" \
     -v "$KDIR:/work" -w /work \
     -e KBUILD_BUILD_TIMESTAMP="$env_ts" \
