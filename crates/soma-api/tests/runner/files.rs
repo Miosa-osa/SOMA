@@ -81,6 +81,11 @@ pub(crate) fn answer(
                 end: stop == file.len(),
             }
         }
+        // A write looks for what writes that were cut off left beside its target.
+        FileOperation::ReadDirectory { .. } => FileAnswer::Listed {
+            entries: Vec::new(),
+            more: false,
+        },
         FileOperation::Remove { path, .. } => {
             files.remove(path);
             FileAnswer::Done
