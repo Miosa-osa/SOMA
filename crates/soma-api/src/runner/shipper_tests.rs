@@ -1,4 +1,4 @@
-use super::{Resume, Source, next_batch, resume, stalled};
+use super::{Resume, Source, Target, next_batch, resume, stalled};
 use crate::runner::{
     journal::{
         Journal,
@@ -168,4 +168,32 @@ fn an_unshipped_epoch_ships_before_the_current_one_whatever_its_name() {
 
     assert_eq!(target.expect("a target").epoch, later);
     assert_eq!(batch.len(), 1);
+}
+
+/// Behind a gap every retry is answered with the same acknowledgement, and each used to read the
+/// whole journal again to find the place it had just been at.
+#[test]
+fn a_batch_nothing_was_stored_of_is_read_again_from_its_own_start() {
+    let path = scratch("stalled").join("r.e.ndjson");
+    let line =
+        |offset: u64| format!(r#"{{"runner":"r","boot_epoch":"e","offset":{offset}}}"#) + "\n";
+    let written = |lines: [&str; 3]| std::fs::write(&path, lines.concat()).expect("written");
+    let unreadable = "?".repeat(line(2).len() - 1) + "\n";
+    written([&line(1), &unreadable, &line(3)]);
+    AckFile::beside(&path).store(1).expect("acked");
+    let mut target = Target::open("e".to_owned(), path.clone()).expect("opens");
+    let due = |target: &mut Target| {
+        let batch = target.reader.batch(10, u64::MAX).expect("reads");
+        target.follow(&batch, 1).expect("follows");
+        batch.iter().map(|line| line.offset).collect::<Vec<_>>()
+    };
+    assert_eq!(due(&mut target), [3]);
+
+    // A read from the start would take the first line, were it another now, for one that is due.
+    written([&line(9), &unreadable, &line(3)]);
+    assert_eq!(due(&mut target), [3]);
+
+    // The gap itself is looked at again, so one mended by hand ships without a restart.
+    written([&line(1), &line(2), &line(3)]);
+    assert_eq!(due(&mut target), [2, 3]);
 }

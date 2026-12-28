@@ -118,6 +118,22 @@ impl Target {
             reader,
         })
     }
+
+    /// Moves the reader to what is due after `stored` came back for `batch`.
+    /// The answer of the last time leaves the same lines due. They are read again from where that
+    /// read began, skipped lines included, instead of scanning the whole journal at every retry.
+    fn follow(&mut self, batch: &[ShippedLine], stored: u64) -> io::Result<()> {
+        if stalled(batch, stored) && stored == self.acked {
+            self.reader.rewind();
+        } else {
+            match resume(batch, stored) {
+                Resume::Continue => {}
+                Resume::SeekTo(position) => self.reader.seek_to(position),
+                Resume::Rescan => self.reader.seek_after(stored)?,
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Where the shipper reads: the epoch, its file, and how far its lines are written.
@@ -210,11 +226,7 @@ impl Shipper {
         let Some(target) = self.target.as_mut() else {
             return Ok(true);
         };
-        match resume(&batch, stored) {
-            Resume::Continue => {}
-            Resume::SeekTo(position) => target.reader.seek_to(position),
-            Resume::Rescan => target.reader.seek_after(stored)?,
-        }
+        target.follow(&batch, stored)?;
         if stored != target.acked {
             target.acks.store(stored)?;
             target.acked = stored;
