@@ -35,6 +35,9 @@ impl Anchors {
     pub(crate) const VARIABLES: [&str; 4] =
         [CGROUP_ROOT, JAIL_ROOT_PARENT, WORKER_BINARY, LOG_DIRECTORY];
 
+    /// The variables without which this host is not configured to jail anything.
+    pub(crate) const REQUIRED: [&str; 3] = [CGROUP_ROOT, JAIL_ROOT_PARENT, WORKER_BINARY];
+
     /// Reads the operator's jail configuration.
     ///
     /// # Errors
@@ -76,9 +79,12 @@ impl Anchors {
 
     /// Whether this host was configured to jail its machines at all.
     pub(crate) fn is_configured() -> bool {
-        [CGROUP_ROOT, JAIL_ROOT_PARENT, WORKER_BINARY]
-            .into_iter()
-            .all(|name| std::env::var_os(name).is_some())
+        Self::is_configured_by(|name| std::env::var_os(name).is_some())
+    }
+
+    /// Whether settings of which `is_set` knows the names configure a jail.
+    pub(crate) fn is_configured_by(is_set: impl Fn(&str) -> bool) -> bool {
+        Self::REQUIRED.into_iter().all(is_set)
     }
 
     /// Records one line about a jailed worker beside its own output.

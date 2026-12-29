@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# Proves that publishing a template removes what a killed run left behind, and only that.
+# Proves that publishing a template removes what a killed run left behind, and only that, and that
+# it builds nothing where its image would be booted without the host's jail.
 #
 # The release tools are stand-ins; the staging, its locks and its cleanup are the script's own.
 
@@ -38,6 +39,7 @@ esac
 STUB
 cat >"$WORK/release/capture_snapshot" <<'STUB'
 #!/usr/bin/env bash
+if [[ "$1" == --check-jail ]]; then exit "${FAKE_JAIL:-0}"; fi
 printf 'sha256:%064d' 0 >"$1/generation.id"
 STUB
 # As the real installer does, it takes the lock on the incoming directory.
@@ -64,6 +66,13 @@ expect_staged() {
         exit 1
     fi
 }
+
+if FAKE_JAIL=1 publish finish >"$WORK/refused.out" 2>&1; then
+    printf 'an image was published without its jail\n' >&2
+    exit 1
+fi
+[[ "$(<"$WORK/refused.out")" == *"in this host's jail"* && ! -e "$INCOMING" ]] ||
+    { printf 'the missing jail was not what stopped the run\n' >&2; exit 1; }
 
 (publish killed) >/dev/null 2>&1 && { printf 'the killed run succeeded\n' >&2; exit 1; }
 expect_staged 2 "after a kill"

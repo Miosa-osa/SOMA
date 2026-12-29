@@ -137,6 +137,8 @@ prepare() {
     # prepare-generation.sh compiles and does not capture. Capturing here is what stops the
     # cold boot that would otherwise be reported as a result.
     log "capturing the snapshot at ${MEM_MIB} MiB"
+    # A development host launches without a jail as well, so its captures say that they need none.
+    [[ -n "${SOMA_VMM_BINARY:-}" ]] || export SOMA_CAPTURE_JAIL="${SOMA_CAPTURE_JAIL:-0}"
     ./target/release/examples/capture_snapshot "$entry" "$MEM_MIB"
     write_stamp
 }

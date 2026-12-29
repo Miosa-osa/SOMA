@@ -103,6 +103,10 @@ fn declared_generation(
 }
 
 pub(super) fn run(entry: &Path, memory_mib: u64) -> Result<(), Box<dyn Error>> {
+    let place = soma_local::capture_place()?;
+    if place == CapturedIn::ThisProcess {
+        eprintln!("capture_snapshot: the source machine runs without a jail");
+    }
     let store = entry.join("store");
     let bytes = fs::read(entry.join("candidate.somacan"))?;
     let candidate = published_candidate(&bytes)?;
@@ -155,15 +159,9 @@ pub(super) fn run(entry: &Path, memory_mib: u64) -> Result<(), Box<dyn Error>> {
         overlay: Some(head),
         volume: declared_volume(manifest, entry)?,
     };
-    let captured = soma_local::capture_source(&generation, disks, written.outputs(console)?);
+    let captured = soma_local::capture_source(place, &generation, disks, written.outputs(console)?);
     let _ignored = fs::remove_file(&head_path);
-    match captured {
-        Ok(CapturedIn::Jail) => {}
-        Ok(CapturedIn::ThisProcess) => {
-            eprintln!("capture_snapshot: the source machine ran without a jail");
-        }
-        Err(error) => return Err(failed(&error, &console_path).into()),
-    }
+    captured.map_err(|error| failed(&error, &console_path))?;
     written.publish(&snapshot)?;
     install_and_publish(entry, &store, &candidate, &mut written)
 }

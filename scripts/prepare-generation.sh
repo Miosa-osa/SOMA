@@ -189,6 +189,7 @@ report_boot_path() {
         printf 'which path was taken, so a measurement against this entry is indistinguishable\n'
         printf 'from a working one. Capture a snapshot before measuring anything:\n\n'
         printf '  ./target/release/examples/capture_snapshot %s %s\n\n' "$entry" "$MEM_MIB"
+        printf 'It needs the jail settings of soma-api, or SOMA_CAPTURE_JAIL=0 on a host without a jail.\n'
         printf 'Set SOMA_ALLOW_COLD_BOOT_ENTRY=1 to accept a cold boot only entry on purpose.\n'
     } >&2
     if [[ "${SOMA_ALLOW_COLD_BOOT_ENTRY:-0}" == "1" ]]; then

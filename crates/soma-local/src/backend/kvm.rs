@@ -38,7 +38,7 @@ use soma_hostd::{ExhaustedBehavior, Limits};
 use crate::{LocalFailure, LocalFailureKind};
 
 use super::clock::OperationClocks;
-pub use capture::{CapturedIn, capture_source};
+pub use capture::{CapturedIn, capture_place, capture_source};
 pub(crate) use checkpoint::retention::{has_published, published_receipts};
 pub use checkpoint::{CheckpointArtifact, CheckpointExport, ImportRefusal, ImportStage};
 pub(crate) use checkpoint::{

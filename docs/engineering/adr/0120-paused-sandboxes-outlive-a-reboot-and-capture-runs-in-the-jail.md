@@ -169,18 +169,23 @@ The startup filter still kills every call that opens a socket or changes a names
 
 The jail is used exactly where launches are jailed, when `SOMA_JAIL_CGROUP_ROOT`, `SOMA_JAIL_ROOT_PARENT` and `SOMA_VMM_BINARY` are all set.
 A host that names a jail it cannot build refuses the capture.
-A host that names none, such as a build host or a development machine, captures in the process of the tool as before, and the tool says so on its error stream.
+A tool that is given none, or not all three, refuses as well: the settings are in the environment of the service, so a shell without them says nothing about the host.
+A host without a jail, such as a build host or a development machine, says so with `SOMA_CAPTURE_JAIL` set to `0`, `off` or `false`, and then the tool captures in its own process and says so on its error stream.
+The same value captures without the jail on a host that has one.
 Both run the same code for the source machine, so a Generation does not depend on where it was captured.
 
 `soma-api` passes the tool those three settings, `SOMA_JAIL_LOG_DIR` and `SOMA_CAPTURE_JAIL`, and still nothing else of its environment.
-`SOMA_CAPTURE_JAIL` set to `0`, `off` or `false` captures without the jail on a host that has one.
-An operator who runs the tool by hand on such a host must export the same settings.
+Where the service launches its own sandboxes without a jail it passes `SOMA_CAPTURE_JAIL=0`, unless the operator set that variable.
+An operator who runs the tool by hand exports the settings of the service.
+`capture_snapshot --check-jail` captures nothing and says whether a capture would be refused; `scripts/publish-template-generation.sh` and the other publishing scripts ask it before they compile an image.
 
 ### Upgrade and rollback
 
 - Generations that exist are not touched, and the format of a new one does not change.
 - `soma-api`, `capture_snapshot` and `soma-vmm` are installed together, as the release archive has them.
   A tool with a worker of another release refuses the capture, and an older tool ignores the settings and captures without a jail.
+- A script or an operator that ran the tool without settings is refused until it states them or `SOMA_CAPTURE_JAIL=0`.
+  An older tool does not know `--check-jail`, so the publishing scripts refuse it.
 - A rollback needs no step.
 
 ### Consequences

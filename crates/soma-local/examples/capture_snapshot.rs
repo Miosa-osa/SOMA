@@ -8,8 +8,10 @@
 //! Instance identity, no session, and no key anywhere in guest memory. That is what makes the
 //! captured object safe to share across every Instance restored from it.
 //!
-//! On a host that is configured to jail its sandboxes the source machine runs in the same jail
-//! (ADR 0120), and this program only opens its files and publishes what was written.
+//! The source machine runs in the jail of the host's sandboxes (ADR 0120), and this program only
+//! opens its files and publishes what was written. It takes `SOMA_JAIL_CGROUP_ROOT`,
+//! `SOMA_JAIL_ROOT_PARENT` and `SOMA_VMM_BINARY` as `soma-api` does, and refuses without them
+//! unless `SOMA_CAPTURE_JAIL=0` says that the host has no jail.
 //!
 //! The snapshot is written to `<entry>/snapshot/`, beside the `store/` the Candidate describes.
 //!
@@ -17,7 +19,11 @@
 //!
 //! ```text
 //! capture_snapshot <prepared-entry> [memory_mib]
+//! capture_snapshot --check-jail
 //! ```
+//!
+//! The second form captures nothing and says whether a capture would be refused for its jail, for
+//! a script to ask before it compiles an image.
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use std::path::PathBuf;
@@ -56,8 +62,15 @@ fn main() {
 fn capture() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if arguments.is_empty() || arguments.len() > 2 {
-        eprintln!("usage: capture_snapshot <prepared-entry> [memory_mib]");
+        eprintln!("usage: capture_snapshot <prepared-entry> [memory_mib] | --check-jail");
         std::process::exit(2);
+    }
+    if arguments == ["--check-jail"] {
+        if let Err(error) = soma_local::capture_place() {
+            eprintln!("capture_snapshot: {error}");
+            std::process::exit(1);
+        }
+        return;
     }
     // A jailed worker from another build is refused, which needs this one's to compare with.
     soma_local::declare_build(&soma_version::build!());
