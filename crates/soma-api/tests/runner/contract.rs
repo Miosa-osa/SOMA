@@ -52,13 +52,13 @@ async fn a_create_names_an_unknown_field_instead_of_ignoring_it() {
         "a refused create never launches"
     );
 
-    // Every field the platform defines is still accepted.
+    // Every field the platform defines is still accepted while it asks for nothing.
     let allowed = h2(
         address,
         "POST",
         "/api/v1/sandboxes",
         Some(TOKEN),
-        r#"{"size":"xs","wait":true,"response_format":"compact","persistent":false,"runtime_profile":"soma","project_id":"11111111-1111-4111-8111-111111111111","region":"us","tags":{},"metadata":{"a":"b"},"disk_size_mb":4096,"idle_timeout_sec":0,"agent_runtime_profile_id":null,"revision":null}"#,
+        r#"{"size":"xs","wait":true,"response_format":"compact","persistent":false,"runtime_profile":"soma","project_id":"11111111-1111-4111-8111-111111111111","region":null,"tags":{},"metadata":{},"disk_size_mb":2048,"idle_timeout_sec":0,"agent_runtime_profile_id":null,"revision":null}"#,
     )
     .await;
     assert_eq!(allowed.status, 201, "{}", allowed.text);

@@ -132,7 +132,7 @@ fn routes_only_the_contract_paths() {
 #[test]
 fn a_bare_create_is_accepted_with_defaults() {
     let parsed = CreateParams::parse(
-        br#"{"size":"xs","wait":true,"response_format":"compact","persistent":false,"runtime_profile":"soma","project_id":"11111111-1111-4111-8111-111111111111","metadata":{"a":"b"}}"#,
+        br#"{"size":"xs","wait":true,"response_format":"compact","persistent":false,"runtime_profile":"soma","project_id":"11111111-1111-4111-8111-111111111111","metadata":{}}"#,
         3_600,
         &launch(),
         true,
@@ -243,7 +243,7 @@ fn a_create_field_the_platform_does_not_define_is_refused_by_name() {
 #[test]
 fn every_field_the_platform_defines_is_still_accepted() {
     for body in [
-        r#"{"project_id":"11111111-1111-4111-8111-111111111111","timeout_sec":60,"region":"us","tags":{},"metadata":{},"disk_size_mb":4096,"idle_timeout_sec":0,"workspace_id":null,"agent_runtime_profile_id":null,"revision":null,"workdir":"/workspace"}"#,
+        r#"{"project_id":"11111111-1111-4111-8111-111111111111","timeout_sec":60,"region":"","tags":{},"metadata":{},"disk_size_mb":null,"idle_timeout_sec":0,"workspace_id":null,"agent_runtime_profile_id":null,"revision":null,"workdir":null}"#,
         r#"{"size":"xs","wait":true,"response_format":"compact","persistent":false,"runtime_profile":"soma","timeout":0,"cpu_count":1,"memory_mb":512,"auto_start":false}"#,
     ] {
         assert!(

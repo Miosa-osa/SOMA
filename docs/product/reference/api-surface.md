@@ -102,6 +102,11 @@ A key scoped to several projects must name one or receives `400 INVALID_PARAM`.
 A key scoped to no project receives `403 {"error":"forbidden"}` on every create.
 A sandbox with no project and no placed entry answers to the unscoped keys of its tenant and to the key that created it, and to no other scoped key.
 
+A create that asks for something this runner does not apply is refused by name with `400 RUNNER_UNSUPPORTED_REQUEST`, before anything is launched ([ADR 0119](../../engineering/adr/0119-runner-refuses-what-it-ignores-and-reports-what-a-tenant-keeps.md)).
+That now includes `region`, `workdir`, `tags`, `metadata`, and a `disk_mb` or `disk_size_mb` other than the size the sandbox gets.
+Each of them was answered `201` before, with nothing of it done.
+A field left at `null`, `false`, an empty string, an empty list or an empty object asks for nothing and is accepted.
+
 The journal shipper treats a `200` acknowledgement below the first offset of the batch it answers as a failed delivery and backs off before it posts again.
 
 ## A runner call about another runner's sandbox

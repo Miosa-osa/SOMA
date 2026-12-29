@@ -5,6 +5,7 @@ Each needs an owner to choose, and then an ADR before the code changes.
 Remove an entry when its ADR is written.
 
 The ADRs from the same rounds, 0081 to 0117 and 0120, and the amendment to ADR 0031 are proposed and also wait for approval.
+The ADRs from the same rounds, 0081 to 0117 and 0119, and the amendment to ADR 0031 are proposed and also wait for approval.
 Older ADRs gained sentences in the same rounds: 0020, 0021, 0034, 0038, 0042, 0058, 0077 and 0079, which are accepted, and 0048, 0049, 0051, 0052, 0053, 0054, 0055 and 0056, which are proposed.
 None of them was run on KVM.
 
