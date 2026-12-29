@@ -86,6 +86,7 @@ impl Sandboxes {
     ) -> bool {
         let clock = Clock::start(lifetime, owner.created);
         let entered = self.ledger.as_ref().is_some_and(|ledger| ledger.names(&id));
+        let saved = self.ledger.as_ref().and_then(|ledger| ledger.load(&id));
         let settled = (!entered).then(|| id.clone());
         let mut records = self.lock();
         if records.contains_key(&id) || self.is_stray(&id) {
@@ -93,19 +94,13 @@ impl Sandboxes {
         }
         let mut record = Record::new(owner, clock, Phase::Creating);
         record.readmitted = entered;
+        record.journaled = saved.is_some_and(|saved| saved.journaled);
         records.insert(id, record);
         drop(records);
         if let Some(id) = settled {
             self.settle(&id);
         }
         true
-    }
-
-    /// Records whether a live sandbox is paused in-place.
-    pub fn set_paused(&self, id: &SandboxId, paused: bool) {
-        if let Some(record) = self.lock().get_mut(id) {
-            record.paused = paused;
-        }
     }
 
     /// Marks a reserved sandbox as created and ready for commands, if it is still reserved.

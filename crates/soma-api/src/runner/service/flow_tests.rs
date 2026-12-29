@@ -37,7 +37,7 @@ mod egress_fake;
 mod fake;
 mod pooled;
 mod read;
-mod recovered;
+pub(super) mod recovered;
 pub(super) use egress_fake::EgressHosts;
 pub(super) use fake::StreamScript;
 pub(super) use pooled::pooled_runner;

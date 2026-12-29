@@ -4,9 +4,12 @@ use std::sync::{Arc, atomic::Ordering, mpsc};
 
 use super::{
     Runner,
-    flow_tests::{Engine, call, created_id, runner},
+    flow_tests::{Engine, call, created_id, recovered::list_on_host, runner},
 };
-use crate::runner::journal::tests::{entry, wait_for};
+use crate::runner::{
+    ids::SandboxId,
+    journal::tests::{entry, wait_for},
+};
 
 /// Pauses, resumes, resizes and pauses one sandbox, and gives its id.
 async fn driven(runner: &Runner) -> String {
@@ -110,6 +113,50 @@ async fn a_repeated_pause_leaves_the_sandbox_able_to_resume() {
     assert_eq!(lines[4]["kind"], "pause");
     assert!(lines[4].get("memory_mb").is_none());
     assert_eq!(lines[5]["memory_mb"], 4_096);
+}
+
+/// The nodes of a control plane state the protocol one by one, and a feed moves between them. The
+/// reader of a pause whose resume is missing charges a running sandbox as a paused one.
+#[tokio::test]
+async fn the_lines_of_a_paused_sandbox_go_on_when_the_next_node_states_no_protocol() {
+    let engine = engine();
+    let first = runner(&engine, r#""*""#, "null");
+    first.keys().follows_protocol(Some(3));
+    let id = created_id(&call(&first, http::Method::POST, "/api/v1/sandboxes", "{}").await);
+    let path = |change: &str| format!("/api/v1/sandboxes/{id}/{change}");
+    let paused = call(&first, http::Method::POST, &path("pause"), "").await;
+    assert_eq!(paused.status, 200);
+    assert_eq!(lines(&first, 1)[0]["kind"], "pause");
+
+    first.keys().follows_protocol(None);
+    let resumed = call(&first, http::Method::POST, &path("resume"), "").await;
+    assert_eq!(resumed.status, 200);
+    // One the reader knows only from its create has no line to go on from.
+    driven(&first).await;
+    let paused = call(&first, http::Method::POST, &path("pause"), "").await;
+    assert_eq!(paused.status, 200);
+    let kinds: Vec<_> = lines(&first, 3)
+        .iter()
+        .map(|line| (line["sandbox_id"].clone(), line["kind"].clone()))
+        .collect();
+    let of = |kind: &str| (id.as_str().into(), kind.into());
+    assert_eq!(kinds, [of("pause"), of("resume"), of("pause")]);
+
+    // The next start has the ledger of this one, and its feed the same node.
+    let sandbox = SandboxId::parse(&id).expect("id");
+    list_on_host(&engine, &sandbox);
+    let next = runner(&engine, r#""*""#, "null");
+    let entry = |runner: &Runner| {
+        let directory = runner.journal().directory().join("lifetimes");
+        directory.join(format!("{id}.json"))
+    };
+    std::fs::copy(entry(&first), entry(&next)).expect("the ledger's entry");
+    assert!(next.recover_sandboxes().await);
+    let resumed = call(&next, http::Method::POST, &path("resume"), "").await;
+    assert_eq!(resumed.status, 200);
+    let lines = lines(&next, 1);
+    assert_eq!(lines[0]["kind"], "resume");
+    assert_eq!(lines[0]["sandbox_id"], id.as_str());
 }
 
 #[tokio::test]

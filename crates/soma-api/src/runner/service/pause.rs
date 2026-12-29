@@ -98,8 +98,6 @@ impl Runner {
                 timing.call = call;
                 let state = state_word(snapshot.state);
                 let result_state = envelope_state_word(snapshot.state);
-                self.sandboxes
-                    .set_paused(&id, snapshot.state == MachineState::Paused);
                 let body = public_wire::encode(&InspectResponse {
                     id: id.as_str(),
                     ok: true,
@@ -225,7 +223,6 @@ impl Runner {
         match outcome {
             Ok((Ok(()), call)) => {
                 timing.call = call;
-                self.sandboxes.set_paused(&id, pausing);
                 let payload = public_wire::encode(&ResidentResponse {
                     id: id.as_str(),
                     ok: true,

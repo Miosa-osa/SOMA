@@ -87,8 +87,8 @@ pub(super) struct Record {
     /// Calls that hold the sandbox without its lifecycle slot (inspect, files, terminal).
     /// They overlap freely with each other and with a command; the sweep waits for all.
     pub(super) in_flight: u32,
-    /// Whether this sandbox is currently paused in-place via KVM pause/resume.
-    pub(super) paused: bool,
+    /// Whether a pause, a resume or a resize of it was journaled, and so every later one has to be.
+    pub(super) journaled: bool,
     /// Recovered with no ledger entry, so its tenant's lifetime cap is still to be applied.
     pub(super) uncapped: bool,
     /// Reserved by a restore of a sandbox this runner had no record of and the ledger had an entry
@@ -110,7 +110,7 @@ impl Record {
             clock,
             phase,
             in_flight: 0,
-            paused: false,
+            journaled: false,
             uncapped: false,
             readmitted: false,
             image: None,
@@ -161,6 +161,23 @@ impl Sandboxes {
             .get(id)
             .map(|record| Arc::clone(&record.transitions))
             .unwrap_or_default()
+    }
+
+    /// Whether the journal has a pause, a resume or a resize of a sandbox.
+    pub(in crate::runner) fn is_journaled(&self, id: &SandboxId) -> bool {
+        self.lock().get(id).is_some_and(|record| record.journaled)
+    }
+
+    /// Records that the journal gets such a line, in the ledger as well: a runner restarted while
+    /// the sandbox is paused still owes the line of its resume.
+    pub(in crate::runner) fn set_journaled(&self, id: &SandboxId) {
+        let first = self
+            .lock()
+            .get_mut(id)
+            .is_some_and(|record| !std::mem::replace(&mut record.journaled, true));
+        if first {
+            self.settle(id);
+        }
     }
 
     /// The image a sandbox's machine was launched from, when this process launched it.

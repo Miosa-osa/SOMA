@@ -91,10 +91,14 @@ A reader could not tell the time a sandbox ran from the time it was paused, nor 
 - No line of a sandbox follows the line of its destroy: a pause whose sandbox is destroyed before its line is written leaves none.
 - The lines are written only while the control plane states runner protocol 3 or later in the `soma-runner-protocol` header of its feed response.
   A control plane that does not know a kind refuses the whole batch, which would stop every line behind it.
+- A sandbox that has such a line gets all its later ones, whatever the feed states by then and also after a restart of the runner.
+  Each node of a control plane states its own version and the feed moves between nodes, so a resume could otherwise go unrecorded, and its reader would see a running sandbox as paused.
 
 ### Consequences
 
 A runner installed before its control plane behaves as before, and the lines begin with the first feed connection to a control plane that states the version.
+Every node of a control plane has to accept the new kinds before the first one states the version, and has to go on accepting them after it stops stating it.
+A sandbox without such a line that is resized while the feed is on a node that states no version leaves none, and its reader learns the size from its next line.
 A pause of a sandbox that is already paused leaves another line, which states no size, so a reader takes the first of a run.
 A pause, a stop or an automatic change of size that does not come through the runner leaves none.
 The kernel shows the open files of a jailed worker only to a privileged reader, so an unprivileged service writes `pause` lines without `held_disk_bytes`.

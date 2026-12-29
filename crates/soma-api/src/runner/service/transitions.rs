@@ -17,7 +17,7 @@ use crate::{
     runner::{
         ids::SandboxId,
         journal::{Entry, EntryKind, Journal, Size},
-        keys::Principal,
+        keys::{KeyTable, Principal},
         sandboxes::Sandboxes,
     },
 };
@@ -29,6 +29,7 @@ const JOURNALED_SINCE: u16 = 3;
 
 /// One line to write if the change it is for happens.
 pub(super) struct Note {
+    keys: Arc<KeyTable>,
     journal: Journal,
     sandboxes: Arc<Sandboxes>,
     id: SandboxId,
@@ -38,19 +39,16 @@ pub(super) struct Note {
 }
 
 impl Runner {
-    /// The line a change of `id` would leave; `None` while the control plane does not know such
-    /// lines.
+    /// The line a change of `id` would leave; `None` for a sandbox this runner has no record of.
     pub(super) fn note(
         &self,
         kind: EntryKind,
         principal: &Principal,
         id: &SandboxId,
     ) -> Option<Note> {
-        if !self.keys.speaks(JOURNALED_SINCE) {
-            return None;
-        }
         let owner = self.sandboxes.owner_of(id)?;
         Some(Note {
+            keys: Arc::clone(&self.keys),
             journal: self.journal.clone(),
             sandboxes: Arc::clone(&self.sandboxes),
             id: id.clone(),
@@ -73,6 +71,10 @@ pub(super) fn watched<R>(
     };
     let turn = Arc::clone(&note.turn);
     let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
+    // Asked under the turn, so that a pause still under way has left its line or has not.
+    if !note.is_due() {
+        return change(facade);
+    }
     // A machine host from an earlier release gives up on a paused machine it is asked the size of,
     // so what a pause is to state is read while the machine still runs, and not at all after.
     let pausing = note.entry.kind == EntryKind::Pause;
@@ -91,6 +93,7 @@ pub(super) fn watched<R>(
         if let Some(now) = now {
             note.measure(facade, &now);
         }
+        note.sandboxes.set_journaled(&note.id);
         // A destroy can end the sandbox while this reads. Its line is the last one.
         let (journal, entry) = (note.journal, note.entry);
         note.sandboxes.if_stands(&note.id, || journal.record(entry));
@@ -99,6 +102,13 @@ pub(super) fn watched<R>(
 }
 
 impl Note {
+    /// Whether the change is to be journaled. The control plane states its protocol per connection,
+    /// so a node that states none may follow one that did. The lines of a sandbox that has some go
+    /// on then: without the one of its resume, its reader would see it paused while it runs.
+    fn is_due(&self) -> bool {
+        self.keys.speaks(JOURNALED_SINCE) || self.sandboxes.is_journaled(&self.id)
+    }
+
     fn size_now(&self, facade: &mut dyn SandboxFacade) -> Option<ResizeOutcome> {
         facade.resize(&self.instance, ResizeRequest::default()).ok()
     }
