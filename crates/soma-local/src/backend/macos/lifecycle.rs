@@ -47,6 +47,9 @@ impl MacBackend {
         )
         .with_network(prepared_network.configuration().clone())
         .with_launch(launch_mark());
+        if crate::interrupt::raised() {
+            return Err(self.failure(operation, BackendFailureKind::Unavailable));
+        }
         let created = self.backend.create(&create);
         if !matches!(created, Err(BackendError::InstanceInUse { .. })) {
             self.uncreated.remove(request.instance_id().as_str());

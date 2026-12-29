@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, path::PathBuf};
 
 use soma::{BackendKind, WorkloadIdentity};
-use soma_macos::{BackendError, ImageReference, MacOsBackend};
+use soma_macos::{BackendError, ImageReference, Interrupt, MacOsBackend};
 
 use crate::backend::clock::OperationClocks;
 
@@ -25,7 +25,11 @@ impl MacBackend {
     pub(in crate::backend) fn open(
         explicit_runtime: Option<PathBuf>,
     ) -> Result<Self, BackendError> {
-        let backend = MacOsBackend::with_executable(resolve_runtime(explicit_runtime));
+        let backend = MacOsBackend::with_executable(resolve_runtime(explicit_runtime))
+            .with_interrupt(Interrupt {
+                watched: crate::interrupt::watched,
+                raised: crate::interrupt::raised,
+            });
         let report = backend.probe()?;
         Ok(Self {
             backend,

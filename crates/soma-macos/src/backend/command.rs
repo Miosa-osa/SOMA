@@ -4,7 +4,8 @@ use crate::{
     CommandFailure, CommandFailureReason, ControlLimits, ExecutionLimits, Operation,
     ProcessFailureKind,
     process::{
-        ProcessInvocation, ProcessOutput, ProcessRunner, SystemProcessRunner, constrain_output,
+        Interrupt, ProcessInvocation, ProcessOutput, ProcessRunner, SystemProcessRunner,
+        constrain_output,
     },
 };
 
@@ -14,8 +15,12 @@ pub(super) struct CommandExecutor {
 }
 
 impl CommandExecutor {
-    pub(super) fn system(executable: PathBuf) -> Self {
-        Self::new(executable, Arc::new(SystemProcessRunner))
+    pub(super) fn system(executable: PathBuf, interrupt: Interrupt) -> Self {
+        Self::new(executable, Arc::new(SystemProcessRunner { interrupt }))
+    }
+
+    pub(super) fn with_interrupt(self, interrupt: Interrupt) -> Self {
+        Self::system(self.executable, interrupt)
     }
 
     pub(super) const fn new(executable: PathBuf, runner: Arc<dyn ProcessRunner>) -> Self {
@@ -35,7 +40,13 @@ impl CommandExecutor {
             arguments,
             Duration::from_millis(timeout_millis),
             output_limit,
-        );
+        )
+        // Nothing is left half done by these two: a pull can be repeated, and a command that was
+        // ended takes its machine with it.
+        .interruptible(matches!(
+            operation,
+            Operation::PullImage | Operation::Execute
+        ));
         let output = self
             .runner
             .run(&invocation)

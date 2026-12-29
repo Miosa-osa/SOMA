@@ -14,6 +14,10 @@ A launch in a jail opens and locks its volume before the machine exists and pass
 Without a jail a cold boot opened the volume by its path and took no lock, and a restored or prepared machine opened it on the machine's own thread, without asking the store whose volume it was by then.
 A cold boot could therefore write to a volume that another machine was writing to.
 
+`soma run` on Docker removes its container when Ctrl-C or a termination request ends it early.
+A second signal more than half a second after the first ended the command in the middle of that and left the container.
+On the macOS container runtime the first signal already did.
+
 ## Decision
 
 ### A machine that ends without having been asked to writes first
@@ -50,6 +54,18 @@ The question to the store changes nothing, so a store that cannot be reached is 
 A restart of the store in that moment no longer fails a start.
 After that the launch is refused as unavailable: it never starts on a volume whose owner it could not confirm.
 
+### An interrupted run finishes its cleanup, however often it is asked
+
+The first signal ends the image pull or the command a run waits for, and the run then removes its container.
+Signals that follow change nothing for two minutes, which covers a call that is under way and the removal after it.
+Later than that a signal ends the process at once, so a run that hangs can still be ended by hand.
+The exit status names the first signal.
+
+This holds for Docker and for the macOS container runtime.
+Their tools run in a process group of their own during such a run, so the Ctrl-C of a terminal reaches only `soma`.
+A KVM machine is held by the run itself and ends with it, so nothing changes there.
+Windows has no local engine, so nothing is caught there.
+
 ## Consequences
 
 - A machine that ends for idleness keeps its memory for up to 90 seconds longer when its guest does not answer.
@@ -57,9 +73,12 @@ After that the launch is refused as unavailable: it never starts on a volume who
 - A machine host of an earlier build that still runs ends its idle machine by force, as before.
 - A launch without a jail on a volume that is in use is refused, where it started before.
 - A launch waits up to 5 seconds for a store that is down before it fails.
+- A second Ctrl-C no longer ends `soma run` at once, and a caller who does not want to wait has to kill it and remove the container itself.
 
 ## Evidence
 
 `crates/soma-local/src/backend/kvm/host/serve/last_writes_tests.rs` covers the request to the guest and the limit on a guest that never answers, with the worker's end of the control socket played by the test.
 `crates/soma-local/src/backend/kvm/start/tests.rs` launches without a jail on a volume whose lock somebody else holds, and `crates/soma-local/src/backend/kvm/jailed_volume/tests.rs` covers a store that comes back during a start.
 Nothing was run on KVM: that a file written just before the idle end is on the volume afterwards, and that a machine starts and restores on the file it was handed, still need a live run.
+`crates/soma-cli/tests/run_interrupt.rs` sends the signals to a run whose Docker client is a script, and `crates/soma-macos/src/tests/process.rs` covers how the macOS adapter starts and ends its tools, on Linux.
+The end after two minutes has no test, and neither a real Docker daemon nor a Mac was used.
