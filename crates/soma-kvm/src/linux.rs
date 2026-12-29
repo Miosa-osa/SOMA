@@ -120,6 +120,11 @@ impl Error for KvmProbeError {}
 /// created.
 pub fn probe() -> Result<KvmProbe, KvmProbeError> {
     let kvm = Kvm::new().map_err(|error| io_error(KvmProbeOperation::Open, error.errno()))?;
+    probe_handle(&kvm)
+}
+
+/// As [`probe`], through a handle that is already open, which is all a jailed process has.
+pub(crate) fn probe_handle(kvm: &Kvm) -> Result<KvmProbe, KvmProbeError> {
     let api_version = kvm.get_api_version();
     if api_version != KVM_API_VERSION {
         return Err(KvmProbeError::UnexpectedApiVersion {

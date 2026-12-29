@@ -51,7 +51,7 @@ pub use request::{CaptureOutcome, CapturePoint, CaptureRequest};
 ///
 /// # Errors
 ///
-/// Returns the first typed failure; nothing complete is published when any step fails.
+/// Returns the first typed failure; no state manifest is complete when any step fails.
 #[allow(clippy::too_many_lines)]
 pub fn capture(
     sandbox: &mut SandboxMachine,
@@ -146,7 +146,7 @@ pub fn capture(
     sequence.complete(CaptureStep::ReadDevices)?;
 
     let (mut memory, mut overlay) = members::write(
-        &request.paths,
+        &mut request.targets,
         (&paused.memory, paused.ram_bytes),
         request.overlay.take(),
         suspension,
@@ -200,7 +200,7 @@ pub fn capture(
         },
     )?;
     let encoded = manifest.encode();
-    let mut state = Staging::create(&request.paths, Artifact::State, request.paths.state())?;
+    let mut state = request.targets.create(Artifact::State)?;
     state.write(&encoded)?;
     sequence.complete(CaptureStep::WriteStagingObjects)?;
 
@@ -226,11 +226,10 @@ pub fn capture(
         overlay.link()?;
     }
     state.link()?;
-    artifacts::sync_directory(request.paths.directory())?;
+    request.targets.sync_directory()?;
     sequence.complete(CaptureStep::PublishGenerationManifest)?;
 
     Ok(CaptureOutcome {
-        paths: request.paths,
         memory_digest,
         memory_bytes,
         overlay_digest,

@@ -55,6 +55,26 @@ fn prepare_round_trips_without_any_tenant_identity() {
 }
 
 #[test]
+fn a_capture_names_its_generation_and_no_instance() {
+    let cases = [
+        (generation(true, true, None, Some(1 << 30)), "capture "),
+        (
+            generation(true, false, Some(10 << 30), None),
+            "capture_volume ",
+        ),
+    ];
+    for (spec, verb) in cases {
+        let request = Request::Capture(spec.clone());
+        let encoded = request.encode();
+        assert!(encoded.starts_with(verb), "{encoded}");
+        let fields = |text: &str| text.split_once(' ').map(|(_, rest)| rest.to_owned());
+        assert_eq!(fields(&encoded), fields(&Request::Prepare(spec).encode()));
+        assert_eq!(Request::decode(&encoded), Ok(request));
+        assert!(Request::decode(&format!("{encoded} 1 2")).is_err());
+    }
+}
+
+#[test]
 fn prepare_rejects_malformed_volume_hotplug_or_trailing_tokens() {
     let plain = Request::Prepare(generation(true, true, None, None)).encode();
     for bad in [

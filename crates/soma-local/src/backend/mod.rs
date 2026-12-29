@@ -25,6 +25,8 @@ pub(crate) use kvm::change_workspace;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use kvm::open_tunnel;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use kvm::{CapturedIn, capture_source};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use kvm::{CheckpointArtifact, CheckpointExport, ImportRefusal, ImportStage};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use kvm::{await_host_runtime, host_machine};

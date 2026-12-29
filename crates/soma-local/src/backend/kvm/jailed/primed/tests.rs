@@ -18,12 +18,12 @@ use super::PrimedJailed;
 mod pairing;
 
 /// A worker's first packet: its attestation, then the release it was built as.
-pub(super) fn first_packet(report: &ProbeReport) -> String {
+pub(in super::super) fn first_packet(report: &ProbeReport) -> String {
     let worker = soma_vmm::control::WorkerIdentity::of(&soma_version::Build::unknown());
     format!("{}{}", report.encode(), worker.encode())
 }
 
-pub(super) fn valid_report() -> ProbeReport {
+pub(in super::super) fn valid_report() -> ProbeReport {
     ProbeReport {
         pid: 1,
         uid: 60_001,
@@ -41,7 +41,7 @@ pub(super) fn valid_report() -> ProbeReport {
     }
 }
 
-pub(super) fn test_generation(volume: Option<u64>) -> Generation {
+pub(in super::super) fn test_generation(volume: Option<u64>) -> Generation {
     let mut devices = DeclaredDevices::new(true, false);
     if let Some(bytes) = volume {
         devices = devices.with_volume_capacity(std::num::NonZeroU64::new(bytes).expect("nonzero"));
@@ -83,7 +83,9 @@ pub(super) fn prepare_socket(
     )
 }
 
-pub(super) fn recv_packet(socket: &ControlSocket) -> (Request, Vec<std::os::fd::OwnedFd>) {
+pub(in super::super) fn recv_packet(
+    socket: &ControlSocket,
+) -> (Request, Vec<std::os::fd::OwnedFd>) {
     let mut buf = vec![0_u8; MAX_REQUEST_BYTES];
     let (count, fds) =
         soma_supervise::receive_descriptor_packet(socket.as_fd(), &mut buf).expect("recv packet");

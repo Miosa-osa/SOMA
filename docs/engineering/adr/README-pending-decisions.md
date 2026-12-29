@@ -4,7 +4,7 @@ This list holds decisions that a round of defect fixes raised and deliberately d
 Each needs an owner to choose, and then an ADR before the code changes.
 Remove an entry when its ADR is written.
 
-The ADRs from the same rounds, 0081 to 0117, and the amendment to ADR 0031 are proposed and also wait for approval.
+The ADRs from the same rounds, 0081 to 0117 and 0120, and the amendment to ADR 0031 are proposed and also wait for approval.
 Older ADRs gained sentences in the same rounds: 0020, 0021, 0034, 0038, 0042, 0058, 0077 and 0079, which are accepted, and 0048, 0049, 0051, 0052, 0053, 0054, 0055 and 0056, which are proposed.
 None of them was run on KVM.
 
@@ -52,14 +52,6 @@ Decide whether the answer gains a field that says it, which changes a public int
 A jailed worker narrows its filter only when the broker sends `Seal`, which is after the machine has reported Ready, so the guest first runs under the wide startup filter.
 Decide whether the worker should seal itself before the first `KVM_RUN` and keep `Seal` as an acknowledgement.
 It was not attempted because only a KVM host can show that the narrow filter admits every call from restore to Ready, and a missed call would end every jailed launch.
-
-### Capture a snapshot inside the jail
-
-`capture_snapshot` boots the source machine of a Generation in its own process, without namespaces, a cgroup leaf or a system call filter, also on a host that jails every sandbox.
-The guest it boots is the content of the image, so an image that attacks its host meets one barrier less there than a launch gives it.
-A publish that compiles on the host starts the tool with an empty environment, which keeps the service's credentials from it and is no jail.
-Capturing in the jailed worker needs a new worker request, descriptors for the objects a capture writes, and the system calls it makes in the filter, which changes the process topology.
-Decide it before anybody but the operator chooses the content of an image that is captured.
 
 ### Require the head directory on the encrypted data mount
 

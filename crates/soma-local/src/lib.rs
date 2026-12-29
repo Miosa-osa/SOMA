@@ -16,6 +16,9 @@ mod prewarm;
 mod prune;
 mod resize;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[doc(hidden)]
+pub use backend::{CapturedIn, capture_source};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use backend::{CheckpointArtifact, CheckpointExport, ImportRefusal, ImportStage};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use checkpoint::ColdWorkspaceTarget;

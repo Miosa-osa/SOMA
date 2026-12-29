@@ -31,6 +31,10 @@ pub(crate) struct Anchors {
 }
 
 impl Anchors {
+    /// Every variable [`Self::configured`] reads, for a tool that is given nothing else.
+    pub(crate) const VARIABLES: [&str; 4] =
+        [CGROUP_ROOT, JAIL_ROOT_PARENT, WORKER_BINARY, LOG_DIRECTORY];
+
     /// Reads the operator's jail configuration.
     ///
     /// # Errors

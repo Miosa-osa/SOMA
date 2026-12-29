@@ -5,8 +5,8 @@ use super::{ControlError, field::hex, window::OutputWindow};
 mod decode;
 mod encode;
 
-use decode::{decode_execute, decode_launch, decode_output, decode_prepare, decode_stop};
-use encode::{encode_claim, encode_execute, encode_execute_in, encode_launch, encode_prepare};
+use decode::{decode_execute, decode_generation, decode_launch, decode_output, decode_stop};
+use encode::{encode_claim, encode_execute, encode_execute_in, encode_generation, encode_launch};
 
 /// The largest control packet a worker accepts.
 ///
@@ -26,6 +26,11 @@ pub enum Request {
     Attest,
     /// Restore one identity-free Generation inside the jail and park its paused VM before claim.
     Prepare(Generation),
+    /// Boot the source machine of this Generation from its kernel, and write its snapshot into the
+    /// state, memory, console, and, with a writable disk, overlay files attached, in that order.
+    ///
+    /// Only a worker that was handed a kernel serves it, and that worker serves nothing else.
+    Capture(Generation),
     /// Claim a parked sterile VM for one Instance, attaching descriptors passed via `SCM_RIGHTS`.
     Claim {
         launch: Launch,
@@ -96,7 +101,8 @@ impl Request {
     pub fn encode(&self) -> String {
         match self {
             Self::Attest => "attest".to_owned(),
-            Self::Prepare(generation) => encode_prepare(generation),
+            Self::Prepare(generation) => encode_generation("prepare", generation),
+            Self::Capture(generation) => encode_generation("capture", generation),
             Self::Claim {
                 launch,
                 has_network,
@@ -196,7 +202,12 @@ impl Request {
                 } else {
                     None
                 };
-                decode_prepare(&mut tokens, capacity).map(Self::Prepare)
+                decode_generation(&mut tokens, capacity).map(Self::Prepare)
+            }
+            "capture" => decode_generation(&mut tokens, None).map(Self::Capture),
+            "capture_volume" => {
+                let capacity = decode::volume_capacity(tokens.next())?;
+                decode_generation(&mut tokens, Some(capacity)).map(Self::Capture)
             }
             verb @ ("claim" | "claim_net" | "claim_volume" | "claim_volume_net") => {
                 let has_volume = matches!(verb, "claim_volume" | "claim_volume_net");

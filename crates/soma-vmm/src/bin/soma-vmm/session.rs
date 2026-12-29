@@ -205,6 +205,7 @@ fn perform(
         | Request::Fork(..) => {
             unreachable!("descriptor requests are handled at receive")
         }
+        Request::Capture(_) => control.send(&Reply::Rejected("no kernel to boot").encode()),
         Request::Seal => control.send(&seal().encode()),
         Request::Shutdown(status) => return Some(status),
     }

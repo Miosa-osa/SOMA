@@ -8,7 +8,7 @@ use vmm_sys_util::eventfd::EventFd;
 
 pub use self::config::BootKernelConfig;
 use super::{
-    InterruptController, Machine, MachineError, Phase, cmdline,
+    Hypervisor, InterruptController, Machine, MachineError, Phase, cmdline,
     loader::{self, INITRAMFS_LIMIT, KERNEL_IMAGE_LIMIT, LoadedKernel},
     ports::{BusCounters, PortBus, PortBusHandle},
     run::GuestExit,
@@ -162,7 +162,8 @@ fn boot(
         None => None,
     };
     clock.lap(Phase::ReadKernel);
-    let mut machine = Machine::create(config.ram_bytes, clock).map_err(|e| (e, Vec::new()))?;
+    let mut machine = Machine::create_on(Hypervisor::Device, config.ram_bytes, false, clock)
+        .map_err(|e| (e, Vec::new()))?;
     let outcome = prepare_and_run(&mut machine, config, &image, initramfs.as_deref(), clock);
     drop(machine);
     outcome

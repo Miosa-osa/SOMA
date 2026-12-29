@@ -19,6 +19,8 @@ pub use ids::{GenerationId, IdError, InstanceId, OperationId};
 pub use machine::Machine;
 pub use operation::{MAX_OPERATION_RECEIPT_BYTES, MAX_OPERATION_RECEIPTS};
 pub use platform::ClaimResources;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use platform::SourceMachine;
 pub use receipt::{Executed, ExitStatus, Milestone, Milestones, Ready, Stopped};
 pub use request::{
     Argument, CommandError, Execute, ExecuteContext, ExecutionLimits, Launch, OutputBytes, Program,

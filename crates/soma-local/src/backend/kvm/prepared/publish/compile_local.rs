@@ -2,6 +2,7 @@
 
 use std::{
     env,
+    ffi::OsString,
     fs::{self, File},
     os::unix::fs::{DirBuilderExt as _, PermissionsExt as _},
     path::{Path, PathBuf},
@@ -194,7 +195,12 @@ pub(super) fn compile_and_publish(
     )
     .map_err(|error| map_generation_error(&request.reference, &error))?;
 
-    certify(&paths.capture_bin, &stage.path, compiled.memory_mib)?;
+    certify(
+        &paths.capture_bin,
+        &stage.path,
+        compiled.memory_mib,
+        crate::backend::kvm::capture::settings(|name| env::var_os(name)),
+    )?;
     publish_prepared_bundle(
         root,
         &request.reference,
@@ -206,17 +212,19 @@ pub(super) fn compile_and_publish(
 
 /// Captures and certifies the Candidate in `entry` with the tool at `capture_bin`.
 ///
-/// The tool boots a machine on content the request chose and has no jail, so it is given nothing
-/// of this service's environment, which may hold its credentials.
+/// The tool boots a machine on content the request chose, so of this service's environment, which
+/// may hold its credentials, it is given only `settings`, which say how to jail that machine.
 pub(super) fn certify(
     capture_bin: &Path,
     entry: &Path,
     memory_mib: u64,
+    settings: Vec<(&'static str, OsString)>,
 ) -> Result<(), PublishPreparedError> {
     let captured = Command::new(capture_bin)
         .arg(entry)
         .arg(memory_mib.to_string())
         .env_clear()
+        .envs(settings)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())

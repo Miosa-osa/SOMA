@@ -40,6 +40,7 @@ use super::{
 };
 
 pub(crate) use resources::MachineResources;
+pub use resources::SourceMachine;
 
 /// One machine, from the descriptors it was given to the evidence it leaves.
 pub(crate) struct KvmPlatform {

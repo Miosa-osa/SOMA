@@ -66,6 +66,7 @@ Hostd protocol 6 adds the reversal of an unanswered workspace restore whose chec
 The broker and host daemon must both support those requests for same-instance recovery of a mounted workspace.
 Worker control protocol 3 carries the certified volume capacity on the same-instance recovery request.
 Worker control protocol 4 adds three file requests: a directory listing from a cursor, a directory made with a mode, and a whole-file replacement whose bytes travel raw after the request header.
+Worker control protocol 5 adds the request that captures a Generation in the jail ([ADR 0120](../../engineering/adr/0120-paused-sandboxes-outlive-a-reboot-and-capture-runs-in-the-jail.md)).
 A supervisor and a worker that state different numbers refuse each other, so the pair is installed together as before.
 Runner protocol 2 reads the optional `scopes` of a `key_upsert` feed event and enforces them on every runner route, and confines a project-scoped key to its projects.
 A control plane that reads runner protocol 1 is serving a runner on which every key it feeds can use every route.

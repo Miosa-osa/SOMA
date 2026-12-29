@@ -199,6 +199,9 @@ It does not independently certify the host, Candidate, cleanup, jail, networking
 
 The preparation command first publishes a non-launchable Candidate.
 On Linux x86_64, `capture_snapshot` installs the captured objects, runs certification, promotes the exact Candidate into a ready Generation, and publishes `generation.id` last.
+Where `SOMA_JAIL_CGROUP_ROOT`, `SOMA_JAIL_ROOT_PARENT` and `SOMA_VMM_BINARY` are set, it boots the image in the same jail as a sandbox, and refuses when that jail cannot be built.
+`soma-api` hands these settings to the tool; export them yourself when you run it by hand on such a host.
+Set `SOMA_CAPTURE_JAIL` to `0`, `off` or `false` to capture without the jail.
 The public KVM resolver refuses Candidate-only entries and independently re-verifies the ready Generation and every bound artifact before machine creation.
 There is no environment-variable bypass for Candidate launch.
 

@@ -50,7 +50,7 @@ pub(super) fn capture_source(
     let outcome = capture(
         &mut sandbox,
         CaptureRequest {
-            paths: paths.clone(),
+            targets: soma_kvm::x86_64::CaptureTargets::Directory(paths.clone()),
             candidate_id,
             root: &mut root,
             overlay: Some(&mut head),

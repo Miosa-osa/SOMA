@@ -58,6 +58,8 @@ pub enum Outcome {
     Pty(soma::PtyAnswer),
     /// The identity-free Generation was restored and parked awaiting claim.
     Prepared,
+    /// The worker says it wrote the snapshot; its owner measures the files itself.
+    Captured,
     /// The filter reached its steady-state phase.
     Sealed,
     /// The worker holds the broker's artifact attestation for the next recovery.
@@ -77,6 +79,7 @@ impl Outcome {
         let (head, rest) = text.split_once(' ').unwrap_or((text, ""));
         match head {
             "prepared" => field::end(rest.split_whitespace()).map(|()| Self::Prepared),
+            "captured" => field::end(rest.split_whitespace()).map(|()| Self::Captured),
             "sealed" => Ok(Self::Sealed),
             "artifact_attested" => Ok(Self::ArtifactAttested),
             "rejected" => Ok(Self::Rejected(rest.to_owned())),

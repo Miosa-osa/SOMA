@@ -8,6 +8,9 @@
 //! Instance identity, no session, and no key anywhere in guest memory. That is what makes the
 //! captured object safe to share across every Instance restored from it.
 //!
+//! On a host that is configured to jail its sandboxes the source machine runs in the same jail
+//! (ADR 0120), and this program only opens its files and publishes what was written.
+//!
 //! The snapshot is written to `<entry>/snapshot/`, beside the `store/` the Candidate describes.
 //!
 //! Usage:
@@ -18,8 +21,6 @@
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use std::path::PathBuf;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-use std::time::Duration;
 
 // The example target root resolves child modules under `examples/`, so the two halves of this
 // program are named by explicit path rather than by the usual sibling-directory rule.
@@ -33,22 +34,8 @@ mod publish;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use capture::run;
 
-/// The console line the pinned agent prints when it parks awaiting launch material.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-const REPAIR_POINT_LINE: &[u8] = b"soma-guest-agent: awaiting launch material";
-/// The context identifier the source machine holds; every restore is given a fresh one.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-const CAPTURE_CID: u32 = 3;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-const GUEST_MAC: [u8; 6] = [0x02, 0x53, 0x4f, 0x4d, 0x41, 0x01];
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const MIB: u64 = 1024 * 1024;
-/// How long the source machine has to announce its repair point.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-const REPAIR_POINT_DEADLINE: Duration = Duration::from_secs(120);
-/// How long the vCPU has to leave `KVM_RUN` once it is kicked.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-const PAUSE_GRACE: Duration = Duration::from_secs(10);
 
 fn main() {
     if soma_version::version_requested(std::env::args_os()) {
@@ -72,6 +59,8 @@ fn capture() {
         eprintln!("usage: capture_snapshot <prepared-entry> [memory_mib]");
         std::process::exit(2);
     }
+    // A jailed worker from another build is refused, which needs this one's to compare with.
+    soma_local::declare_build(&soma_version::build!());
     let entry = PathBuf::from(&arguments[0]);
     let memory_mib = arguments
         .get(1)

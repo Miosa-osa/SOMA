@@ -74,11 +74,12 @@ pub use self::{
     serial::SerialCounters,
     snapshot::{
         Artifact, ArtifactEvidence, CaptureExpectation, CaptureOutcome, CapturePoint,
-        CaptureRequest, CheckpointError, CheckpointRequest, CheckpointTargets, PreparedCheckpoint,
-        ResidentRestoreRequest, RestoreFacts, RestoreRequest, Restored, SnapshotError,
-        SnapshotObjects, SnapshotPaths, Sterile, SterileRequest, SuspendAdmission, VerifiedCapture,
-        attest_all, attest_sealed, capture, capture_checkpoint, check_checkpoint_cpu,
-        inspect_capture_artifacts, prepare_checkpoint, prepare_fork, restore, restore_sterile,
+        CaptureRequest, CaptureTargets, CheckpointError, CheckpointRequest, CheckpointTargets,
+        PreparedCheckpoint, ResidentRestoreRequest, RestoreFacts, RestoreRequest, Restored,
+        SnapshotError, SnapshotFiles, SnapshotObjects, SnapshotPaths, Sterile, SterileRequest,
+        SuspendAdmission, VerifiedCapture, attest_all, attest_sealed, capture, capture_checkpoint,
+        check_checkpoint_cpu, inspect_capture_artifacts, measure_artifact, prepare_checkpoint,
+        prepare_fork, restore, restore_sterile,
     },
     timing::PhaseTiming,
 };
@@ -92,20 +93,19 @@ struct Machine {
 }
 
 impl Machine {
-    /// Opens KVM, probes the capability contract, creates the VM, and registers guest RAM.
-    fn create(ram_bytes: u64, clock: &mut Stopwatch) -> Result<Self, MachineError> {
-        Self::create_with_huge_pages(ram_bytes, false, clock)
-    }
-
-    /// Opens KVM, creates the VM, and registers guest RAM with opt-in transparent hugepages.
-    fn create_with_huge_pages(
+    /// Opens KVM, probes the capability contract, creates the VM, and registers guest RAM, with
+    /// opt-in transparent hugepages.
+    fn create_on(
+        hypervisor: Hypervisor,
         ram_bytes: u64,
         huge_pages: bool,
         clock: &mut Stopwatch,
     ) -> Result<Self, MachineError> {
-        let kvm = Kvm::new().map_err(|error| MachineError::os(Phase::Open, error))?;
+        let kvm = hypervisor
+            .handle()
+            .map_err(|error| MachineError::os(Phase::Open, error))?;
         clock.lap(Phase::Open);
-        super::probe()
+        super::linux::probe_handle(&kvm)
             .map_err(|error| MachineError::new(Phase::Probe, MachineErrorKind::Probe(error)))?;
         clock.lap(Phase::Probe);
         let layout = GuestLayout::new(ram_bytes)?;

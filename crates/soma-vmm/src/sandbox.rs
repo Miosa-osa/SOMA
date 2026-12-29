@@ -17,6 +17,7 @@
 //! once it narrows.
 
 mod assign;
+mod capture;
 pub mod ceiling;
 mod checkpoint;
 mod file;
@@ -41,6 +42,7 @@ pub use volume::{VOLUME_LOCK_WAIT, lock_volume};
 pub use workspace::WorkspaceChange;
 mod worker;
 
+pub use capture::{CAPTURE_DEADLINE, SourceDisks, SourceOutputs, capture_source};
 pub use checkpoint::{CheckpointJob, CheckpointJobError, CheckpointSource};
 pub use identity::{
     FIRST_GUEST_CID, GUEST_MAC, fresh16, guest_cid_for, link_down_network, now_unix_nanos,
