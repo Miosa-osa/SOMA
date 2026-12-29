@@ -3,7 +3,7 @@
 //! The mark is an extended attribute of the published directory, beside the tenant. A checkpoint
 //! without one is the platform's own, or older than the mark, and counts against no limit.
 
-use std::{fs::File, path::Path};
+use std::{fs::File, path::Path, thread, time::Duration};
 
 use rustix::{
     fs::{XattrFlags, fgetxattr, fsetxattr},
@@ -22,12 +22,24 @@ use super::{
 use crate::{CheckpointFailure, CheckpointLimits, CheckpointReceipt, TenantCheckpointFailure};
 
 const ATTRIBUTE: &str = "user.soma.requested";
+/// How often, and how far apart, the removal of a refused checkpoint asks for the restore lease.
+const LEASE_ATTEMPTS: u32 = 20;
+const LEASE_PAUSE: Duration = Duration::from_millis(50);
 
 /// Whether the tenant asked for the checkpoint whose directory this is.
 pub(super) fn is_marked(directory: &File) -> std::io::Result<bool> {
     match fgetxattr(directory, ATTRIBUTE, &mut [0_u8; 1]) {
         Ok(_) | Err(Errno::RANGE) => Ok(true),
         Err(Errno::NODATA | Errno::OPNOTSUPP) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn mark(path: &Path) -> std::io::Result<()> {
+    let directory = tenant::open(path)?.ok_or(std::io::ErrorKind::NotFound)?;
+    match fsetxattr(&directory, ATTRIBUTE, b"1", XattrFlags::CREATE) {
+        Ok(()) => directory.sync_all(),
+        Err(Errno::EXIST) => Ok(()),
         Err(error) => Err(error.into()),
     }
 }
@@ -95,19 +107,11 @@ fn settle_in(
     limits: CheckpointLimits,
 ) -> Result<(), TenantCheckpointFailure> {
     let path = root.join(name);
-    let marked = || -> std::io::Result<()> {
-        let directory = tenant::open(&path)?.ok_or(std::io::ErrorKind::NotFound)?;
-        match fsetxattr(&directory, ATTRIBUTE, b"1", XattrFlags::CREATE) {
-            Ok(()) => directory.sync_all(),
-            Err(Errno::EXIST) => Ok(()),
-            Err(error) => Err(error.into()),
-        }
-    };
     if limits == CheckpointLimits::default() {
         // Nothing depends on the mark yet, so a host that cannot keep it captures as before.
         let settled = hold_root(root).and_then(|_gate| {
             tenant::record(&path, || Some(tenant.to_owned()))?;
-            marked()
+            mark(&path)
         });
         if let Err(error) = settled {
             // Another attempt of the same request can have been refused and taken it back.
@@ -131,13 +135,47 @@ fn settle_in(
     let own = kept.iter().find(|(found, _)| found.path == path);
     let (_, own) = own.ok_or(CheckpointFailure::Storage)?;
     room(&kept, limits, *own)?;
-    Ok(marked().map_err(storage)?)
+    Ok(mark(&path).map_err(storage)?)
 }
 
 /// Removes a checkpoint whose request is refused, unless it has been marked meanwhile: another
 /// attempt of the same request then found room for it and has answered with it.
-pub(crate) fn take_back(receipt: &CheckpointReceipt) -> Result<(), CheckpointFailure> {
-    take_back_in(&configured_root()?, receipt)
+///
+/// `lease` keeps restores of the sandbox away. While one runs the checkpoint cannot go, and a
+/// tenant can always have one running, so a checkpoint that stays is marked: it counts, and the
+/// tenant that is over its limit gets no other until it discards one.
+pub(crate) fn take_back(
+    receipt: &CheckpointReceipt,
+    lease: impl FnMut() -> Result<File, CheckpointFailure>,
+) -> Result<(), CheckpointFailure> {
+    take_back_or_count(&configured_root()?, receipt, lease)
+}
+
+fn take_back_or_count(
+    root: &Path,
+    receipt: &CheckpointReceipt,
+    mut lease: impl FnMut() -> Result<File, CheckpointFailure>,
+) -> Result<(), CheckpointFailure> {
+    let mut leased = lease();
+    for _ in 1..LEASE_ATTEMPTS {
+        if leased.is_ok() {
+            break;
+        }
+        thread::sleep(LEASE_PAUSE);
+        leased = lease();
+    }
+    let removed = leased.and_then(|_lease| take_back_in(root, receipt));
+    if removed.is_err() {
+        let path = root.join(name(&receipt.instance_id, &receipt.checkpoint_id));
+        let counted = hold_root(root).and_then(|_gate| mark(&path));
+        // One that is no longer published is gone, or is removed with the next discard.
+        if let Err(error) = counted
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("soma: a refused checkpoint is kept and counts against no limit: {error}");
+        }
+    }
+    removed
 }
 
 fn take_back_in(root: &Path, receipt: &CheckpointReceipt) -> Result<(), CheckpointFailure> {

@@ -100,3 +100,45 @@ fn a_refused_attempt_leaves_a_checkpoint_the_next_one_answered_with() {
         assert_eq!(gone, if answered { Ok(()) } else { unconfirmed });
     }
 }
+
+/// A restore of the sandbox holds the lease the removal needs, and its tenant can start one after
+/// the other. What cannot go counts, so repeating this fills no disk.
+#[test]
+fn a_refused_checkpoint_that_cannot_be_removed_counts() {
+    let root = tempfile::tempdir().expect("root");
+    let limits = CheckpointLimits {
+        max_bytes: Some(3 << 19),
+        ..NONE
+    };
+    let too_large = Err(TenantCheckpointFailure::TooLarge(3 << 19));
+    request(root.path(), "a", "1", limits).expect("one MiB fits");
+    assert_eq!(request(root.path(), "a", "2", limits), too_large);
+    let name = |checkpoint: &str| format!("{}.{}", "a".repeat(32), checkpoint.repeat(32));
+    let stays = root.path().join(name("2"));
+    let receipt: CheckpointReceipt =
+        serde_json::from_slice(&std::fs::read(stays.join(RECEIPT)).expect("receipt"))
+            .expect("JSON");
+    let admitted = || admit_in(root.path(), &name("3"), "one", limits);
+    assert_eq!(admitted(), Ok(false), "it does not count yet");
+
+    let restoring = || Err(CheckpointFailure::Unconfirmed);
+    take_back_or_count(root.path(), &receipt, restoring).expect_err("the lease is held");
+
+    assert!(stays.exists());
+    assert_eq!(admitted().map(|_| ()), too_large);
+
+    // A lease that is free again within the wait is enough.
+    let path = publish(root.path(), "b", "4");
+    let receipt: CheckpointReceipt =
+        serde_json::from_slice(&std::fs::read(path.join(RECEIPT)).expect("receipt")).expect("JSON");
+    let mut asked = 0;
+    let freed = || {
+        asked += 1;
+        if asked < 3 {
+            return Err(CheckpointFailure::Unconfirmed);
+        }
+        Ok(tempfile::tempfile().expect("lease"))
+    };
+    take_back_or_count(root.path(), &receipt, freed).expect("taken back");
+    assert!(!path.exists());
+}

@@ -41,12 +41,10 @@ impl LocalRuntime {
         }
     }
 
-    /// Removes a checkpoint its caller is about to be refused.
+    /// Removes a checkpoint its caller is about to be refused, or lets it count.
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     fn take_back(&self, receipt: &crate::CheckpointReceipt) {
-        let removed = self
-            .checkpoint_lease(receipt)
-            .and_then(|_lease| crate::backend::take_back(receipt));
+        let removed = crate::backend::take_back(receipt, || self.checkpoint_lease(receipt));
         if let Err(failure) = removed {
             let instance = receipt.instance_id.as_str();
             eprintln!("soma: a refused checkpoint of {instance} is still kept: {failure:?}");

@@ -46,6 +46,9 @@ One tenant could therefore fill the checkpoint store that every tenant of the ho
   Sending its `operation_id` again settles it.
 - A refused capture is removed only while it has no mark, and that is decided under the same lock.
   Another attempt of the same request may have found room for it meanwhile and answered with it.
+- The removal needs the restore lease of the sandbox, and waits up to one second for it.
+  A checkpoint that still cannot be removed is marked, although its request is refused.
+  It counts, so its tenant is over the limit and gets no other checkpoint until it discards one.
 - The loopback route refuses a `tenant_request` from the platform for a sandbox without an owner record as `checkpoint_tenant_unknown`.
   Kept under the platform's own name, the checkpoints of all such sandboxes would share one limit, and their tenants would not see them.
 
@@ -83,7 +86,7 @@ A reader could not tell the time a sandbox ran from the time it was paused, nor 
 
 ### Decision
 
-- A pause, a resume and a resize through the runner each leave a line of the kind `pause`, `resume` or `resize`, and a restore leaves a `resume`.
+- A pause, a resume and a resize through the runner each leave a line of the kind `pause`, `resume` or `resize`, and a restore leaves a `resume` unless the sandbox is paused after it, as it is when an earlier restore is sent again.
   The line carries the CPUs, the memory and the disk the sandbox has after the change, read back from the machine's host.
   The size on a `pause` line is read just before the pause, because a machine host of an earlier release gives up on a paused machine it is asked the size of.
 - A `pause` line also carries `held_disk_bytes`: the blocks of the private disk and the scratch volume, less those shared with the image or a checkpoint.
