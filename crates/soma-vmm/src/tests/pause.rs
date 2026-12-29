@@ -1,3 +1,4 @@
+use crate::sandbox::MemoryError;
 use crate::{FailureKind, InstanceId, Machine, Recovery};
 
 use super::{
@@ -29,6 +30,23 @@ fn only_the_owned_instance_can_pause_and_it_can_still_be_stopped() {
     );
     machine.pause(instance).unwrap();
     machine.stop(stop([0x43; 16])).unwrap();
+}
+
+/// The owner of a jailed machine gives up on a worker that answers this with a failure.
+#[test]
+fn a_paused_machine_answers_about_its_memory_and_can_be_resumed() {
+    let mut machine = Machine::with_platform(DeterministicPlatform::healthy());
+    let instance = launch().instance_id();
+    machine.launch(launch()).unwrap();
+    let running = machine.memory(instance, None).unwrap();
+    machine.pause(instance).unwrap();
+    assert_eq!(machine.memory(instance, None).unwrap(), running);
+    assert_eq!(
+        machine.memory(instance, Some(512 << 20)).unwrap(),
+        Err(MemoryError::Busy)
+    );
+    machine.resume(instance).unwrap();
+    machine.execute(execute([0x4d; 16])).unwrap();
 }
 
 #[test]

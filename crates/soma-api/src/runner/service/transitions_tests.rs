@@ -1,6 +1,6 @@
 //! The journal lines of a pause, a resume and a resize.
 
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::{Arc, atomic::Ordering, mpsc};
 
 use super::{
     Runner,
@@ -87,4 +87,73 @@ async fn a_control_plane_that_does_not_know_these_lines_is_sent_none() {
     let lines = lines(&runner, 1);
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0]["kind"], "create");
+}
+
+/// A host of an earlier release gives up on a paused machine that is asked its size, so a pause
+/// asks before it and a repeated one does not ask.
+#[tokio::test]
+async fn a_repeated_pause_leaves_the_sandbox_able_to_resume() {
+    let engine = engine();
+    let runner = runner(&engine, r#""*""#, "null");
+    runner.keys().follows_protocol(Some(3));
+    let id = driven(&runner).await;
+
+    for change in ["pause", "resume"] {
+        let path = format!("/api/v1/sandboxes/{id}/{change}");
+        assert_eq!(
+            call(&runner, http::Method::POST, &path, "").await.status,
+            200
+        );
+    }
+
+    let lines = lines(&runner, 6);
+    assert_eq!(lines[4]["kind"], "pause");
+    assert!(lines[4].get("memory_mb").is_none());
+    assert_eq!(lines[5]["memory_mb"], 4_096);
+}
+
+#[tokio::test]
+async fn a_memory_that_cannot_be_read_is_not_stated_as_the_one_it_booted_with() {
+    let engine = engine();
+    engine.memory_unreadable.store(true, Ordering::SeqCst);
+    let runner = runner(&engine, r#""*""#, "null");
+    runner.keys().follows_protocol(Some(3));
+
+    driven(&runner).await;
+
+    for line in lines(&runner, 4) {
+        assert!(line.get("memory_mb").is_none(), "{line}");
+    }
+}
+
+/// A reader that counts paused time from each pause line would count it for ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_pause_line_follows_the_destroy_of_its_sandbox() {
+    let engine = engine();
+    let runner = Arc::new(runner(&engine, r#""*""#, "null"));
+    runner.keys().follows_protocol(Some(3));
+    let id = created_id(&call(&runner, http::Method::POST, "/api/v1/sandboxes", "{}").await);
+    let (began, reading) = mpsc::channel();
+    let (go_on, held) = mpsc::channel();
+    *engine.held_disk_gate.lock().expect("gate") = Some((began, held));
+
+    let path = format!("/api/v1/sandboxes/{id}");
+    let pausing = tokio::spawn({
+        let (runner, path) = (Arc::clone(&runner), format!("{path}/pause"));
+        async move { call(&runner, http::Method::POST, &path, "").await.status }
+    });
+    tokio::task::spawn_blocking(move || reading.recv().expect("the pause reads the disk"))
+        .await
+        .expect("joined");
+    let destroyed = call(&runner, http::Method::DELETE, &path, "").await;
+    assert_eq!(destroyed.status, 200);
+    go_on.send(()).expect("the pause waits");
+    assert_eq!(pausing.await.expect("joined"), 200);
+
+    runner.journal().record(entry(201));
+    let lines = lines(&runner, 1);
+    assert!(
+        lines.iter().all(|line| line["kind"] != "pause"),
+        "{lines:?}"
+    );
 }

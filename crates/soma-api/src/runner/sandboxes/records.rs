@@ -124,9 +124,18 @@ impl Sandboxes {
     /// Whether a machine a restore just built still has a record that will end it. A destroy that
     /// has only claimed the sandbox does: it waits for its turn, and ends this machine.
     pub(in crate::runner) fn stands(&self, id: &SandboxId) -> bool {
-        self.lock()
-            .get(id)
-            .is_some_and(|record| !matches!(record.phase, Phase::Destroyed { .. }))
+        self.if_stands(id, || ()).is_some()
+    }
+
+    /// Does `act` if the sandbox still stands, and keeps its end from being recorded meanwhile.
+    pub(in crate::runner) fn if_stands<R>(
+        &self,
+        id: &SandboxId,
+        act: impl FnOnce() -> R,
+    ) -> Option<R> {
+        let records = self.lock();
+        let record = records.get(id)?;
+        (!matches!(record.phase, Phase::Destroyed { .. })).then(act)
     }
 
     /// Records the image a sandbox's machine was launched from.

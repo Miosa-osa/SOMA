@@ -69,6 +69,7 @@ A runner that enforces them names protocol 2 in the `soma-runner-protocol` heade
 A `create` line of the journal carries `cpu_count`, `memory_mb` and `disk_mb`, and a fork that makes a sandbox writes one with status 201 ([ADR 0112](../../engineering/adr/0112-runner-streams-journal-feed-and-intake-bounds.md)).
 A pause, a resume, a restore and a resize that this runner carried out leave a `pause`, `resume`, `resume` and `resize` line, for a control plane that states runner protocol 3 or later ([ADR 0119](../../engineering/adr/0119-runner-refuses-what-it-ignores-and-reports-what-a-tenant-keeps.md)).
 Each carries the `cpu_count`, `memory_mb` and `disk_mb` the sandbox has after it, and a `pause` line also `held_disk_bytes`, the disk space its own writes take.
+What could not be read is left out, as the size is on the line of a repeated pause.
 A size or a disk space that could not be read is left out.
 
 The runner counts its key table as current up to the last heartbeat, or the beginning of the last completed snapshot, with no line lost since ([ADR 0112](../../engineering/adr/0112-runner-streams-journal-feed-and-intake-bounds.md)).

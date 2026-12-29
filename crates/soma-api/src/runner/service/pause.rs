@@ -252,7 +252,11 @@ impl Runner {
     }
 }
 
-fn is_in(facade: &mut dyn SandboxFacade, instance: &InstanceId, state: MachineState) -> bool {
+pub(super) fn is_in(
+    facade: &mut dyn SandboxFacade,
+    instance: &InstanceId,
+    state: MachineState,
+) -> bool {
     let Ok(operation) = operation_id(None) else {
         return false;
     };

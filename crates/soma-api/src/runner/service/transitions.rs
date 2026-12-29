@@ -9,8 +9,8 @@ use std::{
     time::Instant,
 };
 
-use soma::InstanceId;
-use soma_local::ResizeRequest;
+use soma::{InstanceId, MachineState};
+use soma_local::{DimensionState, ResizeOutcome, ResizeRequest};
 
 use crate::{
     facade::SandboxFacade,
@@ -18,10 +18,11 @@ use crate::{
         ids::SandboxId,
         journal::{Entry, EntryKind, Journal, Size},
         keys::Principal,
+        sandboxes::Sandboxes,
     },
 };
 
-use super::{Runner, entry, millis};
+use super::{Runner, entry, millis, pause::is_in};
 
 /// The runner protocol whose control plane knows these lines.
 const JOURNALED_SINCE: u16 = 3;
@@ -29,6 +30,8 @@ const JOURNALED_SINCE: u16 = 3;
 /// One line to write if the change it is for happens.
 pub(super) struct Note {
     journal: Journal,
+    sandboxes: Arc<Sandboxes>,
+    id: SandboxId,
     entry: Entry,
     instance: InstanceId,
     turn: Arc<Mutex<()>>,
@@ -49,6 +52,8 @@ impl Runner {
         let owner = self.sandboxes.owner_of(id)?;
         Some(Note {
             journal: self.journal.clone(),
+            sandboxes: Arc::clone(&self.sandboxes),
+            id: id.clone(),
             entry: entry(kind, principal, owner.project_id, Some(id), 200),
             instance: id.instance_id()?,
             turn: self.sandboxes.transitions(id),
@@ -68,24 +73,42 @@ pub(super) fn watched<R>(
     };
     let turn = Arc::clone(&note.turn);
     let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
+    // A machine host from an earlier release gives up on a paused machine it is asked the size of,
+    // so what a pause is to state is read while the machine still runs, and not at all after.
+    let pausing = note.entry.kind == EntryKind::Pause;
+    let before = (pausing && is_in(facade, &note.instance, MachineState::Ready))
+        .then(|| note.size_now(facade))
+        .flatten();
     let started = Instant::now();
     let answer = change(facade);
     note.entry.ms = millis(started.elapsed());
     if happened(facade, &answer) {
-        note.measure(facade);
-        note.journal.record(note.entry);
+        let now = if pausing {
+            before
+        } else {
+            note.size_now(facade)
+        };
+        if let Some(now) = now {
+            note.measure(facade, &now);
+        }
+        // A destroy can end the sandbox while this reads. Its line is the last one.
+        let (journal, entry) = (note.journal, note.entry);
+        note.sandboxes.if_stands(&note.id, || journal.record(entry));
     }
     answer
 }
 
 impl Note {
-    /// Reads what the sandbox has now. A size that cannot be read is left out: the one it was
-    /// launched with may no longer be true.
-    fn measure(&mut self, facade: &mut dyn SandboxFacade) {
-        let Ok(now) = facade.resize(&self.instance, ResizeRequest::default()) else {
-            return;
-        };
-        if let Ok(Some(shape)) = facade.recorded_shape(&self.instance) {
+    fn size_now(&self, facade: &mut dyn SandboxFacade) -> Option<ResizeOutcome> {
+        facade.resize(&self.instance, ResizeRequest::default()).ok()
+    }
+
+    /// States what the sandbox has. A size that could not be read is left out: the one it was
+    /// launched with may no longer be true, and a failed read of the memory answers with that.
+    fn measure(&mut self, facade: &mut dyn SandboxFacade, now: &ResizeOutcome) {
+        if now.memory.state != DimensionState::Failed
+            && let Ok(Some(shape)) = facade.recorded_shape(&self.instance)
+        {
             self.entry.size = Some(Size {
                 cpu_count: now.cpu.applied,
                 memory_mb: now.memory.total_mb,

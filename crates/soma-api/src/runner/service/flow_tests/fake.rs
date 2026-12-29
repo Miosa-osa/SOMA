@@ -119,10 +119,10 @@ impl SandboxFacade for Fake {
 
     fn resize(
         &mut self,
-        _: &soma::InstanceId,
+        instance: &soma::InstanceId,
         asked: soma_local::ResizeRequest,
     ) -> Result<soma_local::ResizeOutcome, soma_local::ResizeFailure> {
-        self.sized(asked)
+        self.sized(instance, asked)
     }
 
     fn fork(

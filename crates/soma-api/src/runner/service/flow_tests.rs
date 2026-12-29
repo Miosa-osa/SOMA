@@ -106,6 +106,13 @@ pub(super) struct Engine {
     /// Enables in-place pause/resume simulation on the fake facade.
     pub(super) pause_enabled: std::sync::atomic::AtomicBool,
     pub(super) paused_instances: Mutex<std::collections::HashSet<String>>,
+    /// Sandboxes whose host gave up on them, as one of an earlier release does when it is asked
+    /// the size of a paused machine.
+    pub(super) given_up: Mutex<std::collections::HashSet<String>>,
+    /// Makes the memory of every machine unreadable.
+    pub(super) memory_unreadable: std::sync::atomic::AtomicBool,
+    /// The next read of a held disk says on the first that it began, and waits for the second.
+    pub(super) held_disk_gate: Mutex<Option<ReadGate>>,
     /// Enables checkpoint/fork/discard simulation on the fake facade.
     pub(super) checkpoint_enabled: std::sync::atomic::AtomicBool,
     pub(super) checkpoints: Mutex<std::collections::HashMap<String, soma_local::CheckpointReceipt>>,
@@ -121,6 +128,8 @@ pub(super) struct Engine {
     /// The CPUs and memory a resize gave the sandbox after that.
     pub(super) resized: Mutex<soma_local::ResizeRequest>,
 }
+
+type ReadGate = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
 
 struct Fake(Arc<Engine>);
 

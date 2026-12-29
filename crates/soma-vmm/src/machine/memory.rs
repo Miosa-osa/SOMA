@@ -9,7 +9,8 @@ impl Machine {
     /// Asks the matching Instance's memory device to plug `requested` bytes in total, or with
     /// `None` reads its level.
     ///
-    /// The device's own refusal is an answer, not a failure: the machine keeps serving.
+    /// The device's own refusal is an answer, not a failure: the machine keeps serving. A paused
+    /// machine tells its level, and refuses a change as a busy device does.
     ///
     /// # Errors
     ///
@@ -20,11 +21,14 @@ impl Machine {
         instance: InstanceId,
         requested: Option<u64>,
     ) -> Result<Result<MemoryLevel, MemoryError>, Failure> {
-        if self.state != State::Ready {
+        if !matches!(self.state, State::Ready | State::Paused) {
             return Err(lifecycle_failure());
         }
         if self.instance_id != Some(instance) {
             return Err(instance_mismatch());
+        }
+        if self.state == State::Paused && requested.is_some() {
+            return Ok(Err(MemoryError::Busy));
         }
         self.platform.memory(requested).map_err(|failure| {
             self.lose();

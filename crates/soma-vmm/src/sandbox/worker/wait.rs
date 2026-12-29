@@ -74,9 +74,14 @@ pub(super) fn next(
     }
 }
 
-/// Whether a paused machine refuses `request`: only pause, resume and the ends reach it.
+/// Whether a paused machine refuses `request`: only pause, resume, the ends and a read of the
+/// memory device, which the guest has no part in, reach it.
 pub(super) fn refused_while_paused(paused: bool, request: &Request) -> bool {
-    paused && !matches!(request, Request::Pause | Request::Resume | Request::Abort)
+    paused
+        && !matches!(
+            request,
+            Request::Pause | Request::Resume | Request::Abort | Request::GetMemory
+        )
 }
 
 #[cfg(test)]
@@ -93,6 +98,12 @@ mod tests {
         assert!(refused_while_paused(true, &suspend));
         assert!(!refused_while_paused(false, &suspend));
         assert!(!refused_while_paused(true, &Request::Resume));
+    }
+
+    #[test]
+    fn a_paused_machine_tells_its_memory_and_does_not_change_it() {
+        assert!(!refused_while_paused(true, &Request::GetMemory));
+        assert!(refused_while_paused(true, &Request::SetRequestedMemory(0)));
     }
 
     #[test]

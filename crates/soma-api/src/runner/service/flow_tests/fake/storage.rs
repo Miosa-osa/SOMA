@@ -18,15 +18,28 @@ impl Fake {
     /// Reports the recorded shape as the resizes since have left it.
     pub(super) fn sized(
         &self,
+        instance: &soma::InstanceId,
         asked: soma_local::ResizeRequest,
     ) -> Result<soma_local::ResizeOutcome, soma_local::ResizeFailure> {
+        let paused = self.0.paused_instances.lock().expect("paused").clone();
+        let given_up = paused.contains(instance.as_str());
+        if given_up {
+            let mut hosts = self.0.given_up.lock().expect("given up");
+            hosts.insert(instance.as_str().to_owned());
+        }
+        let unreadable = given_up || self.0.memory_unreadable.load(Ordering::SeqCst);
         let shape = self.0.recorded_shape.lock().expect("shape").clone();
         let shape = shape.ok_or(soma_local::ResizeFailure::Unavailable)?;
         let mut resized = self.0.resized.lock().expect("resized");
         resized.cpu_count = asked.cpu_count.or(resized.cpu_count);
         resized.memory_mb = asked.memory_mb.or(resized.memory_mb);
         let (cpus, memory) = (shape.vcpu_count(), shape.memory_mib());
-        let total = resized.memory_mb.unwrap_or(memory);
+        let (state, total) = if unreadable {
+            (soma_local::DimensionState::Failed, memory)
+        } else {
+            let total = resized.memory_mb.unwrap_or(memory);
+            (soma_local::DimensionState::AppliedLive, total)
+        };
         Ok(soma_local::ResizeOutcome {
             host_pid: HOST_PID,
             cpu: soma_local::CpuResize {
@@ -37,7 +50,7 @@ impl Fake {
                 reason: None,
             },
             memory: soma_local::MemoryResize {
-                state: soma_local::DimensionState::AppliedLive,
+                state,
                 requested_mb: asked.memory_mb,
                 plugged_mb: total.saturating_sub(memory),
                 total_mb: total,
@@ -128,6 +141,10 @@ impl SandboxStorage for Fake {
 /// Every checkpoint of the double was asked for by its tenant.
 impl crate::TenantStorage for Fake {
     fn held_disk(&self, _: &soma::InstanceId, host_pid: u32) -> Option<u64> {
+        if let Some((began, go_on)) = self.0.held_disk_gate.lock().expect("gate").take() {
+            began.send(()).expect("the test waits");
+            let _released = go_on.recv();
+        }
         (host_pid == HOST_PID).then_some(HELD_DISK_BYTES)
     }
 
