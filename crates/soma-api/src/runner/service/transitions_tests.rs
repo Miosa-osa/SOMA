@@ -115,6 +115,38 @@ async fn a_repeated_pause_leaves_the_sandbox_able_to_resume() {
     assert_eq!(lines[5]["memory_mb"], 4_096);
 }
 
+/// The host answers a restore it is sent again with what the first one did, and starts nothing.
+#[tokio::test]
+async fn a_restore_sent_again_does_not_say_that_a_paused_sandbox_runs() {
+    let engine = engine();
+    let runner = runner(&engine, r#""*""#, "null");
+    runner.keys().follows_protocol(Some(3));
+    let id = created_id(&call(&runner, http::Method::POST, "/api/v1/sandboxes", "{}").await);
+    let restore = serde_json::json!({
+        "operation_id": "1".repeat(32),
+        "checkpoint_id": "2".repeat(32),
+        "image": "python:3.12",
+    })
+    .to_string();
+
+    for (change, body) in [
+        ("restore", restore.as_str()),
+        ("pause", ""),
+        ("restore", restore.as_str()),
+        ("resume", ""),
+    ] {
+        let path = format!("/api/v1/sandboxes/{id}/{change}");
+        let answer = call(&runner, http::Method::POST, &path, body).await;
+        assert_eq!(answer.status, 200, "{change}");
+    }
+
+    let kinds: Vec<_> = lines(&runner, 3)
+        .iter()
+        .map(|line| line["kind"].clone())
+        .collect();
+    assert_eq!(kinds, ["resume", "pause", "resume"]);
+}
+
 /// The nodes of a control plane state the protocol one by one, and a feed moves between them. The
 /// reader of a pause whose resume is missing charges a running sandbox as a paused one.
 #[tokio::test]

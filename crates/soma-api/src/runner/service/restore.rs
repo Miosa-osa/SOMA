@@ -2,7 +2,7 @@
 
 use std::{sync::Arc, time::Instant};
 
-use soma::{MachineName, OciImage};
+use soma::{InstanceId, MachineName, MachineState, OciImage};
 
 use crate::{
     Response,
@@ -23,6 +23,7 @@ use super::{
     Runner, RunnerResponse, TENANT_LABEL_PREFIX, Timing,
     checkpoint::RetainedCheckpoint,
     forward,
+    pause::is_in,
     strays::{abandoned_launch, unrecorded_failure},
     transitions::watched,
 };
@@ -101,7 +102,7 @@ impl Runner {
         let registry = Arc::clone(&self.sandboxes);
         let image = named(body, "image")
             .map(|stated| self.config.launch.relaunch_image(&stated).to_owned());
-        let body = body.to_vec();
+        let (body, target) = (body.to_vec(), instance.clone());
         let note = self.note(EntryKind::Resume, principal, &id);
         let result = backend
             .call(move |facade| {
@@ -126,7 +127,9 @@ impl Runner {
                     }
                     response
                 };
-                watched(note, facade, restore, |_, answer| answer.status == 200)
+                watched(note, facade, restore, |facade, answer| {
+                    runs(facade, &target, answer)
+                })
             })
             .await;
         match result {
@@ -137,6 +140,12 @@ impl Runner {
             Err(_) => RunnerResponse::runtime_busy(),
         }
     }
+}
+
+/// Whether the sandbox runs after a restore that was answered so. One sent again is answered with
+/// what the first did, and a sandbox that was paused since then stays paused.
+fn runs(facade: &mut dyn SandboxFacade, instance: &InstanceId, answer: &Response) -> bool {
+    answer.status == 200 && !is_in(facade, instance, MachineState::Paused)
 }
 
 impl Runner {
