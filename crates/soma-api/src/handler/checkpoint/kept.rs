@@ -34,12 +34,26 @@ pub(super) fn capture<F: SandboxFacade + ?Sized>(
             .map_err(|_| crate::handler::scope::unavailable())?,
         None => None,
     };
-    let tenant = owner.as_deref().unwrap_or(caller.as_str());
+    let tenant = match owner.as_deref() {
+        Some(owner) => owner,
+        // Kept as the platform's, it would share its limit with every other tenant's.
+        None if caller.is_platform() => return Err(tenant_unknown()),
+        None => caller.as_str(),
+    };
     let limits = CheckpointLimits {
         max_count: request.max_count,
         max_bytes: request.max_bytes,
     };
     tenant_storage::capture_for(facade, tenant, limits, instance, operation).map_err(refusal)
+}
+
+fn tenant_unknown() -> ApiError {
+    ApiError::new(
+        409,
+        "checkpoint_tenant_unknown",
+        "this host has no record of the sandbox's tenant; leave out `tenant_request`",
+        false,
+    )
 }
 
 fn refusal(failure: TenantCheckpointFailure) -> ApiError {

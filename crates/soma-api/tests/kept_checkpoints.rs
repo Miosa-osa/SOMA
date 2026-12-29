@@ -46,6 +46,30 @@ fn only_a_capture_said_to_be_the_tenants_is_held_to_its_limits() {
     assert_eq!(answer["error"]["code"], "checkpoint_unsupported");
 }
 
+/// The runner decides who owns its sandboxes and leaves no owner record.
+#[test]
+fn the_platform_cannot_ask_for_a_tenant_this_host_does_not_know() {
+    let mut facade = FakeFacade::new(Mode::Succeed);
+    facade.checkpoints.publish(CHECKPOINT);
+    let path = format!("/v1/sandboxes/{FIXTURE_INSTANCE_ID}/checkpoints");
+    let body = format!(r#"{{"operation_id":"{OPERATION}","tenant_request":{{"max_count":2}}}}"#);
+
+    let (status, answer) = call(&mut facade, &identified("POST", &path, &body));
+    assert_eq!(status, 409, "{answer}");
+    assert_eq!(answer["error"]["code"], "checkpoint_tenant_unknown");
+    assert_eq!(answer["error"]["retryable"], false);
+    assert!(facade.checkpoints.tenant.lock().expect("tenant").is_none());
+
+    let owners = &facade.owners;
+    owners
+        .claim(Resource::Sandbox, FIXTURE_INSTANCE_ID, OWNER)
+        .expect("claim");
+    let (status, answer) = call(&mut facade, &identified("POST", &path, &body));
+    assert_eq!(status, 200, "{answer}");
+    let tenant = facade.checkpoints.tenant.lock().expect("tenant").clone();
+    assert_eq!(tenant.as_deref(), Some(OWNER));
+}
+
 #[test]
 fn a_tenant_lists_what_it_keeps_and_the_platform_what_everyone_does() {
     let mut facade = kept_by_owner();

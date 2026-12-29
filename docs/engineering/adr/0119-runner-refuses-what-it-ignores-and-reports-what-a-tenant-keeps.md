@@ -44,6 +44,10 @@ One tenant could therefore fill the checkpoint store that every tenant of the ho
   Otherwise it is captured, measured, and then marked or removed under the lock of the checkpoint root, so two captures cannot both take the last place.
 - A capture whose process ends between publication and the mark leaves a checkpoint that does not count.
   Sending its `operation_id` again settles it.
+- A refused capture is removed only while it has no mark, and that is decided under the same lock.
+  Another attempt of the same request may have found room for it meanwhile and answered with it.
+- The loopback route refuses a `tenant_request` from the platform for a sandbox without an owner record as `checkpoint_tenant_unknown`.
+  Kept under the platform's own name, the checkpoints of all such sandboxes would share one limit, and their tenants would not see them.
 
 ### Consequences
 

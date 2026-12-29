@@ -194,7 +194,7 @@ impl LocalRuntime {
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    fn checkpoint_lease(
+    pub(super) fn checkpoint_lease(
         &self,
         expected: &crate::CheckpointReceipt,
     ) -> Result<std::fs::File, crate::CheckpointFailure> {

@@ -67,3 +67,36 @@ fn the_total_size_is_held_to_its_limit() {
     let directory = tenant::open(&refused).expect("opened").expect("there");
     assert!(!is_marked(&directory).expect("read"), "it does not count");
 }
+
+/// Two attempts of one request found nothing published. The first ends over the limit and lets the
+/// lock go, a checkpoint is discarded, and the second finds room for what both captured.
+#[test]
+fn a_refused_attempt_leaves_a_checkpoint_the_next_one_answered_with() {
+    let root = tempfile::tempdir().expect("root");
+    let limits = CheckpointLimits {
+        max_bytes: Some(3 << 19),
+        ..NONE
+    };
+    request(root.path(), "a", "1", limits).expect("one MiB fits");
+    for answered in [false, true] {
+        let path = publish(root.path(), "a", "2");
+        let receipt: CheckpointReceipt =
+            serde_json::from_slice(&std::fs::read(path.join(RECEIPT)).expect("receipt"))
+                .expect("JSON");
+        let name = name(&receipt.instance_id, &receipt.checkpoint_id);
+        let settle = || settle_in(root.path(), &name, "one", limits);
+        assert_eq!(settle(), Err(TenantCheckpointFailure::TooLarge(3 << 19)));
+        if answered {
+            let other = format!("{}.{}", "a".repeat(32), "1".repeat(32));
+            std::fs::remove_dir_all(root.path().join(other)).expect("discarded");
+            settle().expect("the second attempt");
+        }
+
+        take_back_in(root.path(), &receipt).expect("taken back");
+
+        assert_eq!(path.exists(), answered);
+        let gone = settle_in(root.path(), &name, "one", NONE);
+        let unconfirmed = Err(CheckpointFailure::Unconfirmed.into());
+        assert_eq!(gone, if answered { Ok(()) } else { unconfirmed });
+    }
+}

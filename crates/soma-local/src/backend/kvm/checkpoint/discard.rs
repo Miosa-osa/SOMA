@@ -45,7 +45,18 @@ fn discard_from(
         rename_new(&published, &retired)?;
         sync_directory(root)?;
     }
+    finish_discard(root, instance, checkpoint, state_digest)
+}
 
+/// Removes what a discard has retired, which is nothing when an earlier attempt finished.
+pub(super) fn finish_discard(
+    root: &Path,
+    instance: &InstanceId,
+    checkpoint: &OperationId,
+    state_digest: &GenerationId,
+) -> Result<(), CheckpointFailure> {
+    let key = format!("{}.{}", instance.as_str(), checkpoint.as_str());
+    let retired = root.join(format!(".discarded-{key}"));
     if directory_exists(&retired)? {
         remove_retired(&retired, |bound| {
             &bound.instance_id == instance

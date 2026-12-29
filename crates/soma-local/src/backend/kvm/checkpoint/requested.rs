@@ -9,15 +9,17 @@ use rustix::{
     fs::{XattrFlags, fgetxattr, fsetxattr},
     io::Errno,
 };
-use soma::{InstanceId, OperationId};
+use soma::{GenerationId, InstanceId, OperationId};
 
 use super::{
-    configured_root,
+    RECEIPT, configured_root,
+    discard::finish_discard,
+    read_bounded, rename_new,
     stage::hold_root,
-    tenant,
+    sync_directory, tenant,
     usage::{Found, of_tenant},
 };
-use crate::{CheckpointFailure, CheckpointLimits, TenantCheckpointFailure};
+use crate::{CheckpointFailure, CheckpointLimits, CheckpointReceipt, TenantCheckpointFailure};
 
 const ATTRIBUTE: &str = "user.soma.requested";
 
@@ -103,9 +105,15 @@ fn settle_in(
     };
     if limits == CheckpointLimits::default() {
         // Nothing depends on the mark yet, so a host that cannot keep it captures as before.
-        if let Err(error) =
-            tenant::record(&path, || Some(tenant.to_owned())).and_then(|()| marked())
-        {
+        let settled = hold_root(root).and_then(|_gate| {
+            tenant::record(&path, || Some(tenant.to_owned()))?;
+            marked()
+        });
+        if let Err(error) = settled {
+            // Another attempt of the same request can have been refused and taken it back.
+            if !path.try_exists().map_err(|_| CheckpointFailure::Storage)? {
+                return Err(CheckpointFailure::Unconfirmed.into());
+            }
             eprintln!("soma: a checkpoint is not marked as asked for: {error}");
         }
         return Ok(());
@@ -124,6 +132,39 @@ fn settle_in(
     let (_, own) = own.ok_or(CheckpointFailure::Storage)?;
     room(&kept, limits, *own)?;
     Ok(marked().map_err(storage)?)
+}
+
+/// Removes a checkpoint whose request is refused, unless it has been marked meanwhile: another
+/// attempt of the same request then found room for it and has answered with it.
+pub(crate) fn take_back(receipt: &CheckpointReceipt) -> Result<(), CheckpointFailure> {
+    take_back_in(&configured_root()?, receipt)
+}
+
+fn take_back_in(root: &Path, receipt: &CheckpointReceipt) -> Result<(), CheckpointFailure> {
+    let (instance, checkpoint) = (&receipt.instance_id, &receipt.checkpoint_id);
+    let storage = |_| CheckpointFailure::Storage;
+    let digest =
+        GenerationId::new(receipt.state_digest.clone()).map_err(|_| CheckpointFailure::Storage)?;
+    let key = name(instance, checkpoint);
+    let path = root.join(&key);
+    // Settlements wait for the decision and the rename, and not for the files to go.
+    let gate = hold_root(root).map_err(storage)?;
+    let Some(directory) = tenant::open(&path).map_err(storage)? else {
+        return Ok(());
+    };
+    if is_marked(&directory).map_err(storage)? {
+        return Ok(());
+    }
+    let published: CheckpointReceipt = serde_json::from_slice(&read_bounded(&path.join(RECEIPT))?)
+        .map_err(|_| CheckpointFailure::Storage)?;
+    if published.state_digest != receipt.state_digest {
+        return Ok(());
+    }
+    rename_new(&path, &root.join(format!(".discarded-{key}")))?;
+    sync_directory(root)?;
+    drop(gate);
+    finish_discard(root, instance, checkpoint, &digest)?;
+    sync_directory(root)
 }
 
 /// Refuses one checkpoint more, of `bytes`, that would take the tenant that has `kept` over a

@@ -43,11 +43,9 @@ impl LocalRuntime {
     /// Removes a checkpoint its caller is about to be refused.
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     fn take_back(&self, receipt: &crate::CheckpointReceipt) {
-        let removed = soma::GenerationId::new(receipt.state_digest.clone())
-            .map_err(|_| crate::CheckpointFailure::Storage)
-            .and_then(|digest| {
-                self.discard_checkpoint(&receipt.instance_id, &receipt.checkpoint_id, &digest)
-            });
+        let removed = self
+            .checkpoint_lease(receipt)
+            .and_then(|_lease| crate::backend::take_back(receipt));
         if let Err(failure) = removed {
             let instance = receipt.instance_id.as_str();
             eprintln!("soma: a refused checkpoint of {instance} is still kept: {failure:?}");

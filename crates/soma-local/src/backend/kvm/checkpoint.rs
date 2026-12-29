@@ -25,7 +25,7 @@ pub(super) use attestation::{stamps_hold, vouch_head};
 pub(crate) use discard::{discard_checkpoint, finish_discards};
 use read::{read_bounded, read_published, read_staged};
 pub(crate) use records::kept_records;
-pub(crate) use requested::{admit_requested, settle_requested};
+pub(crate) use requested::{admit_requested, settle_requested, take_back};
 pub(super) use restore::{RestoreArtifacts, refused, restore_artifacts};
 pub(super) use room::require_room;
 use stage::Stage;
