@@ -30,6 +30,12 @@ pub trait TenantStorage {
     ///
     /// Returns the storage failure when the store cannot be read.
     fn kept(&self, of: CheckpointsOf<'_>) -> Result<Vec<KeptCheckpoint>, CheckpointFailure>;
+
+    /// The disk space a sandbox holds for its own writes, given the process that holds its
+    /// machine; `None` when it cannot be read.
+    fn held_disk(&self, _instance: &InstanceId, _host_pid: u32) -> Option<u64> {
+        None
+    }
 }
 
 impl TenantStorage for LocalRuntime {
@@ -45,6 +51,10 @@ impl TenantStorage for LocalRuntime {
 
     fn kept(&self, of: CheckpointsOf<'_>) -> Result<Vec<KeptCheckpoint>, CheckpointFailure> {
         self.kept_checkpoints(of)
+    }
+
+    fn held_disk(&self, instance: &InstanceId, host_pid: u32) -> Option<u64> {
+        Self::held_disk(self, instance, host_pid)
     }
 }
 

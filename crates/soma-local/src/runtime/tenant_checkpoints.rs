@@ -78,4 +78,23 @@ impl LocalRuntime {
             Ok(Vec::new())
         }
     }
+
+    /// The disk space a sandbox holds for its own writes, in allocated bytes.
+    ///
+    /// That is its private disk and its scratch volume, less the blocks they share with the image
+    /// or with a checkpoint. A durable volume is not part of it. `host_pid` is the process that
+    /// holds the machine, as a [`crate::ResizeOutcome`] names it. `None` when it cannot be read.
+    #[must_use]
+    pub fn held_disk(&self, instance: &soma::InstanceId, host_pid: u32) -> Option<u64> {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            self.host_directory.as_ref()?;
+            crate::backend::held_disk(instance, host_pid)
+        }
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        {
+            let _ = (self, instance, host_pid);
+            None
+        }
+    }
 }

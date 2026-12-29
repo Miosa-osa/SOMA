@@ -8,6 +8,7 @@ mod evidence;
 mod file;
 mod fit;
 mod held;
+mod held_disk;
 mod host;
 mod hotplug;
 mod identity;
@@ -46,6 +47,7 @@ pub(crate) use checkpoint::{
     kept_records, open_export, record_tenants, settle_requested, sweep_captures, tenant_of,
     verify_import,
 };
+pub(crate) use held_disk::held_disk;
 pub(super) use host::LaunchHandoff;
 use host::Role;
 pub(crate) use host::open_tunnel;

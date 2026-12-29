@@ -80,6 +80,9 @@ mod timing;
 mod transfer_bounds_tests;
 #[cfg(test)]
 mod transfer_tests;
+mod transitions;
+#[cfg(test)]
+mod transitions_tests;
 mod tunnel;
 mod turn;
 #[cfg(test)]

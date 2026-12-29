@@ -38,7 +38,8 @@ pub(crate) use kvm::{
 pub(crate) use kvm::{await_host_runtime, host_machine};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use kvm::{
-    checkpoint_machine, pause_machine, resize_machine, resume_machine, set_egress_machine,
+    checkpoint_machine, held_disk, pause_machine, resize_machine, resume_machine,
+    set_egress_machine,
 };
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use kvm::{

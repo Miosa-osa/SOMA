@@ -11,14 +11,16 @@ use soma_local::PauseFailure;
 
 use crate::{
     admission::TurnUse,
+    facade::SandboxFacade,
     runner::{
+        journal::EntryKind,
         keys::Principal,
         public_wire::{self, PlatformError},
     },
     wire::operation_id,
 };
 
-use super::{Runner, RunnerResponse, Timing, forward::unavailable, outcome};
+use super::{Runner, RunnerResponse, Timing, forward::unavailable, outcome, transitions::watched};
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -182,13 +184,27 @@ impl Runner {
             Err(refused) => return *refused,
         };
         let target = instance_id.clone();
+        let (kind, reached) = if pausing {
+            (EntryKind::Pause, MachineState::Paused)
+        } else {
+            (EntryKind::Resume, MachineState::Ready)
+        };
+        let note = self.note(kind, principal, &id);
         let outcome = backend
             .call(move |facade| {
-                if pausing {
-                    facade.pause(&target)
-                } else {
-                    facade.resume(&target)
-                }
+                let transition = |facade: &mut dyn SandboxFacade| {
+                    if pausing {
+                        facade.pause(&target)
+                    } else {
+                        facade.resume(&target)
+                    }
+                };
+                watched(note, facade, transition, |facade, outcome| match outcome {
+                    Ok(()) => true,
+                    Err(PauseFailure::NotFound) => false,
+                    // Not confirmed is not the same as not done.
+                    Err(PauseFailure::Unavailable) => is_in(facade, &target, reached),
+                })
             })
             .await;
         let (operation, state, code, message) = if pausing {
@@ -234,6 +250,16 @@ impl Runner {
             Err(_busy) => RunnerResponse::runtime_busy(),
         }
     }
+}
+
+fn is_in(facade: &mut dyn SandboxFacade, instance: &InstanceId, state: MachineState) -> bool {
+    let Ok(operation) = operation_id(None) else {
+        return false;
+    };
+    let request = InspectMachineRequest::new(operation, instance.clone());
+    facade
+        .inspect(request)
+        .is_ok_and(|snapshot| snapshot.state == state)
 }
 
 const fn state_word(state: MachineState) -> &'static str {

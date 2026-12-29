@@ -55,7 +55,7 @@ A frame or message a build does not understand is refused, never guessed at.
 | `hostd` | the local runtime and `soma-hostd` | `soma_hostd::protocol::PROTOCOL_VERSION` | not carried | Lockstep: a host runs the daemon and its clients from one release, and an unknown frame is answered with the `Protocol` failure code. |
 | `netd` | the local runtime or `soma-hostd`, and `soma-netd` | `soma_netd::PROTOCOL_VERSION` | not carried | Lockstep, as for `hostd`. |
 | `vmm-control` | the jail supervisor and the `soma-vmm` worker | `soma_vmm::control::CONTROL_PROTOCOL_VERSION` | stated once by the worker, after its attestation, with its release and commit | Lockstep, and enforced: the supervisor asks nothing of a worker that states another protocol version, release or commit ([ADR 0099](../../engineering/adr/0099-worker-states-its-release-before-it-is-asked-anything.md)). |
-| `runner` | the public runner in `soma-api` and the control plane | `soma_api::runner::control_plane::RUNNER_PROTOCOL_VERSION` | the `soma-runner-protocol` header of every feed and journal request | The control plane may be newer and must keep serving every version still installed on a host; a runner skips and logs a feed event it does not know, so new event kinds are additive. |
+| `runner` | the public runner in `soma-api` and the control plane | `soma_api::runner::control_plane::RUNNER_PROTOCOL_VERSION` | the `soma-runner-protocol` header of every feed and journal request | The control plane may be newer and must keep serving every version still installed on a host; a runner skips and logs a feed event it does not know, so new event kinds are additive. The control plane states its own version in the same header of its feed response, and one that states none is sent no journal line that version 3 added. |
 
 ### Guest API levels
 
@@ -70,6 +70,8 @@ Worker control protocol 5 adds the request that captures a Generation in the jai
 A supervisor and a worker that state different numbers refuse each other, so the pair is installed together as before.
 Runner protocol 2 reads the optional `scopes` of a `key_upsert` feed event and enforces them on every runner route, and confines a project-scoped key to its projects.
 A control plane that reads runner protocol 1 is serving a runner on which every key it feeds can use every route.
+Runner protocol 3 adds the journal kinds `pause`, `resume` and `resize` ([ADR 0119](../../engineering/adr/0119-runner-refuses-what-it-ignores-and-reports-what-a-tenant-keeps.md)).
+A runner writes them only while the control plane states version 3 or later in its feed response, so a control plane states it once every one of its nodes accepts those kinds.
 
 The guest API level is the one protocol number a host learns at run time, from the agent's answer to the probe of ADR 0051, because a guest agent is built into each Generation and can be older or newer than its host.
 Each level is defined once, here, and `soma_guest::GUEST_API_LEVEL` is the highest level this release speaks.

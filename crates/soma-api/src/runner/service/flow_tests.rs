@@ -17,7 +17,6 @@ use soma::{
 
 use super::{Runner, RunnerRequest, RunnerResponse};
 use crate::{
-    envelope::ApiError,
     facade::{
         CommandOutcome, FileOutcome, LifecycleOutcome, SandboxFacade, SandboxSnapshot,
         TerminalOutcome,
@@ -36,10 +35,12 @@ use crate::{
 mod checkpoint_fake;
 mod egress_fake;
 mod fake;
+mod pooled;
 mod read;
 mod recovered;
 pub(super) use egress_fake::EgressHosts;
 pub(super) use fake::StreamScript;
+pub(super) use pooled::pooled_runner;
 pub(super) use read::{body_of, created_id, reap_until_destroyed, swept, timing_of};
 
 const RECEIPT: &str = include_str!("../../../tests/fixtures/receipt.json");
@@ -117,6 +118,8 @@ pub(super) struct Engine {
     pub(super) forked: Mutex<Vec<LaunchMachineRequest>>,
     /// The shape the durable record of any sandbox holds, as its launch wrote it.
     pub(super) recorded_shape: Mutex<Option<soma::MachineShape>>,
+    /// The CPUs and memory a resize gave the sandbox after that.
+    pub(super) resized: Mutex<soma_local::ResizeRequest>,
 }
 
 struct Fake(Arc<Engine>);
@@ -141,23 +144,6 @@ fn backend(engine: &Arc<Engine>, opening: impl Fn() + Send + Sync + 'static) -> 
         opening();
         Ok(Box::new(Fake(Arc::clone(&engine))) as Box<dyn SandboxFacade>)
     }))
-}
-
-/// A runner leasing from a real pool of `workers` facades, sharing the bounds the service gives
-/// a pool that size with its loopback listener, as the service starts its own runner.
-pub(super) fn pooled_runner(engine: &Arc<Engine>, workers: usize) -> Runner {
-    let pool = crate::pool::FacadePool::open(workers, || Ok::<_, ()>(Fake(Arc::clone(engine))))
-        .expect("open the pool");
-    let opener = move || {
-        let lease = pool.acquire_timeout(Duration::from_millis(200));
-        lease
-            .map(|lease| Box::new(lease) as Box<dyn SandboxFacade>)
-            .ok_or_else(|| ApiError::new(503, "runtime_busy", "no facade is free", true))
-    };
-    let creates = std::num::NonZeroUsize::new(workers).expect("a pool has a worker");
-    let admission = crate::CreateAdmission::new(creates).with_workers(workers);
-    let backend = Backend::new(Arc::new(opener)).sharing(&admission);
-    runner_on(backend, r#""*""#, "null")
 }
 
 fn runner_on(backend: Backend, projects: &str, max_concurrent: &str) -> Runner {

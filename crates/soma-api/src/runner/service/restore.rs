@@ -6,10 +6,12 @@ use soma::{MachineName, OciImage};
 
 use crate::{
     Response,
+    facade::SandboxFacade,
     handler::checkpoint,
     runner::{
         idle::Lifetime,
         ids::SandboxId,
+        journal::EntryKind,
         keys::Principal,
         principal::Placement,
         public_wire::PlatformError,
@@ -22,6 +24,7 @@ use super::{
     checkpoint::RetainedCheckpoint,
     forward,
     strays::{abandoned_launch, unrecorded_failure},
+    transitions::watched,
 };
 
 impl Runner {
@@ -99,27 +102,31 @@ impl Runner {
         let image = named(body, "image")
             .map(|stated| self.config.launch.relaunch_image(&stated).to_owned());
         let body = body.to_vec();
+        let note = self.note(EntryKind::Resume, principal, &id);
         let result = backend
             .call(move |facade| {
-                let response = checkpoint::restore_as(
-                    facade,
-                    instance,
-                    &body,
-                    label,
-                    |stated| image.clone().unwrap_or(stated),
-                    unrecorded_failure(&registry, &id, reservation.is_some()),
-                );
-                if response.status == 200 {
-                    if let Some(reserved) = reservation {
-                        reserved.confirm();
-                    } else if !registry.stands(&id) {
-                        return destroyed_meanwhile(facade, &registry, &id);
+                let restore = move |facade: &mut dyn SandboxFacade| {
+                    let response = checkpoint::restore_as(
+                        facade,
+                        instance,
+                        &body,
+                        label,
+                        |stated| image.clone().unwrap_or(stated),
+                        unrecorded_failure(&registry, &id, reservation.is_some()),
+                    );
+                    if response.status == 200 {
+                        if let Some(reserved) = reservation {
+                            reserved.confirm();
+                        } else if !registry.stands(&id) {
+                            return destroyed_meanwhile(facade, &registry, &id);
+                        }
+                        if let Some(image) = image.and_then(|image| OciImage::parse(image).ok()) {
+                            registry.launched_from(&id, image);
+                        }
                     }
-                    if let Some(image) = image.and_then(|image| OciImage::parse(image).ok()) {
-                        registry.launched_from(&id, image);
-                    }
-                }
-                response
+                    response
+                };
+                watched(note, facade, restore, |_, answer| answer.status == 200)
             })
             .await;
         match result {

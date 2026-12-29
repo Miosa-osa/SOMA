@@ -67,6 +67,9 @@ These rules belong to the public runner under `/api/v1` and to its feed and jour
 A runner that enforces them names protocol 2 in the `soma-runner-protocol` header (ADRs 0088 and 0089).
 
 A `create` line of the journal carries `cpu_count`, `memory_mb` and `disk_mb`, and a fork that makes a sandbox writes one with status 201 ([ADR 0112](../../engineering/adr/0112-runner-streams-journal-feed-and-intake-bounds.md)).
+A pause, a resume, a restore and a resize that this runner carried out leave a `pause`, `resume`, `resume` and `resize` line, for a control plane that states runner protocol 3 or later ([ADR 0119](../../engineering/adr/0119-runner-refuses-what-it-ignores-and-reports-what-a-tenant-keeps.md)).
+Each carries the `cpu_count`, `memory_mb` and `disk_mb` the sandbox has after it, and a `pause` line also `held_disk_bytes`, the disk space its own writes take.
+A size or a disk space that could not be read is left out.
 
 The runner counts its key table as current up to the last heartbeat, or the beginning of the last completed snapshot, with no line lost since ([ADR 0112](../../engineering/adr/0112-runner-streams-journal-feed-and-intake-bounds.md)).
 It answers every create, restore and fork `503 feed_stale` before the first snapshot has ended, once the table has not been current for `feed_stale_after_seconds`, and while a full snapshot it asked for over a lost line has not ended.

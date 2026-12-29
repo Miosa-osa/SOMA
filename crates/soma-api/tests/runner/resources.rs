@@ -1,7 +1,7 @@
 //! `GET` and `PATCH /api/v1/sandboxes/{id}/resources` on the public runner: key and tenant rules
 //! as for every per-sandbox route, the body and status of the loopback handler behind them.
 
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 
 use soma_api::ResizeRequest;
 use soma_local::{CpuResize, DimensionState, MemoryResize, ResizeOutcome};
@@ -128,4 +128,37 @@ async fn the_runner_resizes_and_reports_a_sandbox_it_owns() {
     let misdirected = h2(address, "GET", &elsewhere, Some(TOKEN), "").await;
     assert_eq!(misdirected.status, 421);
     assert_eq!(engine.resizes.lock().expect("resizes").len(), before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_resize_reaches_a_control_plane_that_states_it_knows_such_lines() {
+    let (control_plane, state) = start_control_plane().await;
+    state.knows_transitions.store(true, Ordering::SeqCst);
+    let engine = Arc::new(Engine::default());
+    let journal = scratch("resources-journal");
+    let handle = start_runner(config(control_plane, &journal, 900), opener(&engine)).await;
+    eventually("the feed connection", || !state.connections().is_empty()).await;
+    snapshot(&state, 1);
+    let created = create_when_ready(handle.address, "").await;
+    let id = created.body["id"].as_str().expect("id").to_owned();
+
+    *engine.resize_outcome.lock().expect("outcome") = Some(outcome(true));
+    let path = format!("/api/v1/sandboxes/{id}/resources");
+    let changed = h2(
+        handle.address,
+        "PATCH",
+        &path,
+        Some(TOKEN),
+        r#"{"cpu_count":2}"#,
+    )
+    .await;
+    assert_eq!(changed.status, 200, "{}", changed.text);
+
+    eventually("the line of the resize", || {
+        let shipped = state.journal();
+        shipped
+            .values()
+            .any(|line| line["kind"] == "resize" && line["sandbox_id"] == id.as_str())
+    })
+    .await;
 }

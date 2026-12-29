@@ -6,9 +6,12 @@ use std::{collections::HashSet, sync::Arc};
 use crate::{
     envelope::{Envelope, render},
     facade::SandboxFacade,
-    http::request::Request,
+    http::request::{Method, Request},
     report::SandboxListReport,
-    runner::{ids::SandboxId, keys::Principal, public_wire::PlatformError, sandboxes::Unavailable},
+    runner::{
+        ids::SandboxId, journal::EntryKind, keys::Principal, public_wire::PlatformError,
+        sandboxes::Unavailable,
+    },
     tenant::{PLATFORM_TENANT, TENANT_HEADER},
 };
 
@@ -81,7 +84,9 @@ impl Runner {
         let request_is_here = Arc::new(());
         let backend = backend.asked_by(&request_is_here);
         request.caller = backend.caller().cloned();
-        match self.served(&backend, request).await {
+        let resizing = method == Method::Patch && suffix == "/resources";
+        let note = resizing.then(|| self.note(EntryKind::Resize, principal, &id));
+        match self.served(&backend, request, note.flatten()).await {
             Ok((response, call)) => {
                 timing.call = call;
                 RunnerResponse::new(response.status, response.body)

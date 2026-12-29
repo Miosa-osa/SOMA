@@ -6,7 +6,7 @@
 //! from the collection because the collection is about serving calls, not about a record.
 
 use std::{
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -99,6 +99,8 @@ pub(super) struct Record {
     pub(super) image: Option<OciImage>,
     /// The turn an append to one of its files takes (see [`Sandboxes::appends`]).
     appends: Arc<tokio::sync::Mutex<()>>,
+    /// The turn a journaled change of its state takes (see [`Sandboxes::transitions`]).
+    transitions: Arc<Mutex<()>>,
 }
 
 impl Record {
@@ -113,6 +115,7 @@ impl Record {
             readmitted: false,
             image: None,
             appends: Arc::default(),
+            transitions: Arc::default(),
         }
     }
 }
@@ -139,6 +142,15 @@ impl Sandboxes {
         self.lock()
             .get(id)
             .map(|record| Arc::clone(&record.appends))
+            .unwrap_or_default()
+    }
+
+    /// The turn one pause, resume or resize at a time takes at a sandbox, so that their journal
+    /// lines stand in the order in which the machine did them.
+    pub(in crate::runner) fn transitions(&self, id: &SandboxId) -> Arc<Mutex<()>> {
+        self.lock()
+            .get(id)
+            .map(|record| Arc::clone(&record.transitions))
             .unwrap_or_default()
     }
 

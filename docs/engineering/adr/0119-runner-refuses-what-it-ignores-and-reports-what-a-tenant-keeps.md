@@ -69,3 +69,29 @@ Memory files have holes, and the disks are clones that share blocks with each ot
 
 The sum over a tenant's checkpoints is what they take together, and the size of one of them can grow without the checkpoint changing.
 A filesystem without extent maps reports shared blocks at every checkpoint.
+
+## The journal says when a sandbox is paused, resumed or resized
+
+### Context
+
+The journal had a line for the beginning and the end of a sandbox and for its commands.
+A reader could not tell the time a sandbox ran from the time it was paused, nor see that its size had changed.
+
+### Decision
+
+- A pause, a resume and a resize through the runner each leave a line of the kind `pause`, `resume` or `resize`, and a restore leaves a `resume`.
+  The line carries the CPUs, the memory and the disk the sandbox has after the change, read back from the machine's host.
+- A `pause` line also carries `held_disk_bytes`: the blocks of the private disk and the scratch volume, less those shared with the image or a checkpoint.
+  A durable volume is not part of it.
+- The line is written inside the call to the host, so a client that goes away does not lose it, and in the order in which the machine made the changes.
+- A pause or a resume the host did not confirm leaves a line when the sandbox is found in the asked state, and an unanswered resize leaves one with the size that is now true.
+- What cannot be read is left out of the line instead of guessed.
+- The lines are written only while the control plane states runner protocol 3 or later in the `soma-runner-protocol` header of its feed response.
+  A control plane that does not know a kind refuses the whole batch, which would stop every line behind it.
+
+### Consequences
+
+A runner installed before its control plane behaves as before, and the lines begin with the first feed connection to a control plane that states the version.
+A pause of a sandbox that is already paused leaves another line, so a reader takes the first of a run.
+A pause, a stop or an automatic change of size that does not come through the runner leaves none.
+The kernel shows the open files of a jailed worker only to a privileged reader, so an unprivileged service writes `pause` lines without `held_disk_bytes`.

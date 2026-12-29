@@ -106,7 +106,7 @@ impl ExtentSummary {
 /// Propagates the `ioctl` failure, including `EOPNOTSUPP` from filesystems without FIEMAP.
 pub fn summarize(fd: BorrowedFd<'_>) -> io::Result<ExtentSummary> {
     let mut summary = ExtentSummary::default();
-    walk(fd, |extent| {
+    walk(fd, FIEMAP_FLAG_SYNC, |extent| {
         summary.extents += 1;
         summary.mapped_bytes = summary.mapped_bytes.saturating_add(extent.length);
         if extent.flags & FIEMAP_EXTENT_SHARED != 0 {
@@ -131,7 +131,7 @@ pub fn summarize(fd: BorrowedFd<'_>) -> io::Result<ExtentSummary> {
 /// Propagates the `ioctl` failure, including `EOPNOTSUPP` from filesystems without FIEMAP.
 pub fn shared_ranges(fd: BorrowedFd<'_>) -> io::Result<Vec<std::ops::Range<u64>>> {
     let mut ranges = Vec::new();
-    walk(fd, |extent| {
+    walk(fd, FIEMAP_FLAG_SYNC, |extent| {
         let placed = extent.flags & (FIEMAP_EXTENT_UNKNOWN | FIEMAP_EXTENT_DELALLOC) == 0;
         if placed && extent.flags & FIEMAP_EXTENT_SHARED != 0 {
             ranges.push(extent.physical..extent.physical.saturating_add(extent.length));
@@ -140,13 +140,31 @@ pub fn shared_ranges(fd: BorrowedFd<'_>) -> io::Result<Vec<std::ops::Range<u64>>
     Ok(ranges)
 }
 
-fn walk(fd: BorrowedFd<'_>, mut visit: impl FnMut(&FiemapExtent)) -> io::Result<()> {
+/// The bytes of `fd` in blocks another file shares, as the filesystem knows them now.
+///
+/// Dirty data is not flushed first, so asking costs a running file nothing. What is not flushed
+/// has no block yet, and is shared with nothing.
+///
+/// # Errors
+///
+/// Propagates the `ioctl` failure, including `EOPNOTSUPP` from filesystems without FIEMAP.
+pub fn shared_bytes_unsynced(fd: BorrowedFd<'_>) -> io::Result<u64> {
+    let mut bytes = 0_u64;
+    walk(fd, 0, |extent| {
+        if extent.flags & FIEMAP_EXTENT_SHARED != 0 {
+            bytes = bytes.saturating_add(extent.length);
+        }
+    })?;
+    Ok(bytes)
+}
+
+fn walk(fd: BorrowedFd<'_>, flags: u32, mut visit: impl FnMut(&FiemapExtent)) -> io::Result<()> {
     let mut start = 0u64;
     loop {
         let mut request = FiemapRequest {
             start,
             length: u64::MAX,
-            flags: FIEMAP_FLAG_SYNC,
+            flags,
             mapped_extents: 0,
             extent_count: BATCH_U32,
             reserved: 0,
