@@ -2,6 +2,7 @@ mod app;
 mod checkpoint;
 mod cli;
 mod exit;
+mod interrupt;
 mod model;
 mod render;
 mod request;

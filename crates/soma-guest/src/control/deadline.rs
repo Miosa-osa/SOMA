@@ -19,6 +19,12 @@ const FILE_BUDGET: Duration = Duration::from_secs(10);
 /// Whoever waits on the host for a file operation adds this to its own ceiling. The records of one
 /// transfer share it, so the guest's time ends before theirs.
 pub const FILE_WORK_BUDGET: Duration = Duration::from_hours(1);
+/// How long all the records of one read may take together.
+///
+/// Each record has the short budget of a request that only looks, and a guest that answers every one
+/// of them just in time, or a few bytes at a time, would otherwise hold the host for hours. Whoever
+/// waits on the host for a read waits longer, with room for the probe that may come before it.
+pub const FILE_READ_BUDGET: Duration = Duration::from_secs(100);
 /// How long the guest may take over a request it answers only once its filesystems are flushed: a
 /// shutdown, a suspension, and a mount or unmount of the workspace.
 ///
@@ -53,6 +59,11 @@ pub(super) fn execute(command: &GuestCommand) -> Instant {
 
 pub(super) fn file() -> Instant {
     after(FILE_BUDGET)
+}
+
+/// The one deadline of all the records of a read.
+pub(super) fn file_read() -> Instant {
+    after(FILE_READ_BUDGET)
 }
 
 pub(super) fn file_request(request: &FileRequest) -> Instant {

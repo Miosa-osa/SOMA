@@ -4,6 +4,7 @@
 use soma::{
     DestroyMachineRequest, Engine, InspectMachineRequest, InstanceId, MachineRelease,
     ManagedFailure, ManagedStateError, MemoryStateStore, StateRecord, StateStore,
+    StopMachineRequest,
 };
 
 use crate::{
@@ -143,6 +144,28 @@ fn an_undecodable_record_is_counted_and_never_released() {
     );
 }
 
+/// A machine's host can keep whoever asks it waiting for minutes, so whether an identity is held is
+/// read from its record alone.
+#[test]
+fn an_identity_is_held_until_it_is_destroyed_and_its_machine_is_not_asked() {
+    let (backend, calls) = TestBackend::new(Mode::Happy);
+    let mut engine = Engine::with_state_store(backend, MemoryStateStore::new());
+    assert_eq!(engine.holds_machine(&instance()), Ok(false));
+    engine
+        .launch_machine(launch_request(operation('1'), instance()))
+        .expect("launch");
+    assert_eq!(engine.holds_machine(&instance()), Ok(true));
+    engine
+        .stop_machine(StopMachineRequest::new(operation('2'), instance()))
+        .expect("stop");
+    assert_eq!(engine.holds_machine(&instance()), Ok(true));
+    engine
+        .destroy_machine(destroy('3', instance()))
+        .expect("destroy");
+    assert_eq!(engine.holds_machine(&instance()), Ok(false));
+    assert!(!calls.lock().expect("calls").contains(&"inspect"));
+}
+
 /// The store-level leak behind SOMA#127: without a release, every create and destroy left one
 /// record behind for good. With one, a long run of them leaves the store holding nothing.
 #[test]
@@ -163,6 +186,33 @@ fn a_long_run_of_create_and_destroy_with_release_leaves_the_store_empty() {
         }
         assert!(store.list().expect("list").is_empty(), "cycle {cycle}");
     }
+}
+
+/// What tells a sweep that an Instance ended a second time since it last looked.
+#[test]
+fn a_census_states_a_later_revision_once_the_instance_ended_again() {
+    let (backend, _) = TestBackend::new(Mode::Happy);
+    let mut engine = Engine::with_state_store(backend, MemoryStateStore::new());
+    let mut ended = |launch, end| {
+        engine
+            .launch_machine(launch_request(operation(launch), instance()))
+            .expect("launch");
+        engine
+            .destroy_machine(destroy(end, instance()))
+            .expect("destroy");
+        let mut read = || {
+            engine
+                .terminal_census()
+                .expect("census")
+                .revision(&instance())
+        };
+        let revision = read();
+        assert_eq!(revision, read(), "a census changes nothing");
+        revision.expect("ended")
+    };
+
+    let first = ended('1', '2');
+    assert!(ended('3', '4') > first);
 }
 
 /// SOMA#223: a destroyed Instance's identity is free for a new create at once, not only after

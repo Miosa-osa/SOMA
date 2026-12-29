@@ -67,10 +67,14 @@ fn line_offset(line: &mut Vec<u8>) -> Option<u64> {
 ///
 /// It keeps its byte position, so shipping does not rescan the file. Repositioning to an
 /// arbitrary offset scans from the start once, which only happens at startup and when the
-/// control plane acknowledges less than a whole batch.
+/// control plane acknowledges something new outside the batch it was sent.
 pub struct Reader {
     path: PathBuf,
     position: u64,
+    /// Where the last [`Self::batch`] began to read, unreadable lines directly before it included.
+    began: u64,
+    /// Where the unreadable lines directly before `position` start, when there are any.
+    gap: Option<u64>,
 }
 
 impl Reader {
@@ -83,6 +87,8 @@ impl Reader {
         let mut reader = Self {
             path: path.to_owned(),
             position: 0,
+            began: 0,
+            gap: None,
         };
         reader.seek_after(acked)?;
         Ok(reader)
@@ -90,12 +96,15 @@ impl Reader {
 
     /// Moves to the first line whose offset is greater than `acked`, scanning from the start.
     ///
+    /// Lines with nothing readable directly before it are left to be read too, so one that is
+    /// mended later is found where it stands.
+    ///
     /// # Errors
     ///
     /// Returns the failure to read the journal.
     pub fn seek_after(&mut self, acked: u64) -> io::Result<()> {
         let mut file = BufReader::new(File::open(&self.path)?);
-        let mut position = 0;
+        let (mut position, mut read_to) = (0, 0);
         let mut line = Vec::new();
         loop {
             line.clear();
@@ -103,18 +112,27 @@ impl Reader {
             if read == 0 || line.last() != Some(&b'\n') {
                 break;
             }
-            if line_offset(&mut line).is_some_and(|offset| offset > acked) {
-                break;
+            read_to += read as u64;
+            match line_offset(&mut line) {
+                Some(offset) if offset > acked => break,
+                Some(_) => position = read_to,
+                None => {}
             }
-            position += read as u64;
         }
-        self.position = position;
+        self.seek_to(position);
         Ok(())
     }
 
     /// Moves to a position a previous [`Self::batch`] reported.
     pub const fn seek_to(&mut self, position: u64) {
         self.position = position;
+        self.gap = None;
+    }
+
+    /// Moves back to where the last [`Self::batch`] began, before any line it skipped and any the
+    /// read before it skipped last.
+    pub const fn rewind(&mut self) {
+        self.seek_to(self.began);
     }
 
     /// Reads up to `max_lines` complete lines whose offsets are at most `durable`.
@@ -127,6 +145,7 @@ impl Reader {
         file.seek(SeekFrom::Start(self.position))?;
         let mut file = BufReader::new(file);
         let mut lines = Vec::new();
+        self.began = self.gap.unwrap_or(self.position);
         let mut position = self.position;
         while lines.len() < max_lines {
             let mut bytes = Vec::new();
@@ -136,15 +155,21 @@ impl Reader {
             }
             match line_offset(&mut bytes) {
                 Some(offset) if offset > durable => break,
-                Some(offset) => lines.push(ShippedLine {
-                    offset,
-                    position,
-                    bytes,
-                }),
-                None => eprintln!(
-                    "soma-api: runner shipper skipped an unreadable journal line at byte {position} of {}",
-                    self.path.display()
-                ),
+                Some(offset) => {
+                    self.gap = None;
+                    lines.push(ShippedLine {
+                        offset,
+                        position,
+                        bytes,
+                    });
+                }
+                None => {
+                    self.gap.get_or_insert(position);
+                    eprintln!(
+                        "soma-api: runner shipper skipped an unreadable journal line at byte {position} of {}",
+                        self.path.display()
+                    );
+                }
             }
             position += read as u64;
         }

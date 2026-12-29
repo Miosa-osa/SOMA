@@ -1,5 +1,6 @@
 //! Which backend one tool call runs on, given what the server's operator allowed.
 
+use soma::BackendKind;
 use soma_local::BackendSelection;
 
 use crate::{BackendTarget, RuntimeRequest};
@@ -54,6 +55,16 @@ pub(super) const fn request_backend(request: &RuntimeRequest) -> BackendTarget {
         RuntimeRequest::Inspect(request) => request.backend(),
         RuntimeRequest::Stop(request) => request.backend(),
         RuntimeRequest::Destroy(request) => request.backend(),
+    }
+}
+
+/// The name a tool call gives the backend that runs a sandbox. No tool call can name a remote one.
+pub(super) const fn served_by(backend: BackendKind) -> Option<BackendTarget> {
+    match backend {
+        BackendKind::LinuxKvm => Some(BackendTarget::Kvm),
+        BackendKind::MacosVirtualization => Some(BackendTarget::Macos),
+        BackendKind::DockerContainer => Some(BackendTarget::Docker),
+        BackendKind::Remote => None,
     }
 }
 

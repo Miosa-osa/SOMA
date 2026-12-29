@@ -4,6 +4,8 @@ mod addressing;
 mod checkpoint;
 mod command;
 mod create;
+#[cfg(test)]
+mod created_size_tests;
 mod detached;
 #[cfg(test)]
 mod detached_tests;
@@ -47,6 +49,7 @@ mod outcome;
 mod outcome_tests;
 mod params;
 mod pause;
+mod plan;
 #[cfg(test)]
 mod project_scope_tests;
 mod ready;
@@ -62,6 +65,9 @@ mod second_tenant;
 mod shell;
 #[cfg(test)]
 mod size_tests;
+mod strays;
+#[cfg(test)]
+mod strays_tests;
 mod stream;
 #[cfg(test)]
 mod stream_tests;
@@ -78,6 +84,8 @@ mod tunnel;
 mod turn;
 #[cfg(test)]
 mod unread_tests;
+#[cfg(test)]
+mod unserved_create_tests;
 mod upload;
 #[cfg(test)]
 mod upload_dropped_tests;
@@ -133,6 +141,8 @@ pub struct Runner {
     journal: Journal,
     admission: Arc<tokio::sync::Semaphore>,
     bodies: Arc<intake::Budget>,
+    /// What uploads hold of their bodies on the way to the guest.
+    uploads: Arc<intake::Budget>,
     /// The unread answers that hold what a sandbox produced, and every other one: see `length`.
     unread: Arc<Unread>,
     unread_short: Arc<Unread>,
@@ -163,6 +173,7 @@ impl Runner {
         Self {
             admission: Arc::new(tokio::sync::Semaphore::new(config.admission())),
             bodies: intake::Budget::new(),
+            uploads: intake::Budget::new(),
             unread: Arc::default(),
             unread_short: Arc::default(),
             keys: Arc::new(KeyTable::new()),

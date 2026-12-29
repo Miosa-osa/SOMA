@@ -125,7 +125,7 @@ fn jailed_backend_with_pid(
         held: Held::Jailed(Box::new(super::super::jailed::Jailed::for_test_with_pid(
             supervisor, worker_pid,
         ))),
-        workspace_offline: false,
+        workspace_offline: None,
         paused: false,
         generation: GenerationId::new(format!("sha256:{}", "3".repeat(64))).expect("gen"),
         checkpoint_source: CheckpointSource {

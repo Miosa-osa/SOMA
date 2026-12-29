@@ -128,6 +128,7 @@ impl DirectoryVolumes {
     ) -> Result<(), VolumeError> {
         let fingerprint = self.restore_fingerprint(request)?;
         let mut state = self.turn(&[request.volume], &[request.checkpoint.source])?;
+        state.settle_copies(request.checkpoint.source, request.operation);
         let owner = owned_volume(state.values(), request.checkpoint.source)?.clone();
         if owner.generation != request.checkpoint.generation || owner.volume != request.volume {
             return Err(VolumeError::ChangedIntent);
@@ -169,6 +170,7 @@ impl DirectoryVolumes {
             };
         }
         let mut state = self.turn(&[], &[instance])?;
+        state.settle_copies(instance, operation);
         let Some(volume) = self.restored_volume(operation, instance, &state)? else {
             return Ok(());
         };

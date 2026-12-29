@@ -12,7 +12,11 @@ use crate::backend::kvm::{
     KvmBackend, Role,
     held::Held,
     jailed::Jailed,
-    lifecycle::{Force, Live, workspace::restart_tests::falls_silent},
+    lifecycle::{
+        Force, Live,
+        workspace::restart_tests::{attach, falls_silent},
+    },
+    runtime::tests::host::Host,
 };
 
 fn checkpoint() -> CheckpointVolumeRequest {
@@ -182,4 +186,45 @@ fn a_restore_is_settled_only_by_a_store_that_says_so_and_asked_again_while_it_ma
         revert::settle_at(&nobody, &instance, &operation),
         Err(again)
     );
+}
+
+/// The store hands out a path, and the machine takes the lock that proves it uses the disk only
+/// later. An attach in between moved the volume, and the first machine ran on the other's disk.
+#[test]
+fn a_machine_does_not_start_on_a_volume_another_instance_attached_meanwhile() {
+    let host = Host::serve();
+    let first = soma::InstanceId::new("c1".repeat(16)).expect("instance");
+    let (detach, path) = attach(host.socket(), &first);
+    let capacity = NonZeroU64::new(1 << 30).expect("capacity");
+    let sized = OpenOptions::new().write(true).open(&path).expect("disk");
+    sized.set_len(capacity.get()).expect("sized");
+    drop(sized);
+    let volume = soma::VolumeAttachment::new(*detach.volume.as_bytes(), path);
+    let open = |instance| open_owned(Some(host.socket()), instance, &volume, capacity);
+
+    drop(open(detach.instance).expect("its own volume"));
+    let second = soma_hostd::InstanceId::new([0xc2; 16]).expect("instance");
+    let taken = HostClient::connect(host.socket())
+        .and_then(|client| {
+            client.call(&Request::VolumeAttach(soma_hostd::AttachFrame {
+                operation: soma_hostd::OperationId::new([3; 16]).expect("operation"),
+                instance: second,
+                volume: detach.volume,
+                fingerprint: soma_hostd::RequestFingerprint::new([3; 32]).expect("fingerprint"),
+                size_class_gib: 1,
+                generation: soma_hostd::GenerationId::new([1; 32]).expect("generation"),
+                tenant: "tenant-alpha".to_owned(),
+            }))
+        })
+        .expect("answered");
+    assert!(
+        matches!(taken, Reply::VolumeAttached { .. }),
+        "no machine holds it yet: {taken:?}"
+    );
+
+    assert_eq!(
+        open(detach.instance).err(),
+        Some(BackendFailureKind::ResourceConflict)
+    );
+    open(second).expect("and the refused start left the disk to its owner");
 }

@@ -90,6 +90,7 @@ Every lifecycle and execution tool except `soma_doctor` accepts an optional `ope
 `soma_run` and `soma_launch` also accept an optional `instance_id`.
 Each ID must contain exactly 32 nonzero lowercase hexadecimal characters.
 SOMA generates a UUIDv4 simple-form ID when an optional ID is omitted and returns the generated ID in the structured response.
+A `soma_launch` that is cancelled while it runs destroys its sandbox once the launch ends, unless the call named the `instance_id`; that sandbox is left for the caller, who knows its name.
 Supplying the same IDs on a retry preserves retry intent, but tool annotations do not make a blanket idempotency claim because IDs may be omitted.
 
 ## Reproducible machine customization

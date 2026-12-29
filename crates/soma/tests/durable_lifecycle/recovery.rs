@@ -5,7 +5,7 @@ use soma::{
 
 use crate::{
     fixtures::{
-        COMMAND_END, FailingCasStore, execute_request, instance, launch_request, operation,
+        COMMAND_END, FailingCasStore, cut_off, execute_request, instance, launch_request, operation,
     },
     support::{Mode, TestBackend},
 };
@@ -13,15 +13,12 @@ use crate::{
 #[test]
 fn interrupted_launch_is_rolled_back_before_exact_retry() {
     let (backend, calls) = TestBackend::new(Mode::Happy);
-    let store = FailingCasStore::new([1]);
+    let store = FailingCasStore::dying([1]);
     let instance = instance();
     let request = launch_request(operation('1'), instance);
     let mut first = Engine::with_state_store(backend.clone(), store.clone());
 
-    assert!(matches!(
-        first.launch_machine(request.clone()),
-        Err(ManagedFailure::Operation(_))
-    ));
+    cut_off(|| first.launch_machine(request.clone()));
     drop(first);
 
     let mut restarted = Engine::with_state_store(backend, store);

@@ -247,7 +247,12 @@ impl SandboxFacade for FakeFacade {
         request: LaunchMachineRequest,
         _checkpoint: &soma::OperationId,
     ) -> Result<LifecycleOutcome, ManagedFailure> {
+        let instance_id = request.instance_id().clone();
         self.checkpoints.restored.push(request);
-        self.lifecycle(Call::Launch)
+        let restored = self.lifecycle(Call::Launch)?;
+        Ok(LifecycleOutcome {
+            instance_id,
+            ..restored
+        })
     }
 }

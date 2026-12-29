@@ -182,12 +182,23 @@ impl Sandboxes {
     /// deadline: it is claimed by the first sweep after the command ends, and no further command
     /// starts on it in between ([`Sandboxes::begin_command`]).
     ///
-    /// The claimed sandboxes are destroyed one after another. Nothing starts on one that is still
-    /// waiting for its destroy, and nothing extends it ([`super::Unavailable::Ending`]).
+    /// Nothing starts on a claimed sandbox, and nothing extends it
+    /// ([`super::Unavailable::Ending`]).
     pub fn claim_expired(
         &self,
         now: Instant,
         reap_reason: impl Fn(&str) -> Option<ExpireReason>,
+    ) -> Vec<(SandboxId, Owner, ExpireReason)> {
+        self.claim_expired_if(now, reap_reason, |_, _| true)
+    }
+
+    /// [`Self::claim_expired`], of the sandboxes `now_ends` agrees to, given the id and the tenant
+    /// of each. The reaper ends a few at a time, and one that has to wait for that stays as it is.
+    pub(in crate::runner) fn claim_expired_if(
+        &self,
+        now: Instant,
+        reap_reason: impl Fn(&str) -> Option<ExpireReason>,
+        mut now_ends: impl FnMut(&SandboxId, &str) -> bool,
     ) -> Vec<(SandboxId, Owner, ExpireReason)> {
         let mut records = self.lock();
         let mut expired = Vec::new();
@@ -200,7 +211,9 @@ impl Sandboxes {
                 let ended = record.clock.hard_expired(now) || (!held && record.clock.expired(now));
                 ended.then_some(ExpireReason::Timeout)
             });
-            if let Some(reason) = reason {
+            if let Some(reason) = reason
+                && now_ends(id, &record.owner.tenant_id)
+            {
                 record.phase = Phase::Ending;
                 expired.push((id.clone(), record.owner.clone(), reason));
             }

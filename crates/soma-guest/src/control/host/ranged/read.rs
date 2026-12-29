@@ -1,6 +1,6 @@
 //! Read one bounded range of a guest file over the repaired control session.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, time::Instant};
 
 use crate::OperationId;
 
@@ -28,11 +28,23 @@ impl<I: HostControlIo> RepairedHostControl<I> {
     /// Returns a redacted File error after poisoning the transport exactly once, including when
     /// the guest returns more than it was asked for or no progress without the end.
     pub fn read_range(
+        self,
+        path: &[u8],
+        offset: u64,
+        length: usize,
+        maximum: usize,
+    ) -> Result<(Self, RangeRead), ControlError> {
+        self.read_range_until(path, offset, length, maximum, deadline::file_read())
+    }
+
+    /// [`Self::read_range`] with one deadline for all of its records.
+    pub(in crate::control) fn read_range_until(
         mut self,
         path: &[u8],
         offset: u64,
         length: usize,
         maximum: usize,
+        whole: Instant,
     ) -> Result<(Self, RangeRead), ControlError> {
         if length > maximum {
             return Ok((self, RangeRead::TooLarge));
@@ -52,7 +64,7 @@ impl<I: HostControlIo> RepairedHostControl<I> {
         let mut depth = READ_PIPELINE_DEPTH;
         let mut in_flight: VecDeque<(OperationId, u64, usize)> = VecDeque::with_capacity(depth);
         loop {
-            let deadline = deadline::file();
+            let deadline = deadline::file().min(whole);
             while in_flight.len() < depth && scheduled < length {
                 let wanted = (length - scheduled).min(MAX_CHUNK_BYTES);
                 let operation = self.send_file_request(
@@ -121,7 +133,7 @@ impl<I: HostControlIo> RepairedHostControl<I> {
     fn drain_in_flight(
         &mut self,
         in_flight: &mut VecDeque<(OperationId, u64, usize)>,
-        deadline: std::time::Instant,
+        deadline: Instant,
     ) -> Result<(), ControlError> {
         while let Some((operation, _, _)) = in_flight.pop_front() {
             let _outcome = self.receive_file_outcome(operation, deadline)?;

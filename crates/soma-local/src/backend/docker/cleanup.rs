@@ -4,7 +4,7 @@ use soma::{
 
 use super::DockerBackend;
 use super::command::{CONTROL_TIMEOUT, command};
-use super::container::{Removal, container_name, remove};
+use super::container::{Maker, Removal, container_name, maker, remove};
 
 /// How long, in seconds, a stopped sandbox's processes have to end before they are killed.
 const STOP_GRACE_SECS: &str = "10";
@@ -15,7 +15,21 @@ impl DockerBackend {
         request: CleanupRequest<'_>,
     ) -> CleanupObservation {
         let started = self.clocks.elapsed_ns(request.operation_id());
-        let evidence = release(&container_name(request.instance_id()), request.reason());
+        let name = container_name(request.instance_id());
+        let unstarted = self
+            .unstarted
+            .remove(request.instance_id())
+            .filter(|_| request.reason() == CleanupReason::Rollback)
+            .map(|asked| asked.map_or(Maker::Absent, |mark| maker(&name, &mark)));
+        let evidence = match unstarted {
+            None | Some(Maker::ThisLaunch) => release(&name, request.reason()),
+            // The launch being rolled back made no container, so one under its name is somebody
+            // else's sandbox.
+            Some(Maker::Another | Maker::Absent) => CleanupEvidence::not_owned(),
+            Some(Maker::Unreachable) => {
+                CleanupEvidence::incomplete_owned_machine().with_method(CleanupMethod::Forced)
+            }
+        };
         CleanupObservation::new(
             request.operation_id().clone(),
             request.instance_id().clone(),

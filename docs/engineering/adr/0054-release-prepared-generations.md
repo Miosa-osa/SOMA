@@ -40,8 +40,11 @@ Entries reflink each other on XFS, so `du` over-counts what a removal frees.
    - `unattributed_instance`: a KVM record names no Generation, or a record cannot be decoded.
      Either could hold any entry, so nothing is removed while one exists.
    - `unattributed_head`: a head is still named under `SOMA_HEAD_DIR` (in a shard or the root) and no live Instance has that name, or the head root cannot be read.
-     A head is cloned and unlinked in one step, so a running machine's head has no name and its Instance's record already refuses its Generation; a named head is one whose unlink never ran, it records nothing about its Generation, and it shares extents with an entry nothing can name.
-     The fan directory holds template replicas, which are copies rather than heads, and is not read.
+     A head is made without a name, so a running machine's head has none and its Instance's record already refuses its Generation.
+     A named head is one an earlier release was killed before it unlinked; it records nothing about its Generation, and it shares extents with an entry nothing can name.
+     The start of the service removes one that is older than two minutes.
+     A `fan` directory made by the `fan_warm` tool of an earlier build holds template replicas, which are copies rather than heads, and is not read.
+     No launch has cloned from it since launches clone from admitted artifacts only, so the tool is gone and the directory can be deleted.
    - `in_use`: the cached Generation's artifact handles have a holder other than the cache (a launch in flight, a primed machine, a prewarm plan).
 5. An applied removal is crash safe and never half done.
    Under the cache's lock the cached value leaves the cache and the entry is renamed into `<root>/.pruning/<name>.<nanos>`.
@@ -49,6 +52,8 @@ Entries reflink each other on XFS, so `du` over-counts what a removal frees.
    The holders are then read a second time; a launch that resolved the entry before it left the cache recorded itself before it used it, so it is seen, and the entry is moved back and its value cached again.
    Otherwise the value is dropped, which closes this process's handles, and the entry is deleted only if no descriptor in `/proc/self/fd` still reaches it.
    An entry under `.pruning` is one level too deep for a lookup to read, so a crash after the rename leaves a whole entry out of service; the next applied prune deletes it (`interrupted`) unless a holder names its Generation.
+   One whose Generation an Instance holds, or whose reference is pinned by then, is moved back when neither its name nor its reference is in the root again; it is reported as `has_instances` or `pinned`.
+   A deletion removes `generation.id` first, so an entry that was only partly deleted is never moved back.
 6. Bytes are measured with `FS_IOC_FIEMAP` (`soma_storage::fiemap`).
    An entry's `unshared_bytes` sums the extents of its regular files that carry no `FIEMAP_EXTENT_SHARED` flag; `mapped_bytes` sums them all.
    The total is a lower bound on what removing `remove` frees, because extents shared only among removed entries are freed too and no single entry counts them.

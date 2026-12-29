@@ -118,7 +118,9 @@ The owner's destroy is still accepted after the deadline.
 Inside the runner that refusal is `Unavailable::Overdue`, kept apart from a sandbox that is not there so that a restore and a fork do not take the path for a lost record; every route answers the two alike.
 
 Nothing starts on a sandbox a destroy has claimed, whether the destroy is a caller's or the reaper's, and nothing extends it.
-The reaper claims every expired sandbox of a sweep at once and destroys them one after another, so a sandbox can be claimed for some time before its destroy begins.
+The reaper claims an expired sandbox when it has a place to end it in, a few at a time ([ADR 0115](0115-platform-only-host-routes-and-admission-refusals.md)), and its destroy can still wait for the sandbox's turn.
+An idle sandbox that waits for a place is not claimed yet, so a call sent to it is served and keeps it.
+As first built every expired sandbox of a sweep was claimed at once and they were destroyed one after another, so an idle one could answer busy for as long as the ones before it took.
 As first built, a claimed sandbox accepted a timeout extension and any held call in that time, answered it as served, and was then destroyed.
 A restore of a claimed sandbox and a fork onto it, which is a fork sent again with the `operation_id` that made it, went on to the backend.
 The held calls here are an inspect, a file call, a terminal call, a read or change of its resources, a pause, a resume, a stop, a checkpoint, an egress call and a tunnel.

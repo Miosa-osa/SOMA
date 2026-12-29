@@ -9,9 +9,11 @@
 ///
 /// This is the fast-lane door's own list (`Web.SomaFastLane.Handler`'s `@unsupported_params`):
 /// on that path these requests fell through to the standard pipeline, and the runner has none.
-/// `cwd` is the one addition to that list: contract C2 names a create carrying it among the
+/// `cwd` is an addition to that list: contract C2 names a create carrying it among the
 /// requests the runner does not serve, and only this list can refuse it with that answer.
-pub(super) const UNSUPPORTED_CREATE_PARAMS: [&str; 15] = [
+/// The last five ask for a program, a port or a kind of storage no create here sets up, and were
+/// once answered `201` with none of it done.
+pub(super) const UNSUPPORTED_CREATE_PARAMS: [&str; 20] = [
     "snapshot_id",
     "source_snapshot_id",
     "snapshot",
@@ -27,6 +29,11 @@ pub(super) const UNSUPPORTED_CREATE_PARAMS: [&str; 15] = [
     "always_on",
     "slug",
     "cwd",
+    "install",
+    "install_command",
+    "start_command",
+    "port",
+    "storage_profile",
 ];
 
 /// Every top-level create field the platform defines.

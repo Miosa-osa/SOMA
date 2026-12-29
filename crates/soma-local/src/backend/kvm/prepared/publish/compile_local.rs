@@ -3,7 +3,7 @@
 use std::{
     env,
     fs::{self, File},
-    os::unix::fs::PermissionsExt as _,
+    os::unix::fs::{DirBuilderExt as _, PermissionsExt as _},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::{AtomicU64, Ordering},
@@ -43,13 +43,19 @@ struct CompileStage {
 impl CompileStage {
     fn create(root: &Path) -> Result<Self, PublishPreparedError> {
         let incoming = root.join(INCOMING);
-        if fs::symlink_metadata(&incoming).is_err() {
-            fs::create_dir(&incoming).map_err(|_| {
-                PublishPreparedError::StoreUnavailable(
-                    "failed to create .incoming directory in prepared store".to_owned(),
-                )
-            })?;
-            let _ = fs::set_permissions(&incoming, fs::Permissions::from_mode(0o700));
+        // Another publisher may be making it at this moment, and either one's will do.
+        match fs::DirBuilder::new().mode(0o700).create(&incoming) {
+            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
+                return Err(stage_error(
+                    "failed to create .incoming directory in prepared store",
+                ));
+            }
+            _ => {}
+        }
+        if !fs::symlink_metadata(&incoming).is_ok_and(|made| made.is_dir()) {
+            return Err(stage_error(
+                ".incoming inside prepared store is not a directory",
+            ));
         }
         // Creation and locking happen under the `.incoming` lock, which reclamation also takes,
         // so no publisher ever sees this directory before it is held.
@@ -188,9 +194,29 @@ pub(super) fn compile_and_publish(
     )
     .map_err(|error| map_generation_error(&request.reference, &error))?;
 
-    let status = Command::new(&paths.capture_bin)
-        .arg(&stage.path)
-        .arg(compiled.memory_mib.to_string())
+    certify(&paths.capture_bin, &stage.path, compiled.memory_mib)?;
+    publish_prepared_bundle(
+        root,
+        &request.reference,
+        expected_id,
+        &PreparedBundleSource::Directory(&stage.path),
+    )
+    .map_err(|error| map_generation_error(&request.reference, &error))
+}
+
+/// Captures and certifies the Candidate in `entry` with the tool at `capture_bin`.
+///
+/// The tool boots a machine on content the request chose and has no jail, so it is given nothing
+/// of this service's environment, which may hold its credentials.
+pub(super) fn certify(
+    capture_bin: &Path,
+    entry: &Path,
+    memory_mib: u64,
+) -> Result<(), PublishPreparedError> {
+    let captured = Command::new(capture_bin)
+        .arg(entry)
+        .arg(memory_mib.to_string())
+        .env_clear()
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -200,20 +226,14 @@ pub(super) fn compile_and_publish(
                 "snapshot certification tool could not be launched: {error}"
             ))
         })?;
-    if !status.status.success() {
-        let stderr = String::from_utf8_lossy(&status.stderr);
-        let summary = stderr.lines().last().unwrap_or("capture_snapshot failed");
-        return Err(PublishPreparedError::CompileFailed(format!(
-            "snapshot certification failed: {summary}"
-        )));
+    if captured.status.success() {
+        return Ok(());
     }
-    publish_prepared_bundle(
-        root,
-        &request.reference,
-        expected_id,
-        &PreparedBundleSource::Directory(&stage.path),
-    )
-    .map_err(|error| map_generation_error(&request.reference, &error))
+    let stderr = String::from_utf8_lossy(&captured.stderr);
+    let summary = stderr.lines().last().unwrap_or("capture_snapshot failed");
+    Err(PublishPreparedError::CompileFailed(format!(
+        "snapshot certification failed: {summary}"
+    )))
 }
 
 /// The machine shape a compile request asks for, with the defaults an absent field takes.
@@ -260,3 +280,6 @@ fn resolve_capture_binary() -> Result<PathBuf, PublishPreparedError> {
         "{CAPTURE_BIN_ENV} is not configured and no sibling capture_snapshot binary was found"
     )))
 }
+
+#[cfg(test)]
+mod tests;

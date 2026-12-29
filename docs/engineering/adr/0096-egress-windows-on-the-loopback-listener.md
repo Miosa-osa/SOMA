@@ -151,6 +151,11 @@ A sandbox with no running machine answers `404 machine_not_found`, the code the 
   The ceiling is `soma_local::MAX_EGRESS_WINDOW`, a new public constant, and a caller of `LocalRuntime::set_egress_machine` must not record a window longer than it.
   `MAX_WINDOW` in `crates/soma-api/src/runner/windows.rs` is that constant, so the service never records a window for longer than the ceiling.
   The runner has the same gap and the same bound.
+- A window outlives a restart of the guest it was opened for.
+  A guest that reboots gets a new machine and a new network bundle, which starts denied, and nothing tells the service, which goes on answering that the window is open.
+  So the machine host opens the window again on the new bundle, with the deadline it had.
+  A window that was closed while the guest restarted, or that the host was asked to close, stays closed.
+  An open the broker does not confirm is denied as after any other change, and the service then still reports the window as open until it ends.
 - A close does not wait for a command the sandbox is running.
   The machine host answers a close on a second socket beside its own, served by a thread that holds no machine, so a window that runs out during a command is closed when the sweep asks and not when the command ends.
   A machine host started by a build before this has no second socket and no deadline: a close for its sandbox waits behind the running command, for as long as that host runs.
@@ -289,6 +294,7 @@ The machine host's side is covered in `crates/soma-local/src/backend/kvm/host/te
 `a_close_for_a_host_without_a_door_goes_to_the_hosts_socket` covers the path a close takes to a host of an earlier build.
 `a_caller_that_does_not_finish_its_request_is_not_waited_for` beside them covers a caller that stalls on the second socket.
 `a_window_the_door_shut_is_reported_shut_by_the_next_request` and `a_restarted_machine_is_denied_by_its_own_bundle_and_owes_nothing_for_the_last` in `settle.rs` cover what the host's own requests read after the second socket denied, and what a guest restart carries over, against a stand-in that speaks the broker's protocol.
+`a_restarted_machine_gets_the_window_back_for_the_time_it_had_left` beside them covers the window that opens again and the close that comes in between; no guest was restarted in it.
 In `crates/soma-netd`, `a_broker_that_never_answers_ends_the_exchange_and_the_connection`, `an_open_whose_client_is_gone_is_not_applied` and `a_change_waits_for_the_one_being_applied_and_is_never_told_not_assigned` cover the client's limits and the order of two changes; no ruleset was applied in them.
 That the host waits longer than the broker's own ceiling is checked when it compiles, and no real close was timed.
 The wiring of those threads into the host's serve loop needs a launched machine and was checked by compiling and reading only.

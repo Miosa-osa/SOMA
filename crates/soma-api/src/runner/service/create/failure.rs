@@ -9,11 +9,15 @@ use std::time::Instant;
 
 use soma::ManagedFailure;
 
-use super::{SandboxId, failure_code};
+use crate::{facade::SandboxFacade, runner::sandboxes::Sandboxes};
+
+use super::{SandboxId, failure_code, strays::failed_launch};
 
 /// Logs a failed launch with its phase, kind and duration, and returns the stable code the
-/// answer carries.
+/// answer carries. A machine the launch may have left is taken down first.
 pub(super) fn launch_failed(
+    facade: &mut dyn SandboxFacade,
+    sandboxes: &Sandboxes,
     id: &SandboxId,
     started: Instant,
     failure: &ManagedFailure,
@@ -24,6 +28,7 @@ pub(super) fn launch_failed(
         started.elapsed().as_millis(),
         detail(failure),
     );
+    failed_launch(facade, sandboxes, id, failure);
     code
 }
 

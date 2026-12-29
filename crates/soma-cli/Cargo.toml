@@ -23,3 +23,6 @@ soma = { path = "../soma", version = "=1.0.0-alpha.6" }
 soma-local = { path = "../soma-local", version = "=1.0.0-alpha.6" }
 soma-version = { path = "../soma-version", version = "=1.0.0-alpha.6" }
 uuid = { version = "=1.27.0", features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.190"

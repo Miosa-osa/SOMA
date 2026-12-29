@@ -97,7 +97,7 @@ pub(crate) fn sweep_captures() {
 
 /// Removes every capture stage in `root` that nobody holds. One that cannot be removed is named on
 /// the log and does not stop a capture.
-fn remove_abandoned(root: &Path) -> std::io::Result<()> {
+pub(super) fn remove_abandoned(root: &Path) -> std::io::Result<()> {
     // Freeing a large member takes long, so it is done with the lock on the root let go.
     for abandoned in retire_abandoned(root)? {
         if let Err(error) = remove(&abandoned.path) {
@@ -142,7 +142,7 @@ fn stays(error: &std::io::Error) {
 }
 
 /// Takes the lock on `root`, which every process waits for that captures or opens there.
-fn hold_root(root: &Path) -> std::io::Result<File> {
+pub(super) fn hold_root(root: &Path) -> std::io::Result<File> {
     let gate = File::open(root)?;
     gate.lock()?;
     Ok(gate)

@@ -19,6 +19,10 @@ impl LocalBackend {
     }
 
     /// Only the KVM backend can read a running machine; every other one refuses.
+    #[cfg_attr(
+        not(all(target_os = "linux", target_arch = "x86_64")),
+        allow(clippy::unnecessary_wraps)
+    )]
     pub(super) fn suspend_hosted(
         &mut self,
         request: soma::SuspendRequest<'_>,

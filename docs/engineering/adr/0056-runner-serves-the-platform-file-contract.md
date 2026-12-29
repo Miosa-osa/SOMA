@@ -25,6 +25,9 @@ What was missing was the platform's contract on the runner, and a way to move a 
 3. Every write but an append to an existing file, a write to a symbolic link and one to a file that is not for every user to read is published atomically, as the platform's guest daemon publishes one: the bytes fill a temporary sibling (`.soma-write-<random>`), the sibling is made with its mode, and one rename puts it over the target.
    The mode is the one the write asks for, or else the one of the file it replaces, or else `0644`.
    It is set while the sibling is empty, so a private file is never readable half way.
+   A service that is killed while it fills a sibling leaves it, so a write also removes the siblings in its directory that nothing has written to for an hour by the guest's clock.
+   A directory that sweeps clean is remembered per sandbox for an hour so repeated writes stay on the fast path without re-listing it, and a refused initial fast-path write (such as on a full disk) bypasses that cooldown to reclaim space and retry once.
+   It looks at the first page of the directory's listing, which is 1024 entries at most, and a guest refusal on listing or removal changes nothing about the write.
    The guest creates the sibling at its default mode and is asked for the final one in a second request, so a process that opens the sibling between the two keeps a file it can read; closing that needs a create with a mode in the facade, which is not built.
    As first built, a file that was replaced ended at `0644` whatever mode it had and whatever mode was asked for, so a script lost its execute bit and a secret became readable.
    This record gave as the reason that the platform's daemon does the same, which is wrong: the daemon applies a requested mode to an existing file too.
@@ -88,7 +91,7 @@ What was missing was the platform's contract on the runner, and a way to move a 
    As first built it waited without a bound, so two uploads behind a long command let every other body on that HTTP/2 connection time out with `408`.
    The answer does not wait for the removal of the sibling, which has to wait for the same turn and is done when it comes.
    An upload whose whole body has been read holds nothing of the connection and waits for the turn as long as any other file call.
-   It reads up to one transfer while it waits to begin and up to one more behind a transfer that waits, so a body of up to 4 MiB always gets that far.
+   It reads up to one transfer while it waits to begin and up to one more behind a transfer that waits, so a body of up to 4 MiB gets that far while its tenant has room for uploads ([ADR 0112](0112-runner-streams-journal-feed-and-intake-bounds.md)).
    A destination is given one second to be refused before the body is read beyond what named it.
    `FileMachineRequest::caller` in the `soma` crate now says for whom an operation is given up, so that a facade other than the engine can do the same.
    A raw upload has no delimiter, so it is published only when its transport says the client ended the body: an HTTP/2 stream reset with `NO_ERROR` is not such an end, and neither is a body that ends short of its declared length.
@@ -114,7 +117,7 @@ What was missing was the platform's contract on the runner, and a way to move a 
   It says how many it left out in `omitted`, which is absent when there are none.
   As first built it left them out without a word, so a directory could be listed as empty and still not be removed as one.
   `a_listing_leaves_out_a_name_json_cannot_carry_exactly` covers it against a fake guest.
-- An upload holds one 4 MiB transfer and the pieces that wait behind it.
+- An upload holds one 4 MiB transfer, up to one more that is gathered meanwhile, and the pieces that wait behind them, all within its tenant's share of what uploads may hold ([ADR 0112](0112-runner-streams-journal-feed-and-intake-bounds.md)).
   A download reads up to four transfers ahead of its client and has one more on its way, and a JSON read answers with up to 32 MiB of contents as JSON text; both are counted among the tenant's unread answers until they have left the process, and a download that finds no room there goes on in pieces of 256 KiB ([ADR 0112](0112-runner-streams-journal-feed-and-intake-bounds.md)).
   This record first said that the runner holds at most one transfer per moving file, which was never so for a download.
 - A JSON read that finds no room for its answer is refused `429 TENANT_BUSY`.

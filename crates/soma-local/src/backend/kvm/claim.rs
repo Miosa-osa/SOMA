@@ -5,12 +5,12 @@
 //! any Instance exists. The assignment is everything that belongs to exactly one Instance, and
 //! it is built on the request path because none of it can be prepared in advance.
 
-use soma::{BackendFailureKind, InstanceId};
+use soma::BackendFailureKind;
 use soma_generation::generation_manifest::SnapshotBinding;
 use soma_guest::SecretFile;
 
 use super::boot::private_head_from;
-use super::identity::{LaunchIdentity, fresh16, generation_bytes};
+use super::identity::{LaunchIdentity, generation_bytes};
 use super::pool::{Claimed, MachinePool, Recipe, RecipeInputs};
 use super::prepared::PreparedGeneration;
 use soma_vmm::sandbox::{Assignment, Network};
@@ -85,8 +85,6 @@ pub(super) fn assignment_for(
     prepared_overlay: Option<std::fs::File>,
     volume: Option<soma::VolumeAttachment>,
 ) -> Result<Assignment, BackendFailureKind> {
-    let instance = InstanceId::new(hex(identity.instance))
-        .map_err(|_| BackendFailureKind::WorkloadRejected)?;
     // A machine built with no overlay device has no slot to attach a head to, so cloning one
     // here would produce a private disk nothing could mount.
     let has_overlay = prepared.manifest.device_set().overlay();
@@ -101,7 +99,7 @@ pub(super) fn assignment_for(
             let file = prepared
                 .open_artifact(&overlay)
                 .map_err(|_| BackendFailureKind::Unavailable)?;
-            private_head_from(file, &instance)?
+            private_head_from(file)?
         })
     } else {
         None
@@ -130,19 +128,7 @@ pub(super) fn prepared_overlay(
     let template = prepared
         .open_artifact(&overlay)
         .map_err(|_| BackendFailureKind::Unavailable)?;
-    let anonymous = InstanceId::new(hex(fresh16())).map_err(|_| BackendFailureKind::Unavailable)?;
-    private_head_from(template, &anonymous).map(Some)
-}
-
-/// The Instance identity as the lowercase hexadecimal its portable form is written in.
-fn hex(instance: [u8; 16]) -> String {
-    use std::fmt::Write as _;
-    instance
-        .iter()
-        .fold(String::with_capacity(32), |mut out, byte| {
-            let _ignored = write!(out, "{byte:02x}");
-            out
-        })
+    private_head_from(template).map(Some)
 }
 
 /// One machine claimed from the pool, with the snapshot its private head must be cloned from.

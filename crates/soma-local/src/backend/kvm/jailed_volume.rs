@@ -37,11 +37,47 @@ pub(super) fn open(
     };
     let capacity = NonZeroU64::new(u64::from(persistence.size_class_gib) * 1024 * 1024 * 1024)
         .ok_or(BackendFailureKind::WorkloadRejected)?;
-    let file = open_locked(&volume.path, capacity)?;
+    // The disk made with the machine is no volume of the store.
+    let scratch = *volume == super::scratch_volume::current(launch.instance)?;
+    let store = std::env::var_os(super::runtime::SOCKET_VARIABLE)
+        .filter(|_| !scratch)
+        .map(PathBuf::from);
+    let instance = soma_hostd::InstanceId::from_hex(launch.instance.as_str())
+        .map_err(|_| BackendFailureKind::WorkloadRejected)?;
+    let file = open_owned(store.as_deref(), instance, volume, capacity)?;
     Ok((Some(file), Some(capacity)))
 }
 
-pub(super) fn open_locked(path: &Path, capacity: NonZeroU64) -> Result<File, BackendFailureKind> {
+/// Opens and locks the volume the store at `store` handed out for `instance`, if it is still its.
+///
+/// The store hands out a path, and gives a volume that no machine holds to the next Instance of
+/// its tenant that attaches it, also in the moment before this machine opens it. It moves none
+/// whose lock is held, so what it says once the lock is taken stays true. A caller that named a
+/// file with no store to ask has the file alone.
+pub(super) fn open_owned(
+    store: Option<&Path>,
+    instance: soma_hostd::InstanceId,
+    volume: &soma::VolumeAttachment,
+    capacity: NonZeroU64,
+) -> Result<File, BackendFailureKind> {
+    let file = open_locked(&volume.path, capacity)?;
+    let Some(store) = store else {
+        return Ok(file);
+    };
+    let reply = HostClient::connect(store)
+        .and_then(|client| client.call(&Request::VolumeOwned { instance }))
+        .map_err(|_| BackendFailureKind::Unavailable)?;
+    match reply {
+        Reply::VolumeOwned { volume: owned, .. } if *owned.as_bytes() == volume.id => Ok(file),
+        Reply::VolumeOwned { .. } => Err(BackendFailureKind::ResourceConflict),
+        Reply::Failed(code) if code == FailureCode::VolumeMissing as u16 => {
+            Err(BackendFailureKind::ResourceConflict)
+        }
+        refused => Err(refusal(&refused)),
+    }
+}
+
+fn open_locked(path: &Path, capacity: NonZeroU64) -> Result<File, BackendFailureKind> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)

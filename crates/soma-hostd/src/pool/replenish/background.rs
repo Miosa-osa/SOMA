@@ -14,8 +14,12 @@ use crate::{Pool, ResourceBroker, WorkerLauncher};
 
 impl<L: WorkerLauncher, R: ResourceBroker> Pool<L, R> {
     /// Starts bounded background constructions toward the target and returns at once.
+    ///
+    /// A pass follows every request that takes or gives back a worker, so it is also where the
+    /// ends the ledger could not take before are written.
     #[must_use]
     pub fn replenish(self: &Arc<Self>) -> ReplenishReport {
+        self.write_ends();
         if self.needs_reconcile() {
             return ReplenishReport {
                 deficit: self.limits().target,

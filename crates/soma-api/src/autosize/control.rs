@@ -49,6 +49,7 @@ pub trait Machines: Send + Sync {
 ///
 /// Returns the failure to start the thread.
 pub fn spawn(machines: Arc<dyn Machines>) -> std::io::Result<thread::JoinHandle<()>> {
+    super::owed::start(Arc::clone(&machines));
     thread::Builder::new()
         .name("soma-autosize".to_owned())
         .spawn(move || {
@@ -242,6 +243,7 @@ fn ask<M: Machines + ?Sized>(
 /// Notes that something other than the controller changes the size of `instance`, or may have. The
 /// size is then not known, nor what is used of it, and nothing is decided, until the host has been asked again.
 pub(crate) fn size_changed(instance: &InstanceId) {
+    super::owed::changed(instance);
     if let Some(entry) = sandboxes().get_mut(instance.as_str()) {
         entry.known = None;
         entry.last = None;

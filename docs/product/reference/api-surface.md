@@ -66,6 +66,8 @@ Response fields and error codes are held to the rule above by each route's integ
 These rules belong to the public runner under `/api/v1` and to its feed and journal with the control plane, so they are versioned by the runner protocol and not by `soma-api-version`.
 A runner that enforces them names protocol 2 in the `soma-runner-protocol` header (ADRs 0088 and 0089).
 
+A `create` line of the journal carries `cpu_count`, `memory_mb` and `disk_mb`, and a fork that makes a sandbox writes one with status 201 ([ADR 0112](../../engineering/adr/0112-runner-streams-journal-feed-and-intake-bounds.md)).
+
 The runner counts its key table as current up to the last heartbeat, or the beginning of the last completed snapshot, with no line lost since ([ADR 0112](../../engineering/adr/0112-runner-streams-journal-feed-and-intake-bounds.md)).
 It answers every create, restore and fork `503 feed_stale` before the first snapshot has ended, once the table has not been current for `feed_stale_after_seconds`, and while a full snapshot it asked for over a lost line has not ended.
 A line it cannot use, or whose `seq` is not above the last one, makes it ask for that snapshot, at most once a minute.
@@ -87,6 +89,11 @@ Every other route requires `sandboxes:write`.
 An open tunnel is held to its key as a new one is: about a second after the runner learns that the key was revoked, lost `sandboxes:exec` or the sandbox's project, or belongs to a tenant that may no longer use the runner, the tunnel is closed.
 A key feed that is late or disconnected closes none.
 Before, a tunnel stayed open for as long as its sandbox ran ([ADR 0035](../../engineering/adr/0035-tenancy-metering-and-observability.md)).
+
+A `tenant_policy` feed event may carry `max_cpu_count` and `max_memory_mb`, the most one sandbox of the tenant may have.
+A create, a new fork or a resize that asks for more receives `403` with the platform error code `PLAN_LIMIT_EXCEEDED` and `details` naming the `field` and its `limit`.
+An absent or null field is no limit, so a control plane that sends neither gets the behavior from before they existed.
+Sandboxes that already run and restores are not refused, so a tenant whose plan became smaller keeps its data in reach.
 
 A create's `project_id` must be a hyphenated UUID, and anything else receives `400 INVALID_PARAM`.
 A key scoped to one entry that names no project has its sandbox placed in that entry, which confines the sandbox to the keys whose scope holds it.
@@ -308,6 +315,11 @@ Retry with the same operation ID and request on the same source to address the s
 The source may be active or stopped.
 The request must use the source owner's bearer key and an isolated shape.
 
+A fork, and a restore of a checkpoint, continue the programs that were running when the checkpoint was made.
+The guest refreshes the kernel's random source before the sandbox reports ready, but those programs already run in the moments before that, and in two copies of one checkpoint they can draw the same random values then.
+A program that keeps a random generator of its own, seeded before the checkpoint, repeats its values in every copy until it is seeded again.
+Create keys, tokens and identifiers that must be unique in a process started after the copy reports ready, or have the program seed its generator again then.
+
 
 ## Capture refusals and the list of published checkpoints
 
@@ -317,6 +329,7 @@ A request that states an earlier version, or no version, is answered `409 checkp
 `checkpoint_refused` remains for a cause the host does not name, and is the only one of the four that a later attempt may not meet.
 A machine whose holding process was built before 1.18 still answers `checkpoint_refused` for all four.
 The public runner's `POST /api/v1/sandboxes/{id}/checkpoints` takes no version, and answers `409 checkpoint_refused` for all four; for the three named causes `error.details.cause` is `sandbox_paused`, `memory_plugged` or `volume_not_attached`.
+Both routes answer the retryable `503 checkpoint_storage_unavailable`, and capture nothing, while the checkpoint root has less free space than the sandbox's memory and a reserve of 4 GiB; discard a checkpoint first.
 
 `GET /v1/sandboxes/{instance}/checkpoints` answers `instance_id` and `checkpoints`, the receipt of every checkpoint the sandbox has published on this host, ordered by `checkpoint_id`.
 Each entry is the receipt its capture answered, so a caller whose capture request timed out can record or discard what was published.
@@ -363,6 +376,7 @@ The trusted host control plane can move a published capture to its object store 
 POST /v1/checkpoints/export takes `owner`, the full capture `receipt`, and one `artifact` (`state`, `memory`, `overlay` or `workspace`), and answers the raw artifact as `application/octet-stream` with its exact `content-length` and the receipt's digest in `soma-artifact-digest`.
 A body shorter than its `content-length` is a failed export, and the caller must discard it.
 PUT /v1/checkpoints/imports/{import}/{artifact} receives one raw artifact with a `content-length` into a private import stage on the encrypted checkpoint root, and answers its `bytes` and `digest`.
+The body may take one minute in all and one second more for each 256 KiB of its `content-length`, and a sender that sends nothing for a minute is cut off.
 POST /v1/checkpoints/imports/{import}/commit takes `owner`, the full `receipt`, `absent` (true for an Instance this host does not hold) and, for an absent Instance, the owning `tenant`; it verifies every artifact against the receipt and publishes the checkpoint for a same-Instance restore.
 The routes answer only a loopback peer; a receive that does not fit answers `507 insufficient_storage`, a new import beyond the host's cap `429 import_capacity`, and a second request on one import `409 import_busy`.
 DELETE /v1/checkpoints/imports/{import} removes the stage and what it received.
@@ -517,6 +531,7 @@ A close that is not answered `200` leaves the egress possibly open, and the serv
 
 `GET /v1/sandboxes/{instance}/network` answers `instance_id`, `base`, `current`, `window_id` and `expires_at`.
 `base` is the `egress` and `windowed` the create named, and is null for a sandbox whose create named no network or that this process did not create and found holding no bundle after a restart.
+A restore keeps it, except for a sandbox created `windowed`, whose `base` is null from then on.
 It is the service's record and not a reading of the kernel, so a null `base` proves nothing about the sandbox's egress.
 A create that replaces a machine that was lost makes a window of the old machine due at once, and this read can show that window for about a second more.
 A suspension that ends the sandbox ends its record too, also when the suspension store then refuses it, and leaves the record of a sandbox created under the same identity meanwhile ([ADR 0096](../../engineering/adr/0096-egress-windows-on-the-loopback-listener.md)).
@@ -614,7 +629,8 @@ A sandbox created with `network.windowed` was suspended before, and what resumed
 That still holds for a sandbox whose machine host was started by such an earlier build, until the sandbox is launched again.
 A paused sandbox stays paused.
 The service takes a resized sandbox back to its starting memory before it suspends it, and asks for the earlier size again when the sandbox was not suspended.
-A service that stops while the suspension is at work does not ask for it: a sandbox that then runs on may be left with its starting memory, which `GET /v1/sandboxes/{instance}/resources` shows, until its owner sends a `PATCH .../resources`.
+A service that stops while the suspension is at work asks for it when it runs again, and a machine that does not answer is asked again until it does.
+Until then the sandbox may have less memory, which `GET /v1/sandboxes/{instance}/resources` shows.
 What the owner sets on the same service while the suspension is at work stands: after a `PATCH .../resources` that names `memory_mb` the service asks for that size and not the earlier one, unless that change was refused, and a range set or turned off through `PUT .../autosize` stays as it was set.
 Automatic sizing changes nothing while the suspension is at work, and `GET .../autosize` still shows the range.
 A guest that does not take that memory again is left with less, which `GET /v1/sandboxes/{instance}/resources` shows, and an earlier resize it had not finished is not taken up again.
@@ -643,6 +659,7 @@ The resumed sandbox has no open terminal: a suspension ends the shell of the one
 A terminal call after the resume needs a new `terminal/open`, and output the old terminal had not delivered is lost.
 The resumed sandbox's `/etc/hosts` keeps the workload's own lines, and only the line that names the suspended sandbox is replaced ([ADR 0106](../../engineering/adr/0106-a-command-ends-when-its-group-lets-go-of-its-output.md)).
 A resume that answered has spent its Suspension, so the same request sent again answers `404 suspension_not_found`.
+That answer does not name the sandbox the first request started, and a sandbox whose `instance_id` the host chose is then found only among the caller's running sandboxes, so a caller that must not lose it states its own `instance_id`.
 A resume whose answer was lost while the Suspension is still held is sent again with the same `operation_id` and `instance_id`.
 It starts no second sandbox over a record that says the first one ran: the exact request is replayed while that record is active, and anything else is refused with `409 state_conflict`.
 A resume whose machine ran and was not published leaves the Suspension in use: every other resume of it is answered `409 resource_conflict` until it is discarded or expires.
@@ -878,7 +895,10 @@ The answer rests on the guest's own word, so it is no proof against a hostile wo
 `502 guest_interrupted` means the process that ran the command died and the sandbox was released, so it is not retryable; before, it said it was.
 `POST /v1/sandboxes/{instance}/stop` answers the same code as retryable, because the identical stop sent again records the sandbox as stopped ([ADR 0114](../../engineering/adr/0114-mcp-backend-choice-and-a-stop-that-may-be-sent-again.md)).
 
-`GET` and `PUT /v1/sandboxes/{instance}/autosize` answer `503 resize_unavailable`, which is retryable, for a sandbox that runs but could not be reached, and `404 machine_not_found` only for one this host does not hold.
+`GET /v1/sandboxes/{instance}/autosize`, and a `PUT` of it with `enabled` false, answer from what the service stored and do not wait for the machine, so they work while a command runs.
+A change of size that was already asked of the machine when sizing is turned off may still be made in the next seconds, and `history` then names it.
+A `PUT` that sets a range answers `503 resize_unavailable`, which is retryable, for a sandbox that runs but could not be reached.
+Both answer `404 machine_not_found` only for a sandbox this host does not hold.
 A stopped sandbox the host still holds keeps its range for its next start, from which it is sized again within about half a minute: `GET` answers `200` with the kept range, `PUT` with `{"enabled":false}` answers `200` and removes it, and `PUT` with a range answers `409 sandbox_not_running`, because a range is checked against the running machine.
 Before that change all three answered `404 machine_not_found` ([ADR 0111](../../engineering/adr/0111-loopback-suspension-tenancy-volume-release-and-resize-answers.md)).
 `history` stays in the answer that turns sizing off and in every `GET` after it, until one hour after its newest change, or until a range is set again, the sandbox is destroyed or suspended, or the service restarts, so a caller can read the last changes even when that answer was lost; before, it was empty from then on.

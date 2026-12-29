@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from soma import Cli, GuestTimeout, Sandbox, SandboxNotFound, Shape, Soma
+from soma import Cli, GuestTimeout, OutputLimitExceeded, Sandbox, SandboxNotFound, Shape, Soma
 from soma.envelope import ExecResult
 
 from fake_cli import INSTANCE_ID, FakeCli, command_result, failed, ok
@@ -108,6 +108,27 @@ class RunCommandTests(unittest.TestCase):
             handle.run_command(["/bin/sleep", "600"])
 
         self.assertTrue(raised.exception.retryable)
+        self.assertIsNone(raised.exception.result)
+
+    def test_a_command_that_is_cut_off_keeps_what_it_printed(self):
+        for code, status, expected in [
+            ("guest_timeout", "timed_out", GuestTimeout),
+            ("output_limit", "output_limit_exceeded", OutputLimitExceeded),
+        ]:
+            with self.subTest(code=code):
+                body = command_result(stdout=b"half\xff", stderr=b"warn")
+                body["execution"] = status
+                handle, _ = sandbox(
+                    failed("machine.exec", code, "cut off", exit_code=1, result=body)
+                )
+
+                with self.assertRaises(expected) as raised:
+                    handle.run_command(["/bin/build"])
+
+                result = raised.exception.result
+                self.assertEqual(result.stdout, b"half\xff")
+                self.assertEqual(result.stderr, b"warn")
+                self.assertEqual(result.status, status)
 
     def test_a_bare_string_command_is_refused_because_there_is_no_guest_shell(self):
         handle, _ = sandbox()

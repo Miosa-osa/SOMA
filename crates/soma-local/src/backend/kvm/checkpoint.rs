@@ -7,21 +7,25 @@ mod import_stage;
 mod workspace_import;
 pub(crate) use export::open_export;
 pub use export::{CheckpointArtifact, CheckpointExport};
-pub(crate) use import::{install_import, verify_import};
+pub(crate) use import::verify_import;
 pub use import_stage::{ImportRefusal, ImportStage};
 pub(crate) use workspace_import::import_cold_workspace;
 mod attestation;
 mod read;
 mod restore;
 pub(super) mod retention;
+mod room;
 mod seal;
 mod stage;
+mod tenant;
 pub(super) use attestation::{stamps_hold, vouch_head};
 pub(crate) use discard::{discard_checkpoint, finish_discards};
 use read::{read_bounded, read_published, read_staged};
 pub(super) use restore::{RestoreArtifacts, refused, restore_artifacts};
+pub(super) use room::require_room;
 use stage::Stage;
 pub(crate) use stage::sweep_captures;
+pub(crate) use tenant::{record_tenants, tenant_of};
 
 use std::{
     fs::{self, File, OpenOptions},
@@ -206,6 +210,12 @@ fn open_private(path: &Path) -> Result<File, CheckpointFailure> {
         return Err(CheckpointFailure::Storage);
     }
     Ok(file)
+}
+
+/// The bytes that may still be written on the filesystem holding `path`.
+fn free_bytes(path: &Path) -> Result<u64, CheckpointFailure> {
+    let fs = rustix::fs::statvfs(path).map_err(|_| CheckpointFailure::Storage)?;
+    Ok(fs.f_bavail.saturating_mul(fs.f_frsize))
 }
 
 fn file_len(path: &Path) -> Result<Option<u64>, CheckpointFailure> {

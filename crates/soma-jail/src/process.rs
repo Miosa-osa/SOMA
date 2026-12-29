@@ -32,7 +32,7 @@ use self::{
 };
 use crate::{
     cgroup::{CgroupError, CgroupLeaf},
-    evidence::{JailEvidence, NamespaceIds, ProcessStatus},
+    evidence::{ExitReason, JailEvidence, NamespaceIds, ProcessStatus},
     manifest::{DescriptorRole, STANDARD_STREAMS},
     namespaces::{
         NamespaceError, has_supplementary_groups, launcher_can_set_groups, namespace_ids_of,
@@ -46,6 +46,8 @@ use crate::{
 const CLEANUP_DEADLINE: Duration = Duration::from_secs(5);
 const CHILD_REPORT_DEADLINE: Duration = Duration::from_secs(10);
 const STATUS_SETTLE: Duration = Duration::from_millis(250);
+/// How long a child that already exited takes to be seen.
+const EXIT_SEEN: Duration = Duration::from_millis(10);
 
 /// Privileged-side locations that never reach the child.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -91,6 +93,11 @@ fn observe(
 
 /// Releases the child, waits for `execveat`, and confirms the post-exec status.
 ///
+/// The VMM is already running with its descriptors when this status is read, because the
+/// credentials and the filter it states exist only after the exec. What keeps a VMM that is not
+/// contained from any work is that the caller asks nothing of it before this returns and before
+/// it has admitted the attestation the VMM sends first.
+///
 /// The report pipe reaches EOF when exec closes it, a moment before the kernel commits the
 /// post-exec credentials, so the status read retries briefly until it settles.
 fn release(
@@ -132,21 +139,32 @@ fn release(
     }
 }
 
-/// Replaces `error` with the child's exit reason when it has already died.
+/// Ends the child, and replaces `error` with its exit reason when it had already died.
+///
+/// Killing it first costs a dead child nothing, and one that is alive is not waited for.
 fn died_or(ledger: &mut JailLedger, error: LaunchError) -> LaunchError {
     let Some(pidfd) = ledger.pidfd() else {
         return error;
     };
-    match wait_exit(pidfd, Instant::now() + STATUS_SETTLE) {
-        Ok(exit) => {
-            ledger.record_reaped();
-            LaunchError::Died(exit)
-        }
-        Err(_) => error,
+    let mut killed = false;
+    let exit = wait_exit(pidfd, Instant::now() + EXIT_SEEN).or_else(|_| {
+        killed = true;
+        let _ = send_signal(pidfd, libc::SIGKILL);
+        wait_exit(pidfd, Instant::now() + STATUS_SETTLE)
+    });
+    let Ok(exit) = exit else {
+        return error;
+    };
+    ledger.record_reaped();
+    match exit {
+        ExitReason::Signaled { signal, .. } if killed && signal == libc::SIGKILL => error,
+        _ => LaunchError::Died(exit),
     }
 }
 
 /// Builds the jail around `resources` and returns once the VMM has executed inside it.
+///
+/// The VMM runs from then on. The caller admits its attestation before it sends a request.
 ///
 /// # Errors
 ///
@@ -197,9 +215,13 @@ pub fn launch(
     }
     // The leaf is owned before its limits are written, so a rejected limit is cleaned up and
     // reported by the same reconciliation as every later failure.
-    if let Some(Err(error)) = ledger.cgroup().map(|leaf| leaf.write_limits(&spec.limits)) {
-        return Err(fail(&mut ledger, LaunchError::Cgroup(error)));
-    }
+    let limited = ledger
+        .cgroup()
+        .map_or(Ok(Vec::new()), |leaf| leaf.write_limits(&spec.limits));
+    let skipped_limits = match limited {
+        Ok(skipped) => skipped,
+        Err(error) => return Err(fail(&mut ledger, LaunchError::Cgroup(error))),
+    };
     if let Err(error) = create_jail_root(&jail_root, spec.leaf.as_str()) {
         return Err(fail(
             &mut ledger,
@@ -236,6 +258,7 @@ pub fn launch(
         namespaces,
         status,
         leaf: spec.leaf.as_str().to_owned(),
+        skipped_limits,
         descriptor_count: STANDARD_STREAMS
             + u32::try_from(spec.manifest.roles().len()).unwrap_or(u32::MAX),
         filter_phase: Phase::Startup,
@@ -245,3 +268,6 @@ pub fn launch(
     };
     Ok(JailHandle::new(ledger, pid, evidence))
 }
+
+#[cfg(test)]
+mod tests;

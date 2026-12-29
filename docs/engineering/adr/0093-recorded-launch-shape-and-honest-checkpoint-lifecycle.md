@@ -91,6 +91,14 @@ A client built before this change cannot read the new names and reports the capt
 It is scoped to the sandbox's tenant like every route that names a sandbox.
 A receipt filed under a directory that names another sandbox or checkpoint fails the listing as `503 checkpoint_storage_unavailable` instead of being reported.
 
+The owner records live under the state root, and a host that keeps that in memory loses them in a reboot while the checkpoints stay.
+The tenant is therefore also kept on each published checkpoint directory, as the extended attribute `user.soma.tenant`.
+It is written when a checkpoint is captured or imported, and by the record sweep for one an earlier build captured.
+When a sandbox has no owner record, the list and the discard answer the tenant that every one of its checkpoints carries, and no other route does.
+The runner's `DELETE /api/v1/checkpoints/{id}` reads it the same way when the host has no record of the sandbox.
+A checkpoint that carries no tenant, such as one on a file system without extended attributes, is answered only to the platform after a reboot.
+A build that does not know the attribute ignores it.
+
 ### A reset route is not added
 
 A reset to a checkpoint is a stop followed by a restore, and a reset to the base Generation is a destroy with `discard_checkpoints` followed by a create that names the same `instance_id`.

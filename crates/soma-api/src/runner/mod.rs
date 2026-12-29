@@ -192,6 +192,15 @@ impl Started {
                 sweeper.sweep_windows();
             }
         });
+        // Apart from the reaper as well: a machine that does not go delays no sandbox's end.
+        let strays = Arc::clone(&self.runner);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(REAP_INTERVAL);
+            loop {
+                interval.tick().await;
+                strays.end_strays().await;
+            }
+        });
         let pruner = Arc::clone(&self.runner);
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(CHECKPOINT_PRUNE_INTERVAL);

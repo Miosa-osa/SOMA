@@ -114,7 +114,7 @@ pub(super) fn open(
         if checkpoint.overlay.is_some() != overlay {
             return Err(BackendFailureKind::WorkloadRejected);
         }
-        let head = Recovery::clone_head(&checkpoint, instance)?;
+        let head = Recovery::clone_head(&checkpoint)?;
         let root = prepared.attestation(&prepared.manifest.root.descriptor);
         let private = crate::backend::kvm::boot::head_root_is_private();
         let attestations = Recovery::attestations(&checkpoint, head.as_ref(), root, private);
@@ -138,14 +138,14 @@ pub(super) fn open(
             .open_artifact(&state_descriptor)
             .map_err(unavailable)?;
         // The head is this Instance's private disk, cloned from the snapshot's own quiesced
-        // template and unlinked before it is handed over, so nothing on the filesystem outlives
+        // template without ever having a name, so nothing on the filesystem outlives
         // the machine that owns it and no name for it ever reaches the jail.
         let head = overlay
             .then(|| {
                 let template = prepared
                     .open_artifact(&overlay_descriptor)
                     .map_err(unavailable)?;
-                private_head_from(template, instance)
+                private_head_from(template)
             })
             .transpose()?;
         (memory, state, head, None)

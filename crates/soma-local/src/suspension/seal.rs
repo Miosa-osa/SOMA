@@ -14,6 +14,7 @@ use soma_hostd::{
 use super::{
     SuspendRequest, Suspended, SuspensionFailure,
     custody::{Plaintext, sync_directory, write_durably},
+    size::at_the_end,
     store::{Kept, Suspensions, answer, create_private, describe, hex_bytes, now_unix},
 };
 
@@ -82,7 +83,7 @@ impl Suspensions {
     ) -> Result<Suspended, SuspensionFailure> {
         let store_failure = |what: &str| SuspensionFailure::Unsealed(what.to_owned());
         let generation = receipt_generation(receipt).ok_or_else(|| store_failure("generation"))?;
-        let shape = receipt.requested_shape();
+        let shape = at_the_end(staging.path(), receipt.requested_shape());
         let created = now_unix();
         let retention = request.retention_secs.clamp(1, MAX_RETENTION_SECS);
         let header = Header {
@@ -109,7 +110,7 @@ impl Suspensions {
                 .image
                 .as_ref()
                 .map(|image| image.as_str().to_owned()),
-            shape: shape.clone(),
+            shape,
         };
         let kept_path = self.kept_path(id);
         create_private(kept_path.parent().unwrap_or(&self.root))

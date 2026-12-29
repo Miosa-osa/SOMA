@@ -142,6 +142,21 @@ pub trait SandboxStorage {
         Err(soma_local::CheckpointFailure::Unsupported)
     }
 
+    /// Keeps the tenant `owner` names for a sandbox beside each of its checkpoints that has none.
+    fn record_checkpoint_tenants(&self, _owner: &dyn Fn(&soma::InstanceId) -> Option<String>) {}
+
+    /// The one tenant kept beside every checkpoint of a sandbox, which outlives a reboot.
+    ///
+    /// # Errors
+    ///
+    /// Returns the storage failure when the store cannot be read.
+    fn checkpoint_tenant(
+        &self,
+        _instance: &soma::InstanceId,
+    ) -> Result<Option<String>, soma_local::CheckpointFailure> {
+        Ok(None)
+    }
+
     /// Discards an exact published checkpoint after its consumer is finished.
     ///
     /// # Errors

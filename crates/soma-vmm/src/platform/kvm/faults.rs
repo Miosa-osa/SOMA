@@ -127,19 +127,6 @@ pub(super) const fn exit_status(status: TerminalStatus) -> Option<ExitStatus> {
     }
 }
 
-/// Whether the guest ended the machine itself rather than being ended inside it.
-pub(super) fn left_on_its_own<E>(exit: &Result<soma_kvm::x86_64::GuestExit, E>) -> bool {
-    use soma_kvm::x86_64::GuestExit;
-    matches!(
-        exit,
-        Ok(GuestExit::Halt
-            | GuestExit::Shutdown
-            | GuestExit::Reset
-            | GuestExit::Restart
-            | GuestExit::Sentinel)
-    )
-}
-
 /// The device's own answer, inside the platform's account of whether the session survived.
 pub(super) type MemoryAnswer =
     Result<Result<crate::sandbox::MemoryLevel, crate::sandbox::MemoryError>, PlatformFailure>;

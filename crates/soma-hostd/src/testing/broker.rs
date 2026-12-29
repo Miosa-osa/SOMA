@@ -169,6 +169,16 @@ impl ResourceBroker for InProcessBroker {
             let _ = self.release_sterile(sterile);
             return Err(fault);
         }
+        // Before the lease, so a refused identity has only the sterile set to give back.
+        let index = self.lease_index.fetch_add(1, Ordering::AcqRel);
+        let launch = match launch_identity(sterile.bundle, self.generation, intent.vsock_cid, index)
+        {
+            Ok(launch) => launch,
+            Err(fault) => {
+                let _ = self.release_sterile(sterile);
+                return Err(fault);
+            }
+        };
         // Each worker owns one single-use head. An Instance may run on a new worker
         // after Stop, so its stable identifier cannot be the retired lease token.
         let token = sterile.token;
@@ -188,8 +198,6 @@ impl ResourceBroker for InProcessBroker {
                 return Err(fault);
             }
         };
-        let index = self.lease_index.fetch_add(1, Ordering::AcqRel);
-        let launch = launch_identity(sterile.bundle, self.generation, intent.vsock_cid, index)?;
         self.assigned.fetch_add(1, Ordering::AcqRel);
         Ok(AssignedResources {
             disk: DiskGrant {

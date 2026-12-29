@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use super::super::{
-    DirectoryVolumes, VolumeError, VolumeRecordKind, VolumeSidecar, VolumeState, scan,
+    DirectoryVolumes, VolumeError, VolumeRecordKind, VolumeSidecar, VolumeState, reclaim, scan,
 };
 use crate::VolumeId;
 use crate::volume::repair::CreateError;
@@ -50,7 +50,10 @@ impl DirectoryVolumes {
         if self.occupied(volume) {
             return Err(VolumeError::Busy("the volume path already holds data"));
         }
-        let fresh = matches!(self.records.join(volume.hex()).try_exists(), Ok(false));
+        let records = self.records.join(volume.hex());
+        reclaim::drop_torn_tail(&records)
+            .map_err(|_| VolumeError::Ledger("a torn record could not be removed"))?;
+        let fresh = matches!(records.try_exists(), Ok(false));
         let begun = self.transition(VolumeRecordKind::CreateBegin, volume);
         if begun.is_err() && fresh {
             self.forget(volume);

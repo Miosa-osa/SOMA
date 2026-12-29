@@ -45,6 +45,15 @@ fn a_published_entry_is_itself_a_bundle_another_store_accepts() {
     memory.write_all(&[0x5a; 4096]).expect("resident page");
     memory.set_len(64 << 20).expect("a hole behind it");
     drop(memory);
+    // The capture tool leaves these two beside it.
+    fs::write(
+        entry.join("capture-console.log"),
+        b"soma-guest-agent: ready",
+    )
+    .expect("console");
+    File::create(entry.join("capture-volume.img"))
+        .and_then(|volume| volume.set_len(1 << 30))
+        .expect("an empty volume");
     let archive = origin.path().join("entry.tar");
     let mut builder = tar::Builder::new(File::create(&archive).expect("create tar"));
     builder.append_dir_all(".", &entry).expect("append entry");
@@ -57,6 +66,8 @@ fn a_published_entry_is_itself_a_bundle_another_store_accepts() {
         let second = tempfile::tempdir().expect("second store");
         let copied = publish(second.path(), &source).expect("the entry republishes");
         assert!(copied.created);
+        assert!(!copied.entry_path.join("capture-console.log").exists());
+        assert!(!copied.entry_path.join("capture-volume.img").exists());
     }
 }
 

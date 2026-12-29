@@ -105,6 +105,28 @@ pub fn clone_head(
     clone_head_timed(template, dir, name, durability).map(|(head, _)| head)
 }
 
+/// Creates a head that never has a name in `dir`, as a reflink clone of `template`.
+///
+/// It lives as long as its descriptor, so a process killed at any point leaves nothing behind.
+///
+/// # Errors
+///
+/// Returns the first failing step.
+pub fn clone_unnamed_head(
+    template: BorrowedFd<'_>,
+    dir: BorrowedFd<'_>,
+) -> Result<ClonedHead, CloneError> {
+    let fd = create_unnamed(dir).map_err(error::classify_create_error)?;
+    let mut phases = ClonePhases::default();
+    let ephemeral = Durability::Ephemeral;
+    let (apparent_bytes, extents) = finish(template, dir, fd.as_fd(), ephemeral, &mut phases)?;
+    Ok(ClonedHead {
+        fd,
+        apparent_bytes,
+        extents,
+    })
+}
+
 /// [`clone_head`] with the duration of every phase.
 ///
 /// # Errors
@@ -190,6 +212,26 @@ fn create_exclusive(dir: BorrowedFd<'_>, name: &CString) -> Result<OwnedFd, Clon
     if fd < 0 {
         let error = io::Error::last_os_error();
         return Err(error::classify_create_error(error));
+    }
+    // SAFETY: `fd` was just returned by `openat` and is owned by no one else.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// Creates an empty private file on the filesystem of `dir` that has no name and can get none.
+///
+/// # Errors
+///
+/// Propagates the kernel failure, also that of a filesystem without `O_TMPFILE`.
+pub fn create_unnamed(dir: BorrowedFd<'_>) -> io::Result<OwnedFd> {
+    // With `O_TMPFILE`, `O_EXCL` keeps the file from being linked into a directory later.
+    let flags = libc::O_RDWR | libc::O_TMPFILE | libc::O_EXCL | libc::O_CLOEXEC;
+    let mode: libc::c_uint = 0o600;
+    // SAFETY: the path is a NUL-terminated literal, `dir` is a live directory descriptor, and the
+    // mode is the only extra argument the `O_TMPFILE` form of `openat` reads; a non-negative
+    // result is a descriptor that nothing else owns.
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), c".".as_ptr(), flags, mode) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
     }
     // SAFETY: `fd` was just returned by `openat` and is owned by no one else.
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })

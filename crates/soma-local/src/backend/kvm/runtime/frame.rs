@@ -1,7 +1,7 @@
 //! The exact Launch frame this Backend registers one Instance with.
 //!
-//! Every value in the frame is derived from the request the Backend was given, so a replay of
-//! one operation presents byte-for-byte the same frame and the Host answers it as the replay
+//! Every value in the frame is derived from the Instance and the identity of one launch attempt,
+//! so a frame that is sent again is byte-for-byte the same and the Host answers it as the replay
 //! it is rather than as a changed intent.
 
 use std::time::Duration;
@@ -18,9 +18,7 @@ use crate::backend::kvm::identity::hex16;
 ///
 /// The Host carries this to the worker as the Instance deadline, and neither ends anything at it.
 /// This Backend has no lifetime of its own to declare, because its sandbox lives until the
-/// invocation that owns it cleans it up. It bounds no command: a command may run for longer. The
-/// value is part of the frame, so another one would make the replay of a launch that an earlier
-/// build registered read as a changed intent.
+/// invocation that owns it cleans it up. It bounds no command: a command may run for longer.
 pub(in crate::backend::kvm) const DECLARED_LIFETIME: Duration = Duration::from_secs(300);
 
 /// The Instance identity as the Host names it.
@@ -61,8 +59,8 @@ pub(super) fn launch_frame(
 ///
 /// A Host that seals launch material hands out a handle for it. This Backend seals its own
 /// material inside the sandbox thread and has no host-sealed blob to name, so the handle is
-/// the Instance and operation identities laid end to end: it names exactly this launch, it is
-/// the same on every replay of the operation, and it claims nothing about a sealing that did
+/// the Instance and claim identities laid end to end: it names exactly this launch attempt, it
+/// is the same whenever its frame is sent again, and it claims nothing about a sealing that did
 /// not happen.
 fn material_handle(
     instance: [u8; 16],

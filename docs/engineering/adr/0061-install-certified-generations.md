@@ -19,6 +19,7 @@ Runtime discovery and pruning exclude the reserved staging directory.
 Template version approval in MIOSA is a separate control-plane operation.
 
 For a host which has the OCI layout locally, `scripts/publish-template-generation.sh` runs the release compiler, captures the boot snapshot, and invokes the atomic installer.
+Each run holds a lock on its staging directory, and the next run removes the staging directories that no run holds, which a killed run leaves behind.
 The caller supplies the approved OCI reference and memory size, as well as the verified release bundle, kernel, and filesystem tools.
 The command emits the installed Generation ID on standard output only after verification and publication succeed.
 The MIOSA caller must record that ID against the exact build and obtain host launch evidence before advertising the template on SOMA.

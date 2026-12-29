@@ -1,9 +1,10 @@
 //! The per-volume data key of ADR 0053 Step A: generated at create, sealed under the host key,
-//! destroyed with the volume.
+//! removed with the volume.
 //!
-//! The key is what proves a destruction. The volume's bytes live on this host's encrypted data
-//! mount, and the data key is ADR 0034's rule applied to a volume: a sealed, per-volume secret
-//! whose removal is the erasure, because a host cannot claim more about the medium than that.
+//! No volume data is encrypted with this key today, so removing it erases nothing and proves
+//! nothing about the data. What protects a volume at rest is the host's encrypted data mount, and
+//! what ends one is that its file is unlinked there. Only the suspension store, which uses the
+//! same sealing, encrypts data under its keys (ADR 0034).
 //!
 //! The master key is a root-only file on the encrypted mount and never leaves it: it is created
 //! `0600` on first use, and a host where it cannot be created or read refuses the volume rather
@@ -91,7 +92,8 @@ pub trait VolumeKeys {
     /// Returns [`KeyError::Seal`] when the frame is not the one this host sealed.
     fn unseal(&self, key: &SealedKey) -> Result<[u8; KEY_LEN], KeyError>;
 
-    /// Destroys one volume's sealed key, which is how its destruction is proven.
+    /// Removes one sealed key. It erases only what was encrypted under that key: a Suspension,
+    /// and nothing of a volume.
     ///
     /// # Errors
     ///

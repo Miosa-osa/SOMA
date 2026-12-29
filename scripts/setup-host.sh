@@ -75,8 +75,10 @@ provision_work_root() {
     sudo install -d -m 0750 -o "$user" -g "$group" \
         "$SOMA_WORK_ROOT" \
         "$SOMA_WORK_ROOT/fs-tools" \
-        "$SOMA_WORK_ROOT/prepared" \
-        "$SOMA_WORK_ROOT/heads"
+        "$SOMA_WORK_ROOT/prepared"
+    # A restore vouches for the copy it made only where nobody else could have reached it; under
+    # any wider mode it reads and hashes the whole disk again.
+    sudo install -d -m 0700 -o "$user" -g "$group" "$SOMA_WORK_ROOT/heads"
 }
 
 install_rust() {

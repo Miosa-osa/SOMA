@@ -9,6 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::interrupt;
+
 /// The longest line taken for an announcement.
 const ANNOUNCEMENT_LIMIT: usize = 64;
 
@@ -87,13 +89,23 @@ pub(super) fn run(
     timeout: Duration,
     output_limit: u64,
 ) -> std::io::Result<Result> {
-    watch(program, args, None, timeout, output_limit)
+    watch(program, args, None, timeout, output_limit, false)
+}
+
+/// [`run`], but an interrupt of the run it belongs to kills the program as well.
+pub(super) fn run_interruptible(
+    program: &str,
+    args: &[String],
+    timeout: Duration,
+    output_limit: u64,
+) -> std::io::Result<Result> {
+    watch(program, args, None, timeout, output_limit, true)
 }
 
 /// Runs a program that writes one line to its standard output as it starts.
 ///
 /// `timeout` counts from that line, and a program that has not written it within `startup` has
-/// timed out without starting.
+/// timed out without starting. An interrupt of the run it belongs to kills it.
 pub(super) fn run_announced(
     program: &str,
     args: &[String],
@@ -101,7 +113,7 @@ pub(super) fn run_announced(
     timeout: Duration,
     output_limit: u64,
 ) -> std::io::Result<Result> {
-    watch(program, args, Some(startup), timeout, output_limit)
+    watch(program, args, Some(startup), timeout, output_limit, true)
 }
 
 fn watch(
@@ -110,13 +122,19 @@ fn watch(
     startup: Option<Duration>,
     timeout: Duration,
     output_limit: u64,
+    interruptible: bool,
 ) -> std::io::Result<Result> {
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    if interrupt::watched() {
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    }
+    let mut child = command.spawn()?;
     let stdout = child.stdout.take().expect("stdout was piped");
     let stderr = child.stderr.take().expect("stderr was piped");
     let allowance = Arc::new(Allowance {
@@ -149,7 +167,10 @@ fn watch(
             (Some(_), Some(Announced { at, .. })) => at.elapsed() >= timeout,
             (None, _) => started.elapsed() >= timeout,
         };
-        if timed_out || allowance.exceeded.load(Ordering::Acquire) {
+        if timed_out
+            || allowance.exceeded.load(Ordering::Acquire)
+            || (interruptible && interrupt::raised())
+        {
             child.kill().ok();
             break Some(child.wait()?);
         }

@@ -168,7 +168,7 @@ fn serve_connection<M, F>(
             let response = Response::new(error.status(), failure_body("request", error));
             let _ignored = response.write_to(&mut &*stream);
         };
-        reader.get_ref().allow(Some(CONNECTION_TIMEOUT));
+        reader.get_ref().allow(CONNECTION_TIMEOUT);
         let mut request = match Request::read_head_from(&mut reader) {
             Ok(request) => request,
             Err(error) => return refuse(error),
@@ -195,11 +195,10 @@ fn serve_connection<M, F>(
         if let Ok(Route::CheckpointTransfer(TransferRoute::Receive(import, artifact))) =
             resolve(&request)
         {
-            reader.get_ref().allow(None);
             crate::transfer::serve_receive(&mut reader, &request, &import, artifact);
             return;
         }
-        reader.get_ref().allow(Some(CONNECTION_TIMEOUT));
+        reader.get_ref().allow(CONNECTION_TIMEOUT);
         if let Err(error) = request.read_body_from(&mut reader) {
             return refuse(error);
         }

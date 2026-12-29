@@ -31,6 +31,7 @@ pub(crate) fn entry(status: u16) -> Entry {
         reason: None,
         launch: None,
         refusal: None,
+        size: None,
     }
 }
 

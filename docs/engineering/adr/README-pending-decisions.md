@@ -27,11 +27,47 @@ The limitation is stated in `crates/soma/src/engine/managed_inspection/executing
 [ADR 0095](0095-terminal-turn-wait-and-stopped-command-output.md) proposes `StateStore::turn_within`, which is that turn, and uses it for terminal calls only.
 Using it in an inspection is still undecided.
 
+### Keep copies of one checkpoint from drawing the same random values
+
+Until the guest agent has refreshed the kernel's random generator, the processes of two forks or restores of one checkpoint can draw the same values ([ADR 0058](0058-resident-checkpoints.md)).
+Decide between two ways to close it.
+A VM generation identifier device lets the guest kernel refresh itself on restore, and needs ACPI in a guest kernel built without it, a new device in the machine contract, and new Generations; its driver also runs on an interrupt, so a short time remains.
+Freezing the customer's processes before every capture, and thawing them after the refresh, leaves no such time, and needs a new guest request and a pause the running source notices at each checkpoint.
+
+### Flush the guest's files before a checkpoint
+
+A checkpoint does not ask the guest to write out its files, so a recovery that uses only the disk of a checkpoint can miss recent changes ([ADR 0067](0067-import-detached-workspaces-for-cold-recovery.md)).
+Asking for it needs a new guest request and a new guest API level, and each checkpoint then waits for the flush, which can take minutes on a large sandbox with a slow disk.
+The receipt needs a field that says whether the flush worked, and a build that reads receipts today refuses one with a field it does not know.
+Decide whether every checkpoint flushes, only one that asks for it, or none.
+
+### Say in the answer of a suspend that writes were lost
+
+When the host's disk refuses the last writes of a guest that is being suspended, the sandbox is still answered as suspended, and only the host's log says so.
+A guest that acknowledged Suspend cannot be given back, so refusing at that point would destroy the sandbox.
+Decide whether the answer gains a field that says it, which changes a public interface.
+
 ### Narrow the system call filter before the guest runs
 
 A jailed worker narrows its filter only when the broker sends `Seal`, which is after the machine has reported Ready, so the guest first runs under the wide startup filter.
 Decide whether the worker should seal itself before the first `KVM_RUN` and keep `Seal` as an acknowledgement.
 It was not attempted because only a KVM host can show that the narrow filter admits every call from restore to Ready, and a missed call would end every jailed launch.
+
+### Capture a snapshot inside the jail
+
+`capture_snapshot` boots the source machine of a Generation in its own process, without namespaces, a cgroup leaf or a system call filter, also on a host that jails every sandbox.
+The guest it boots is the content of the image, so an image that attacks its host meets one barrier less there than a launch gives it.
+A publish that compiles on the host starts the tool with an empty environment, which keeps the service's credentials from it and is no jail.
+Capturing in the jailed worker needs a new worker request, descriptors for the objects a capture writes, and the system calls it makes in the filter, which changes the process topology.
+Decide it before anybody but the operator chooses the content of an image that is captured.
+
+### Require the head directory on the encrypted data mount
+
+Checkpoints and durable volumes are refused anywhere but on the encrypted data mount.
+The writable heads and the scratch disks of running sandboxes are not: they are files under `SOMA_HEAD_DIR`, wherever that is, and a fork or a restore copies the saved ones back to it.
+[ADR 0053](0053-durable-data-volume.md) asks for encryption of the durable volume only.
+Decide whether a host that declares an encrypted data mount must have its head directory there.
+Refusing would stop every launch or fork on a host set up otherwise, so such hosts have to be moved first.
 
 ### Keep a guest kernel's branch tracking and disabled TSX across a restore
 
@@ -217,6 +253,16 @@ Decide whether that should be the default, which changes what a host that regist
 SOMA#216 stays open until then: a host with the socket alone behaves as before, and its deployment drop-in must add the variable.
 The KVM-gated create with the socket set and the switch off, which SOMA#217 names as missing, is not written.
 
+### Limit the disk speed of a machine
+
+A jailed machine has no `io.max`, so one guest can take the whole disk speed of its host and slow every other sandbox there.
+The jail can write the limit and reads it back, but no launch sets one (`cgroup_limits` in `crates/soma-local/src/backend/kvm/jailed/build.rs`).
+Decide the bytes and operations per second for each machine shape or tier, whether an idle disk may be used beyond them, and where an operator sets them.
+Two facts limit the choice.
+The jail refuses a limit when the `io` controller is not delegated to its cgroup root, so every host has to delegate it before a build that sets one, or its launches fail.
+The limit names one block device, while the head directory and the volume root can be on different ones, so the jail has to take a limit for each.
+Whether buffered writes of a guest are charged to its own cgroup depends on the filesystem of the host, and needs a run on a KVM host.
+
 ### State the CPU weight a machine was given
 
 `result.cpu_tier` on a create states the tier the launch was admitted with.
@@ -304,7 +350,8 @@ These were found while the records above were written and are not yet fixed.
 - A suspension checks for free room and reserves none, so a disk that other writers fill between that check and the end of the seal still costs the sandbox and its state.
   Its allowance for what the guest flushes last is no strict bound either, and guest memory is counted at its full size, so a suspension of an idle sandbox can be refused that would have fitted.
   Closing the first needs a reservation (ADR 0034).
-- A host whose clock is far ahead when it starts destroys Suspensions that have not expired, in the first sweep; the service has to be started after the clock is synchronised, and nothing checks that it was (ADR 0034).
+- A host whose clock is far ahead still destroys Suspensions that have not expired, once it has been up for ten minutes or when the clock jumps while it runs (ADR 0034).
+  Decide whether an expired Suspension may be kept for a grace period, so that a wrong clock can be corrected first.
 - A host that does not set `SOMA_SUSPENSION_ENCRYPTED_MOUNT` is not asked whether its suspension store is on an encrypted disk, and stages guest memory in the clear on one that is not (ADR 0034).
   Decide whether a production host must set it, which refuses suspensions on hosts that carry them out today.
   No suspension of a sandbox with an activated network has run on a KVM host since the host lowers its link gate for one.
@@ -324,7 +371,8 @@ These were found while the records above were written and are not yet fixed.
 - A jail leaves no record beside a socket when its host is killed between building it and writing the record, when it is prewarmed for no Instance, and when the process holds its own machine (ADR 0098).
 - The sync of a jail record adds to every launch of a jailed machine in a machine host, and its cost was not measured (ADR 0098).
 - The line of `LocalRuntime::destroy_machine` that refuses a destroy whose checkpoint listing failed has no test, because a runtime with hosted machines cannot be opened without KVM (ADR 0104).
-- A machine whose create was abandoned is asked to end once, and one whose destroy fails runs on uncounted until its host has been idle for 30 minutes or the runner restarts; asking again needs something that remembers such machines after their record is gone (ADR 0112).
+- A runner sandbox whose machine crashed or powered itself off keeps its record, and its place under its tenant's share, until its lifetime ends or its owner destroys it.
+  Decide whether the runner should end it at once, which gives the place back but answers a read with not found, where it now says `stopped` with the reason and can be restored in place (ADR 0102).
 - A restore and a fork on the public runner are bounded by the create limit and by no tenant's share of the workers (ADR 0115).
 - A guest that restarts itself is started again by its host from its Generation alone, so a machine that was restored, forked or resumed, or whose volume was detached meanwhile, is ended and reads as lost instead (ADR 0090).
   Decide whether such a machine should be started again on the disk it had.

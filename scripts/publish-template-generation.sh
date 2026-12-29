@@ -40,7 +40,24 @@ fi
 incoming_mode=$(stat -c %a -- "$incoming")
 (( (8#$incoming_mode & 077) == 0 )) || fail "the incoming directory must be private"
 
+# A run holds a lock on its reservation until it and everything it started are gone, however they
+# end, so a reservation whose lock is free was left by a run that was killed. The lock on the
+# incoming directory keeps one from being seen between its creation and its lock; the installer
+# takes that one too, so it is given back before anything else runs.
+exec {incoming_lock}<"$incoming"
+flock "$incoming_lock"
+for left in "$incoming"/template.????????; do
+    [[ -d "$left" && ! -L "$left" ]] || continue
+    exec {left_lock}<"$left"
+    if flock -n "$left_lock"; then
+        rm -rf -- "$left-entry" "$left" || printf 'could not remove %s\n' "$left" >&2
+    fi
+    exec {left_lock}<&-
+done
 reservation=$(mktemp -d "$incoming/template.XXXXXXXX")
+exec {reservation_lock}<"$reservation"
+flock -n "$reservation_lock" || fail "the new reservation could not be locked"
+exec {incoming_lock}<&-
 stage="${reservation##*/}-entry"
 entry="$incoming/$stage"
 cleanup() {

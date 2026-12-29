@@ -24,6 +24,7 @@ pub(super) const UNPUBLISHED: &str = "tmp";
 
 /// Takes exclusive ownership of the directory without waiting for it.
 pub(super) fn own(root: &Path) -> Result<File, LedgerError> {
+    let _none_starting = crate::volume::tool::no_tool_starting();
     let owner = OpenOptions::new()
         .create(true)
         .truncate(false)

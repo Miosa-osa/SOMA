@@ -6,6 +6,7 @@
 //! host no longer holds is dropped at its first reading, like any other.
 
 use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
@@ -25,11 +26,14 @@ static PATH: OnceLock<PathBuf> = OnceLock::new();
 /// Serialises writers, so two changes never interleave their writes.
 static WRITING: Mutex<()> = Mutex::new(());
 
-/// The saved form: each sized sandbox's range.
+/// The saved form: each sized sandbox's range, and what a sandbox being suspended is owed.
 #[derive(Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Saved {
     #[serde(default)]
     pub sized: BTreeMap<String, Policy>,
+    /// The memory each sandbox had before a suspension lowered it, in MiB ([`super::owed`]).
+    #[serde(default)]
+    pub owed_mb: BTreeMap<String, u64>,
 }
 
 /// Keeps the sizing in `path` from now on, and restores what it already holds.
@@ -38,6 +42,7 @@ pub struct Saved {
 pub fn remember_in(path: PathBuf) -> usize {
     let saved = read(&path);
     let _ = PATH.set(path);
+    super::owed::restore(saved.owed_mb);
     let mut restored = 0;
     for (instance, policy) in saved.sized {
         if let Ok(instance) = InstanceId::new(instance) {
@@ -74,13 +79,29 @@ pub fn adopt_legacy(state_root: &Path) {
     }
 }
 
-/// The saved sizing at `path`; an absent or unreadable file is no saved sizing.
+/// The saved sizing at `path`; an absent file is no saved sizing.
+///
+/// One that is there and cannot be read is moved beside itself as `autosize.json.damaged`, because
+/// the next change writes the file anew and would leave nothing to recover the ranges from.
 #[must_use]
 pub fn read(path: &Path) -> Saved {
-    std::fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+    let read = std::fs::read(path)
+        .and_then(|bytes| serde_json::from_slice(&bytes).map_err(std::io::Error::other));
+    let error = match read {
+        Ok(saved) => return saved,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Saved::default(),
+        Err(error) => error,
+    };
+    let aside = path.with_extension("json.damaged");
+    let kept = match std::fs::rename(path, &aside) {
+        Ok(()) => format!("it is kept as {}", aside.display()),
+        Err(error) => format!("it could not be moved aside: {error}"),
+    };
+    eprintln!(
+        "soma-api: the saved autosize settings cannot be read, so no sandbox on this host is \
+         sized until its range is set again; {kept}: {error}"
+    );
+    Saved::default()
 }
 
 /// Writes the sizing as the controller holds it now, when a file was named.
@@ -94,25 +115,31 @@ pub fn save() {
             .iter()
             .filter_map(|(instance, entry)| Some((instance.clone(), entry.policy?)))
             .collect(),
+        owed_mb: super::owed::all(),
     };
     if let Err(error) = write(path, &saved) {
         eprintln!("soma-api: the autosize settings could not be saved: {error}");
     }
 }
 
-/// Writes `saved` to `path` through a temporary file, so a crash never leaves half a file.
+/// Writes `saved` to `path` through a temporary file, so neither a crash nor a power cut leaves
+/// half a file, and one that was written stays written.
 ///
 /// # Errors
 ///
-/// Returns the failure to write or rename the file.
+/// Returns the failure to write, sync or rename the file.
 pub fn write(path: &Path, saved: &Saved) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
+    let directory = path.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(directory)?;
     let temporary = path.with_extension("json.tmp");
     let bytes = serde_json::to_vec(saved).map_err(std::io::Error::other)?;
-    std::fs::write(&temporary, bytes)?;
-    std::fs::rename(&temporary, path)
+    let mut file = std::fs::File::create(&temporary)?;
+    file.write_all(&bytes)?;
+    file.sync_all()?;
+    std::fs::rename(&temporary, path)?;
+    #[cfg(unix)]
+    std::fs::File::open(directory)?.sync_all()?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -140,13 +167,17 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_or_broken_file_is_no_saved_sizing() {
+    fn a_missing_file_is_no_saved_sizing_and_a_broken_one_is_kept_aside() {
         let dir = std::env::temp_dir().join(format!("soma-autosize-broken-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(read(&dir.join("absent.json")), Saved::default());
         std::fs::create_dir_all(dir.join(FILE).parent().unwrap()).unwrap();
         std::fs::write(dir.join(FILE), b"{not json").unwrap();
         assert_eq!(read(&dir.join(FILE)), Saved::default());
+        // The next change writes the file anew, over what was there.
+        write(&dir.join(FILE), &Saved::default()).unwrap();
+        let aside = dir.join(FILE).with_extension("json.damaged");
+        assert_eq!(std::fs::read(aside).unwrap(), b"{not json");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

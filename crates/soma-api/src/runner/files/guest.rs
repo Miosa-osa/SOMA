@@ -7,6 +7,7 @@
 //! seam, so they run the same against a real sandbox and against the in-memory guest the tests
 //! drive.
 
+mod abandoned;
 mod append;
 mod size;
 mod staged;
@@ -45,6 +46,15 @@ pub(crate) trait GuestFiles {
     fn room(&mut self, _bytes: usize) -> bool {
         true
     }
+
+    /// Whether abandoned temporary siblings in `directory` should be swept on this write.
+    fn should_sweep_abandoned(&self, _directory: &GuestPath) -> bool {
+        true
+    }
+
+    /// Records that `directory` was just swept; `clean` is true when no other temporary siblings
+    /// remained.
+    fn mark_abandoned_swept(&mut self, _directory: &GuestPath, _clean: bool) {}
 }
 
 /// One sandbox's guest, reached through the facade the runner leased for this call.
@@ -84,6 +94,14 @@ impl GuestFiles for OnFacade<'_> {
 
     fn room(&mut self, bytes: usize) -> bool {
         self.room.as_mut().is_none_or(|room| room.grow(bytes))
+    }
+
+    fn should_sweep_abandoned(&self, directory: &GuestPath) -> bool {
+        abandoned::should_sweep(self.instance_id, directory)
+    }
+
+    fn mark_abandoned_swept(&mut self, directory: &GuestPath, clean: bool) {
+        abandoned::mark_swept(self.instance_id, directory, clean);
     }
 }
 

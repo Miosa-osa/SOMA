@@ -28,7 +28,7 @@ use super::{
 
 use self::{
     admitted::{Admitted, LaunchAdmission},
-    receipt::{launch_receipt, store_operation_failure},
+    receipt::launch_receipt,
 };
 
 #[derive(Clone, Copy)]

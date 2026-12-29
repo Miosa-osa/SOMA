@@ -43,6 +43,14 @@ A machine restored or forked from that state can run the instruction again, for 
 This was read from the run loop in `crates/soma-kvm/src/x86_64/run.rs` and from KVM's interface, and was not observed.
 One entry with `immediate_exit` set before the pause is claimed would close it, and it is not made because no test here could show it without KVM.
 
+### Known limit: copies share random state until the guest is repaired
+
+The captured kernel's random generator is part of the memory every copy starts from.
+The agent refreshes it first thing after it notices the lost control connection, and it can only do that once the vCPUs run, so the captured processes run beside it until then.
+Two copies of one checkpoint can draw the same values in that time, which was not measured.
+Nothing in the guest can close this alone, because the captured processes are already runnable when the machine starts.
+The choices are in [the pending decisions](README-pending-decisions.md).
+
 ## Same-Instance restore
 
 The broker supplies the expected Instance and Generation IDs, the published state digest, and private open artifacts.

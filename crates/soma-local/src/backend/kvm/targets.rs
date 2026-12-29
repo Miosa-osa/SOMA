@@ -10,7 +10,7 @@ mod revision;
 mod tests;
 
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Mutex, OnceLock},
 };
 
@@ -21,11 +21,11 @@ use crate::prewarm::{
 };
 
 use super::host;
-use persist::{load, persist};
+use persist::Store;
 use resolve::{budget_mib, committed_mib, resolve};
 
 struct Manager {
-    state_root: Option<PathBuf>,
+    store: Option<Store>,
     default_workers: usize,
     source: Source,
     persisted_error: Option<String>,
@@ -36,7 +36,7 @@ fn manager() -> &'static Mutex<Manager> {
     static MANAGER: OnceLock<Mutex<Manager>> = OnceLock::new();
     MANAGER.get_or_init(|| {
         Mutex::new(Manager {
-            state_root: None,
+            store: None,
             default_workers: 0,
             source: Source::EnvDefault,
             persisted_error: None,
@@ -56,7 +56,7 @@ fn unprimed_spares(default_workers: usize, plans: &[host::TargetPlan]) -> usize 
     default_workers.saturating_sub(primed)
 }
 
-/// Applies the desired set at start.
+/// Applies the desired set at start, once the scratch disks and heads of lost machines are gone.
 ///
 /// A persisted set wins over the environment. It is built in the background after start, one
 /// machine at a time, so launches in the first moments can miss until the refill catches up (the
@@ -65,10 +65,15 @@ fn unprimed_spares(default_workers: usize, plans: &[host::TargetPlan]) -> usize 
 /// one that cannot be applied, the environment applies, and a persisted set that could not be
 /// applied is reported instead of being half-applied.
 pub(crate) fn start(state_root: &Path, workers: usize) -> Result<(), BackendFailureKind> {
+    // Before this service launches anything, so no launch of it is making a disk meanwhile.
+    super::scratch_volume::sweep(crate::backend::machine_host_directory(state_root));
+    super::prepared::remove_left_heads(&super::boot::head_root());
     let mut guard = lock();
-    guard.state_root = Some(state_root.to_path_buf());
+    let store = Store::new(state_root, super::boot::head::named_head_root().as_deref());
+    let loaded = store.load();
+    guard.store = Some(store);
     guard.default_workers = workers;
-    match load(state_root) {
+    match loaded {
         Ok(Some(set)) => match resolve(&set).and_then(|plans| {
             let committed = committed_mib(&plans)?;
             Ok((plans, committed))
@@ -109,11 +114,11 @@ pub(crate) fn set(
     // pool; valid jailed hosts route primed targets to attested jailed prewarm workers.
     check_jail_policy(&plans)?;
     let mut guard = lock();
-    let Some(root) = guard.state_root.clone() else {
+    let Some(store) = &guard.store else {
         return Err(PrewarmError::Unsupported);
     };
     revision::require(if_revision, &status_of(&guard).revision)?;
-    persist(&root, targets).map_err(PrewarmError::Unpersisted)?;
+    store.save(targets).map_err(PrewarmError::Unpersisted)?;
     let spares = unprimed_spares(guard.default_workers, &plans);
     host::install_sets(plans, spares);
     guard.source = Source::Persisted;

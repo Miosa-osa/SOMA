@@ -248,7 +248,9 @@ fn assert_command_failure(output: &Output, exit: i32, code: &str, status: &str) 
     if status == "exited" {
         assert!(response["result"]["execution"].get(status).is_some());
     } else {
-        assert_eq!(response["result"]["execution"], status);
+        // On macOS a timeout or output-limit stops the command by deleting its machine, so
+        // `MacBackend` reports a backend failure rather than a live command observation.
+        assert!(response["result"].is_null(), "{response}");
     }
     assert_eq!(response["receipt"]["cleanup"]["machine"], "complete");
 }

@@ -346,9 +346,12 @@ Where this cut differs from the decision and the gates below, stated so nobody r
 - An entry the sweep cannot remove is named on the log and tried again at the next sweep, and the sweep goes on to the others.
   As first built the first failure ended its step, so expired members, keys and abandoned plaintext listed after it stayed on every pass.
 - The sweep and a resume believe the Host's wall clock.
-  A Host that starts with its clock far ahead destroys Suspensions that have not expired, in the first sweep, as soon as a runtime opens.
-  Nothing on the Host says that a clock is right, and one that is never synchronised must still expire, so this is not guarded in the code.
-  A Host whose clock can be wrong at boot starts the service only once it is synchronised, for example after `time-sync.target` with a unit enabled that waits for it.
+  A sweep as a runtime opens destroys nothing by the clock while the Host has been up for less than ten minutes, because the clock may not be set yet, and leaves it to the next sweep.
+  A resume of an expired Suspension is refused and leaves it to the sweep, so one refused under a wrong clock can be resumed once the clock is right.
+  As first built a Host that started with its clock far ahead destroyed Suspensions that had not expired, as soon as a runtime opened.
+  A clock that is still wrong after those ten minutes, or that jumps ahead later, is believed: one that is never synchronised must still expire.
+  A Host whose clock can be wrong for longer starts the service only once it is synchronised, for example after `time-sync.target` with a unit enabled that waits for it.
+  `a_host_that_just_started_destroys_nothing_by_its_clock` covers this over ordinary directories.
 - `the_host_key_lies_outside_the_store_and_one_that_lay_inside_still_opens_its_own`, `only_a_host_that_requires_an_encrypted_disk_refuses_another`, `a_key_file_inside_the_store_is_refused_before_a_machine_is_ended`, `an_entry_that_cannot_be_removed_keeps_no_other_from_going`, `a_sweep_finishes_a_destruction_that_got_as_far_as_the_key` and `a_destruction_that_could_not_be_synced_is_not_answered` cover these rules over ordinary directories; none was run on a KVM host or on an encrypted disk.
 - `a_full_disk_during_a_resume_keeps_the_suspension` writes the plaintext to `/dev/full`, `a_head_is_counted_by_what_it_holds_and_not_by_its_size` measures a sparse 10 GiB file, and `a_machine_the_disk_has_no_room_for_is_refused_and_runs_on` has a test backend report the shortage; none of these rules was run on a KVM host.
 - Expiry is checked when a Suspension is opened and by a sweep that is no durable operation; there is no store ceiling at admission beyond the check of free room, and nothing is reserved; the one-hour gap run and the secret-redelivery gate have not been run.

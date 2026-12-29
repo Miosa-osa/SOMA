@@ -1,4 +1,4 @@
-use soma::{InstanceId, OperationId};
+use soma::{InstanceId, ManagedFailure, OperationId};
 
 use crate::{
     envelope::ApiError, facade::SandboxFacade, http::response::Response, report::SandboxReport,
@@ -8,7 +8,7 @@ pub(super) mod cloned;
 mod launched;
 mod published;
 pub(crate) mod refusal;
-pub(super) use published::list;
+pub(super) use published::{keep_owners, kept_for, list};
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -25,6 +25,7 @@ pub(super) fn serve<F: SandboxFacade + ?Sized>(
     let receipt = facade
         .checkpoint(instance, &body.operation_id)
         .map_err(refusal::capture)?;
+    keep_owners(facade);
     Ok(super::success(200, "sandbox.checkpoint", &receipt, None))
 }
 
@@ -75,18 +76,20 @@ pub(super) fn restore<F: SandboxFacade + ?Sized>(
     instance: InstanceId,
     body: &[u8],
 ) -> Result<Response, ApiError> {
-    try_restore(facade, instance, body, None, |stated| stated)
+    try_restore(facade, instance, body, None, |stated| stated, |_, _| {})
 }
 
-/// A restore for `owner`, launching what `image` reads the body's stated image as.
+/// A restore for `owner`, launching what `image` reads the body's stated image as. `failed` is
+/// told why a launch the facade was asked for came to nothing.
 pub(crate) fn restore_as<F: SandboxFacade + ?Sized>(
     facade: &mut F,
     instance: InstanceId,
     body: &[u8],
     owner: soma::MachineName,
     image: impl FnOnce(String) -> String,
+    failed: impl FnOnce(&mut F, &ManagedFailure),
 ) -> Response {
-    try_restore(facade, instance, body, Some(owner), image)
+    try_restore(facade, instance, body, Some(owner), image, failed)
         .unwrap_or_else(|error| super::refuse("sandbox.restore", error))
 }
 
@@ -96,6 +99,7 @@ fn try_restore<F: SandboxFacade + ?Sized>(
     body: &[u8],
     owner: Option<soma::MachineName>,
     image: impl FnOnce(String) -> String,
+    failed: impl FnOnce(&mut F, &ManagedFailure),
 ) -> Result<Response, ApiError> {
     if !facade.hosts_addressable_sandboxes() {
         return Err(super::MissingCapability::DurableMachineHosting.error());
@@ -109,18 +113,29 @@ fn try_restore<F: SandboxFacade + ?Sized>(
     let image = soma::OciImage::parse(image(body.image))
         .map_err(|_| ApiError::invalid("the image reference is not a valid OCI reference"))?;
     let shape = launched::shape(facade, &instance, body.shape)?;
+    // A restored machine is the runner's to end as a created one is, so its host never does.
+    let by_runner = owner.is_some();
+    let keep_alive = body.keep_alive || by_runner;
     let name = match owner {
         Some(owner) => Some(owner),
         None => launched::name(facade, &instance, body.name)?,
     };
+    let operation = body.operation_id.clone();
     let mut request = soma::LaunchMachineRequest::new(body.operation_id, instance, image, shape)
-        .with_keep_alive(body.keep_alive);
+        .with_keep_alive(keep_alive);
     if let Some(name) = name {
         request = request.with_name(name);
     }
     let result = facade
         .restore(request, &body.checkpoint_id)
-        .map_err(|failure| super::managed_error(&failure))?;
+        .map_err(|failure| {
+            failed(facade, &failure);
+            super::managed_error(&failure)
+        })?;
+    // What is on record here is of the machine that ended. The runner keeps a record of its own.
+    if !by_runner {
+        crate::egress::restored(&result.instance_id, &operation);
+    }
     Ok(super::lifecycle(
         "sandbox.restore",
         "ready",
@@ -209,6 +224,7 @@ pub(crate) fn fork_as<F: SandboxFacade + ?Sized>(
     source: &InstanceId,
     checkpoint: &OperationId,
     sandbox_id: &str,
+    failed: impl FnOnce(&mut F, &ManagedFailure),
 ) -> Response {
     match facade.fork(request, source, checkpoint) {
         Ok(result) => super::success(
@@ -221,6 +237,9 @@ pub(crate) fn fork_as<F: SandboxFacade + ?Sized>(
             }),
             None,
         ),
-        Err(failure) => super::refuse("sandbox.fork", super::managed_error(&failure)),
+        Err(failure) => {
+            failed(facade, &failure);
+            super::refuse("sandbox.fork", super::managed_error(&failure))
+        }
     }
 }

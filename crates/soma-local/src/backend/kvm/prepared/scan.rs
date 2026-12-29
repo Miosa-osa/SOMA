@@ -1,4 +1,4 @@
-//! Finding the Generation a request asked for, and preloading every prepared entry.
+//! Finding the Generation a request asked for, and listing every prepared entry.
 //!
 //! A host is expected to hold few prepared Generations, so this is a scan rather than an index:
 //! an index would be a second source of truth about which bytes are prepared and could disagree
@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use super::cache::{Retained, generations};
-use super::entry::{Claim, claims, published_name, read_bounded, read_entry};
+use super::entry::{Claim, claims, read_bounded, read_entry};
 use super::{
     GENERATION_ID, GENERATION_ID_BYTES, MAX_REFERENCE_BYTES, PreparedError, PreparedGeneration,
     REFERENCE, STORE, is_staging,
@@ -157,39 +157,6 @@ fn what_entry_states(found: &PreparedGeneration) -> Stated {
     }
 }
 
-/// Verifies and retains every named Generation before a hosted service accepts traffic.
-pub(in crate::backend::kvm) fn preload() -> Result<(), PreparedError> {
-    let root = store_root().ok_or(PreparedError::StoreUnset)?;
-    let entries = std::fs::read_dir(&root).map_err(|_| PreparedError::StoreUnreadable)?;
-    for entry in entries {
-        let path = entry.map_err(|_| PreparedError::StoreUnreadable)?.path();
-        if path.file_name().is_some_and(is_staging) || !path.is_dir() {
-            continue;
-        }
-        let reference_path = path.join(REFERENCE);
-        if !reference_path.exists() {
-            continue;
-        }
-        let reference = read_bounded(&reference_path, MAX_REFERENCE_BYTES)
-            .and_then(|bytes| String::from_utf8(bytes).ok());
-        let Some(reference) = reference else {
-            // The name says which one reference this entry can answer to, and a request for that
-            // reference is still refused, so its damage does not take the whole service down.
-            if let Some(name) = published_name(&path) {
-                eprintln!("soma: prepared entry {name} has an unreadable reference; not preloaded");
-                continue;
-            }
-            return Err(PreparedError::Damaged);
-        };
-        let reference = reference.trim();
-        if reference.is_empty() {
-            return Err(PreparedError::Damaged);
-        }
-        find(Some(&root), reference)?;
-    }
-    Ok(())
-}
-
 /// Every entry in the root, each resolved through [`find`] as a launch would resolve it.
 ///
 /// An entry that does not resolve is listed with the reason, so a damaged or uncertified entry
@@ -252,7 +219,7 @@ pub(super) fn catalog_in(root: &Path) -> Result<Vec<crate::PreparedSummary>, cra
     Ok(catalog)
 }
 
-const fn refusal_code(error: &PreparedError) -> &'static str {
+pub(super) const fn refusal_code(error: &PreparedError) -> &'static str {
     match error {
         PreparedError::StoreUnset | PreparedError::StoreUnreadable => "store_unavailable",
         PreparedError::NotPrepared => "not_prepared",

@@ -48,13 +48,13 @@ const RECEIPT: &str = include_str!("../../../tests/fixtures/receipt.json");
 pub(super) struct Engine {
     /// How many launches reached the facade.
     pub(super) launches: AtomicUsize,
+    pub(super) launched: Mutex<Vec<LaunchMachineRequest>>,
     pub(super) destroys: AtomicUsize,
     /// How many destroys still give up waiting for the sandbox before one goes through.
     pub(super) destroys_held: AtomicUsize,
     /// How many commands reached the facade. A refused command must leave this where it was.
     pub(super) execs: AtomicUsize,
-    /// A refusal the next command gets instead of running, so a test can drive the failure paths
-    /// the engine reports after it has taken an operation.
+    /// The failure the next command reports, as the engine does after it has taken an operation.
     pub(super) exec_refusal: Mutex<Option<BackendFailureKind>>,
     pub(super) listed: Mutex<Vec<SandboxEntry>>,
     /// Suspended sandboxes: only the owner of their checkpoints is still answered for.
@@ -84,8 +84,8 @@ pub(super) struct Engine {
     /// A launch holds here until the test releases it, so a create's answer can be observed while
     /// the launch it started is still in flight.
     pub(super) launch_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
-    /// The refusal the next launch gets instead of a machine, taken one at a time.
-    pub(super) launch_refusal: Mutex<Option<BackendFailureKind>>,
+    /// The failure the next launch, restore or fork ends with, taken one at a time.
+    pub(super) launch_refusal: Mutex<Option<ManagedFailure>>,
     /// What the next command reports as its terminal status, taken one at a time.
     pub(super) exec_status: Mutex<Option<TerminalStatus>>,
     /// Every egress change that reached the facade, in order.
@@ -108,6 +108,7 @@ pub(super) struct Engine {
     /// Enables checkpoint/fork/discard simulation on the fake facade.
     pub(super) checkpoint_enabled: std::sync::atomic::AtomicBool,
     pub(super) checkpoints: Mutex<std::collections::HashMap<String, soma_local::CheckpointReceipt>>,
+    pub(super) checkpoint_tenants: Mutex<std::collections::HashMap<soma::InstanceId, String>>,
     /// Makes the facade one that captures and discards but leaves the listing as the trait
     /// gives it, as a facade written before the listing existed does.
     pub(super) checkpoints_unlisted: std::sync::atomic::AtomicBool,

@@ -4,7 +4,7 @@ use std::{
 };
 
 use crate::runner::journal::RefusalKind;
-use soma::{DestroyMachineRequest, ExecutionReceipt, LaunchMachineRequest, MachineName};
+use soma::{ExecutionReceipt, LaunchMachineRequest, MachineName};
 
 use crate::{
     facade::CommandOutcome,
@@ -13,7 +13,7 @@ use crate::{
         clock::iso8601_micros,
         idle::Lifetime,
         ids::SandboxId,
-        journal::{Entry, EntryKind, LaunchPreparation},
+        journal::{Entry, EntryKind, LaunchPreparation, Size},
         keys::Principal,
         public_wire::{self, PlatformError},
         sandboxes::{LaunchFailure, Owner},
@@ -30,6 +30,7 @@ use super::{
     length::{Length, unread_answers},
     millis,
     params::{CreateParams, EgressRequest},
+    strays::{self, abandoned_launch},
     timing::LaunchPhases,
     with_journal,
 };
@@ -41,7 +42,6 @@ mod wait;
 
 // Its own and its sibling module's, so `early` reads them from `super::*` as it did when they
 // were written here.
-pub(super) use body::abandoned_launch;
 use body::{CreateOutcome, created_entry};
 
 /// One create, prepared to the point where all that is left is its launch.
@@ -187,7 +187,10 @@ impl Runner {
             LaunchMachineRequest::new(operation, instance_id, image, params.shape.clone())
                 .with_ephemeral_writeback(self.config.launch.ephemeral_writeback)
                 .with_huge_pages(self.config.launch.huge_pages)
-                .with_cpu_tier(cpu_tier);
+                .with_cpu_tier(cpu_tier)
+                // The runner ends a sandbox by the lifetime it promised. A host left to end an
+                // idle machine by itself would end one that was promised longer.
+                .with_keep_alive(true);
         if params.windowed {
             request = request.with_windowed_egress();
         }

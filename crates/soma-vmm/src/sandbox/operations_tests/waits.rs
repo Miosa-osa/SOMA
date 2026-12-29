@@ -49,6 +49,7 @@ fn everyone_who_waits_for_a_file_operation_of_any_size_outwaits_the_guest() {
         assert!(FILE_CONTROL_CEILING + work > ceiling::FILE + work);
     }
     assert_eq!(file_work(&remove(false)), Duration::ZERO);
+    assert!(ceiling::FILE > soma_guest::FILE_READ_BUDGET + ceiling::OWN_REQUEST);
 }
 
 /// A memory read behind the worker's own request gave a healthy sandbox up after five seconds.

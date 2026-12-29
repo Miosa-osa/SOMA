@@ -1,5 +1,10 @@
 //! What a same-Instance restore reads and leaves in host storage, which only KVM machines have.
 
+#![cfg_attr(
+    not(all(target_os = "linux", target_arch = "x86_64")),
+    allow(clippy::unnecessary_wraps)
+)]
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use soma::BackendFailureKind;
 use soma::{BackendFailure, GenerationId, InstanceId, OperationId};

@@ -38,6 +38,13 @@ Both surfaces reported that failure as final.
 - `soma-api` answers the same way: `502 guest_interrupted` has `retryable` true and the message above from `POST /v1/sandboxes/{instance}/stop`, and `retryable` false from every other route.
   Before, it answered `retryable` true everywhere, which told the caller of a command to send again what can only find no sandbox.
 
+### A launch that is cancelled
+
+- A `soma_launch` whose caller cancels it while it runs still ends its launch, and then destroys the sandbox, because no answer tells the caller the ID the server made for it.
+- A sandbox whose `instance_id` the call named is left alone: the caller can find it, and the call may have been the repeat of a launch whose sandbox is in use.
+- A destroy that fails is written to standard error, and the sandbox is still listed by `soma_list`.
+- A client that only closes its connection cancels nothing.
+
 ## Consequences
 
 Over the shared state root, while Docker's daemon answers, neither surface reaches the other's sandbox by default.

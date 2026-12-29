@@ -34,6 +34,20 @@ fn a_write_replaces_the_file_through_a_temporary_sibling() {
     assert_eq!(guest.file("/workspace/a.txt"), Some(&b"new"[..]));
     assert_eq!(guest.mode("/workspace/a.txt"), Some(0o644));
     assert!(leftover_temporaries(&guest).is_empty());
+    // The first write into an unswept directory sweeps for abandoned siblings once, skipping
+    // mkdir, empty pre-create, and chmod on the world-readable fast path.
+    assert_eq!(guest.log, ["stat", "write_range", "list", "rename"]);
+
+    // Subsequent writes into the already-swept directory stay on the 3-RPC fast path.
+    guest.log.clear();
+    let (status, _) = perform_bytes(
+        &mut guest,
+        FileCall::Write,
+        None,
+        r#"{"path":"/workspace/a.txt","content":"again"}"#,
+    );
+    assert_eq!(status, 201);
+    assert_eq!(guest.file("/workspace/a.txt"), Some(&b"again"[..]));
     assert_eq!(guest.log, ["stat", "write_range", "rename"]);
 }
 

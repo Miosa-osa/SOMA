@@ -95,6 +95,10 @@ impl PrimedJailed {
                 &primed.leaf_label,
                 &format!("jailed prewarm pid={pid} {text}"),
             );
+            if let Some(handle) = &primed.handle {
+                let skipped = &handle.evidence().skipped_limits;
+                anchors.record_skipped_limits(&primed.leaf_label, skipped);
+            }
         }
         primed.attestation = outcome::admitted(&text).map_err(|(kind, unpaired)| {
             if let (Some(anchors), Some(unpaired)) = (anchors, unpaired) {
@@ -151,7 +155,7 @@ impl PrimedJailed {
                 .prepared
                 .open_artifact(&overlay_descriptor)
                 .map_err(|_| BackendFailureKind::Unavailable)?;
-            Some(private_head_from(template, launching.instance)?)
+            Some(private_head_from(template)?)
         } else {
             None
         };

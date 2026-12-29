@@ -104,6 +104,7 @@ const fn backend_failure_kind(error: &BackendError) -> BackendFailureKind {
         BackendError::UnsupportedHost | BackendError::UnsupportedVersion { .. } => {
             BackendFailureKind::Unsupported
         }
+        BackendError::InstanceInUse { .. } => BackendFailureKind::ResourceConflict,
         BackendError::ImageResolution { .. } => BackendFailureKind::WorkloadRejected,
         BackendError::CleanupFailed { .. } => BackendFailureKind::CleanupFailure,
         BackendError::ManagedExecutionInvalidated { failure, .. }

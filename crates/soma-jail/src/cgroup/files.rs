@@ -55,7 +55,6 @@ pub(super) fn read(root: &Path, file: &'static str) -> Result<String, CgroupErro
 /// directory that later appears under the same name is out of reach.
 #[allow(unsafe_code)]
 fn open_in(dir: BorrowedFd<'_>, file: &str, flags: libc::c_int) -> io::Result<fs::File> {
-    const MODE: libc::c_uint = 0o666;
     let name = CString::new(file).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
     // SAFETY: `dir` is a live borrowed descriptor and `name` is a valid NUL-terminated string
     // that outlives the call; `openat` has no other memory precondition.
@@ -64,7 +63,6 @@ fn open_in(dir: BorrowedFd<'_>, file: &str, flags: libc::c_int) -> io::Result<fs
             dir.as_raw_fd(),
             name.as_ptr(),
             flags | libc::O_CLOEXEC | libc::O_NOFOLLOW,
-            MODE,
         )
     };
     if descriptor < 0 {
@@ -82,9 +80,11 @@ pub(super) fn read_in(dir: BorrowedFd<'_>, file: &str) -> io::Result<String> {
 }
 
 /// Writes one interface file of the leaf behind `dir` in a single write.
+///
+/// Without `O_CREAT`, for which the kernel answers `EACCES` in place of `ENOENT` when it has no
+/// such file, so that a limit it does not know can be told from one it refuses.
 pub(super) fn write_in(dir: BorrowedFd<'_>, file: &str, value: &str) -> io::Result<()> {
-    let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC;
-    open_in(dir, file, flags)?.write_all(value.as_bytes())
+    open_in(dir, file, libc::O_WRONLY | libc::O_TRUNC)?.write_all(value.as_bytes())
 }
 
 /// What the name of a leaf resolves to, compared with the directory its owner holds open.

@@ -68,7 +68,7 @@ impl Compiled {
             rootfs_tar_path: Some(self.archive.display().to_string()),
             rootfs_tar_sha256: Some(self.archive_sha256.clone()),
             vcpus: Some(1),
-            memory_mib: Some(256),
+            memory_mib: Some(128),
             disk_mib: Some(256),
             ..PublishPreparedRequest::default()
         }

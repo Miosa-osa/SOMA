@@ -160,7 +160,7 @@ As first built both were refused as not assigned until the sandbox was relaunche
 
 ### A claim made under another profile
 
-The host names the broker's profile in `SOMA_NETD_UPLINK`, `SOMA_NETD_RESOLVERS` and `SOMA_NETD_HOST_ADDRESSES`, and the broker takes its own from `--uplink`, `--resolver` and `--host-address`.
+The host names the broker's profile in `SOMA_NETD_UPLINK`, `SOMA_NETD_RESOLVERS`, `SOMA_NETD_HOST_ADDRESSES` and `SOMA_NETD_PROTECTED_RANGES`, and the broker takes its own from `--uplink`, `--resolver`, `--host-address` and `--protected-range`.
 The digest of a profile covers every one of these values and their order.
 
 - A claim whose intent was admitted under another profile than the broker serves is refused with `InvalidProfile`, protocol code 2, before it takes a bundle, and `Broker::assign` refuses one too.
@@ -177,6 +177,8 @@ The digest of a profile covers every one of these values and their order.
   The broker wrote its own digest beside the host's intent, and could not read that record again: after its next restart it prepared no bundle, restored no base ruleset and refused the release of that sandbox, until someone deleted the file.
 - The reader of an assignment no longer compares the two digests, so a record written that way is read, reserved and released as any other.
   The digest of the intent itself is still verified.
+- `--protected-range` names one address range that no guest may reach, such as the control plane's, and is given once for each range; `SOMA_NETD_PROTECTED_RANGES` lists the same ranges in the same order, separated by commas.
+  With neither, the profile and its digest are what they were before the option existed.
 - `SOMA_NETD_HOST_ADDRESSES` takes IPv6 addresses as `--host-address` does.
   Before, one such address emptied the host's list, so the host of a broker with an IPv6 host address could never name its profile.
 - A launch that stated no egress, which gets the public internet by default, still starts when its claim is refused, without a network, and its effective network says so.
@@ -327,6 +329,7 @@ A runner create that answers early reports both as that `503`, as it did before.
   This broker writes one too, when a guest restarts itself in a sandbox older than a change of the profile.
 - On a host whose broker has an IPv6 `--host-address`, or whose profiles already differ, `soma-netd` and every host process that launches are upgraded and restarted together, in the order above.
   A host process of an earlier build drops its whole `SOMA_NETD_HOST_ADDRESSES` when one entry is an IPv6 address, so it can never name the profile of such a broker.
+  The same holds for a broker with a `--protected-range`, which a host process of an earlier build does not know.
   Until it is upgraded, and after a rollback of the host processes alone, its launches that ask for a network are refused, and it reports that as `400 workload_rejected` and not as the `503`; those that stated no egress start without a network.
   A machine host of an earlier build that outlives the upgrade is served when its guest restarts itself, as any other sandbox the ledger names.
 - A broker built before this change reads no `.ports` file and prunes nothing.

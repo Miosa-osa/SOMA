@@ -13,7 +13,10 @@ use std::{
 use soma::InstanceId;
 use soma_hostd::FailureCode;
 
-use super::{checkpoint::cloned, scope::release};
+use super::{
+    checkpoint::{self, cloned},
+    scope::release,
+};
 use crate::{
     facade::SandboxFacade,
     owners::{self, Access, Resource, releasing},
@@ -35,6 +38,8 @@ const BUSY: VolumeFailure = VolumeFailure::Refused(FailureCode::VolumeBusy as u1
 /// `after` is left at the last identity looked at, so one the daemon is slow about does not keep
 /// the next sweep from the others.
 pub(crate) fn reconcile<F: SandboxFacade + ?Sized>(facade: &mut F, after: &mut Option<InstanceId>) {
+    // Before any is given back. It also keeps those an earlier build recorded nowhere else.
+    checkpoint::keep_owners(facade);
     let started = Instant::now();
     let Some(owners) = facade.owners() else {
         return;

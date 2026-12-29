@@ -11,8 +11,8 @@ use std::{
 ///
 /// A socket's own read timeout starts again with every byte, so a client that sends one a minute
 /// would keep its thread for as long as it liked. While a deadline is set, each read may only take
-/// what is left of it. With none, each read is bounded by [`super::server::CONNECTION_TIMEOUT`]
-/// alone, which is what an artifact far larger than any request needs.
+/// what is left of it, and never more than [`super::server::CONNECTION_TIMEOUT`], so a client that
+/// goes silent is not waited for until a long deadline.
 #[derive(Debug)]
 pub struct Incoming<'a> {
     stream: &'a TcpStream,
@@ -33,10 +33,9 @@ impl<'a> Incoming<'a> {
         self.stream
     }
 
-    /// Allows everything read from now on `limit` in total, or no total at all.
-    pub fn allow(&self, limit: Option<Duration>) {
-        self.deadline
-            .set(limit.and_then(|limit| Instant::now().checked_add(limit)));
+    /// Allows everything read from now on `limit` in total.
+    pub fn allow(&self, limit: Duration) {
+        self.deadline.set(Instant::now().checked_add(limit));
     }
 }
 
@@ -47,7 +46,8 @@ impl Read for Incoming<'_> {
             Some(deadline) => deadline
                 .checked_duration_since(Instant::now())
                 .filter(|left| !left.is_zero())
-                .ok_or(io::ErrorKind::TimedOut)?,
+                .ok_or(io::ErrorKind::TimedOut)?
+                .min(super::server::CONNECTION_TIMEOUT),
         };
         self.stream.set_read_timeout(Some(wait))?;
         let mut stream = self.stream;
@@ -79,7 +79,7 @@ mod tests {
             }
         });
         let incoming = Incoming::new(&stream);
-        incoming.allow(Some(Duration::from_millis(300)));
+        incoming.allow(Duration::from_millis(300));
 
         let refused = Request::read_head_from(&mut BufReader::new(incoming))
             .expect_err("the request never completes");

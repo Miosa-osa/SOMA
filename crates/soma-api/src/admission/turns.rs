@@ -41,9 +41,10 @@ const ENDINGS_PER_SANDBOX: usize = 2;
 /// The most expired egress windows the runner's sweep closes at once, in any pool.
 const MOST_WINDOW_CLOSERS: usize = 8;
 
-/// How many expired egress windows the runner's sweep may be closing at once. Each close holds
-/// a pooled facade for as long as its machine's host takes to answer, and takes no tenant's
-/// place, so these are facades held beside every tenant's share.
+/// How many expired egress windows the runner's sweep may be closing at once, or how many expired
+/// sandboxes its reaper may be ending. Each holds a pooled facade for as long as its machine's host
+/// takes to answer, and takes no tenant's place, so these are facades held beside every tenant's
+/// share.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WindowClosers {
     /// On the whole runner.
@@ -94,6 +95,7 @@ pub struct TurnAdmission {
     per_tenant: usize,
     endings_per_tenant: usize,
     window_closers: WindowClosers,
+    reapers: WindowClosers,
     in_flight: Arc<Mutex<HashMap<Place, usize>>>,
 }
 
@@ -122,6 +124,8 @@ impl TurnAdmission {
             per_tenant: (workers - workers / 4).max(1),
             endings_per_tenant: (workers / 16).max(1),
             window_closers: WindowClosers::for_workers(workers),
+            // Half the sweep's share, so that both still leave the other tenants a facade.
+            reapers: WindowClosers::for_workers(workers / 2),
             in_flight: Arc::default(),
         }
     }
@@ -130,6 +134,11 @@ impl TurnAdmission {
     #[must_use]
     pub const fn window_closers(&self) -> WindowClosers {
         self.window_closers
+    }
+
+    /// How many expired sandboxes the runner's reaper may hold a facade of this pool for.
+    pub(crate) const fn reapers(&self) -> WindowClosers {
+        self.reapers
     }
 
     /// Takes one place for a request of `tenant` at `instance`, without waiting.
@@ -246,8 +255,11 @@ mod tests {
             assert_eq!(turns.window_closers(), closers);
             let held = turns.per_tenant + 2 * turns.endings_per_tenant + closers.at_once;
             assert!(held <= workers - workers / 16, "{workers}: {held}");
+            let held = held + turns.reapers().at_once;
+            assert!(held < workers || workers < 32, "{workers}: {held}");
         }
         let default = TurnAdmission::default().window_closers();
         assert_eq!((default.at_once, default.per_tenant), (8, 2));
+        assert_eq!(TurnAdmission::default().reapers(), default);
     }
 }

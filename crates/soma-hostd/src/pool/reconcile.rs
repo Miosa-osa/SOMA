@@ -122,6 +122,7 @@ impl<L: WorkerLauncher, R: ResourceBroker> Pool<L, R> {
             .reconcile_gate
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.write_ends();
         let entries = self.ledger().entries()?;
         let boot = self.launcher().boot();
         let mut report = ReconcileReport::default();

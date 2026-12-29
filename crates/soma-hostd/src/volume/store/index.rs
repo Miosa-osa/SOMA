@@ -12,6 +12,8 @@
 //! filesystem worse than it found it. Its waiters have one: they are refused as busy, having
 //! changed nothing, and do not hold a connection each for as long as a tool hangs.
 
+#[cfg(target_os = "linux")]
+use std::sync::Arc;
 use std::{
     collections::BTreeMap,
     ops::{Deref, DerefMut},
@@ -20,7 +22,12 @@ use std::{
     time::Duration,
 };
 
+#[cfg(target_os = "linux")]
+mod transfers;
+
 use super::{DirectoryVolumes, RepairReceipt, VolumeError, VolumeSidecar, serve::refusal};
+#[cfg(target_os = "linux")]
+use crate::OperationId;
 use crate::{InstanceId, VolumeId, volume::tool::no_tool_starting};
 
 /// The longest a request waits for a check of a volume it names, and for its turn at the root's
@@ -36,6 +43,10 @@ pub(super) struct Index {
     /// Each volume a checkpoint is being copied to, with the Instance it is for. It is in the index
     /// only once the copy is whole, which can take minutes and does not need the client any more.
     copies: Vec<(VolumeId, InstanceId)>,
+    /// Each restore whose replacement disk is being copied, which nothing on the volume shows yet.
+    /// One that is settled meanwhile is taken out, and its copy is then thrown away.
+    #[cfg(target_os = "linux")]
+    restores: Vec<Arc<(InstanceId, OperationId)>>,
     /// Whether a request has the turn at the root's room; see [`super::room`].
     pub(super) measuring: bool,
     /// The bytes the copies under way may yet write to the root.
@@ -48,6 +59,8 @@ impl Index {
             volumes,
             checks: Vec::new(),
             copies: Vec::new(),
+            #[cfg(target_os = "linux")]
+            restores: Vec::new(),
             measuring: false,
             promised: 0,
         }
@@ -168,42 +181,7 @@ impl Drop for Check<'_> {
     }
 }
 
-/// One copy of a checkpoint that is being made, until this is dropped.
-#[cfg(target_os = "linux")]
-pub(super) struct Copy<'a> {
-    store: &'a DirectoryVolumes,
-    copy: (VolumeId, InstanceId),
-}
-
-#[cfg(target_os = "linux")]
-impl Drop for Copy<'_> {
-    fn drop(&mut self) {
-        let mut index = self
-            .store
-            .index
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        // A repeated request can be making the same copy.
-        if let Some(made) = index.copies.iter().position(|copy| *copy == self.copy) {
-            index.copies.swap_remove(made);
-        }
-    }
-}
-
 impl DirectoryVolumes {
-    /// Says that a checkpoint is being copied to `volume` for `instance`, before anything is waited
-    /// for, so that nobody is told meanwhile that there will be no such volume.
-    #[cfg(target_os = "linux")]
-    pub(super) fn copying(
-        &self,
-        volume: VolumeId,
-        instance: InstanceId,
-    ) -> Result<Copy<'_>, VolumeError> {
-        let copy = (volume, instance);
-        self.lock_index()?.copies.push(copy);
-        Ok(Copy { store: self, copy })
-    }
-
     /// The index, once none of `volumes` and no volume of one of `instances` is being checked.
     pub(super) fn turn(
         &self,

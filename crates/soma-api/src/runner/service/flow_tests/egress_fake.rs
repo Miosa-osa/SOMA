@@ -1,16 +1,17 @@
-//! The hosts of the sandboxes whose egress the flow double is asked to change.
+//! The hosts of the sandboxes whose egress the flow double is asked to change, or that it is asked
+//! to destroy.
 
 use std::{collections::HashSet, time::Duration};
 
 use super::Engine;
 
-/// Which hosts answer an egress change, and which were asked.
+/// Which hosts answer an egress change or a destroy, and which were asked.
 #[derive(Default)]
 pub(in crate::runner::service) struct EgressHosts {
-    /// The instances whose host does not answer a change for as long as they are listed here,
+    /// The instances whose host does not answer for as long as they are listed here,
     /// as one busy with a command does not.
     pub(in crate::runner::service) silent: HashSet<String>,
-    /// The instance of every change that reached a host, in order.
+    /// The instance of every change and destroy that reached a host, in order.
     pub(in crate::runner::service) asked: Vec<String>,
 }
 

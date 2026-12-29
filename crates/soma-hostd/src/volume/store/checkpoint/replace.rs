@@ -61,7 +61,10 @@ impl DirectoryVolumes {
         archive: impl FnOnce() -> Result<File, VolumeError>,
     ) -> Result<CheckpointVolumeBinding, VolumeError> {
         let fingerprint = self.restore_fingerprint(request)?;
+        // Dropped after the index is let go, once the stage is published or will not be.
+        let restaging = self.restaging(request.checkpoint.source, request.operation)?;
         let state = self.turn(&[request.volume], &[request.checkpoint.source])?;
+        restaging.require_unsettled(&state)?;
         let owner = owned_volume(state.values(), request.checkpoint.source)?.clone();
         if owner.generation != request.checkpoint.generation || owner.volume != request.volume {
             return Err(VolumeError::ChangedIntent);
@@ -106,6 +109,7 @@ impl DirectoryVolumes {
             pending.write(INTENT, &intent.encode())?;
             boot::stamp(&pending)?;
             let state = self.turn(&[request.volume], &[request.checkpoint.source])?;
+            restaging.require_unsettled(&state)?;
             if owned_volume(state.values(), request.checkpoint.source)? != &owner {
                 return Err(VolumeError::ChangedIntent);
             }

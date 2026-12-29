@@ -10,10 +10,21 @@ use super::Sample;
 /// The most released bundles held at once; past it the oldest is given up.
 const MAX_HELD: usize = 4096;
 
+/// How far one bundle's final counters have come.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Carried {
+    /// In no snapshot yet.
+    Never,
+    /// In a snapshot that has not been written, or could not be.
+    Offered,
+    /// In a snapshot a reader could read.
+    Written,
+}
+
 struct Held {
     sample: Sample,
     at: Instant,
-    written: bool,
+    carried: Carried,
 }
 
 /// What was released and not yet carried for the whole retention.
@@ -47,23 +58,38 @@ impl Released {
         self.held.push_back(Held {
             sample,
             at,
-            written: false,
+            carried: Carried::Never,
         });
     }
 
     /// The released bundles the snapshot being written at `now` carries, oldest first.
     ///
-    /// One that has been carried before and was released more than `retention` ago is dropped;
-    /// one never carried is carried however long ago it was released.
+    /// One that was in a written snapshot and was released more than `retention` ago is dropped;
+    /// one that never was is carried however long ago it was released. [`Self::written`] says that
+    /// the snapshot reached its file.
     pub(super) fn due(&mut self, now: Instant, retention: Duration) -> Vec<Sample> {
-        self.held
-            .retain(|held| !held.written || now.saturating_duration_since(held.at) <= retention);
+        self.held.retain(|held| {
+            held.carried != Carried::Written || now.saturating_duration_since(held.at) <= retention
+        });
         self.held
             .iter_mut()
             .map(|held| {
-                held.written = true;
+                if held.carried == Carried::Never {
+                    held.carried = Carried::Offered;
+                }
                 held.sample.clone()
             })
             .collect()
+    }
+
+    /// Records that the snapshot [`Self::due`] last answered for was written.
+    ///
+    /// What was released since then was not in it and is left as it is.
+    pub(super) fn written(&mut self) {
+        for held in &mut self.held {
+            if held.carried == Carried::Offered {
+                held.carried = Carried::Written;
+            }
+        }
     }
 }

@@ -65,7 +65,7 @@ pub(super) fn refusal_for(code: u16) -> ApiError {
         ),
         Some(FailureCode::VolumeEncryption) => conflict(
             "VolumeEncryption",
-            "the volume's data key could not be unsealed",
+            "the volume root is not on the host's encrypted data mount, or its key file failed",
         ),
         Some(FailureCode::VolumeGeometry) => conflict(
             "VolumeGeometry",

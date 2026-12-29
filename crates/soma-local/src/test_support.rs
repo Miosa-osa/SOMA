@@ -4,6 +4,16 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+/// The engine's own test backend, shared whole.
+#[allow(
+    dead_code,
+    unused_imports,
+    unreachable_pub,
+    reason = "the tests of this crate use part of it"
+)]
+#[path = "../../soma/tests/support/mod.rs"]
+pub(crate) mod engine;
+
 static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) struct TempRoot(PathBuf);

@@ -1,7 +1,7 @@
 //! Idempotent release in the specification order.
 //!
-//! Ingress, forwarding, conntrack zone, routes and addresses, veth, TAP, namespace, host
-//! ruleset, reservations, and finally the ledger record; every step reports whether it removed
+//! Ingress, forwarding, conntrack zone, routes and addresses, veth, TAP, host ruleset,
+//! namespace, reservations, and finally the ledger record; every step reports whether it removed
 //! something, found it already absent, or failed, and a final live inspection decides
 //! `complete`.
 //!
@@ -13,6 +13,10 @@
 //! steps still run, so one wedged tool can never leave the namespace, the veth, and the host
 //! ruleset behind. An incomplete release writes no ledger release record, so reconciliation
 //! still owns the remains and a replayed release retries exactly the steps that failed.
+//!
+//! The namespace pin goes after everything that is named by the bundle in the host's own
+//! namespace, because it is what proves to the next start that a bundle no record names is this
+//! broker's. A broker killed before that leaves the pin, and what remains is removed then.
 //!
 //! The ledger record is the last step and counts like the others: a release whose record could
 //! not be written is not complete, and its replay writes it. Exactly one release of an
@@ -62,10 +66,10 @@ pub struct ReleaseEvidence {
     pub veth: StepResult,
     /// The TAP descriptor.
     pub tap: StepResult,
-    /// The namespace pin.
-    pub namespace: StepResult,
     /// The host ruleset.
     pub host_ruleset: StepResult,
+    /// The namespace pin.
+    pub namespace: StepResult,
     /// Whether the ledger holds a release record for the bundle after this release.
     pub ledger: bool,
     /// Whether the final live inspection found no owned resource and every step succeeded,
@@ -236,14 +240,14 @@ pub(crate) fn teardown(
         }
         None => StepResult::Skipped,
     };
+    let host_ruleset = step(&mut failure, || {
+        Ok(removed(nft::delete_table(&names.host_table)?))
+    });
     let namespace = step(&mut failure, || {
         Ok(match NetNamespace::unpin(pin)? {
             Unpinned::Removed => StepResult::Removed,
             Unpinned::AlreadyAbsent => StepResult::AlreadyAbsent,
         })
-    });
-    let host_ruleset = step(&mut failure, || {
-        Ok(removed(nft::delete_table(&names.host_table)?))
     });
     let inspected = step(&mut failure, || {
         Ok(if nothing_remains(names, pin)? {
@@ -260,8 +264,8 @@ pub(crate) fn teardown(
         routes: StepResult::RemovedWithParent,
         veth,
         tap,
-        namespace,
         host_ruleset,
+        namespace,
         ledger: false,
         complete: failure.is_none() && inspected == StepResult::Removed,
         recyclable: false,

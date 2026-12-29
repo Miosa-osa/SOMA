@@ -20,6 +20,8 @@ pub enum CleanupMethod {
     NotApplicable,
     Graceful,
     Forced,
+    /// The guest was asked to leave and the stop was not a clean one: the host had to end the
+    /// machine, or its disk refused writes of the durable volume, which may miss recent data.
     GracefulThenForced,
     Unavailable,
 }

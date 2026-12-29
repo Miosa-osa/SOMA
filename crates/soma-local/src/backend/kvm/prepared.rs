@@ -16,12 +16,14 @@ use soma_generation::{ArtifactDescriptor, GenerationManifest, generation_manifes
 
 mod cache;
 mod entry;
+mod preload;
 mod prune;
 mod publish;
 mod scan;
 
 pub(super) use entry::from_handoff;
 pub(crate) use prune::prune;
+pub(super) use prune::remove_left as remove_left_heads;
 pub(crate) use publish::publish;
 pub(crate) use scan::catalog;
 #[cfg(test)]
@@ -29,7 +31,10 @@ use scan::catalog_in;
 #[cfg(test)]
 #[path = "prepared_catalog_tests.rs"]
 mod catalog_tests;
-pub(super) use scan::{find, preload, store_root};
+pub(super) use preload::preload;
+#[cfg(test)]
+use preload::preload_in;
+pub(super) use scan::{find, store_root};
 
 /// Names the root holding Generations prepared for this host.
 pub(super) const STORE: &str = "SOMA_GENERATION_STORE";
@@ -85,6 +90,16 @@ pub(super) enum PreparedError {
     /// This is kept distinct from [`Self::NotPrepared`] because a damaged entry is an operator
     /// fault on a host that believes it is prepared, not an ordinary miss.
     Damaged,
+}
+
+impl PreparedError {
+    /// Whether one entry of the root is at fault, and the rest of it can still be served.
+    pub(super) const fn is_of_one_entry(&self) -> bool {
+        matches!(
+            self,
+            Self::Ambiguous | Self::Uncertified | Self::Linked | Self::Damaged
+        )
+    }
 }
 
 /// One Generation that a host prepared before any request asked for it.

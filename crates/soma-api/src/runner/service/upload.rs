@@ -171,11 +171,7 @@ impl Hold {
                 let Some(file) = writing.as_mut() else {
                     return Ok(());
                 };
-                file.pending.extend_from_slice(&bytes);
-                while file.pending.len() >= TRANSFER {
-                    file.start_flush(&self.backend, &self.instance_id).await?;
-                }
-                Ok(())
+                file.append(&bytes, &self.backend, &self.instance_id).await
             }
         }
     }
@@ -183,7 +179,13 @@ impl Hold {
     /// Begins the file. A destination that is refused at once is refused before more of the body is
     /// read; one that waits for the sandbox's turn goes on beside the body.
     async fn begin(&self, file: Destination, target: GuestPath) -> Result<Writing, Failed> {
-        let mut writing = Writing::new(file, &self.backend, &self.instance_id, target);
+        let mut writing = Writing::new(
+            file,
+            &self.backend,
+            &self.instance_id,
+            target,
+            self.uploads.another(),
+        );
         writing.settle_within(BEGINS_AT_ONCE).await?;
         Ok(writing)
     }

@@ -62,6 +62,12 @@ fn a_suspension_is_absent_to_another_tenant_and_its_resume_belongs_to_its_own() 
     assert_eq!(status, 201, "{body}");
     let resumed = body["result"]["instance_id"].as_str().expect("an identity");
     assert_eq!(owner_of(&facade, resumed).as_deref(), Some(OWNER));
+
+    // The answer was lost, so it is asked again. "Not found" alone reads as if all were gone.
+    let (status, body) = call(&mut facade, &as_tenant(OWNER, "POST", &resume, ""));
+    assert_eq!(status, 404, "{body}");
+    let said = body["error"]["message"].as_str().expect("a message");
+    assert!(said.contains("may be running"), "{said}");
 }
 
 #[test]

@@ -10,7 +10,7 @@ use soma::{
 
 use crate::{RuntimeFailure, RuntimeFailureKind};
 
-use super::{receipt, terminal_status};
+use super::results::{receipt, terminal_status};
 
 pub(super) fn map_run_failure(failure: &RunFailure) -> RuntimeFailure {
     map_operation_failure(failure, clears_on_its_own)

@@ -15,6 +15,9 @@ pub enum ProcessExit {
     UnsupportedBackend = 78,
     Software = 70,
     GuestTimeout = 124,
+    /// 128 and the signal, as a shell reports a program that a signal ended.
+    Interrupted = 130,
+    Terminated = 143,
 }
 
 impl ProcessExit {
@@ -46,6 +49,8 @@ mod tests {
             ProcessExit::UnsupportedBackend.code(),
             ProcessExit::Software.code(),
             ProcessExit::GuestTimeout.code(),
+            ProcessExit::Interrupted.code(),
+            ProcessExit::Terminated.code(),
         ];
 
         assert_eq!(codes.len(), codes.into_iter().collect::<HashSet<_>>().len());

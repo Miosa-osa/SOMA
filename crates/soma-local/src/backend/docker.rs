@@ -12,7 +12,9 @@ mod resolve;
 mod start;
 mod stop;
 
-use soma::{BackendFailure, BackendFailureKind, BackendKind};
+use std::collections::BTreeMap;
+
+use soma::{BackendFailure, BackendFailureKind, BackendKind, InstanceId};
 
 use super::{LocalFailure, clock::OperationClocks};
 
@@ -24,6 +26,10 @@ pub(crate) use resize::resize_container;
 
 pub(crate) struct DockerBackend {
     clocks: OperationClocks,
+    /// Each Instance whose last launch did not get as far as a started container, with the mark of
+    /// the container it asked for, if it asked for one. What is there under the name can be
+    /// another launch's, and only a container with the mark is released.
+    unstarted: BTreeMap<InstanceId, Option<String>>,
 }
 
 impl DockerBackend {
@@ -31,6 +37,7 @@ impl DockerBackend {
         probe()?;
         Ok(Self {
             clocks: OperationClocks::new(),
+            unstarted: BTreeMap::new(),
         })
     }
 

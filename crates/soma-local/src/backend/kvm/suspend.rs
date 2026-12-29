@@ -57,7 +57,15 @@ impl KvmBackend {
         let Some(live) = self.live_for(instance) else {
             return Err(absent);
         };
-        unless_windowed(live.windowed, || live.held.suspend(staging))
+        let vcpus = live.size().vcpus;
+        unless_windowed(live.windowed, || {
+            // Before the read, which ends the machine. Without it the resume has the CPU the
+            // machine was launched with.
+            if let Err(error) = crate::suspension::note_vcpus(&staging, vcpus) {
+                eprintln!("soma: the CPU of a suspended machine was not noted: {error}");
+            }
+            live.held.suspend(staging)
+        })
     }
 }
 
@@ -74,7 +82,34 @@ fn unless_windowed(
 
 #[cfg(test)]
 mod tests {
-    use super::unless_windowed;
+    use std::ffi::OsStr;
+
+    use soma::InstanceId;
+    use soma_jail::ControlSocket;
+
+    use super::{KvmBackend, unless_windowed};
+    use crate::backend::kvm::{Role, held::Held, jailed::Jailed, lifecycle::Live};
+
+    #[test]
+    fn a_machine_is_read_with_the_cpu_it_was_resized_to_beside_it() {
+        let staging = tempfile::tempdir().expect("staging");
+        let instance = InstanceId::new("c9".repeat(16)).expect("instance");
+        let (supervisor, _far) = ControlSocket::pair().expect("pair");
+        let mut backend = KvmBackend::owned_as(Role::MachineHost, None, Some(OsStr::new("off")))
+            .expect("backend");
+        let held = Held::Jailed(Box::new(Jailed::for_test(supervisor)));
+        let mut live = Live::for_test(&instance, held);
+        (live.vcpus, live.cpu_limit) = (4, 3);
+        backend.live = Some(live);
+
+        // A jailed machine refuses, once it was asked.
+        assert_eq!(
+            backend.suspend_resident(&instance, staging.path().to_path_buf()),
+            Ok(false)
+        );
+        let noted = std::fs::read_to_string(staging.path().join("vcpus"));
+        assert_eq!(noted.expect("noted"), "3");
+    }
 
     #[test]
     fn a_windowed_machine_is_refused_before_it_is_read() {

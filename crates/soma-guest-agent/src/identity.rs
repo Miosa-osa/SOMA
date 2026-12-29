@@ -36,6 +36,13 @@ const MOUNTINFO: &str = "/proc/self/mountinfo";
 const MAX_STACKED_MOUNTS: usize = 16;
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
 
+/// What this machine is known by: its session, and the network and name in its hosts file.
+pub struct Known {
+    pub binding: soma_guest::SessionBinding,
+    pub network: Option<soma_guest::LaunchNetwork>,
+    pub hostname: String,
+}
+
 /// Redacted identity-repair failure.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum IdentityError {
@@ -57,6 +64,14 @@ pub fn hostname(instance: &[u8; 16]) -> String {
         let _ = write!(name, "{byte:02x}");
     }
     name
+}
+
+/// The hostname of a machine that becomes `instance`, having been `parked` with one or not.
+///
+/// A resumed machine keeps its kernel hostname, so its hosts file has to go on naming that one.
+#[must_use]
+pub fn hostname_after(parked: Option<&str>, instance: &[u8; 16]) -> String {
+    parked.map_or_else(|| hostname(instance), str::to_owned)
 }
 
 /// Derives the 32-character machine identity from the Instance identity.

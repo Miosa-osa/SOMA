@@ -1,5 +1,7 @@
 //! A sweep finishes what was interrupted, and one entry it cannot remove keeps no other here.
 
+use std::time::Duration;
+
 use super::*;
 
 /// The first failure ended its step, on every pass, so whatever was listed after it stayed.
@@ -63,4 +65,33 @@ fn a_sweep_finishes_a_destruction_that_got_as_far_as_the_key() {
 
     assert!(!suspensions.root.join(id.hex()).exists());
     assert!(!suspensions.kept_path(id).exists());
+}
+
+/// The first sweep after a boot believed a clock that was not set yet, and a resume asked for
+/// then destroyed the Suspension as well.
+#[test]
+fn a_host_that_just_started_destroys_nothing_by_its_clock() {
+    let root = tempfile::tempdir().expect("root");
+    let id = sealed(root.path(), 1, 2);
+    let interrupted = sealed(root.path(), 2, 2);
+    let suspensions = Suspensions::at(root.path());
+    let keys = suspensions.root.join("records").join("keys");
+    fs::remove_dir_all(keys.join(interrupted.hex())).expect("interrupted");
+
+    suspensions.sweep_on_open(Duration::from_mins(1));
+    let request = resume(id, 'a');
+    let claim = suspensions.claim_for(&request).expect("the resume");
+    assert!(matches!(
+        suspensions.open(&claim, &request),
+        Err(SuspensionFailure::Expired)
+    ));
+    drop(claim);
+
+    assert!(suspensions.holds(id).expect("looked up") && keys.join(id.hex()).exists());
+    assert!(suspensions.kept_path(id).exists());
+    assert!(!suspensions.holds(interrupted).expect("looked up"));
+
+    // A clock that is never set is believed in the end.
+    suspensions.sweep_on_open(Duration::from_mins(10));
+    assert!(!suspensions.holds(id).expect("looked up"));
 }

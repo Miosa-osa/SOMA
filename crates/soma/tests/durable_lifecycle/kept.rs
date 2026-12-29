@@ -7,7 +7,7 @@ use soma::{
 };
 
 use crate::{
-    fixtures::{FailingCasStore, instance, launch_request, operation},
+    fixtures::{FailingCasStore, cut_off, instance, launch_request, operation},
     launching::cleanups,
     settlement::{request, stopped},
     support::{Mode, TestBackend},
@@ -127,13 +127,11 @@ fn a_listing_that_fails_never_ends_an_instance_for_good() {
 #[test]
 fn a_kept_instance_left_launching_over_its_stop_can_be_destroyed() {
     // The launch, the two writes of the stop and the start's own; the fifth would publish it.
-    let store = FailingCasStore::new([5]);
+    let store = FailingCasStore::dying([5]);
     stopped(&store);
     let (backend, calls) = TestBackend::new(Mode::Happy);
     let mut engine = Engine::with_state_store(backend, store);
-    engine
-        .restore_machine(request('3'), &operation('a'))
-        .expect_err("the start is left unfinished");
+    cut_off(|| engine.restore_machine(request('3'), &operation('a')));
     let before = cleanups(&calls);
 
     let kept = engine
@@ -151,13 +149,11 @@ fn a_kept_instance_left_launching_over_its_stop_can_be_destroyed() {
 /// admitted, and the volume of a start that was cut off stayed busy for good.
 #[test]
 fn a_destroy_that_keeps_nothing_settles_the_start_it_ends() {
-    let store = FailingCasStore::new([5]);
+    let store = FailingCasStore::dying([5]);
     stopped(&store);
     let (backend, calls) = TestBackend::new(Mode::VolumeStoreAway);
     let mut engine = Engine::with_state_store(backend, store);
-    engine
-        .restore_machine(request('3'), &operation('a'))
-        .expect_err("the start is left unfinished");
+    cut_off(|| engine.restore_machine(request('3'), &operation('a')));
     let settles = || {
         let calls = calls.lock().expect("calls");
         calls.iter().filter(|call| **call == "settle").count()
@@ -196,13 +192,11 @@ fn a_destroy_that_keeps_nothing_settles_the_start_it_ends() {
 /// it published before the rollback was answered, and the Instance was recorded as destroyed.
 #[test]
 fn what_an_unfinished_start_publishes_before_its_rollback_keeps_the_instance() {
-    let store = FailingCasStore::new([5]);
+    let store = FailingCasStore::dying([5]);
     stopped(&store);
     let (backend, calls) = TestBackend::new(Mode::Happy);
     let mut engine = Engine::with_state_store(backend, store);
-    engine
-        .restore_machine(request('3'), &operation('a'))
-        .expect_err("the start is left unfinished");
+    cut_off(|| engine.restore_machine(request('3'), &operation('a')));
 
     let kept = engine
         .destroy_machine_unless_kept(destroy('5'), || Ok(cleanups(&calls) == 1))
@@ -224,7 +218,7 @@ fn a_kept_instance_left_launching_over_an_imported_recovery_can_be_destroyed() {
     };
     let owner = MachineName::parse("tenant-a").expect("owner");
     // The import's own exchange and the restore's first; the third would publish the machine.
-    let store = FailingCasStore::new([3]);
+    let store = FailingCasStore::dying([3]);
     let (backend, calls) = TestBackend::new(Mode::Happy);
     let mut engine = Engine::with_state_store(backend, store);
     engine
@@ -238,9 +232,7 @@ fn a_kept_instance_left_launching_over_an_imported_recovery_can_be_destroyed() {
         )
         .expect("installs")
         .expect("publishes");
-    engine
-        .restore_machine(request('3'), &operation('a'))
-        .expect_err("the restore is left unfinished");
+    cut_off(|| engine.restore_machine(request('3'), &operation('a')));
 
     // The destroy, its repeat and another destroy: each finds the same record and gets to its end.
     for digit in ['5', '5', '6'] {
@@ -269,12 +261,10 @@ fn a_kept_instance_left_launching_over_an_imported_recovery_can_be_destroyed() {
 /// back, and its destroy forgot the checkpoints that machine had published.
 #[test]
 fn a_kept_instance_left_launching_by_a_create_can_be_destroyed_and_created_again() {
-    let store = FailingCasStore::new([1]);
+    let store = FailingCasStore::dying([1]);
     let (backend, calls) = TestBackend::new(Mode::Happy);
     let mut engine = Engine::with_state_store(backend, store);
-    engine
-        .launch_machine(launch_request(operation('1'), instance()))
-        .expect_err("the create is left unfinished");
+    cut_off(|| engine.launch_machine(launch_request(operation('1'), instance())));
 
     for digit in ['5', '5', '6'] {
         let kept = engine

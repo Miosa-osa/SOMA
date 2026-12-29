@@ -106,12 +106,18 @@ impl BlockDevice {
         Ok(outcome)
     }
 
-    pub(super) fn count(&mut self, status: u8, error: Option<RequestError>) {
-        let slot = match (status, error) {
-            (_, Some(RequestError::UnsupportedType { .. })) => &mut self.counters.unsupported,
-            (_, Some(_)) => &mut self.counters.malformed,
-            (VIRTIO_BLK_S_OK, None) => &mut self.counters.ok,
-            _ => &mut self.counters.io_error,
+    pub(super) fn count(&mut self, status: u8, request: Result<BlockOp, RequestError>) {
+        let slot = match (status, request) {
+            (_, Err(RequestError::UnsupportedType { .. })) => &mut self.counters.unsupported,
+            (_, Err(_)) => &mut self.counters.malformed,
+            (VIRTIO_BLK_S_OK, Ok(_)) => &mut self.counters.ok,
+            (_, Ok(op)) => {
+                // A placeholder holds nothing a guest could lose.
+                if matches!(op, BlockOp::Write { .. } | BlockOp::Flush) && !self.placeholder {
+                    self.counters.lost_writes = self.counters.lost_writes.saturating_add(1);
+                }
+                &mut self.counters.io_error
+            }
         };
         *slot = slot.saturating_add(1);
     }

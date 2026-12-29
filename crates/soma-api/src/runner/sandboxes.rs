@@ -17,6 +17,7 @@ use crate::runner::{
 
 mod records;
 mod reservation;
+mod strays;
 
 pub use records::{Held, TOMBSTONE_RETENTION};
 use records::{Phase, Record};
@@ -36,6 +37,8 @@ pub struct Sandboxes {
     /// The ids the creates of this process reserved lately, oldest first, with when. A recovery
     /// never adopts one: see [`Self::recover`].
     minted: Mutex<VecDeque<(Instant, SandboxId)>>,
+    /// Machines still to be destroyed that have no record: see [`Self::left_running`].
+    strays: Mutex<HashSet<SandboxId>>,
     /// Whether the runner serves with the sandboxes of its previous run still to be recovered.
     pub(in crate::runner) recovering: AtomicBool,
 }
@@ -71,7 +74,8 @@ impl Sandboxes {
     }
 
     /// Reserves an existing durable identity after the authenticated owner takes a slot.
-    /// Returns false if another request already established its registry entry. A ledger
+    /// Returns false if another request already established its registry entry, or the machine
+    /// of an ended one is still to be destroyed. A ledger
     /// entry it had stays until the restore is confirmed. One with none gets it here, as a create
     /// does, so a runner restarted meanwhile has its key, project and lifetime.
     pub(in crate::runner) fn reserve_restore(
@@ -84,7 +88,7 @@ impl Sandboxes {
         let entered = self.ledger.as_ref().is_some_and(|ledger| ledger.names(&id));
         let settled = (!entered).then(|| id.clone());
         let mut records = self.lock();
-        if records.contains_key(&id) {
+        if records.contains_key(&id) || self.is_stray(&id) {
             return false;
         }
         let mut record = Record::new(owner, clock, Phase::Creating);

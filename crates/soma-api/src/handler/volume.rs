@@ -90,6 +90,9 @@ pub(super) fn detach_for_stop<F: SandboxFacade + ?Sized>(
     if !scope::owns(facade, Resource::Volume, &owned.volume, tenant)? {
         return Ok(None);
     }
+    // A start of the same sandbox may have the volume by now. After it the host refuses to detach
+    // what the new machine holds, and until then it would not.
+    let _alone = super::volumes::changing(facade, &owned.volume)?;
     // The detach is keyed by the stop's own operation, so a replayed stop replays the same detach
     // rather than asking the store for a second one under a fresh identity. The fingerprint is
     // derived from the same two values for the same reason: the store refuses a changed intent.

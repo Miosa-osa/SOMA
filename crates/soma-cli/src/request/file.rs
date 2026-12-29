@@ -4,6 +4,8 @@
 //! the sandbox will admit is the guest's decision, taken inside the guest, and a command line
 //! that pre-approved one would be deciding something it cannot see.
 
+use std::io::Read as _;
+
 use soma::{FileMachineRequest, FileOperation, InstanceId};
 
 use crate::cli::{FileArgs, FileCommand, FilePathArgs};
@@ -40,7 +42,7 @@ pub(super) fn prepare(arguments: FileArgs) -> Result<PreparedOperation, RequestE
         }
         FileCommand::Write(arguments) => {
             let path = path(&arguments.target)?;
-            let bytes = read_host_file(&arguments.content_file)?;
+            let bytes = read_host_file(&arguments.content_file, soma::MAX_FILE_BYTES)?;
             (arguments.target, FileOperation::Write { path, bytes })
         }
     };
@@ -80,19 +82,27 @@ fn path(target: &FilePathArgs) -> Result<Vec<u8>, RequestError> {
         .ok_or(RequestError::Path)
 }
 
-/// Reads the host file a write takes its contents from, refusing one this call will not move.
+/// Reads the host file whose bytes a command sends, refusing one of more than `limit` bytes.
 ///
-/// The size is checked before the read rather than after it, so a caller that named a file far
-/// larger than one transfer holds is refused rather than having it read into memory first.
-fn read_host_file(path: &std::path::Path) -> Result<Vec<u8>, RequestError> {
-    let metadata = std::fs::metadata(path).map_err(|_| RequestError::Content)?;
-    if metadata.len() > soma::MAX_FILE_BYTES as u64 {
+/// The size is checked before the read, so a file far larger than one call carries is refused
+/// rather than read into memory first. That size says nothing about a pipe or a device, and a
+/// file can grow, so the read ends one byte past the limit as well. Refusing is then the only
+/// honest answer: a shortened write would put contents in the sandbox that match no file the
+/// caller ever had.
+pub(super) fn read_host_file(
+    path: &std::path::Path,
+    limit: usize,
+) -> Result<Vec<u8>, RequestError> {
+    let file = std::fs::File::open(path).map_err(|_| RequestError::Content)?;
+    let size = file.metadata().map_err(|_| RequestError::Content)?.len();
+    if size > limit as u64 {
         return Err(RequestError::ContentTooLarge);
     }
-    let bytes = std::fs::read(path).map_err(|_| RequestError::Content)?;
-    if bytes.len() > soma::MAX_FILE_BYTES {
-        // The file grew between the two calls. Refusing is the only honest answer: a shortened
-        // write would put contents in the sandbox that match no file the caller ever had.
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| RequestError::Content)?;
+    if bytes.len() > limit {
         return Err(RequestError::ContentTooLarge);
     }
     Ok(bytes)

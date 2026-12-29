@@ -21,11 +21,12 @@ use soma_generation::{
 
 use images::{
     desc, erofs_image, kernel_config, pvh_kernel, root_tree_manifest, snapshot_state, write_blob,
-    write_ext4_blob,
+    write_empty_memory, write_ext4_blob,
 };
 
 const MIB: u64 = 1024 * 1024;
 const OVERLAY_BYTES: u64 = 256 * MIB;
+const MEMORY_BYTES: u64 = 128 * MIB;
 
 pub(super) struct BundleFixture {
     _dir: tempfile::TempDir,
@@ -98,7 +99,7 @@ impl BundleFixture {
         let cand_digest = Sha256Digest::of(&cand_bytes);
         fs::write(bundle_dir.join("candidate.somacan"), &cand_bytes).expect("write cand");
 
-        let mem_desc = desc(&blobs, ArtifactRole::MemorySnapshot, &vec![0x11_u8; 4096]);
+        let mem_desc = write_empty_memory(&blobs, MEMORY_BYTES);
         let ov_desc = desc(&blobs, ArtifactRole::OverlaySnapshot, &vec![0x22_u8; 4096]);
         let st_desc = desc(
             &blobs,
@@ -187,9 +188,9 @@ fn build_manifest(
         device_contract: contracts::device_contract_v1(soma_kvm::DeviceSet::new(true, false)),
         cpu_template: contracts::cpu_template_v1(),
         shape: MachineShapeBinding {
-            memory_bytes: 256 * MIB,
+            memory_bytes: MEMORY_BYTES,
             vcpu_count: 1,
-            memory_slot_layout_version: contracts::memory_slot_layout_version(256 * MIB),
+            memory_slot_layout_version: contracts::memory_slot_layout_version(MEMORY_BYTES),
             launch_page_layout_version: contracts::LAUNCH_PAGE_LAYOUT_VERSION,
             hotplug_bytes: 0,
         },

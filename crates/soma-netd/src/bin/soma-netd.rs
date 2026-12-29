@@ -4,6 +4,7 @@
 //! The socket lives in a directory this broker owns; `--socket-group` names the group that may
 //! reach it, `--lifecycle-uid` names every peer that may claim, activate, and release, and
 //! `--reconcile-uid` names every peer that may reconcile.
+//! `--protected-range` names each address range no guest may reach, such as the control plane's.
 //! Only Linux hosts with `CAP_NET_ADMIN` can run the broker; elsewhere it exits with a typed
 //! message and no side effect.
 
@@ -17,8 +18,8 @@ fn run() -> Result<(), String> {
     };
 
     use soma_netd::{
-        Broker, CleanupGeneration, ConnectPorts, ControlAuthority, InterfaceName, NetworkProfile,
-        SubnetPlan, broker_owner, serve,
+        Broker, Cidr, CleanupGeneration, ConnectPorts, ControlAuthority, InterfaceName,
+        NetworkProfile, SubnetPlan, broker_owner, serve,
     };
 
     let mut socket = PathBuf::from("/run/soma-netd/broker.sock");
@@ -27,6 +28,7 @@ fn run() -> Result<(), String> {
     let mut prepared = 4_usize;
     let mut resolvers = Vec::new();
     let mut host_addresses = Vec::new();
+    let mut protected_ranges = Vec::new();
     let mut generation = 1_u32;
     let mut socket_group = None;
     let mut lifecycle = Vec::new();
@@ -77,6 +79,11 @@ fn run() -> Result<(), String> {
                     .parse::<IpAddr>()
                     .map_err(|_| "--host-address must be an IP address")?,
             ),
+            "--protected-range" => protected_ranges.push(
+                value()?
+                    .parse::<Cidr>()
+                    .map_err(|_| "--protected-range must be ADDRESS/LENGTH or an IP address")?,
+            ),
             _ => return Err(format!("unknown argument {flag}")),
         }
     }
@@ -90,7 +97,7 @@ fn run() -> Result<(), String> {
         SubnetPlan::new(Ipv4Addr::new(10, 201, 0, 0), 16).map_err(|error| error.to_string())?,
         resolvers,
         &host_addresses,
-        &[],
+        &protected_ranges,
     )
     .map_err(|error| error.to_string())?;
     let generation = CleanupGeneration::new(generation).map_err(|error| error.to_string())?;

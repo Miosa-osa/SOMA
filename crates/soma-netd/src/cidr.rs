@@ -3,6 +3,7 @@
 use std::{
     fmt,
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    str::FromStr,
 };
 
 use crate::Error;
@@ -120,6 +121,25 @@ impl fmt::Display for Cidr {
     }
 }
 
+impl FromStr for Cidr {
+    type Err = Error;
+
+    /// Reads `ADDRESS/LENGTH`, clearing host bits, or one address alone.
+    fn from_str(text: &str) -> Result<Self, Error> {
+        let invalid = |_| Error::InvalidProfile("address range");
+        let Some((address, length)) = text.split_once('/') else {
+            return text.parse().map(Self::host).map_err(invalid);
+        };
+        let length = length
+            .parse()
+            .map_err(|_| Error::InvalidProfile("prefix length"))?;
+        match address.parse().map_err(invalid)? {
+            IpAddr::V4(address) => Self::v4(address, length),
+            IpAddr::V6(address) => Self::v6(address, length),
+        }
+    }
+}
+
 const fn mask4(length: u8) -> u32 {
     if length == 0 {
         0
@@ -160,6 +180,18 @@ mod tests {
             Cidr::v4(Ipv4Addr::LOCALHOST, 0).expect("any").to_string(),
             { "0.0.0.0/0" }
         );
+        for (text, range) in [
+            ("198.51.100.7/24", Some("198.51.100.0/24")),
+            ("2001:db8::1/32", Some("2001:db8::/32")),
+            ("203.0.113.1", Some("203.0.113.1/32")),
+            ("198.51.100.0/33", None),
+            ("198.51.100.0/", None),
+            ("198.51.100/24", None),
+            ("", None),
+        ] {
+            let read = text.parse::<Cidr>().ok().map(|cidr| cidr.to_string());
+            assert_eq!(read.as_deref(), range, "{text}");
+        }
         let mut bytes = Vec::new();
         Cidr::host(IpAddr::V4(Ipv4Addr::new(1, 2, 3, 4))).encode(&mut bytes);
         assert_eq!(bytes.len(), 18);

@@ -18,7 +18,7 @@ use std::{
 static STARTING: Mutex<()> = Mutex::new(());
 
 /// Waits out a tool that is being started, and keeps others from starting while it is held.
-pub(super) fn no_tool_starting() -> MutexGuard<'static, ()> {
+pub(crate) fn no_tool_starting() -> MutexGuard<'static, ()> {
     STARTING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -121,7 +121,12 @@ mod tests {
         let checked = VolumeId::new([9; 16]).expect("nonzero");
         let directory = tempfile::tempdir().expect("temp dir");
         let file = directory.path().join("volume.img");
-        let tools = Ext4::at("/bin/true", "/bin/true");
+        let ok = if std::path::Path::new("/bin/true").exists() {
+            "/bin/true"
+        } else {
+            "/usr/bin/true"
+        };
+        let tools = Ext4::at(ok, ok);
         let mut image = vec![0_u8; 4096];
         image[1024 + 0x38..1024 + 0x3a].copy_from_slice(&[0x53, 0xef]);
         // What `mkfs.ext4` sets: filetype, extents, 64bit, flex_bg and the checksum seed.

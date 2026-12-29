@@ -29,6 +29,40 @@ impl LocalRuntime {
         }
     }
 
+    /// Records beside every kept checkpoint that has no tenant the one `owner` names for its
+    /// Instance, so that it is known after a reboot has cleared the state root.
+    pub fn record_checkpoint_tenants(&self, owner: &dyn Fn(&soma::InstanceId) -> Option<String>) {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if self.host_directory.is_some() {
+            crate::backend::record_tenants(owner);
+        }
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        let _ = (self, owner);
+    }
+
+    /// The one tenant recorded beside every checkpoint this host keeps of `instance`, if any.
+    ///
+    /// # Errors
+    ///
+    /// Returns the storage failure when the store cannot be read.
+    pub fn checkpoint_tenant(
+        &self,
+        instance: &soma::InstanceId,
+    ) -> Result<Option<String>, crate::CheckpointFailure> {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            if self.host_directory.is_none() {
+                return Ok(None);
+            }
+            crate::backend::tenant_of(instance)
+        }
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        {
+            let _ = (self, instance);
+            Ok(None)
+        }
+    }
+
     /// Finishes every discard of `instance` that retired its publication and did not remove it.
     ///
     /// No listing shows a retired publication, so a caller that must know an Instance left

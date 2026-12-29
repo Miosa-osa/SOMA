@@ -48,8 +48,8 @@ pub struct ReleaseEvidence {
     pub released: ResourceRelease,
     /// Whether the ledger recorded the end of the worker.
     ///
-    /// When it did not, a later start may still find the worker open and take its Instance for a
-    /// running one.
+    /// When it did not, the pool tries again with its next requests. A start before one of them
+    /// worked may still find the worker open and take its Instance for a running one.
     pub ledger: bool,
 }
 

@@ -1,7 +1,7 @@
 use soma::{
     DestroyMachineRequest, ExecuteMachineRequest, ExecutionReceipt, FileMachineRequest,
-    InspectMachineRequest, LaunchMachineRequest, MachineListing, ManagedFailure, ManagedStateError,
-    PtyMachineRequest, StopMachineRequest,
+    InspectMachineRequest, LaunchMachineRequest, MachineListing, ManagedFailure, PtyMachineRequest,
+    StopMachineRequest,
 };
 use soma_local::{LocalFailure, LocalRuntime, LocalRuntimeConfig};
 
@@ -184,22 +184,13 @@ impl SandboxFacade for LocalFacade {
         self.runtime.list_machines_reporting_unreadable()
     }
 
-    /// Reads the one record, so a create does not pay for a listing of the whole host.
+    /// Reads the one record and asks no machine, so a create does not pay for a listing of the
+    /// whole host, and a busy sandbox does not keep its caller waiting.
     ///
     /// A record of a destroyed sandbox or a failed launch holds no sandbox, and a new create may
     /// replace it, so it reads as not held.
     fn holds(&mut self, instance_id: &soma::InstanceId) -> Result<bool, ManagedFailure> {
-        let operation = soma::OperationId::new(uuid::Uuid::new_v4().simple().to_string())
-            .map_err(|_| ManagedFailure::State(ManagedStateError::OperationConflict))?;
-        let read = self
-            .runtime
-            .inspect_machine(InspectMachineRequest::new(operation, instance_id.clone()));
-        match read {
-            Err(ManagedFailure::State(ManagedStateError::MachineNotFound)) => Ok(false),
-            Err(failure @ ManagedFailure::StateStore(_)) => Err(failure),
-            // Any other refusal is about a sandbox whose record is there.
-            Ok(_) | Err(_) => Ok(true),
-        }
+        self.runtime.holds_machine(instance_id)
     }
 
     fn has_record(&mut self, instance_id: &soma::InstanceId) -> Result<bool, ManagedFailure> {

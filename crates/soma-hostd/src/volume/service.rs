@@ -270,7 +270,8 @@ pub trait VolumeStore {
 
     /// Destroys the volume file and its data key, for the Instance the volume is bound to.
     ///
-    /// A destroy erases the data, so `instance` must be the one the volume's record names.
+    /// The data cannot be had back, so `instance` must be the one the volume's record names. Its
+    /// blocks are freed and not overwritten; only the host's encrypted data mount protects them.
     /// A volume that is already gone is destroyed for any Instance, because nothing is left to
     /// protect and a replay after a lost answer must succeed.
     ///

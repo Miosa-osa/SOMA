@@ -42,12 +42,21 @@ The code is in `crates/soma-api/src/runner/service/create/`, and the line has th
 - A client that goes away while the launch of such a create is under way leaves no sandbox: the machine is taken down when it comes up, and the line has status 503.
   Its place under its tenant's concurrent share is given back when the launch has ended and the machine has been asked to end.
   As this was first written, the place came back as the client left while the launch went on, so a tenant that reset its creates had more machines building at once than its share.
-  The machine is asked to end once.
-  When that destroy fails, the runner writes it to its log and asks no more: the machine runs on, in no listing and counted against no tenant, until its host has been idle for 30 minutes, or until a restarted runner recovers it under its tenant.
+  When that destroy fails, the runner writes it to its log and every later sweep asks again: until one succeeds the machine is in no listing and counted against no tenant, and a restarted runner recovers it under its tenant.
+  As first built it was asked to end once and left for its host to end after 30 idle minutes, which a machine of the runner no longer is ([ADR 0102](0102-required-preparation-refusals-and-keep-alive-on-relaunch.md)).
 - A create sent with `wait_ready` false waits only for its launch to begin, and a client that goes away in that wait leaves a sandbox, so the line has status 201 unless the launch could not begin.
 
 Before, none of these wrote a line, so a sandbox could be used and ended with no `create` in the journal.
-A fork and a restore write no line, whether or not they are answered.
+
+A fork that makes a sandbox writes a `create` line for it with status 201, whether or not it is answered.
+As this was first written a fork wrote none, so a forked sandbox ran uncounted.
+The same fork sent again while the runner holds that sandbox writes no second line, and a restore writes none.
+
+### What a create line says of the size
+
+A `create` line that got as far as a launch carries `cpu_count`, `memory_mb` and `disk_mb`, the size the launch asked for.
+A line without them is from an earlier build or a create refused before that, and a reader charges it as it did before.
+A later resize, pause or resume is on no line: a new `kind` can only be written once the control plane is known to accept it, because a line it cannot store stops the lines behind it.
 
 ### Which journal the shipper sends first
 
@@ -117,7 +126,7 @@ These are the places that hold bytes whose number a client chooses, and what bou
 | An HTTP/3 frame other than DATA | 16 KiB, one for each stream, within the stream limits |
 | A body read whole | 256 MiB for all tenants and 64 MiB for one, charged as it arrives |
 | That body as a JSON document | 16,384 values and the length of its text, for as long as it is being read |
-| A streamed upload | 64 pieces waiting, less than one delimiter or one header block of 16 KiB in the multipart reader, and one transfer of 4 MiB, for each call that holds a place |
+| A streamed upload | 256 MiB for all tenants and 64 MiB for one, in a budget of its own, charged as it arrives; beyond that four pieces, and less than one delimiter or one header block of 16 KiB in the multipart reader, for each call that holds a place |
 | An answer that is ready, until the transport has let it go | its tenant's two shares of 128 MiB of unread answers, below |
 | The pieces of a download and the frames of a forwarded answer | the share its answer counts in, half of which they may read ahead into, and 256 KiB for each stream beyond that |
 | The events of a command stream | the same, with 4 MiB for each stream beyond that |
@@ -126,6 +135,11 @@ These are the places that hold bytes whose number a client chooses, and what bou
 | Bytes `hyper` has copied to write them | about 64 KiB and one piece of 64 KiB for an HTTP/1.1 connection |
 | Unread bytes of a forwarded answer on the link to its owner | the window of that link, below |
 | A tunnel | one buffer of a fixed size for each direction, on the connection it took over, within the tunnels its sandbox may have |
+
+An upload that finds no room in that budget is not refused.
+The runner reads no further into it until the piece before has reached the guest, and writes what it has instead of gathering 4 MiB, so it goes on more slowly whatever the tenant's other uploads hold.
+A piece is one frame of the transport, up to 256 KiB over HTTP/2.
+As first built an upload was bounded only for itself, by 64 pieces and two transfers, so one tenant with 384 of them could have made the runner hold about 9 GiB; that figure is calculated and was not measured.
 
 The connections themselves are bounded for the process and for one address, and the streams for one connection.
 The windows are therefore a bound for each connection and not for a tenant: 256 connections from one address with an admitted key may have 8 MiB each on the way, and 256 without a key 256 KiB each over HTTP/3 and 8 MiB each over HTTP/2.
@@ -416,6 +430,8 @@ The authors of the changes reported these tests as passing against a fake facade
   `key_follow_tests.rs` and `feed_tests.rs` beside it cover the cases one at a time, tenant policies and endless lines included.
   All of these run against the key table and with no control plane, and the wait between connections has no test.
 - `one_tenant_cannot_take_the_budget_from_the_others` and `the_whole_budget_binds_whatever_the_shares_say` cover the body budget.
+- `many_waiting_uploads_of_one_tenant_are_read_no_further_than_its_share` in `crates/soma-api/tests/runner/upload_behind_command.rs` counts what twelve clients hand over while the sandbox is busy, over TLS and HTTP/2 against a fake guest, and then checks every file; it failed with 292 MiB read before uploads had a budget.
+  The memory of the process was not measured, and the budget over HTTP/3 and for a multipart upload has no test of its own.
 - `a_command_the_owner_took_and_never_answered_is_not_sent_to_the_owner_again` in `crates/soma-api/tests/runner/forward_unanswered.rs` covers the forward, against an owner on mTLS and HTTP/2 that counts the request and resets its stream.
 
 - `answers_nobody_reads_neither_starve_nor_cut_the_others`, `answers_given_up_do_not_cut_the_others` and `an_answer_nobody_reads_is_given_up_at_the_owner_and_cut_short_here` in `crates/soma-api/src/runner/peers/relay_tests.rs` cover the unread and the cancelled answers over mTLS and HTTP/2 on loopback, against an owner that never stops producing.

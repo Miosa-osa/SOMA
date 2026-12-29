@@ -5,7 +5,7 @@ use soma::{Engine, ManagedFailure, ManagedStateError, StopMachineRequest};
 
 use crate::{
     fixtures::{
-        COMMAND_END, FailingCasStore, execute_request, instance, launch_request, operation,
+        COMMAND_END, FailingCasStore, cut_off, execute_request, instance, launch_request, operation,
     },
     support::{Mode, TestBackend},
 };
@@ -15,13 +15,9 @@ use crate::{
 #[test]
 fn a_launch_left_launching_can_be_destroyed_and_created_again() {
     let (backend, calls) = TestBackend::new(Mode::Happy);
-    let store = FailingCasStore::new([1]);
+    let store = FailingCasStore::dying([1]);
     let mut first = Engine::with_state_store(backend.clone(), store.clone());
-    assert!(
-        first
-            .launch_machine(launch_request(operation('1'), instance()))
-            .is_err()
-    );
+    cut_off(|| first.launch_machine(launch_request(operation('1'), instance())));
     drop(first);
 
     let mut restarted = Engine::with_state_store(backend, store);

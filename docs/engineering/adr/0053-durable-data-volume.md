@@ -78,6 +78,8 @@ A block device that exists in the Generation but was never mounted when the snap
    A daemon started with it set refuses to start while the volume root is not on that mount; without it the daemon starts and refuses the volume operations that need the mount.
    Of mounts stacked on one mount point the newest decides, because it is the one a write reaches; as first built the oldest did.
    A mount made over a parent of the volume root after the volume's own mount is still not seen.
+   That mount is all that encrypts a volume: a data key is made for each volume and removed with it, but no volume data is encrypted with it.
+   So a destroy unlinks the file and frees its blocks, and removing the key is no proof that the data was erased.
    The host key file gets its name only once it is whole on the disk, so a failed write leaves no short key that refuses every later volume.
    A key file that is there and is not one key long is refused and never replaced.
    A clone or an import whose last record was torn by a failed write writes that record again when it is repeated; as first built every repeat failed.

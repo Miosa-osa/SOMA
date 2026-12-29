@@ -7,6 +7,7 @@ mod clock;
 mod docker;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod kvm;
+mod launch_mark;
 mod launch_refusal;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod macos;
@@ -33,8 +34,8 @@ pub(crate) use kvm::{
 };
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use kvm::{
-    discard_checkpoint, finish_discards, has_published, import_cold_workspace, install_import,
-    open_export, published_receipts, sweep_captures, verify_import,
+    discard_checkpoint, finish_discards, has_published, import_cold_workspace, open_export,
+    published_receipts, record_tenants, sweep_captures, tenant_of, verify_import,
 };
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use kvm::{

@@ -28,6 +28,8 @@ mod resume;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod seal;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod size;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod store;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod sweep;
@@ -37,6 +39,7 @@ mod tests;
 pub(crate) use {
     custody::Mark,
     ready::not_suspended,
+    size::note as note_vcpus,
     store::{Suspensions, now_unix, suspension_id},
     sweep::begin as begin_sweeping,
 };
@@ -92,7 +95,7 @@ pub enum SuspensionFailure {
     Managed(ManagedFailure),
     /// No Suspension of that identity is held here.
     Unknown,
-    /// The Suspension expired and has been destroyed.
+    /// The Suspension expired. The sweep destroys it if it is still here.
     Expired,
     /// The Suspension was taken under another processor profile: on another processor, or on this
     /// one before a kernel or microcode update changed what it reports.

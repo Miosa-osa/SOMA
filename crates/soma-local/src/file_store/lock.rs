@@ -45,6 +45,19 @@ pub(crate) fn restore_lease(
     }
 }
 
+/// Holds the published checkpoints of `instance` until the returned file is closed, waiting for
+/// whoever holds them. Instances share 4,096 files, as they do for the restore lease.
+pub(crate) fn publication_lock(
+    state_root: &Path,
+    instance: &soma::InstanceId,
+) -> Result<File, StateStoreFailure> {
+    let shard = &instance.as_str()[..3];
+    let locks = state_root.join(super::layout::LOCK_DIRECTORY);
+    let file = open_lock(&locks.join(format!("publication-{shard}.lock")))?;
+    file.lock().map_err(|_| unavailable())?;
+    Ok(file)
+}
+
 pub(super) fn open_lock(path: &Path) -> Result<File, StateStoreFailure> {
     reject_unsafe_existing_file(path)?;
     let mut options = OpenOptions::new();

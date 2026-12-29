@@ -9,8 +9,14 @@ cannot do yet.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .envelope import ExecResult
+
 __all__ = [
     "BackendUnavailable",
+    "FilesystemRefused",
     "GuestTimeout",
     "NotSupportedYet",
     "OutputLimitExceeded",
@@ -46,7 +52,11 @@ class ProtocolError(SomaError):
 
 
 class SomaCliError(SomaError):
-    """A failure the CLI reported inside its envelope."""
+    """A failure the CLI reported inside its envelope.
+
+    `result` is what a guest command printed before it failed, for a failure
+    that reports it, such as a timeout or a reached output allowance.
+    """
 
     def __init__(
         self,
@@ -56,6 +66,7 @@ class SomaCliError(SomaError):
         retryable: bool = False,
         exit_code: int | None = None,
         receipt: dict[str, object] | None = None,
+        result: ExecResult | None = None,
     ) -> None:
         super().__init__(f"{code}: {message}")
         self.code = code
@@ -63,6 +74,7 @@ class SomaCliError(SomaError):
         self.retryable = retryable
         self.exit_code = exit_code
         self.receipt = receipt
+        self.result = result
 
 
 class SandboxNotFound(SomaCliError):
@@ -79,6 +91,18 @@ class GuestTimeout(SomaCliError):
 
 class OutputLimitExceeded(SomaCliError):
     """The guest produced more output than the declared allowance."""
+
+
+class FilesystemRefused(SomaCliError):
+    """The guest declined a filesystem operation.
+
+    `refusal` is its reason, for example `not_found`, `denied`, `wrong_kind`,
+    `not_empty` or `too_large`.
+    """
+
+    def __init__(self, code: str, message: str, *, refusal: str) -> None:
+        super().__init__(code, message)
+        self.refusal = refusal
 
 
 class BackendUnavailable(SomaCliError):

@@ -73,12 +73,9 @@ impl Hold {
             if total > MAX_UPLOAD_FILE_BYTES {
                 return Err(Failed::Refused(too_large()));
             }
-            writing.pending.extend_from_slice(&chunk);
-            while writing.pending.len() >= TRANSFER {
-                writing
-                    .start_flush(&self.backend, &self.instance_id)
-                    .await?;
-            }
+            writing
+                .append(&chunk, &self.backend, &self.instance_id)
+                .await?;
         }
         Ok(())
     }
@@ -88,12 +85,9 @@ impl Hold {
             return Err(Failed::Refused(too_large()));
         }
         for slice in bytes.chunks(TRANSFER) {
-            writing.pending.extend_from_slice(slice);
-            while writing.pending.len() >= TRANSFER {
-                writing
-                    .start_flush(&self.backend, &self.instance_id)
-                    .await?;
-            }
+            writing
+                .append(slice, &self.backend, &self.instance_id)
+                .await?;
         }
         Ok(())
     }

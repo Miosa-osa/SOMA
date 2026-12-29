@@ -18,8 +18,8 @@ use crate::volume::AttachRequest;
 ///
 /// # Errors
 ///
-/// Returns `Busy` for a volume of another tenant, whichever Instance the request names, or the
-/// refusal of [`require_released`].
+/// Returns `Busy` for a volume of another tenant, whichever Instance the request names, the
+/// refusal of [`require_released`], or `Geometry` when a new Instance asks for a larger volume.
 pub(in crate::volume::store) fn current(
     existing: Option<&VolumeSidecar>,
     request: &AttachRequest,
@@ -37,6 +37,12 @@ pub(in crate::volume::store) fn current(
         return Ok(Some(existing.clone()));
     }
     require_released(path)?;
+    // A volume is never resized, so the new Instance would not get the disk it asks for.
+    if request.size_class_gib > existing.size_class_gib {
+        return Err(VolumeError::Geometry(
+            "the requested class is above the volume's own",
+        ));
+    }
     Ok(Some(VolumeSidecar {
         instance: request.instance,
         ..existing.clone()

@@ -13,13 +13,15 @@ use crate::{
         keys::Principal,
         principal::Placement,
         public_wire::PlatformError,
-        sandboxes::{Owner, Reach, Reservation, Unavailable},
+        sandboxes::{Owner, Reach, Reservation, Sandboxes, Unavailable},
     },
 };
 
 use super::{
-    Runner, RunnerResponse, TENANT_LABEL_PREFIX, Timing, checkpoint::RetainedCheckpoint,
-    create::abandoned_launch, forward,
+    Runner, RunnerResponse, TENANT_LABEL_PREFIX, Timing,
+    checkpoint::RetainedCheckpoint,
+    forward,
+    strays::{abandoned_launch, unrecorded_failure},
 };
 
 impl Runner {
@@ -80,17 +82,7 @@ impl Runner {
                     return RunnerResponse::refusal(429, "rate_limited");
                 }
                 let owner = readmitted(principal, placed);
-                // The same lifetime a create that names no timeout gets: the tenant's default
-                // as a deadline, under the tenant's cap.
-                let lifetime = Lifetime::for_create(
-                    principal
-                        .tenant
-                        .policy
-                        .default_timeout_seconds
-                        .unwrap_or(self.config.launch.default_timeout_seconds),
-                    None,
-                    principal.tenant.policy.max_lifetime_seconds,
-                );
+                let lifetime = self.readmitted_lifetime(principal);
                 if !self
                     .sandboxes
                     .reserve_restore(id.clone(), owner.clone(), lifetime)
@@ -109,14 +101,19 @@ impl Runner {
         let body = body.to_vec();
         let result = backend
             .call(move |facade| {
-                let response = checkpoint::restore_as(facade, instance, &body, label, |stated| {
-                    image.clone().unwrap_or(stated)
-                });
+                let response = checkpoint::restore_as(
+                    facade,
+                    instance,
+                    &body,
+                    label,
+                    |stated| image.clone().unwrap_or(stated),
+                    unrecorded_failure(&registry, &id, reservation.is_some()),
+                );
                 if response.status == 200 {
                     if let Some(reserved) = reservation {
                         reserved.confirm();
                     } else if !registry.stands(&id) {
-                        return destroyed_meanwhile(facade, &id);
+                        return destroyed_meanwhile(facade, &registry, &id);
                     }
                     if let Some(image) = image.and_then(|image| OciImage::parse(image).ok()) {
                         registry.launched_from(&id, image);
@@ -136,6 +133,19 @@ impl Runner {
 }
 
 impl Runner {
+    /// The lifetime of a sandbox that a restore or a fork records for `principal`: the one a
+    /// create that names no timeout gets, the tenant's default as a deadline, under its cap.
+    pub(super) fn readmitted_lifetime(&self, principal: &Principal) -> Lifetime {
+        let policy = &principal.tenant.policy;
+        Lifetime::for_create(
+            policy
+                .default_timeout_seconds
+                .unwrap_or(self.config.launch.default_timeout_seconds),
+            None,
+            policy.max_lifetime_seconds,
+        )
+    }
+
     /// Where a call is recorded (its project, and the scope entry it is confined to) when it reaches the durable state of `instance` without
     /// holding its record, as a fork from it or a restore of it does.
     ///
@@ -181,9 +191,10 @@ impl Runner {
 /// finished while it waited for its turn, and answers that the sandbox is gone.
 pub(super) fn destroyed_meanwhile(
     facade: &mut dyn crate::facade::SandboxFacade,
+    sandboxes: &Sandboxes,
     id: &SandboxId,
 ) -> Response {
-    abandoned_launch(facade, id);
+    abandoned_launch(facade, sandboxes, id);
     let gone = PlatformError::sandbox_not_found();
     Response::new(gone.status, gone.body())
 }
