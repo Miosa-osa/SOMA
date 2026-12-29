@@ -5,6 +5,9 @@ use crate::{
 };
 
 pub(super) mod cloned;
+pub(super) mod kept;
+#[cfg(test)]
+pub(crate) use kept::TenantRequestBody;
 mod launched;
 mod published;
 pub(crate) mod refusal;
@@ -14,17 +17,23 @@ pub(super) use published::{keep_owners, kept_for, list, own_again};
 #[serde(deny_unknown_fields)]
 pub(crate) struct CheckpointBody {
     operation_id: OperationId,
+    tenant_request: Option<kept::TenantRequestBody>,
 }
 
 pub(super) fn serve<F: SandboxFacade + ?Sized>(
     facade: &mut F,
     instance: &InstanceId,
     body: &[u8],
+    tenant: &crate::tenant::TenantId,
 ) -> Result<Response, ApiError> {
     let body: CheckpointBody = super::parse(body)?;
-    let receipt = facade
-        .checkpoint(instance, &body.operation_id)
-        .map_err(refusal::capture)?;
+    let operation = &body.operation_id;
+    let receipt = match &body.tenant_request {
+        Some(request) => kept::capture(facade, instance, operation, request, tenant)?,
+        None => facade
+            .checkpoint(instance, operation)
+            .map_err(refusal::capture)?,
+    };
     keep_owners(facade);
     Ok(super::success(200, "sandbox.checkpoint", &receipt, None))
 }

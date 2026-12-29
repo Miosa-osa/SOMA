@@ -295,3 +295,4 @@ mod kept;
 mod publication;
 mod published;
 mod suspension;
+mod tenant_checkpoints;

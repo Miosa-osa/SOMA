@@ -75,6 +75,7 @@ const fn counted(route: &Route) -> Counted<'_> {
         Route::Network(_, NetworkRoute::Read)
         | Route::ListSandboxes
         | Route::ListCheckpoints(_)
+        | Route::KeptCheckpoints
         | Route::DiscardCheckpoint(_)
         | Route::DestroySuspension(_)
         // Served without a facade.

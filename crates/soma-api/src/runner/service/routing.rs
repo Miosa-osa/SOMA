@@ -17,6 +17,8 @@ pub(super) enum Route<'a> {
     Resume(&'a str),
     /// `POST /api/v1/sandboxes/{id}/checkpoints`: capture a sandbox checkpoint.
     Checkpoint(&'a str),
+    /// `GET /api/v1/checkpoints`: what the caller's tenant keeps on this runner's host.
+    ListCheckpoints,
     /// `DELETE /api/v1/checkpoints/{checkpoint_id}`: discard a retained checkpoint.
     DeleteCheckpoint(&'a str),
     /// `DELETE /api/v1/sandboxes/{id}/checkpoints/{checkpoint_id}`: discard a sandbox checkpoint.
@@ -78,6 +80,7 @@ impl<'a> Route<'a> {
             Self::Health
             | Self::Create
             | Self::List
+            | Self::ListCheckpoints
             | Self::DeleteCheckpoint(_)
             | Self::NotFound => None,
         }
@@ -91,6 +94,9 @@ pub(super) fn route<'a>(method: &http::Method, path: &'a str) -> Route<'a> {
         } else {
             Route::NotFound
         };
+    }
+    if path == "/api/v1/checkpoints" && method == http::Method::GET {
+        return Route::ListCheckpoints;
     }
     if let Some(rest) = path.strip_prefix("/api/v1/checkpoints/") {
         return if method == http::Method::DELETE && !rest.is_empty() && !rest.contains('/') {

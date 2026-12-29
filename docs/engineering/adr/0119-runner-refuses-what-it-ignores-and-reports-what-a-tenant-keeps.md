@@ -23,3 +23,49 @@ The caller found out later, for example when a command ran in another folder tha
 
 A caller that sent one of these fields with a value and never noticed that it had no effect is now refused.
 Accepted fields that say who creates the sandbox or where it is recorded, such as `external_id`, are not part of this decision and are still ignored.
+
+## A limit on the checkpoints a tenant asked for
+
+### Context
+
+A tenant could keep as many checkpoints as the disk of a host had room for, and nothing listed them with their sizes.
+One tenant could therefore fill the checkpoint store that every tenant of the host shares.
+
+### Decision
+
+- The limits are a number of checkpoints and a number of bytes on disk, for one tenant on one host.
+  They arrive with the other plan limits: in the feed's `tenant_policy` for the public runner, and in the capture request for the loopback API.
+  SOMA holds no default, and enforces none that was not sent.
+- Only a checkpoint the tenant asked for counts.
+  The runner's checkpoint route is always the tenant's; the loopback route says so with `tenant_request`.
+- What was asked for is an extended attribute of the published directory, `user.soma.requested`, beside the tenant that [ADR 0093](0093-recorded-launch-shape-and-honest-checkpoint-lifecycle.md) keeps there.
+  The receipt is unchanged, because it is covered by a digest and older builds refuse one with a field they do not know.
+- A checkpoint is refused before the guest is touched when the tenant is at a limit.
+  Otherwise it is captured, measured, and then marked or removed under the lock of the checkpoint root, so two captures cannot both take the last place.
+- A capture whose process ends between publication and the mark leaves a checkpoint that does not count.
+  Sending its `operation_id` again settles it.
+
+### Consequences
+
+Checkpoints captured before this change have no mark and never count, so no tenant is over a limit on the day it is introduced.
+A capture that is refused for its size has paused its guest for as long as a capture does.
+On a store that keeps no extended attributes a capture with a limit is refused as `checkpoint_storage_unavailable`, and one without a limit works as before.
+
+## The disk space a checkpoint takes
+
+### Context
+
+A receipt states the full length of each file of a checkpoint.
+Memory files have holes, and the disks are clones that share blocks with each other, so the sum of those lengths is far more than what the checkpoints take.
+
+### Decision
+
+- The size reported is the blocks allocated to the files of a checkpoint, less those an older checkpoint of the same tenant already holds.
+  The filesystem names the place of each shared extent, so the overlap is exact and not an estimate.
+- Blocks shared with something that is no checkpoint count at the checkpoint, because removing that other file would leave them to it.
+- The size is measured when it is asked for and never stored, since discarding an older checkpoint moves shared blocks to the next.
+
+### Consequences
+
+The sum over a tenant's checkpoints is what they take together, and the size of one of them can grow without the checkpoint changing.
+A filesystem without extent maps reports shared blocks at every checkpoint.

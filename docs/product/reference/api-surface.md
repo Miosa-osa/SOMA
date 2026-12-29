@@ -92,8 +92,16 @@ Before, a tunnel stayed open for as long as its sandbox ran ([ADR 0035](../../en
 
 A `tenant_policy` feed event may carry `max_cpu_count` and `max_memory_mb`, the most one sandbox of the tenant may have.
 A create, a new fork or a resize that asks for more receives `403` with the platform error code `PLAN_LIMIT_EXCEEDED` and `details` naming the `field` and its `limit`.
+It may also carry `max_checkpoints` and `max_checkpoint_bytes`, the most checkpoints the tenant may have asked for on one host and the most disk space they may take there ([ADR 0119](../../engineering/adr/0119-runner-refuses-what-it-ignores-and-reports-what-a-tenant-keeps.md)).
+Every `POST /api/v1/sandboxes/{id}/checkpoints` is one the tenant asked for; one past a limit receives the same `403 PLAN_LIMIT_EXCEEDED`, with `field` as `checkpoints` or `checkpoint_bytes`.
 An absent or null field is no limit, so a control plane that sends neither gets the behavior from before they existed.
 Sandboxes that already run and restores are not refused, so a tenant whose plan became smaller keeps its data in reach.
+
+`GET /api/v1/checkpoints` answers the checkpoints of the key's tenant on this runner's host, and requires `sandboxes:read`.
+Each entry carries `checkpoint_id`, `sandbox_id`, the receipt as `result`, `disk_bytes`, and `requested`, true when the tenant asked for it.
+`disk_bytes` is counted as [What a tenant keeps on this host](#what-a-tenant-keeps-on-this-host) says, and the answer to a capture carries it as well, unless the host could not say.
+It lists one host only, so a caller with sandboxes on several runners asks each.
+A key limited to projects sees only the checkpoints whose project the runner knows, which after a restart excludes those of a sandbox that was destroyed before it.
 
 A create's `project_id` must be a hyphenated UUID, and anything else receives `400 INVALID_PARAM`.
 A key scoped to one entry that names no project has its sandbox placed in that entry, which confines the sandbox to the keys whose scope holds it.
@@ -167,6 +175,7 @@ A runner sends one owner at most 512 calls at once, and a further one waits for 
 | 1.16 | sha256:5af3cfe973ed3423cb1591780a2415a5dd9034db6e17aae9774b98416c1b8217 | Adds `eco` as a third `cpu_tier` value on `POST /v1/sandboxes` (`shared`, `dedicated`, or `eco`) to enforce low cgroup `cpu.weight = 50` for idle-burst eco sandboxes. |
 | 1.17 | sha256:65235991b2a17e2e3b4f94d3abba85c77e846c39a619e11f89ea5bcaba4c9ca3 | Makes `GET /v1/capacity`, `POST /v1/prepared/prune` and `PUT /v1/prewarm` platform-only, and adds the refusals `sandbox_busy`, `connection_limit` and `request_timeout`, a per-tenant `runtime_busy`, and `resize_unavailable` and `unsupported_backend` on autosize (ADR 0115). |
 | 1.18 | sha256:2ecdf3bbad610abfc5a2edd1558cecd63f32d36233bb70d465e744e834fc7b78 | Adds optional `require_prepared` to `POST /v1/sandboxes` with the refusal `409 prepared_pool_short`, and `revision` and `if_revision` on the prewarm routes with the refusal `409 revision_mismatch` (ADR 0090). It also carries the other additions of the same round, which their own sections and ADRs describe. Adds optional `rootfs_tar_sha256` and `reuse_existing` to `POST /v1/prepared/generations`, which a service before 1.18 refuses as unknown fields, and `oci_manifest_digest` to `PreparedSummary` on that route and on `GET /v1/prepared` (ADR 0094). Adds the retryable refusal `409 operation_in_progress` for a sandbox between two states (ADR 0091), and `result.cpu_tier` in the answer to a create that names `cpu_tier` (ADR 0092). Adds `GET /v1/sandboxes/{instance}/checkpoints`, `discard_checkpoints` and `retained_checkpoints` on `DELETE /v1/sandboxes/{instance}`, optional `shape` and `name` on restore and fork with the refusal `409 shape_not_recorded`, and the capture refusals `sandbox_paused`, `memory_plugged` and `volume_not_attached` (ADR 0093). Adds optional `turn_wait_ms` on the terminal routes with the retryable refusal `429 turn_busy`, a `result` carrying the captured output on `413 output_limit` and `504 guest_timeout` of a command, and `terminal` limits in `GET /v1/version` (ADR 0095). Adds `executable_digest` to `GET /v1/version` and `volume_store` to `GET /v1/capacity` (ADR 0100). Adds optional `keep_alive` to restore, fork and the suspension resume, and the refusal `422 prepared_not_offered` for a `require_prepared` create that a host never serves from its pool (ADR 0102). |
+| 1.19 | sha256:520789d8b6445f4c8e7bbe6de4e3920fc4f40e654f3072933bc4fb27a0b49bad | Adds `GET /v1/checkpoints`, the checkpoints the caller keeps on this host with the disk space each takes, and optional `tenant_request` on `POST /v1/sandboxes/{instance}/checkpoints` with the refusals `403 checkpoint_count_exceeded` and `403 checkpoint_bytes_exceeded` (ADR 0119). |
 
 The upstream development branch numbered these additions 1.1 through 1.3 before integration.
 The integrated API continues the resident lifecycle sequence and serves both sets of routes starting at 1.8.
@@ -177,13 +186,14 @@ The surface of the current version, one fact per line: the API version, the enve
 The digest in the table above is the SHA-256 of this block's text.
 
 ```text
-api 1.18
+api 1.19
 envelope soma.api.v1 error operation receipt result schema status
 route DELETE /v1/checkpoints/imports/{import} checkpoint.import.abort
 route DELETE /v1/sandboxes/{instance} sandbox.destroy
 route DELETE /v1/sandboxes/{instance}/network/egress/{window} sandbox.network.egress.close
 route DELETE /v1/suspensions/{suspension} suspension.destroy
 route GET /v1/capacity host.capacity
+route GET /v1/checkpoints checkpoint.list
 route GET /v1/prepared prepared.list
 route GET /v1/prewarm prewarm.status
 route GET /v1/sandboxes sandbox.list
@@ -237,7 +247,7 @@ route PUT /v1/checkpoints/imports/{import}/state checkpoint.import.receive
 route PUT /v1/checkpoints/imports/{import}/workspace checkpoint.import.receive
 route PUT /v1/prewarm prewarm.set
 route PUT /v1/sandboxes/{instance}/autosize sandbox.autosize
-body CheckpointBody operation_id(required)
+body CheckpointBody operation_id(required) tenant_request
 body AutosizeBody enabled min_cpu max_cpu min_memory_mb max_memory_mb
 body CheckpointCommitBody owner receipt absent tenant
 body CheckpointExportBody owner receipt artifact
@@ -258,6 +268,7 @@ body RestoreBody operation_id checkpoint_id image shape name keep_alive
 body ResumeBody operation_id instance_id image keep_alive
 body RunCommandBody executable arguments limits stdin env operation_id
 body SuspendBody operation_id image retention_secs
+body TenantRequestBody max_count max_bytes
 body TerminalBody columns rows input wait_ms operation_id turn_wait_ms
 ```
 
@@ -340,6 +351,33 @@ Both routes answer the retryable `503 checkpoint_storage_unavailable`, and captu
 Each entry is the receipt its capture answered, so a caller whose capture request timed out can record or discard what was published.
 A sandbox with none, and a host with no checkpoint store, answer an empty list.
 A service that has no way to list checkpoints answers `409 checkpoint_unsupported` here and to a destroy with `discard_checkpoints`, and leaves `retained_checkpoints` out of any other destroy.
+
+## What a tenant keeps on this host
+
+From 1.19 `GET /v1/checkpoints` answers every checkpoint the calling tenant keeps on this host, and the platform is answered those of every tenant ([ADR 0119](../../engineering/adr/0119-runner-refuses-what-it-ignores-and-reports-what-a-tenant-keeps.md)).
+The result carries `checkpoints`, their `count`, and the sum of their sizes as `disk_bytes`.
+Each entry has four members:
+
+- `checkpoint` is the receipt its capture answered, as `GET /v1/sandboxes/{instance}/checkpoints` lists it, and is what a caller sends back to export, import or discard it.
+- `disk_bytes` is the disk space it really takes now, in allocated blocks.
+  The sizes in the receipt, `memory_bytes`, `overlay_bytes` and `volume.bytes`, are the full lengths of its files, holes and shared blocks included.
+- `tenant` is the tenant it belongs to, or `null` for one whose tenant was never recorded, which only the platform sees.
+- `tenant_requested` is true when the tenant asked for it.
+
+Blocks that several checkpoints of one tenant share are counted once, at the oldest of them.
+The size of a checkpoint can therefore grow when an older one is discarded, so a caller that bills reads the list again instead of keeping the first answer.
+Blocks shared with the disk of a sandbox, or with a prepared image, count at the checkpoint.
+A filesystem that cannot tell which blocks are shared reports each checkpoint in full.
+
+From 1.19 `POST /v1/sandboxes/{instance}/checkpoints` accepts an optional `tenant_request`, which says that the tenant asked for this checkpoint.
+It is an object with two optional numbers, the most the tenant may have asked for on this host: `max_count` checkpoints and `max_bytes` of disk space.
+A number left out is no limit, and `{}` marks the checkpoint without limiting it.
+A checkpoint captured without `tenant_request` is the platform's own work, for example for a pause or a fork, and counts against no limit.
+So does one that was captured before 1.19.
+A capture over the first limit answers `403 checkpoint_count_exceeded` and one over the second `403 checkpoint_bytes_exceeded`, neither retryable.
+The size of a checkpoint is known only once it is written, so one that turns out too large is captured, removed again and then refused.
+Sending an `operation_id` again whose checkpoint is kept answers its receipt and counts nothing twice.
+A checkpoint imported from off-host storage is not marked, so it counts against no limit on the host that received it.
 
 ## Destroy a sandbox that has checkpoints
 

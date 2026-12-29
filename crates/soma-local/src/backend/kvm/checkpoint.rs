@@ -13,21 +13,25 @@ pub(crate) use workspace_import::import_cold_workspace;
 mod attestation;
 mod read;
 mod records;
+mod requested;
 mod restore;
 pub(super) mod retention;
 mod room;
 mod seal;
 mod stage;
 mod tenant;
+mod usage;
 pub(super) use attestation::{stamps_hold, vouch_head};
 pub(crate) use discard::{discard_checkpoint, finish_discards};
 use read::{read_bounded, read_published, read_staged};
 pub(crate) use records::kept_records;
+pub(crate) use requested::{admit_requested, settle_requested};
 pub(super) use restore::{RestoreArtifacts, refused, restore_artifacts};
 pub(super) use room::require_room;
 use stage::Stage;
 pub(crate) use stage::sweep_captures;
 pub(crate) use tenant::{record_tenants, tenant_of};
+pub(crate) use usage::kept_checkpoints;
 
 use std::{
     fs::{self, File, OpenOptions},

@@ -84,6 +84,10 @@ impl<F: SandboxFacade> SandboxStorage for FacadeLease<F> {
         (**self).checkpoint_tenant(instance)
     }
 
+    fn tenant_storage(&self) -> Option<&dyn crate::TenantStorage> {
+        (**self).tenant_storage()
+    }
+
     fn discard_checkpoint(
         &mut self,
         instance: &soma::InstanceId,

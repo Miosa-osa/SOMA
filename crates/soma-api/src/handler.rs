@@ -98,7 +98,8 @@ fn dispatch<F: SandboxFacade + ?Sized>(
         Route::ResumeSandbox(instance_id) => {
             pause::serve(facade, instance_id, body, pause::Transition::Resume)
         }
-        Route::CheckpointSandbox(instance_id) => checkpoint::serve(facade, &instance_id, body),
+        Route::CheckpointSandbox(id) => checkpoint::serve(facade, &id, body, tenant),
+        Route::KeptCheckpoints => checkpoint::kept::list(facade, operation, tenant),
         Route::ListCheckpoints(instance_id) => checkpoint::list(facade, &instance_id),
         Route::DiscardCheckpoint(instance_id) => checkpoint::discard(facade, &instance_id, body),
         Route::RestoreSandbox(instance_id) => checkpoint::restore(facade, instance_id, body),

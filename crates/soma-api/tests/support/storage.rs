@@ -62,6 +62,10 @@ impl SandboxStorage for FakeFacade {
         Ok(self.checkpoints.tenant.lock().expect("tenant").clone())
     }
 
+    fn tenant_storage(&self) -> Option<&dyn soma_api::TenantStorage> {
+        (!self.checkpoints.unlisted).then_some(&self.checkpoints)
+    }
+
     fn discard_checkpoint(
         &mut self,
         _instance: &soma::InstanceId,

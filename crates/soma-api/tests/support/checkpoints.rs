@@ -57,3 +57,46 @@ impl CheckpointFake {
         });
     }
 }
+
+impl soma_api::TenantStorage for CheckpointFake {
+    fn capture_for(
+        &self,
+        tenant: &str,
+        limits: soma_local::CheckpointLimits,
+        instance: &soma::InstanceId,
+        _operation: &soma::OperationId,
+    ) -> Result<soma_local::CheckpointReceipt, soma_local::TenantCheckpointFailure> {
+        let kept = self.published.len() as u64;
+        if let Some(most) = limits.max_count.filter(|most| kept >= *most) {
+            return Err(soma_local::TenantCheckpointFailure::TooMany(most));
+        }
+        *self.tenant.lock().expect("tenant") = Some(tenant.to_owned());
+        let mut published = self.published.iter();
+        published
+            .find(|receipt| &receipt.instance_id == instance)
+            .cloned()
+            .ok_or_else(|| soma_local::CheckpointFailure::NotFound.into())
+    }
+
+    fn kept(
+        &self,
+        of: soma_local::CheckpointsOf<'_>,
+    ) -> Result<Vec<soma_local::KeptCheckpoint>, soma_local::CheckpointFailure> {
+        let tenant = self.tenant.lock().expect("tenant").clone();
+        if let soma_local::CheckpointsOf::Tenant(asked) = of
+            && tenant.as_deref() != Some(asked)
+        {
+            return Ok(Vec::new());
+        }
+        let kept = self
+            .published
+            .iter()
+            .map(|receipt| soma_local::KeptCheckpoint {
+                receipt: receipt.clone(),
+                tenant: tenant.clone(),
+                disk_bytes: 8_192,
+                tenant_requested: true,
+            });
+        Ok(kept.collect())
+    }
+}

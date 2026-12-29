@@ -21,6 +21,7 @@ pub(super) fn template(route: &Route) -> String {
         Route::CheckpointSandbox(_) | Route::ListCheckpoints(_) => {
             "/v1/sandboxes/{instance}/checkpoints".to_owned()
         }
+        Route::KeptCheckpoints => "/v1/checkpoints".to_owned(),
         Route::DiscardCheckpoint(_) => "/v1/sandboxes/{instance}/checkpoints/discard".to_owned(),
         Route::RestoreSandbox(_) => "/v1/sandboxes/{instance}/restore".to_owned(),
         Route::ForkSandbox(_) => "/v1/sandboxes/{instance}/fork".to_owned(),

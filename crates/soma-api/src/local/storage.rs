@@ -87,6 +87,10 @@ impl SandboxStorage for LocalFacade {
         self.runtime.checkpoint_tenant(instance)
     }
 
+    fn tenant_storage(&self) -> Option<&dyn crate::TenantStorage> {
+        Some(&self.runtime)
+    }
+
     fn discard_checkpoint(
         &mut self,
         instance: &soma::InstanceId,

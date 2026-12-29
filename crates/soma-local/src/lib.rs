@@ -22,7 +22,10 @@ pub use backend::{CapturedIn, capture_place, capture_source};
 pub use backend::{CheckpointArtifact, CheckpointExport, ImportRefusal, ImportStage};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use checkpoint::ColdWorkspaceTarget;
-pub use checkpoint::{CheckpointFailure, CheckpointReceipt, CheckpointVolumeReceipt};
+pub use checkpoint::{
+    CheckpointFailure, CheckpointLimits, CheckpointReceipt, CheckpointVolumeReceipt, CheckpointsOf,
+    KeptCheckpoint, TenantCheckpointFailure,
+};
 pub use pause::{PauseFailure, ResumeFailure};
 mod runtime;
 mod suspension;

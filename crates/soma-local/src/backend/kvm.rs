@@ -42,8 +42,9 @@ pub use capture::{CapturedIn, capture_place, capture_source};
 pub(crate) use checkpoint::retention::{has_published, published_receipts};
 pub use checkpoint::{CheckpointArtifact, CheckpointExport, ImportRefusal, ImportStage};
 pub(crate) use checkpoint::{
-    discard_checkpoint, finish_discards, import_cold_workspace, kept_records, open_export,
-    record_tenants, sweep_captures, tenant_of, verify_import,
+    admit_requested, discard_checkpoint, finish_discards, import_cold_workspace, kept_checkpoints,
+    kept_records, open_export, record_tenants, settle_requested, sweep_captures, tenant_of,
+    verify_import,
 };
 pub(super) use host::LaunchHandoff;
 use host::Role;

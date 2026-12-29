@@ -1,5 +1,4 @@
-//! What outlives a machine: its records, checkpoints, suspensions and durable data volumes. It is
-//! the storage half of the facade the handlers drive.
+//! What outlives a machine: the storage half of the facade the handlers drive.
 
 use super::{
     LifecycleOutcome, OwnedVolume, VolumeBinding, VolumeBody, VolumeFailure, VolumeOperation,
@@ -157,6 +156,11 @@ pub trait SandboxStorage {
         Ok(None)
     }
 
+    /// This facade's checkpoints as their tenants hold them; `None` keeps no account of that.
+    fn tenant_storage(&self) -> Option<&dyn crate::TenantStorage> {
+        None
+    }
+
     /// Discards an exact published checkpoint after its consumer is finished.
     ///
     /// # Errors
@@ -222,8 +226,7 @@ pub trait SandboxStorage {
     ///
     /// # Errors
     ///
-    /// Returns the typed volume failure: the missing capability when no socket is configured,
-    /// the daemon's stable refusal, or a transport failure.
+    /// Returns the missing capability, the daemon's stable refusal, or a transport failure.
     fn volume(
         &mut self,
         _operation: VolumeOperation,
@@ -240,8 +243,7 @@ pub trait SandboxStorage {
     ///
     /// # Errors
     ///
-    /// Returns the typed volume failure the host daemon refused with, or the transport failure a
-    /// wait that ran out is.
+    /// Returns the host daemon's refusal, or the transport failure a wait that ran out is.
     fn volume_owned(
         &mut self,
         _instance: &str,

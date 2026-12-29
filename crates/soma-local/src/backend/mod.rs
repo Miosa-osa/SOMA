@@ -29,15 +29,16 @@ pub use kvm::{CapturedIn, capture_place, capture_source};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use kvm::{CheckpointArtifact, CheckpointExport, ImportRefusal, ImportStage};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) use kvm::{
+    admit_requested, discard_checkpoint, finish_discards, has_published, import_cold_workspace,
+    kept_checkpoints, kept_records, open_export, published_receipts, record_tenants,
+    settle_requested, sweep_captures, tenant_of, verify_import,
+};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use kvm::{await_host_runtime, host_machine};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use kvm::{
     checkpoint_machine, pause_machine, resize_machine, resume_machine, set_egress_machine,
-};
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub(crate) use kvm::{
-    discard_checkpoint, finish_discards, has_published, import_cold_workspace, kept_records,
-    open_export, published_receipts, record_tenants, sweep_captures, tenant_of, verify_import,
 };
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use kvm::{
