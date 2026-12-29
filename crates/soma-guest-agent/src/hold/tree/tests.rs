@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use soma_guest::ProgramHold;
 
 use super::{Stopped, Tree, go, stop};
+use crate::hold::Held;
 
 const AGENT: i32 = 1;
 const KERNEL_THREAD: i32 = 2;
@@ -57,7 +58,7 @@ impl Tree for Fake {
         let groups = self.groups.borrow();
         Ok(groups
             .keys()
-            .filter(|name| !name.is_empty())
+            .filter(|name| !name.is_empty() && !name.contains('/'))
             .cloned()
             .collect())
     }
@@ -81,10 +82,18 @@ impl Tree for Fake {
 
     fn write(&self, group: &str, file: &str, value: &str) -> io::Result<()> {
         let mut groups = self.groups.borrow_mut();
+        let stands_still = |group: &Group| group.frozen && group.members.contains(&AGENT);
+        assert!(!groups.values().any(stands_still), "the agent froze itself");
         match file {
             "cgroup.freeze" if self.no_freezer => return Err(io::ErrorKind::NotFound.into()),
             "cgroup.freeze" => {
-                groups.get_mut(group).ok_or(io::ErrorKind::NotFound)?.frozen = value == "1";
+                groups.get(group).ok_or(io::ErrorKind::NotFound)?;
+                let below = format!("{group}/");
+                for (name, frozen) in groups.iter_mut() {
+                    if name == group || name.starts_with(&below) {
+                        frozen.frozen = value == "1";
+                    }
+                }
             }
             "cgroup.procs" => {
                 let pid = value.parse().expect("a pid");
@@ -127,6 +136,13 @@ impl Tree for Fake {
 
     fn is_program(&self, pid: i32) -> bool {
         pid > KERNEL_THREAD
+    }
+
+    fn agent_group(&self) -> io::Result<String> {
+        let groups = self.groups.borrow();
+        let mut groups = groups.iter();
+        let found = groups.find(|(_, group)| group.members.contains(&AGENT));
+        Ok(found.expect("the agent is somewhere").0.clone())
     }
 }
 
@@ -191,7 +207,53 @@ fn a_group_that_went_away_while_it_was_stopped_is_no_trouble() {
     let fake = Fake::with(&[("", false, &[AGENT])]);
     go(
         &fake,
-        Stopped(vec!["soma-held".to_owned(), "gone".to_owned()]),
+        Stopped {
+            groups: vec!["soma-held".to_owned(), "gone".to_owned()],
+            agent: Some("gone/below".to_owned()),
+        },
     );
     assert_eq!(fake.running(), [AGENT]);
+}
+
+#[test]
+fn an_agent_that_was_moved_into_a_group_is_not_stopped_with_it_and_goes_back() {
+    for home in ["init", "init/below"] {
+        let fake = Fake::with(&[
+            ("", false, &[KERNEL_THREAD]),
+            ("init", false, &[40]),
+            ("init/below", false, &[41]),
+            ("other", false, &[50]),
+        ]);
+        let agent = AGENT.to_string();
+        fake.write(home, "cgroup.procs", &agent).expect("moved");
+
+        let (stopped, programs) = stop(&fake, soon()).expect("a freezer");
+        assert_eq!(programs, ProgramHold::Held);
+        assert_eq!(fake.running(), [KERNEL_THREAD, AGENT], "in {home}");
+
+        go(&fake, stopped);
+        assert!(fake.members(home).contains(&AGENT));
+        let mut running = fake.running();
+        running.sort_unstable();
+        assert_eq!(running, [AGENT, KERNEL_THREAD, 40, 41, 50]);
+    }
+}
+
+#[test]
+fn a_hold_that_ended_by_itself_is_still_told_to_its_host_once() {
+    let fake = Fake::with(&[("", false, &[AGENT, 40])]);
+    let (stopped, _) = stop(&fake, soon()).expect("a freezer");
+    let since = Instant::now()
+        .checked_sub(Duration::from_secs(31))
+        .expect("an instant");
+    let mut held = Held {
+        now: Some((stopped, since)),
+        untold: 0,
+    };
+
+    let millis = held.end_overdue(&fake);
+    assert!(millis >= 31_000);
+    assert_eq!(fake.running(), [AGENT, 40]);
+    assert_eq!(held.end(&fake), millis);
+    assert_eq!(held.end(&fake), 0);
 }

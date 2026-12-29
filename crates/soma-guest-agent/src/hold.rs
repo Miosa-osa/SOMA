@@ -9,7 +9,7 @@
 //! Nothing the workload does can keep the host waiting: stopping the programs has one small
 //! budget, and a hold nobody ends is ended here after [`soma_guest::PROGRAM_HOLD_LIMIT`].
 
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use soma_guest::{
@@ -23,7 +23,7 @@ mod kernel;
 mod tree;
 
 use kernel::Hierarchy;
-use tree::Stopped;
+use tree::{Stopped, Tree};
 
 pub use flush::volume_mounted;
 
@@ -33,8 +33,40 @@ const REFRESH_BUDGET: Duration = Duration::from_secs(1);
 /// The hierarchy the programs are stopped through; empty on a kernel that has none.
 static HIERARCHY: OnceLock<Hierarchy> = OnceLock::new();
 
-/// What is stopped now, and since when.
-static HELD: Mutex<Option<(Stopped, Instant)>> = Mutex::new(None);
+static HELD: Mutex<Held> = Mutex::new(Held {
+    now: None,
+    untold: 0,
+});
+
+struct Held {
+    /// What is stopped now, and since when.
+    now: Option<(Stopped, Instant)>,
+    /// The milliseconds of a hold that ended here before its host came back for it. A capture
+    /// can outlast the limit, and its host still asks how long the programs stood still.
+    untold: u32,
+}
+
+impl Held {
+    /// Ends the hold, and answers how long it or the one that ended by itself lasted.
+    fn end(&mut self, tree: &impl Tree) -> u32 {
+        let untold = std::mem::take(&mut self.untold);
+        let Some((stopped, since)) = self.now.take() else {
+            return untold;
+        };
+        tree::go(tree, stopped);
+        u32::try_from(since.elapsed().as_millis()).unwrap_or(u32::MAX)
+    }
+
+    /// Ends the hold without its host, which may still ask for the answer.
+    fn end_overdue(&mut self, tree: &impl Tree) -> u32 {
+        self.untold = self.end(tree);
+        self.untold
+    }
+}
+
+fn held() -> MutexGuard<'static, Held> {
+    HELD.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Opens this agent's own view of the control group hierarchy.
 ///
@@ -78,7 +110,7 @@ fn hold() -> ProgramHold {
     let Ok((stopped, programs)) = tree::stop(hierarchy, since + PROGRAM_STOP_BUDGET) else {
         return ProgramHold::Unsupported;
     };
-    *HELD.lock().unwrap_or_else(PoisonError::into_inner) = Some((stopped, since));
+    held().now = Some((stopped, since));
     programs
 }
 
@@ -86,12 +118,7 @@ fn hold() -> ProgramHold {
 ///
 /// A copy calls this only once its random state is its own.
 pub fn release() -> u32 {
-    let held = HELD.lock().unwrap_or_else(PoisonError::into_inner).take();
-    let (Some((stopped, since)), Some(hierarchy)) = (held, HIERARCHY.get()) else {
-        return 0;
-    };
-    tree::go(hierarchy, stopped);
-    u32::try_from(since.elapsed().as_millis()).unwrap_or(u32::MAX)
+    HIERARCHY.get().map_or(0, |hierarchy| held().end(hierarchy))
 }
 
 /// Ends a hold whose host never came back for it; called while the agent waits for the host.
@@ -99,13 +126,14 @@ pub fn release() -> u32 {
 /// This machine cannot tell whether it is the source or a copy that has not been given an
 /// identity yet, so it takes fresh entropy first. Without that it holds on and tries again.
 pub fn release_overdue() {
-    let overdue = HELD
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_ref()
-        .is_some_and(|(_, since)| since.elapsed() >= PROGRAM_HOLD_LIMIT);
+    let Some(hierarchy) = HIERARCHY.get() else {
+        return;
+    };
+    let mut held = held();
+    let overdue =
+        (held.now.as_ref()).is_some_and(|(_, since)| since.elapsed() >= PROGRAM_HOLD_LIMIT);
     if overdue && entropy::refresh(Instant::now() + REFRESH_BUDGET).is_ok() {
-        let millis = release();
+        let millis = held.end_overdue(hierarchy);
         console::report(&format!("released programs held for {millis} ms"));
     }
 }

@@ -41,6 +41,11 @@ It stops every group below the root, and moves the programs of the root group, w
 It looks again until a look finds nothing new, because a program that still runs can fork meanwhile.
 A group that its owner had already stopped, such as a paused container, is left alone and stays stopped.
 The agent itself and the kernel's own threads keep running.
+An image can have moved the agent out of the root group, as the usual start script of a container engine does.
+The agent then returns to the root group before it stops the group it was in, and goes back into it once that group runs again.
+If it cannot leave a group, it does not stop that group, and the answer is `incomplete`.
+It empties the root group before it stops the others, so that such a script is not stopped halfway.
+A program with root rights that moves the agent into a group in the instant that group is stopped can still stop the agent, and ends its own sandbox by that, as it can in other ways.
 
 ### Limits against a slow or hostile guest
 
@@ -53,6 +58,8 @@ The agent itself and the kernel's own threads keep running.
 
 The caller has its checkpoint before the third limit begins, so a silent guest delays neither the host nor the checkpoint by more than the second.
 Whatever a guest answers changes only its own programs and the note about its own checkpoint.
+
+When the pause of the machine itself takes longer than the last limit, the agent lets go by itself and still tells the host how long the programs stood still when the release arrives.
 
 The last limit must be longer than the second one and the 15 seconds the host may take to pause the machine, or the programs would run again before the capture.
 A guest cannot tell there whether it is the source or a copy that has not been told so yet, which is why it takes fresh random bytes first.
@@ -139,6 +146,6 @@ It needs a new Generation, so each image takes it up when it is built again, and
 
 ## Verification
 
-Unit tests cover the messages, the order of hold, capture and release, a late answer, an older guest, a refused capture, stopping programs that fork, an already stopped group, a file system that does not answer or once refused a write, the note, and both API routes.
+Unit tests cover the messages, the order of hold, capture and release, a late answer, an older guest, a refused capture, stopping programs that fork, an already stopped group, an agent that was moved into a group, a hold that ended by itself, a file system that does not answer or once refused a write, the note, and both API routes.
 No test here ran on KVM.
-Still to be shown on a KVM host with a Generation built with this agent: that the kernel stops and starts real programs and containers, how long `stopped_ms` is, that two forks of one checkpoint draw different values from their first instruction on, that written files are on the disk, and that a disk which refuses a write makes the answer `failed`.
+Still to be shown on a KVM host with a Generation built with this agent: that the kernel stops and starts real programs and containers, that a sandbox whose start script moved the agent survives it, how long `stopped_ms` is, that two forks of one checkpoint draw different values from their first instruction on, that written files are on the disk, and that a disk which refuses a write makes the answer `failed`.

@@ -105,4 +105,13 @@ impl Tree for Hierarchy {
     fn is_program(&self, pid: i32) -> bool {
         processes::row(pid).is_some()
     }
+
+    fn agent_group(&self) -> io::Result<String> {
+        // The line of the version 2 hierarchy names no controllers.
+        let groups = processes::text("/proc/self/cgroup")?;
+        let group = groups.lines().find_map(|line| line.strip_prefix("0::/"));
+        group
+            .map(str::to_owned)
+            .ok_or_else(|| io::ErrorKind::NotFound.into())
+    }
 }
