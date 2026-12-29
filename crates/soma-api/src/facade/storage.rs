@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use soma::{InstanceId, ManagedFailure, OperationId};
+use soma::{InstanceId, MachineName, ManagedFailure, OperationId};
 use soma_local::{CheckpointFailure, CheckpointReceipt, SuspensionFailure};
 
 use super::{
@@ -22,17 +22,14 @@ pub trait SandboxStorage {
         None
     }
 
-    /// Whether the end of `instance_id` was begun and nobody is finishing it.
+    /// Whether the end of a sandbox was begun and nobody is finishing it.
     ///
     /// The default cannot tell, and so leaves the sandbox to whoever may be.
     ///
     /// # Errors
     ///
     /// Returns the facade's typed managed failure when that cannot be read.
-    fn termination_interrupted(
-        &mut self,
-        _instance_id: &InstanceId,
-    ) -> Result<bool, ManagedFailure> {
+    fn termination_interrupted(&mut self, _: &InstanceId) -> Result<bool, ManagedFailure> {
         Ok(false)
     }
 
@@ -44,10 +41,7 @@ pub trait SandboxStorage {
     /// # Errors
     ///
     /// Returns a storage failure if ownership could not be verified.
-    fn checkpoint_owner(
-        &mut self,
-        _instance: &InstanceId,
-    ) -> Result<Option<soma::MachineName>, ManagedFailure> {
+    fn checkpoint_owner(&mut self, _: &InstanceId) -> Result<Option<MachineName>, ManagedFailure> {
         Ok(None)
     }
 
@@ -166,10 +160,7 @@ pub trait SandboxStorage {
     /// # Errors
     ///
     /// Returns the storage failure when the store cannot be read.
-    fn checkpoint_tenant(
-        &self,
-        _instance: &InstanceId,
-    ) -> Result<Option<String>, CheckpointFailure> {
+    fn checkpoint_tenant(&self, _: &InstanceId) -> Result<Option<String>, CheckpointFailure> {
         Ok(None)
     }
 
@@ -214,7 +205,7 @@ pub trait SandboxStorage {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     fn open_checkpoint_export(
         &mut self,
-        _owner: &soma::MachineName,
+        _owner: &MachineName,
         _receipt: &CheckpointReceipt,
     ) -> Result<soma_local::CheckpointExport, CheckpointFailure> {
         Err(CheckpointFailure::Unsupported)
@@ -228,7 +219,7 @@ pub trait SandboxStorage {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     fn commit_checkpoint_import(
         &mut self,
-        _owner: &soma::MachineName,
+        _owner: &MachineName,
         _receipt: &CheckpointReceipt,
         _stage: &soma_local::ImportStage,
         _absent: bool,
