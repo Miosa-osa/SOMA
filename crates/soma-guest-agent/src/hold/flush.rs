@@ -8,16 +8,16 @@
 
 use std::fs::File;
 use std::io;
-use std::mem::MaybeUninit;
 use std::os::fd::AsRawFd as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Instant;
 
 use soma_guest::FlushOutcome;
 
-use crate::{boot, pid1};
+use crate::pid1;
 
 /// Whether a flush is still being worked on.
 static WRITING: AtomicBool = AtomicBool::new(false);
@@ -60,69 +60,87 @@ fn within(
     }
 }
 
-/// One disk of the workload, and whether it ever refused a write.
-///
-/// The kernel reports a refused write once and then takes the data for written. It stays missing
-/// on the disk, so every later answer has to say so too, also when the one that first heard of it
-/// came after its limit and was read by nobody.
-struct Disk(AtomicBool);
+/// One disk that holds the workload's files.
+pub struct Disk(Mutex<Option<Mounted>>);
 
-static HEAD: Disk = Disk(AtomicBool::new(false));
-static VOLUME: Disk = Disk(AtomicBool::new(false));
+struct Mounted {
+    /// The root of the disk's own filesystem, open since the mount: a path can be covered by the
+    /// workload, and the kernel tells of a refused write only a descriptor that was open before.
+    /// None while the disk is being unmounted, or if it could not be opened.
+    root: Option<File>,
+    /// Whether the disk ever refused a write. The kernel reports that once and then takes the
+    /// data for written. It stays missing, so every later answer has to say so too, also when
+    /// the one that first heard of it came after its limit and was read by nobody.
+    refused: bool,
+}
+
+/// The private head. It is asked itself and not through `/`: the root composed over it does not
+/// pass on that a write was refused. A machine without one has an immutable root and nothing to
+/// lose.
+pub static HEAD: Disk = Disk::absent();
+/// The volume, while one is mounted.
+pub static VOLUME: Disk = Disk::absent();
 
 impl Disk {
-    fn written(&self, ask: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
-        let answer = ask();
-        if answer.is_err() {
-            self.0.store(true, Ordering::Release);
+    const fn absent() -> Self {
+        Self(Mutex::new(None))
+    }
+
+    fn state(&self) -> MutexGuard<'_, Option<Mounted>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes note of the disk that was just mounted at `path`.
+    pub fn mounted(&self, path: &str) {
+        *self.state() = Some(Mounted {
+            root: File::open(path).ok(),
+            refused: false,
+        });
+    }
+
+    /// Runs `unmount` for the disk at `path` while nothing here keeps it busy.
+    ///
+    /// This waits for a flush that is writing this disk out, which the unmount would have to do
+    /// in its place.
+    pub fn unmount<E>(&self, path: &str, unmount: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
+        let mut state = self.state();
+        if let Some(disk) = state.as_mut() {
+            disk.root = None;
         }
-        if self.0.load(Ordering::Acquire) {
+        let unmounted = unmount();
+        if unmounted.is_ok() {
+            *state = None;
+        } else if let Some(disk) = state.as_mut() {
+            disk.root = File::open(path).ok();
+        }
+        unmounted
+    }
+
+    /// Writes the disk out, and says whether it took everything since it was mounted.
+    fn written(&self) -> io::Result<()> {
+        let mut state = self.state();
+        let Some(disk) = state.as_mut() else {
+            return Ok(());
+        };
+        let answer = match &disk.root {
+            // An ext4 that shut itself down after an error writes nothing any more. `syncfs`
+            // calls that a success, and only `fsync` refuses it.
+            Some(root) => sync(root).and_then(|()| root.sync_all()),
+            None => Err(io::ErrorKind::NotFound.into()),
+        };
+        disk.refused |= answer.is_err();
+        if disk.refused {
             return answer.and(Err(io::ErrorKind::Other.into()));
         }
         Ok(())
     }
 }
 
-/// Forgets what an earlier volume refused, now that one was mounted anew.
-pub fn volume_mounted() {
-    VOLUME.0.store(false, Ordering::Release);
-}
-
 /// Writes out every filesystem, and asks the disks that hold the workload's files how it went.
 fn write_out() -> io::Result<()> {
     // `sync` reaches filesystems the workload mounted itself, but reports nothing.
     pid1::sync();
-    disks_took_it(boot::head(), boot::VOLUME_MOUNT)
-}
-
-/// The head is asked itself and not through `/`: the root composed over it does not pass on that
-/// a write was refused. A machine without a head has an immutable root and nothing to lose.
-fn disks_took_it(head: Option<&File>, volume: &str) -> io::Result<()> {
-    if let Some(head) = head {
-        HEAD.written(|| sync(head).and_then(|()| still_writable(head)))?;
-    }
-    match File::open(volume) {
-        Ok(volume) => VOLUME.written(|| sync(&volume)),
-        // No volume was ever mounted here.
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
-    }
-}
-
-/// Refuses a filesystem that turned read-only, as the head does after an error in its journal: it
-/// writes nothing any more and calls that a success.
-fn still_writable(root: &File) -> io::Result<()> {
-    let mut stat = MaybeUninit::<libc::statvfs>::uninit();
-    // SAFETY: `fstatvfs` takes one live descriptor and writes one `statvfs` to the pointer.
-    if unsafe { libc::fstatvfs(root.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: the call succeeded, so it filled the structure.
-    if unsafe { stat.assume_init() }.f_flag & libc::ST_RDONLY == 0 {
-        Ok(())
-    } else {
-        Err(io::ErrorKind::ReadOnlyFilesystem.into())
-    }
+    HEAD.written().and(VOLUME.written())
 }
 
 fn sync(root: &File) -> io::Result<()> {
@@ -137,7 +155,9 @@ fn sync(root: &File) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::OpenOptionsExt as _;
+    use std::io::Read as _;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
     use std::time::Duration;
 
     #[test]
@@ -168,28 +188,55 @@ mod tests {
         assert_eq!(within(until, &WRITING, || Ok(())), FlushOutcome::Written);
     }
 
+    /// A filesystem that takes everything.
+    const TAKES: &str = "/dev";
+    /// One whose `syncfs` succeeds and whose `fsync` does not, like an ext4 after an error.
+    const SHUT_DOWN: &str = "/proc";
+
     #[test]
-    fn a_disk_that_refused_a_write_is_not_called_written_later() {
-        let disk = Disk(AtomicBool::new(false));
-        disk.written(|| Ok(())).expect("nothing was refused");
-        let refused = disk.written(|| Err(io::ErrorKind::StorageFull.into()));
-        assert_eq!(
-            refused.expect_err("refused").kind(),
-            io::ErrorKind::StorageFull
-        );
-        // The kernel has told it once and answers as if all was well.
-        disk.written(|| Ok(())).expect_err("the data is missing");
+    fn a_disk_that_shut_itself_down_is_not_called_written() {
+        let disk = Disk::absent();
+        disk.written().expect("no disk at all");
+        disk.mounted(TAKES);
+        disk.written().expect("nothing was refused");
+
+        disk.mounted(SHUT_DOWN);
+        sync(&File::open(SHUT_DOWN).expect("open")).expect("`syncfs` does not tell");
+        disk.written().expect_err("it writes nothing any more");
     }
 
     #[test]
-    fn the_disk_under_the_root_is_asked_and_not_only_the_root() {
-        // A descriptor of this kind refuses to be synchronized, unlike anything opened by path.
-        let refusing = File::options()
-            .read(true)
-            .custom_flags(libc::O_PATH)
-            .open("/proc")
-            .expect("a descriptor");
-        disks_took_it(None, "/nonexistent-volume").expect("no disk at all");
-        disks_took_it(Some(&refusing), "/nonexistent-volume").expect_err("the head refused");
+    fn a_disk_that_refused_a_write_is_not_called_written_later() {
+        let disk = Disk::absent();
+        disk.mounted(SHUT_DOWN);
+        disk.written().expect_err("refused");
+        // It answers as if all was well from now on, also after an unmount that did not work.
+        disk.unmount(TAKES, || Err(())).expect_err("busy");
+        disk.written().expect_err("the data is missing");
+
+        disk.unmount(TAKES, || Ok::<_, ()>(())).expect("unmounted");
+        disk.mounted(TAKES);
+        disk.written().expect("another disk");
+    }
+
+    #[test]
+    fn a_disk_is_not_kept_busy_while_it_is_unmounted() {
+        let (root, mut other_end) = UnixStream::pair().expect("a pair");
+        // A program that another test starts has a copy until it is executed.
+        other_end
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("a limit");
+        let disk = Disk(Mutex::new(Some(Mounted {
+            root: Some(OwnedFd::from(root).into()),
+            refused: false,
+        })));
+
+        let refused = disk.unmount(TAKES, || {
+            // The end of the stream: the descriptor is closed.
+            assert_eq!(other_end.read(&mut [0]).expect("closed"), 0);
+            Err("busy")
+        });
+        assert_eq!(refused, Err("busy"));
+        disk.written().expect("asked again after the refusal");
     }
 }

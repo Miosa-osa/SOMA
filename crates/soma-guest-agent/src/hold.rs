@@ -25,7 +25,7 @@ mod tree;
 use kernel::Hierarchy;
 use tree::{Stopped, Tree};
 
-pub use flush::volume_mounted;
+pub use flush::{HEAD, VOLUME};
 
 /// How long the last resort may take to read fresh entropy before it tries again later.
 const REFRESH_BUDGET: Duration = Duration::from_secs(1);

@@ -29,11 +29,7 @@ mod superblock;
 mod upper;
 mod volume;
 
-pub use self::{
-    declared::Declared,
-    upper::head,
-    volume::{VOLUME_MOUNT, Workspace},
-};
+pub use self::{declared::Declared, volume::Workspace};
 
 /// First virtio-blk device: the immutable EROFS Generation root.
 pub const ROOT_DEVICE: &str = "/dev/vda";

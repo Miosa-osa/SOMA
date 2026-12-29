@@ -6,8 +6,7 @@
 //! mounted read-only.
 
 use std::collections::BTreeSet;
-use std::fs::{self, File};
-use std::sync::OnceLock;
+use std::fs;
 
 use crate::mounts;
 
@@ -22,14 +21,6 @@ const MS_LAZYTIME: libc::c_ulong = 1 << 25;
 pub(super) const UPPER_MOUNT: &str = "/mnt/upper";
 const UPPER_DIR: &str = "/mnt/upper/upper";
 const WORK_DIR: &str = "/mnt/upper/work";
-
-/// The root of the head's own filesystem, opened before the composed root hides its path.
-static HEAD: OnceLock<File> = OnceLock::new();
-
-/// The private head, or `None` on a machine that declared none.
-pub fn head() -> Option<&'static File> {
-    HEAD.get()
-}
 
 /// Verifies the private head, mounts it, and composes the writable root over the lower.
 ///
@@ -57,8 +48,8 @@ pub(super) fn compose() -> Result<(), BootFailure> {
         step: BootStep::UpperMount,
         errno: errno.0,
     })?;
-    let head = File::open(UPPER_MOUNT).map_err(|error| failure(BootStep::UpperMount, &error))?;
-    let _ = HEAD.set(head);
+    // Before the composed root hides this path.
+    crate::hold::HEAD.mounted(UPPER_MOUNT);
     prepare_upper_directories()?;
     fs::create_dir_all(ROOT_MOUNT).map_err(|error| failure(BootStep::Overlay, &error))?;
     mounts::mount(
