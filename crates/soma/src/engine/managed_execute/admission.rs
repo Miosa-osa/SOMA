@@ -23,7 +23,8 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         let stored = self
             .load_machine(&request.instance_id)?
             .ok_or(ManagedFailure::State(ManagedStateError::MachineNotFound))?;
-        let VersionedMachine { revision, machine } = self.settle_interrupted(stored)?;
+        let VersionedMachine { revision, machine } =
+            self.settle_interrupted(stored, request.caller.as_ref())?;
         let instance_id = machine.instance_id.clone();
         match machine.phase {
             DurablePhase::Active { active } => {

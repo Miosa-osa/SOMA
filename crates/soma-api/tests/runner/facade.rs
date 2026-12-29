@@ -2,7 +2,7 @@
 
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use soma::{
@@ -42,6 +42,8 @@ pub(crate) struct Engine {
     /// A write at or past this offset finds the sandbox running a command, and so does every file
     /// operation after it, until this is taken away. Any other operation is at offset 0.
     pub(crate) busy_from: Mutex<Option<u64>>,
+    /// Another command has the sandbox's turn, so the next ones wait until this is taken away.
+    pub(crate) turn_held: AtomicBool,
     /// A ranged read at or past this offset finds the sandbox gone.
     pub(crate) reads_fail_from: Mutex<Option<u64>>,
 }
@@ -121,7 +123,19 @@ impl SandboxFacade for FakeFacade {
         })
     }
 
-    fn execute(&mut self, _: ExecuteMachineRequest) -> Result<CommandOutcome, ManagedFailure> {
+    fn execute(
+        &mut self,
+        request: ExecuteMachineRequest,
+    ) -> Result<CommandOutcome, ManagedFailure> {
+        // As the engine waits for the turn at a machine.
+        while self.0.turn_held.load(Ordering::SeqCst) {
+            if request.caller().is_some_and(soma::FileCaller::is_gone) {
+                return Err(ManagedFailure::Backend(
+                    soma::BackendFailureKind::MachineBusy,
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         self.0.executes.fetch_add(1, Ordering::SeqCst);
         let receipt = receipt();
         Ok(CommandOutcome {

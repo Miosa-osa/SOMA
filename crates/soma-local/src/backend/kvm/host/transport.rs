@@ -68,8 +68,7 @@ pub(super) fn ask_for(
     turn: Duration,
     within: Duration,
 ) -> Result<Answer, HostFailure> {
-    let mut stream = reach(caller, directory, instance, turn, within)?;
-    exchange(&mut stream, call)
+    read_answer(&open_for(caller, directory, instance, call, turn, within)?)
 }
 
 /// [`ask`], calling `begin` between the host's turn and the first word of the call. One that fails,
@@ -105,7 +104,19 @@ pub(super) fn open(
     turn: Duration,
     within: Duration,
 ) -> Result<UnixStream, HostFailure> {
-    let mut stream = reach(None, directory, instance, turn, within)?;
+    open_for(None, directory, instance, call, turn, within)
+}
+
+/// [`open`], given up like a call whose turn does not come when `caller` goes away before it does.
+pub(super) fn open_for(
+    caller: Option<&FileCaller>,
+    directory: &Path,
+    instance: &InstanceId,
+    call: &Call,
+    turn: Duration,
+    within: Duration,
+) -> Result<UnixStream, HostFailure> {
+    let mut stream = reach(caller, directory, instance, turn, within)?;
     channel::write_line(&mut stream, call).map_err(|()| UNAVAILABLE)?;
     Ok(stream)
 }

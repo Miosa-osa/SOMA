@@ -8,6 +8,7 @@
     reason = "this module is its parent's body moved wholesale; naming every import would obscure it"
 )]
 use super::*;
+use soma::FileCaller;
 
 /// The stable codes a launch fails with when the host cannot give the network a create asked for:
 /// no broker, or none that can be reached (`unsupported_backend`), a broker that refused the
@@ -143,6 +144,8 @@ impl Runner {
                     };
                     starting.started();
                     let started = Instant::now();
+                    let gone = move || request_is.strong_count() == 0;
+                    let request = request.asked_by(Some(FileCaller::new(gone)));
                     let outcome = facade.execute(request);
                     let run = Some((started.elapsed(), outcome));
                     drop(commanded);

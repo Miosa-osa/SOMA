@@ -38,7 +38,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             .ok_or(ManagedFailure::StateStore(
                 crate::StateStoreFailureKind::Conflict,
             ))?;
-        self.admit_operation(&request.instance_id)?;
+        self.admit_operation(&request.instance_id, request.caller.as_ref())?;
         let observation = self
             .backend
             .file(crate::FileRequest::new(
@@ -65,11 +65,12 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
     pub(super) fn admit_operation(
         &mut self,
         instance_id: &InstanceId,
+        caller: Option<&FileCaller>,
     ) -> Result<(), ManagedFailure> {
         let stored = self
             .load_machine(instance_id)?
             .ok_or(ManagedFailure::State(ManagedStateError::MachineNotFound))?;
-        let VersionedMachine { machine, .. } = self.settle_interrupted(stored)?;
+        let VersionedMachine { machine, .. } = self.settle_interrupted(stored, caller)?;
         match machine.phase {
             DurablePhase::Active { active } => self.ensure_backend(&active),
             // A machine mid-command, mid-launch, or mid-release is not one a second operation may

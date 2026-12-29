@@ -82,9 +82,15 @@ fn chunks_reach_the_sink_before_the_command_ends() {
     let id = instance(ONE);
     let client = thread::scope(|scope| {
         let handle = scope.spawn(|| {
-            host::execute_streaming(directory.path(), &id, parts(64), &mut |channel, bytes| {
-                seen.send((channel, bytes.to_vec())).expect("listening");
-            })
+            host::execute_streaming(
+                directory.path(),
+                &id,
+                parts(64),
+                None,
+                &mut |channel, bytes| {
+                    seen.send((channel, bytes.to_vec())).expect("listening");
+                },
+            )
         });
         // The host is holding everything after the first line, so a chunk that arrives now
         // arrived while the command was still running.
@@ -120,8 +126,14 @@ fn a_host_that_reports_other_counts_than_it_sent_is_not_trusted() {
         ],
         None,
     );
-    let failure =
-        host::execute_streaming(directory.path(), &instance(ONE), parts(64), &mut |_, _| {}).err();
+    let failure = host::execute_streaming(
+        directory.path(),
+        &instance(ONE),
+        parts(64),
+        None,
+        &mut |_, _| {},
+    )
+    .err();
     assert!(matches!(
         failure,
         Some(HostFailure::Refused(BackendFailureKind::GuestFailure))
@@ -144,6 +156,7 @@ fn chunks_past_the_output_allowance_are_refused() {
         directory.path(),
         &instance(ONE),
         parts(5),
+        None,
         &mut |_, bytes| delivered += bytes.len(),
     )
     .err();
@@ -167,11 +180,14 @@ fn a_refusal_before_any_chunk_is_the_refusal() {
         ))],
         None,
     );
-    let failure =
-        host::execute_streaming(directory.path(), &instance(ONE), parts(64), &mut |_, _| {
-            panic!("no chunk was sent")
-        })
-        .err();
+    let failure = host::execute_streaming(
+        directory.path(),
+        &instance(ONE),
+        parts(64),
+        None,
+        &mut |_, _| panic!("no chunk was sent"),
+    )
+    .err();
     assert!(matches!(
         failure,
         Some(HostFailure::Refused(BackendFailureKind::WorkloadRejected))
@@ -182,8 +198,14 @@ fn a_refusal_before_any_chunk_is_the_refusal() {
 fn a_host_that_hangs_up_mid_stream_is_unavailable() {
     let directory = tempfile::tempdir().expect("directory");
     let _host = serve(directory.path(), vec![chunk(Channel::Stdout, b"abc")], None);
-    let failure =
-        host::execute_streaming(directory.path(), &instance(ONE), parts(64), &mut |_, _| {}).err();
+    let failure = host::execute_streaming(
+        directory.path(),
+        &instance(ONE),
+        parts(64),
+        None,
+        &mut |_, _| {},
+    )
+    .err();
     assert!(matches!(
         failure,
         Some(HostFailure::Refused(BackendFailureKind::Unavailable))
@@ -193,8 +215,14 @@ fn a_host_that_hangs_up_mid_stream_is_unavailable() {
 #[test]
 fn nothing_listening_is_absence_not_a_broken_exchange() {
     let directory = tempfile::tempdir().expect("directory");
-    let failure =
-        host::execute_streaming(directory.path(), &instance(ONE), parts(64), &mut |_, _| {}).err();
+    let failure = host::execute_streaming(
+        directory.path(),
+        &instance(ONE),
+        parts(64),
+        None,
+        &mut |_, _| {},
+    )
+    .err();
     assert!(matches!(failure, Some(HostFailure::Absent)));
 }
 

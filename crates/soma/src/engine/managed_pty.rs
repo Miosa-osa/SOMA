@@ -43,7 +43,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         let _turn = self
             .operation_turn(&request.instance_id, request.turn_wait, None)?
             .ok_or(ManagedFailure::StateStore(StateStoreFailureKind::Conflict))?;
-        self.admit_operation(&request.instance_id)?;
+        self.admit_operation(&request.instance_id, None)?;
         let observation = self
             .backend
             .pty(crate::PtyRequest::new(

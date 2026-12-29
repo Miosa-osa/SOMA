@@ -148,7 +148,7 @@ fn dispatch<F: SandboxFacade + ?Sized>(
         Route::PublishPrepared => prepared::publish(operation, body, tenant),
         Route::Capacity => capacity::report(facade, operation, tenant),
         Route::Autosize(id, change) => crate::autosize::serve(facade, &id, change, body),
-        Route::RunCommand(instance_id) => command::run(facade, operation, instance_id, body),
+        Route::RunCommand(instance_id) => command::run(facade, operation, instance_id, request),
         Route::Volume(volume_operation, path_volume) => {
             volumes::serve(facade, volume_operation, path_volume, body, tenant)
         }

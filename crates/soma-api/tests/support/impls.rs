@@ -5,6 +5,9 @@
 
 use super::*;
 
+/// What a call waits for, given who asked for it.
+pub type Waits = Box<dyn FnOnce(Option<&soma::FileCaller>) + Send>;
+
 impl SandboxFacade for FakeFacade {
     fn hosts_addressable_sandboxes(&self) -> bool {
         self.hosts_addressable_sandboxes
@@ -115,7 +118,7 @@ impl SandboxFacade for FakeFacade {
             return Err(failure);
         }
         if let Some(running) = self.command_running.take() {
-            running();
+            running(request.caller());
         }
         self.last_stdin = request.command().context().stdin().to_vec();
         self.last_environment = request.command().context().environment().to_vec();
@@ -131,6 +134,9 @@ impl SandboxFacade for FakeFacade {
 
     fn file(&mut self, request: FileMachineRequest) -> Result<FileOutcome, ManagedFailure> {
         self.record(Call::File)?;
+        if let Some(running) = self.command_running.take() {
+            running(request.caller());
+        }
         let operation = request.operation().clone();
         let answer = answer_for(&mut self.files, &operation);
         Ok(FileOutcome {

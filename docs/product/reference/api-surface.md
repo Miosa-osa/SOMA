@@ -774,7 +774,9 @@ One that takes longer than its limit ends the sandbox, which then reads `stopped
 A filesystem call that waits behind another operation of its sandbox when its caller closes the connection is given up and never carried out, so a save its caller gave up on does not land on a later one.
 Closing only the sending side of the connection counts as closing it while the call waits.
 On the public runner, cancelling the one request over HTTP/2 or HTTP/3 counts as closing the connection does.
-A call that was already sent to the sandbox when its caller left runs to its end ([ADR 0115](../../engineering/adr/0115-platform-only-host-routes-and-admission-refusals.md)).
+A command is held to the same on the loopback listener and on the public runner: one that still waits behind another operation of its sandbox when its caller closes the connection never runs, so a caller may send it again without having it run twice.
+Before, such a command ran once the operation before it had ended.
+A call that was already sent to the sandbox when its caller left, and a command that has started, run to their end ([ADR 0118](../../engineering/adr/0118-waiting-requests-that-end-and-answers-that-say-what-happened.md), [ADR 0115](../../engineering/adr/0115-platform-only-host-routes-and-admission-refusals.md)).
 
 Since 1.18 ([ADR 0087](../../engineering/adr/0087-paged-listings-directory-modes-and-atomic-replace.md)):
 

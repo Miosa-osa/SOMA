@@ -45,7 +45,8 @@ pub struct Request {
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
     http11: bool,
-    /// Who to ask whether the client is still there, while a file call waits its turn.
+    /// Who to ask whether the client is still there, while a file call or a command waits
+    /// its turn.
     pub(crate) caller: Option<soma::FileCaller>,
 }
 

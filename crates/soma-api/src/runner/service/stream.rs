@@ -15,13 +15,15 @@
 //! the stream's output together, loses the output that follows, and
 //! that stream ends with an `error` event (`STREAM_OUTPUT_DROPPED`, carrying the exit code in
 //! its details) or, if the reader is still not reading, with no closing event at all. A reader
-//! that closed the stream is a different thing: nobody is left to tell, the command runs to
-//! its end, and it is journaled as the command it was, with its exit code.
+//! that closed the stream is a different thing: nobody is left to tell, a command that has started
+//! runs to its end, and it is journaled as the command it was, with its exit code. One that still
+//! waited for its sandbox never runs.
 
 use std::{sync::Arc, time::Duration, time::Instant};
 
 use bytes::Bytes;
 use serde::Serialize;
+use soma::FileCaller;
 use tokio::{sync::mpsc, time::timeout};
 
 use crate::runner::{
@@ -155,6 +157,8 @@ impl Run {
         request: soma::ExecuteMachineRequest,
     ) -> (u16, Option<i32>) {
         let (events, unread) = (self.sender.clone(), self.unread.clone());
+        let reader = self.sender.clone();
+        let request = request.asked_by(Some(FileCaller::new(move || reader.is_closed())));
         let runtime = tokio::runtime::Handle::current();
         let call = self.backend.call(move |facade| {
             let (mut stdout, mut stderr) = (Utf8Splitter::default(), Utf8Splitter::default());
