@@ -18,6 +18,7 @@ use soma_guest::GuestCommand;
 use soma_vmm::sandbox::{Completed, Session, SuspendTarget, Suspension};
 
 use super::jailed::Jailed;
+use super::lifecycle::Force;
 use super::start::failure_kind;
 
 mod release;
@@ -198,8 +199,8 @@ impl Held {
 
     /// Releases everything the machine owns and reports how it ended.
     ///
-    /// A forced release ends the machine immediately. A graceful release reports whether the
-    /// guest acknowledged shutdown.
+    /// A forced release ends the machine immediately. One that asks the guest first reports
+    /// whether it acknowledged the shutdown.
     ///
     /// # Errors
     ///
@@ -208,12 +209,12 @@ impl Held {
     pub(super) fn release(
         self,
         instance: &InstanceId,
-        forced: bool,
+        force: Force,
         anchors: Option<&super::jailed::Anchors>,
     ) -> Result<CleanupMethod, Self> {
         match self {
-            Self::Resident(session) => Ok(release_resident(session, instance, forced)),
-            Self::Jailed(mut jailed) => match jailed.release(forced, anchors) {
+            Self::Resident(session) => Ok(release_resident(session, instance, force)),
+            Self::Jailed(mut jailed) => match jailed.release(force, anchors) {
                 Ok(method) => Ok(method),
                 Err(_) => Err(Self::Jailed(jailed)),
             },

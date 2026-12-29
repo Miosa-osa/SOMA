@@ -2,8 +2,8 @@ use std::path::PathBuf;
 
 use super::{
     Anchors, CheckpointSource, Digest, Held, InstanceId, Jailed, Launching, MachineContract,
-    OperationId, SAMPLE, START, check_filters, checkpoint, execute, fresh16, generation_bytes,
-    instance_bytes, prepared,
+    OperationId, SAMPLE, START, STOP, check_filters, checkpoint, execute, fresh16,
+    generation_bytes, instance_bytes, prepared,
 };
 
 #[test]
@@ -102,7 +102,7 @@ fn sealed_forks_keep_independent_identities_memory_and_disks() {
     assert!(a.2 >= 1_000_000 && b.2 < 1_000_000 && source.2 < 1_000_000);
     for mut machine in [*source_worker, worker_a, worker_b] {
         assert_eq!(
-            machine.release(false, Some(&anchors)).unwrap(),
+            machine.release(STOP, Some(&anchors)).unwrap(),
             soma::CleanupMethod::Graceful
         );
     }

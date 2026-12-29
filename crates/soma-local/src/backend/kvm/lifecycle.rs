@@ -11,6 +11,8 @@
 //! Neither changes what happens here, so the per-Instance identity, the sterile assignment, and
 //! the Noise session are established exactly once either way.
 
+use std::time::Duration;
+
 use soma::{
     BackendFailure, BackendFailureKind, CommandStatus, EffectiveNetwork, InstanceId, MachineShape,
     OperationId,
@@ -31,6 +33,9 @@ pub(super) enum Force {
     ToStartAgain,
     /// Ask the guest to shut down, and end the machine when it will not.
     OnlyIfTheGuestWillNotLeave,
+    /// The same with a limit on how long the guest is asked, for a machine that ends without its
+    /// caller having asked for it.
+    AfterLastWrites(Duration),
 }
 
 /// One command that ran, as the portable lifecycle reports it.

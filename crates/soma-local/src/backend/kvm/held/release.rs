@@ -3,8 +3,11 @@
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use soma::{CleanupMethod, InstanceId};
+use soma_guest::FLUSH_BUDGET;
 use soma_kvm::x86_64::SandboxEvidence;
 use soma_vmm::sandbox::{Session, Teardown, dump_timeline};
+
+use crate::backend::kvm::lifecycle::Force;
 
 /// The switch that makes a forced release end the machine without asking the guest.
 ///
@@ -55,9 +58,14 @@ pub(in crate::backend::kvm) fn finish_released() {
 pub(super) fn release_resident(
     session: Session,
     instance: &InstanceId,
-    forced: bool,
+    force: Force,
 ) -> CleanupMethod {
-    if forced {
+    let flush = match force {
+        Force::Immediately | Force::ToStartAgain => None,
+        Force::OnlyIfTheGuestWillNotLeave => Some(FLUSH_BUDGET),
+        Force::AfterLastWrites(within) => Some(within),
+    };
+    let Some(flush) = flush else {
         if immediate_forced_release() {
             // Once abort answers, the guest cannot run again. An error means the thread already
             // ended and finished the machine on its way out, so there is nothing left to wait on.
@@ -68,8 +76,8 @@ pub(super) fn release_resident(
             drop(session);
         }
         return CleanupMethod::Forced;
-    }
-    match session.shutdown() {
+    };
+    match session.shutdown_within(flush) {
         Ok(evidence) => {
             dump_timeline(instance.as_str(), &evidence);
             shutdown_method(&evidence)

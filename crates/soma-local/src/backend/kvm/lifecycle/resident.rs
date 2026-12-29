@@ -156,8 +156,7 @@ impl KvmBackend {
         if !matches!(force, Force::ToStartAgain) {
             super::super::scratch_volume::remove(instance);
         }
-        let forced = !matches!(force, Force::OnlyIfTheGuestWillNotLeave);
-        let released = live.held.release(instance, forced, self.jail.as_ref());
+        let released = live.held.release(instance, force, self.jail.as_ref());
         // The lease is released whether or not the guest shut down cleanly. A machine that is
         // gone has no use for a namespace, a TAP, an address lease, or a port mapping, and
         // leaving them behind is the failure that compounds fastest across many sandboxes.

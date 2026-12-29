@@ -447,6 +447,7 @@ A caller that sends either names the version that added it in `soma-api-version`
 
 `keep_alive` set to `true` asks the host not to end the machine for idleness.
 Without it a machine that receives no request for 30 minutes is ended by its host, and any request that names the sandbox, an inspection included, starts the 30 minutes again.
+The host first asks the guest to write its files to its disks, for up to 90 seconds, and then ends the machine whether or not the guest has answered ([ADR 0122](../../engineering/adr/0122-last-writes-before-an-unasked-end-and-a-volume-locked-before-its-machine.md)).
 With it the machine ends when it is stopped or destroyed, when its guest ends, or when its host process or its jailed worker dies.
 A jailed sandbox whose machine ended because a file, terminal, pause, resume, resize or checkpoint exchange failed inside it reads `stopped` with the reason `machine_lost`, as after a crash; the first read may still answer `503 backend_unavailable`.
 A jailed sandbox whose worker runs but gave its host no usable answer in time may still serve its network, so a read is refused with `503 backend_unavailable` and ends nothing, where it used to end the machine and read as `machine_lost`.

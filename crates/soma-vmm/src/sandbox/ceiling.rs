@@ -73,10 +73,16 @@ pub const SUSPEND: Duration = behind_own_request(
         .saturating_add(Duration::from_mins(1)),
 );
 /// A shutdown the guest is asked for, and the machine's evidence.
-pub const STOP: Duration = behind_own_request(
-    FLUSH_BUDGET
-        .saturating_add(super::BOOT_DEADLINE)
-        .saturating_add(super::EXIT_GRACE),
-);
+pub const STOP: Duration = stop(FLUSH_BUDGET);
+
+/// The same for a guest that is given `flush` to write what it holds.
+#[must_use]
+pub const fn stop(flush: Duration) -> Duration {
+    behind_own_request(
+        flush
+            .saturating_add(super::BOOT_DEADLINE)
+            .saturating_add(super::EXIT_GRACE),
+    )
+}
 /// An abort, until the guest can no longer run.
 pub const ABORT: Duration = behind_own_request(super::EXIT_GRACE);

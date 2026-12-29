@@ -3,8 +3,8 @@ use std::{fs::OpenOptions, path::PathBuf, process::Command};
 use soma::VolumeAttachment;
 
 use super::{
-    Anchors, InstanceId, Jailed, Launching, check_filters, execute, fresh16, generation_bytes,
-    instance_bytes, prepared,
+    Anchors, InstanceId, Jailed, Launching, STOP, check_filters, execute, fresh16,
+    generation_bytes, instance_bytes, prepared,
 };
 
 #[test]
@@ -77,7 +77,7 @@ fs.writeFileSync('/root/soma-disposable-proof', 'ephemeral');
         ],
     );
     assert_eq!(
-        first.release(false, Some(&anchors)).unwrap(),
+        first.release(STOP, Some(&anchors)).unwrap(),
         soma::CleanupMethod::Graceful
     );
     assert!(!PathBuf::from(format!("/proc/{first_pid}")).exists());
@@ -105,7 +105,7 @@ process.stdout.write(fs.readFileSync('/workspace/soma-persistence-proof'));
     );
     assert_eq!(read, b"workspace persisted");
     assert_eq!(
-        second.release(false, Some(&anchors)).unwrap(),
+        second.release(STOP, Some(&anchors)).unwrap(),
         soma::CleanupMethod::Graceful
     );
     eprintln!(

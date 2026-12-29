@@ -12,7 +12,9 @@ use crate::backend::kvm::{
     prepared,
 };
 
-use super::{Anchors, Jailed, Launching};
+use super::{super::lifecycle::Force, Anchors, Jailed, Launching};
+
+const STOP: Force = Force::OnlyIfTheGuestWillNotLeave;
 
 const START: &[u8] = br"
 const fs = require('node:fs');
@@ -131,7 +133,7 @@ fn a_sealed_worker_recovers_a_published_checkpoint_after_reaping_the_source() {
         ],
     );
     let cleanup = original
-        .release(false, Some(&anchors))
+        .release(STOP, Some(&anchors))
         .expect("clean shutdown");
     assert_eq!(cleanup, soma::CleanupMethod::Graceful);
     assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
@@ -163,7 +165,7 @@ fn a_sealed_worker_recovers_a_published_checkpoint_after_reaping_the_source() {
     );
     assert_eq!(
         recovered
-            .release(false, Some(&anchors))
+            .release(STOP, Some(&anchors))
             .expect("reap recovered guest"),
         soma::CleanupMethod::Graceful
     );

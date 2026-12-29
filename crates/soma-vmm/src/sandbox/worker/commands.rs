@@ -139,7 +139,7 @@ fn serve_ready<'a>(
             // pool only ever sends this to a parked sterile worker, so reaching it here means
             // the session is being addressed by something that does not own it. A shutdown is
             // `Next::Shutdown` and never a request.
-            Request::Assign(_) | Request::Shutdown => return Err(SessionError::Execute),
+            Request::Assign(_) | Request::Shutdown(_) => return Err(SessionError::Execute),
             Request::Pause => {
                 let stopped = own_request::pause(machine)?;
                 own.answer_pause(stopped)

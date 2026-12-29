@@ -79,7 +79,7 @@ pub(super) enum Role {
 const TURN_CEILING: Duration =
     super::checkpoint::CHECKPOINT_CEILING.saturating_add(Duration::from_mins(2));
 /// The same for every other request.
-const CONTROL_TURN: Duration = Duration::from_mins(2);
+pub(super) const CONTROL_TURN: Duration = Duration::from_mins(2);
 /// How long a caller waits for one filesystem operation, without its
 /// [`file_work`](soma_vmm::control::file_work).
 const FILE_CEILING: Duration = ceiling::behind_own_request(Duration::from_secs(330));
