@@ -126,10 +126,7 @@ impl KvmPlatform {
             super::network_for_cid(self.network.take(), guest_cid).map_err(faults::readiness)?;
         let assignment = crate::sandbox::Assignment {
             overlay,
-            volume: self
-                .volume
-                .take()
-                .map(crate::sandbox::AssignmentVolume::Descriptor),
+            volume: self.volume.take(),
             generation: *launch.generation().id().as_bytes(),
             instance,
             operation: *launch.operation_id().as_bytes(),

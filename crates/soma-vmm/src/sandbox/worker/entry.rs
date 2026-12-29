@@ -110,7 +110,7 @@ struct RestoreArgs {
     objects: soma_kvm::x86_64::SnapshotObjects,
     hypervisor: soma_kvm::x86_64::Hypervisor,
     disks: soma_kvm::x86_64::SandboxDisks,
-    volume: Option<soma::VolumeAttachment>,
+    volume: Option<File>,
     devices: soma_kvm::DeviceSet,
     guest_cid: u32,
     memory_bytes: u64,
@@ -132,12 +132,6 @@ fn serve_restore(
     responses: &Sender<Response>,
 ) {
     let (attachment, activation) = network;
-    // The volume is opened from the path the store certified, and a file that cannot be
-    // opened refuses the launch rather than serving an empty disk.
-    let Ok(data) = open_volume(args.volume.as_ref()) else {
-        let _ignored = responses.send(Response::Failed(SessionError::Create));
-        return;
-    };
     let reads = soma_kvm::head_reads::recording();
     // A suspension reads the root and the already unlinked head, which the restore takes.
     let Ok(suspend_disks) = duplicate(&args.disks) else {
@@ -148,7 +142,7 @@ fn serve_restore(
         objects: args.objects,
         hypervisor: args.hypervisor,
         disks: args.disks,
-        volume: data,
+        volume: args.volume,
         devices: args.devices,
         guest_cid: args.guest_cid,
         memory_bytes: args.memory_bytes,
@@ -242,13 +236,6 @@ fn answer_suspension(
         Err(error) => Response::Failed(error),
     };
     let _ignored = responses.send(answer);
-}
-
-/// Opens the certified volume, if the Instance has one; a file that cannot be opened is an error.
-fn open_volume(volume: Option<&soma::VolumeAttachment>) -> std::io::Result<Option<File>> {
-    volume
-        .map(|attachment| super::super::volume::open(&attachment.path))
-        .transpose()
 }
 
 #[cfg(test)]

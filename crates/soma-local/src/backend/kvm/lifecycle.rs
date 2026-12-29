@@ -232,14 +232,7 @@ impl KvmBackend {
             resume,
             tuning,
         };
-        let started = if self.jail.is_some() {
-            self.launch_in_a_jail(operation, launching, &mut egress)?
-        } else {
-            match claimed {
-                Some(claimed) => self.assign_claimed(operation, launching, &mut egress, claimed)?,
-                None => self.restore_on_demand(operation, launching, &mut egress)?,
-            }
-        };
+        let started = self.start(operation, launching, &mut egress, claimed)?;
         let cpu_limit = self
             .jail
             .as_ref()
