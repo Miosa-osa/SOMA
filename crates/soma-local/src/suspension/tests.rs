@@ -31,6 +31,7 @@ fn sealed(root: &Path, byte: u8, expires_unix: u64) -> SuspensionId {
     let kept = Kept {
         image: Some("alpine:latest".to_owned()),
         shape: MachineShape::new(1, 128, 512).expect("shape"),
+        writes_lost: false,
     };
     let kept_path = suspensions.kept_path(id);
     create_private(kept_path.parent().expect("parent")).expect("kept directory");

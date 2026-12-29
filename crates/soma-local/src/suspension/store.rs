@@ -23,6 +23,10 @@ use super::{
 pub(super) struct Kept {
     pub(super) image: Option<String>,
     pub(super) shape: MachineShape,
+    /// Left out when none were, so that an earlier build, which refuses a field it does not know,
+    /// can still resume every Suspension that lost nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) writes_lost: bool,
 }
 
 /// The suspension store of one state root.
@@ -103,7 +107,14 @@ impl Suspensions {
         store
             .sync_names(id)
             .map_err(|error| SuspensionFailure::Store(describe(&error)))?;
-        Ok(answer(&header, receipt))
+        Ok(answer(&header, receipt, self.kept(id)?.writes_lost))
+    }
+
+    /// Reads what was kept beside the Suspension `id`.
+    pub(super) fn kept(&self, id: SuspensionId) -> Result<Kept, SuspensionFailure> {
+        fs::read(self.kept_path(id))
+            .and_then(|bytes| Ok(serde_json::from_slice(&bytes)?))
+            .map_err(|error| SuspensionFailure::Store(format!("kept record: {error}")))
     }
 
     /// Reads the header a Suspension was sealed under, which names its tenant.
@@ -176,11 +187,12 @@ pub(crate) fn suspension_id(request: &SuspendRequest) -> SuspensionId {
         .unwrap_or_else(|_| unreachable!("a nonzero identity is valid"))
 }
 
-pub(super) fn answer(header: &Header, receipt: &ExecutionReceipt) -> Suspended {
+pub(super) fn answer(header: &Header, receipt: &ExecutionReceipt, writes_lost: bool) -> Suspended {
     Suspended {
         suspension_id: header.id.hex(),
         expires_unix: header.expires_unix,
         sealed_bytes: header.members.iter().map(|member| member.bytes).sum(),
+        writes_lost,
         receipt: receipt.clone(),
     }
 }

@@ -58,4 +58,7 @@ pub struct CaptureOutcome {
     pub repair_point_at: Instant,
     /// Receive buffers the driver had posted at the capture point: network, vsock, events.
     pub posted_buffers: [u32; 3],
+    /// Writes and flushes of the machine's own disks that the host refused since it started, whose
+    /// bytes the captured disk therefore does not have.
+    pub lost_writes: u32,
 }

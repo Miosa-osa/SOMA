@@ -9,7 +9,7 @@ use super::{
     RESUME_GENERATION_FILE, ResumeRequest, SuspensionFailure,
     custody::{Claim, Plaintext},
     profile::host_profile,
-    store::{Kept, Suspensions, describe, now_unix},
+    store::{Suspensions, describe, now_unix},
 };
 
 impl Suspensions {
@@ -40,9 +40,7 @@ impl Suspensions {
         if header.host_profile != here {
             return Err(SuspensionFailure::OtherHost);
         }
-        let kept: Kept = fs::read(self.kept_path(id))
-            .and_then(|bytes| Ok(serde_json::from_slice(&bytes)?))
-            .map_err(|error| SuspensionFailure::Store(format!("kept record: {error}")))?;
+        let kept = self.kept(id)?;
         let image = match (&request.image, kept.image) {
             (Some(image), _) => image.clone(),
             (None, Some(reference)) => {

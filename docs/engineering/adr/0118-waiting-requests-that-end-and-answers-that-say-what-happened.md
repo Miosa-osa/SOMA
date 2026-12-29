@@ -153,3 +153,38 @@ The answer to an attach now carries `size_class_gib`, the size of the volume as 
 - `the_owner_claims_its_volume_back_with_a_larger_class_and_can_start` in `crates/soma-hostd` already covers that the volume keeps its size.
 
 Nothing was run against a running daemon.
+
+## A suspension says that writes were lost
+
+A guest writes out its files before it acknowledges a suspension.
+When the host's disk refused some of those writes, most often because it was full, the sandbox was still answered as suspended, and only the host's log said that something was missing.
+
+The answer to a suspension now carries `writes_lost`.
+The suspension itself succeeds as before: a guest that has acknowledged it cannot be given back, so refusing at that point would destroy the sandbox.
+
+- The host counts what its disk refused, and the guest is not asked.
+  The flush the guest agent makes, `sync`, returns nothing, and the acknowledgement has no field for it.
+  A guest kernel's write to its own disk can only fail because the host refused it, so the host's count misses none, and it needs no new guest.
+- The count covers the machine's whole run and not only the last flush.
+  A page whose write failed earlier is as absent from the Suspension's disk as one that failed at the end.
+- The process that holds the machine writes a note beside the staged members when the count is not zero, as it does for the CPU.
+  Its answer on the machine host's socket does not change, so a service and a machine host of different builds still understand each other.
+  A machine host started by an earlier build writes none, and its sandbox reads as having lost nothing.
+- The record kept beside the Suspension holds it, so the same suspension sent again answers the same.
+  The field is left out of that record when nothing was lost, because an earlier build refuses a record with a field it does not know.
+- Only a request that states API 1.19 or later is told.
+
+### Consequences
+
+- The answer says that something is missing and not what: neither the host nor the guest knows which files the refused blocks belonged to.
+- After a rollback to an earlier build, a Suspension that lost writes is kept and cannot be resumed until this build is back.
+- A checkpoint and a stop do not say it.
+  A stop already reports itself as not graceful when the durable volume lost writes.
+
+### Evidence
+
+- `a_suspension_says_that_the_sandbox_lost_writes_also_when_it_is_answered_again` in `crates/soma-local` covers the note, the sealed record, the repeat and the resume with a real suspension store.
+- `crates/soma-api/tests/suspend_lost_writes.rs` covers the answer.
+- The count itself is covered by the block device's own tests in `crates/soma-kvm`.
+
+No test covers the step from the count to the note, because reading a machine needs KVM, and nothing was run on KVM.

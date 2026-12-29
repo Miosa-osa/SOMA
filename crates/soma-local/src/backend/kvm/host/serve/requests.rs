@@ -106,7 +106,7 @@ pub(super) fn perform(backend: &mut KvmBackend, call: Call) -> Answer {
             staging,
             knows_no_room,
         } => suspended(
-            backend.suspend_resident(&instance_id, staging),
+            backend.suspend_resident(&instance_id, &staging),
             knows_no_room,
         ),
         // An egress change is answered by the loop too, in the turn of the host's window watch.

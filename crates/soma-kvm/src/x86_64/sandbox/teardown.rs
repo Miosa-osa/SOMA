@@ -212,7 +212,7 @@ impl SandboxMachine {
 }
 
 /// What the host's disk refused to take from the guest, for the private head and the volume.
-fn lost_writes(bus: &MmioBus) -> (u32, u32) {
+pub(in crate::x86_64) fn lost_writes(bus: &MmioBus) -> (u32, u32) {
     let lost = |disk: Option<&MmioTransport<BlockDevice>>| {
         disk.map_or(0, |disk| disk.device().counters().lost_writes)
     };

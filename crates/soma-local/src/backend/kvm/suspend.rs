@@ -2,7 +2,7 @@
 //! has the guest retire its session, reads the machine into the staging directory, and releases
 //! it. The engine cleans up what is left (the network lease, the host process) afterwards.
 
-use std::path::PathBuf;
+use std::path::Path;
 
 use soma::{BackendFailure, BackendFailureKind, InstanceId, SuspendObservation, SuspendRequest};
 
@@ -26,7 +26,7 @@ impl KvmBackend {
         let outcome = match self.hosted_directory() {
             None => request
                 .begin()
-                .and_then(|()| self.suspend_resident(&instance, staging)),
+                .and_then(|()| self.suspend_resident(&instance, &staging)),
             Some(directory) => {
                 match host::suspend(&directory, &instance, staging, &|| request.begin()) {
                     Ok(suspended) => Ok(suspended),
@@ -51,7 +51,7 @@ impl KvmBackend {
     pub(in crate::backend::kvm) fn suspend_resident(
         &mut self,
         instance: &InstanceId,
-        staging: PathBuf,
+        staging: &Path,
     ) -> Result<bool, BackendFailureKind> {
         let absent = self.absent_kind(instance);
         let Some(live) = self.live_for(instance) else {
@@ -61,7 +61,7 @@ impl KvmBackend {
         unless_windowed(live.windowed, || {
             // Before the read, which ends the machine. Without it the resume has the CPU the
             // machine was launched with.
-            if let Err(error) = crate::suspension::note_vcpus(&staging, vcpus) {
+            if let Err(error) = crate::suspension::note_vcpus(staging, vcpus) {
                 eprintln!("soma: the CPU of a suspended machine was not noted: {error}");
             }
             live.held.suspend(staging)
@@ -104,7 +104,7 @@ mod tests {
 
         // A jailed machine refuses, once it was asked.
         assert_eq!(
-            backend.suspend_resident(&instance, staging.path().to_path_buf()),
+            backend.suspend_resident(&instance, staging.path()),
             Ok(false)
         );
         let noted = std::fs::read_to_string(staging.path().join("vcpus"));

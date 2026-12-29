@@ -181,16 +181,24 @@ impl Held {
     /// refuses, exactly as it refuses a filesystem request.
     pub(super) fn suspend(
         &mut self,
-        staging: std::path::PathBuf,
+        staging: &std::path::Path,
     ) -> Result<bool, BackendFailureKind> {
         match self {
             Self::Resident(session) => {
                 let target = SuspendTarget {
-                    available_bytes: free_at(&staging),
-                    directory: staging,
+                    available_bytes: free_at(staging),
+                    directory: staging.to_path_buf(),
                 };
                 match session.suspend(target) {
-                    Ok(Suspension::Captured(_)) => Ok(true),
+                    Ok(Suspension::Captured(captured)) => {
+                        // Written before the answer, which carries nothing else, so that the
+                        // caller finds it beside the members.
+                        let lost = captured.lost_writes;
+                        if let Err(error) = crate::suspension::note_lost_writes(staging, lost) {
+                            eprintln!("soma: {lost} lost writes were not noted: {error}");
+                        }
+                        Ok(true)
+                    }
                     Ok(Suspension::Refused) => Ok(false),
                     Ok(Suspension::NoRoom) => Err(BackendFailureKind::CapacityExhausted),
                     Err(error) => Err(failure_kind(error)),

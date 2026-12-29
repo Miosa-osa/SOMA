@@ -12,10 +12,11 @@ use super::{
 use crate::capability::MissingCapability;
 use crate::envelope::ApiError;
 use crate::facade::SandboxFacade;
-use crate::failure::managed_error;
+use crate::failure::{managed_error, stated_since};
 use crate::http::response::Response;
 use crate::owners::Resource;
 use crate::tenant::{TenantId, identify};
+use crate::version::ApiVersion;
 use crate::wire::operation_id;
 
 pub(crate) mod at_work;
@@ -28,6 +29,8 @@ use sizing::Lowered;
 
 /// How long a Suspension is kept when the caller does not say: seven days.
 const DEFAULT_RETENTION_SECS: u64 = 7 * 24 * 60 * 60;
+/// The version from which a suspension says whether the sandbox had lost writes.
+const WRITES_LOST_SINCE: ApiVersion = ApiVersion::new(1, 19);
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -63,6 +66,9 @@ struct SuspendedReport {
     suspension_id: String,
     expires_unix: u64,
     sealed_bytes: u64,
+    /// Told from [`WRITES_LOST_SINCE`] on, whether or not any were.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    writes_lost: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -133,6 +139,7 @@ pub(super) fn suspend<F: SandboxFacade + ?Sized>(
             suspension_id: suspended.suspension_id,
             expires_unix: suspended.expires_unix,
             sealed_bytes: suspended.sealed_bytes,
+            writes_lost: stated_since(WRITES_LOST_SINCE).then_some(suspended.writes_lost),
         },
         Some(&suspended.receipt),
     ))

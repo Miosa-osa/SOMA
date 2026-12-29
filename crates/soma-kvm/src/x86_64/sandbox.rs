@@ -29,6 +29,7 @@ pub use self::config::SandboxConfig;
 pub(in crate::x86_64) use self::evidence::Timeline;
 pub use self::evidence::{Milestone, MilestoneMark, SandboxEvidence};
 pub use self::restored::NetworkAttachment;
+pub(in crate::x86_64) use self::teardown::lost_writes;
 use super::{
     InterruptController, Machine, MachineError, Phase,
     channel::ControlChannel,

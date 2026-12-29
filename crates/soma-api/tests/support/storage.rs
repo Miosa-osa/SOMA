@@ -122,6 +122,7 @@ impl SandboxStorage for FakeFacade {
                 suspension_id: "ab".repeat(16),
                 expires_unix: 1,
                 sealed_bytes: 1,
+                writes_lost: true,
                 receipt: receipt(),
             });
         }

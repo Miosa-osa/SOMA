@@ -22,6 +22,8 @@ mod holds;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod host_key;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod lost;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod profile;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod ready;
@@ -42,6 +44,7 @@ mod tests;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use {
     custody::Mark,
+    lost::note as note_lost_writes,
     ready::not_suspended,
     size::note as note_vcpus,
     store::{Suspensions, now_unix, suspension_id},
@@ -73,6 +76,10 @@ pub struct Suspended {
     pub expires_unix: u64,
     /// The plaintext bytes sealed: memory, private head and machine state.
     pub sealed_bytes: u64,
+    /// Whether the host's disk refused writes of the sandbox while it ran, most often because it
+    /// was full. The Suspension's own disk then lacks them. A machine host of an earlier build
+    /// does not say, and reads as none.
+    pub writes_lost: bool,
     /// The receipt that ended the Instance.
     pub receipt: ExecutionReceipt,
 }

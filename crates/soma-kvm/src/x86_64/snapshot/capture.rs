@@ -26,7 +26,7 @@ use crate::virtio::Slot;
 use crate::x86_64::{
     cpuid::GuestMachine,
     error::{MachineError, Phase},
-    sandbox::SandboxMachine,
+    sandbox::{SandboxMachine, lost_writes},
 };
 
 // Assembling the manifest out of what was read is beside this file: it touches no KVM and needs
@@ -100,6 +100,8 @@ pub fn capture(
         retire_ingress(&mut bus);
     }
     quiesce::prove_queues_quiescent(&mut bus, &paused.memory)?;
+    // Read after the drain, which runs the last of them.
+    let (overlay_lost, volume_lost) = lost_writes(&bus);
     let posted = quiesce::posted(&mut bus, &paused.memory);
     quiesced.prove(QuiescePrecondition::QueuesProvenQuiescent)?;
 
@@ -239,5 +241,6 @@ pub fn capture(
         root_digest,
         repair_point_at,
         posted_buffers: posted,
+        lost_writes: overlay_lost.saturating_add(volume_lost),
     })
 }
