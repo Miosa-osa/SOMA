@@ -33,6 +33,7 @@ pub(super) fn entry(
         reason: None,
         launch: None,
         refusal: None,
+        size: None,
     }
 }
 

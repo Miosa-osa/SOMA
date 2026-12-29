@@ -183,3 +183,23 @@ pub fn write_blob(blobs: &Path, bytes: &[u8]) -> Sha256Digest {
     fs::write(blobs.join(hex), bytes).expect("write blob");
     digest
 }
+
+/// Writes the memory image of a machine that never ran, all of it a hole.
+pub fn write_empty_memory(blobs: &Path, bytes: u64) -> ArtifactDescriptor {
+    let mut hasher = Sha256::new();
+    let zeros = [0_u8; 4096];
+    for _ in 0..bytes / 4096 {
+        hasher.update(zeros);
+    }
+    let digest = Sha256Digest::from_bytes(hasher.finalize().into());
+    let hex = digest.to_string();
+    let path = blobs.join(hex.strip_prefix("sha256:").expect("hex"));
+    File::create(path)
+        .and_then(|image| image.set_len(bytes))
+        .expect("write memory image");
+    ArtifactDescriptor {
+        role: ArtifactRole::MemorySnapshot,
+        digest,
+        size: bytes,
+    }
+}

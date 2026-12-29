@@ -1,52 +1,118 @@
-"""The filesystem half of the provider contract, which the CLI cannot serve yet.
+"""The filesystem half of the provider contract, over `soma machine file`.
 
-Every method here refuses. The guest control protocol in `soma-guest` already
-carries all six operations as `FileRequest`, but the `soma` command line exposes
-no way to reach them: there is no file subcommand and no guest path argument
-anywhere in `soma run`, `soma machine launch` or `soma machine exec`.
-
-Emulating these calls by shelling out to `cat` and `base64` inside the guest was
-considered and rejected. It would work only for images that happen to ship those
-tools, it would silently corrupt large or binary payloads at the output limit,
-and it would report success for a capability the command line has not exposed. A
-refusal that names the missing capability is the honest answer until it does.
+Each call is one operation of the guest control protocol, so it carries exact
+bytes, needs no tool inside the image, and is bounded by the command line: one
+read or write holds at most 4 MiB.
 """
 
 from __future__ import annotations
 
-from .errors import NotSupportedYet
+import os
+import tempfile
+from typing import Any
 
-__all__ = ["Filesystem"]
+from . import envelope as envelopes
+from .errors import FilesystemRefused, NotSupportedYet, OutputLimitExceeded, ProtocolError
+from .process import Cli
 
-_REASON = (
-    "the soma command line exposes no file subcommand, although the guest "
-    "control protocol already carries the operation; see sdk/README.md"
-)
+__all__ = ["Filesystem", "GuestPath"]
+
+GuestPath = str | bytes | os.PathLike[str]
+
+_REFUSED = "filesystem_refused"
 
 
 class Filesystem:
-    """The contract surface, present so callers fail loudly rather than silently."""
+    """The files of one running sandbox."""
 
-    def __init__(self, instance_id: str) -> None:
+    def __init__(self, instance_id: str, cli: Cli) -> None:
         self.instance_id = instance_id
+        self._cli = cli
 
-    def read_file(self, path: str) -> bytes:
-        raise NotSupportedYet("filesystem.read_file", _REASON)
+    def read_file(self, path: GuestPath) -> bytes:
+        """Read a whole file."""
 
-    def write_file(self, path: str, contents: bytes | str) -> None:
-        raise NotSupportedYet("filesystem.write_file", _REASON)
+        return envelopes.captured_bytes(self._call("read", path).get("content"))
 
-    def mkdir(self, path: str, *, parents: bool = False) -> None:
-        raise NotSupportedYet("filesystem.mkdir", _REASON)
+    def write_file(self, path: GuestPath, contents: bytes | str) -> None:
+        """Replace a file with exactly these bytes, or with text as UTF-8."""
 
-    def readdir(self, path: str) -> list[str]:
-        raise NotSupportedYet("filesystem.readdir", _REASON)
+        payload = contents.encode("utf-8") if isinstance(contents, str) else contents
+        # The command line takes contents from a file, because an argument is text.
+        with tempfile.TemporaryDirectory(prefix="soma-write-") as directory:
+            source = os.path.join(directory, "content")
+            with open(source, "wb") as file:
+                file.write(payload)
+            self._call("write", path, "--content-file", source)
 
-    def exists(self, path: str) -> bool:
-        raise NotSupportedYet("filesystem.exists", _REASON)
+    def mkdir(self, path: GuestPath, *, parents: bool = True) -> None:
+        """Create a directory and any parent it needs."""
 
-    def remove(self, path: str, *, recursive: bool = False) -> None:
-        raise NotSupportedYet("filesystem.remove", _REASON)
+        if not parents:
+            raise NotSupportedYet(
+                "filesystem.mkdir(parents=False)",
+                "the soma command line always creates missing parents",
+            )
+        self._call("mkdir", path)
+
+    def readdir(self, path: GuestPath) -> list[str]:
+        """List the names in a directory.
+
+        A name that is not UTF-8 is decoded as `os.fsdecode` does, and can be
+        passed back to any other method unchanged. A directory too large for one
+        answer raises `OutputLimitExceeded` rather than returning part of it.
+        """
+
+        result = self._call("list", path)
+        entries = result.get("entries")
+        if not isinstance(entries, list):
+            raise ProtocolError("the directory listing has no entries")
+        if result.get("more_entries"):
+            raise OutputLimitExceeded(
+                "listing_incomplete",
+                "the directory holds more entries than one listing carries",
+            )
+        return [
+            os.fsdecode(envelopes.captured_bytes(entry.get("name")))
+            for entry in entries
+            if isinstance(entry, dict)
+        ]
+
+    def exists(self, path: GuestPath) -> bool:
+        """Report whether a path exists."""
+
+        exists = self._call("exists", path).get("exists")
+        if not isinstance(exists, bool):
+            raise ProtocolError("the existence check has no answer")
+        return exists
+
+    def remove(self, path: GuestPath, *, recursive: bool = False) -> None:
+        """Remove a file or an empty directory, or a whole tree with `recursive`."""
+
+        self._call("remove", path, *(("--recursive",) if recursive else ()))
+
+    def _call(self, verb: str, path: GuestPath, *flags: str) -> dict[str, Any]:
+        envelope = self._cli.invoke(
+            [
+                "machine",
+                "file",
+                verb,
+                "--instance-id",
+                self.instance_id,
+                *flags,
+                "--",
+                os.fsdecode(path),
+            ],
+            tolerate=(_REFUSED,),
+        )
+        result = envelope.result or {}
+        if envelope.error is not None:
+            raise FilesystemRefused(
+                _REFUSED,
+                f"the sandbox declined to {verb}: {result.get('refusal', 'unknown')}",
+                refusal=str(result.get("refusal", "unknown")),
+            )
+        return result
 
     def __repr__(self) -> str:
-        return f"Filesystem(instance_id={self.instance_id!r}, supported=False)"
+        return f"Filesystem(instance_id={self.instance_id!r})"

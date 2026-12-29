@@ -189,6 +189,9 @@ The listener opens only after all 64 child processes have restored a stopped ide
 The worker count is both the HTTP concurrency bound and the prepared-slot target.
 Size it from admitted host capacity rather than copying the qualification value.
 
+A set of prewarm targets given to `PUT /v1/prewarm` replaces these two settings.
+It is kept in the state root and, when `SOMA_HEAD_DIR` is set, under `prewarm/` in that directory, so it outlives a reboot that empties a memory-backed state root.
+
 The Node command prints the version contained in the current `node:22` image.
 Because `node:22` is mutable, do not expect one exact patch version unless the image is pinned by digest.
 Successful output proves this development path reached guest command execution.
@@ -222,6 +225,7 @@ Suspensions sealed under the key in either of the former places can still be res
 Set `SOMA_SUSPENSION_ENCRYPTED_MOUNT` to the name of a device mapping, such as `data` for `/dev/mapper/data`, to refuse suspensions and resumes while the store is not on it.
 Without it nothing checks the disk, and a suspension on a plain disk writes the guest's memory there in the clear before it is sealed.
 Start the service only after the host's clock is synchronised, because a clock that is far ahead expires Suspensions early.
+No Suspension is destroyed by the clock in the first ten minutes after a boot; after that the clock is believed, right or wrong.
 The deadlines of running sandboxes do not depend on that: a restart of the service on the same boot counts the time that has passed, whatever the wall clock was set to.
 The exception is a sandbox whose lifetime entry an earlier build wrote: its deadlines follow the wall clock until its timeout is next set, which writes the entry again.
 A restart does not write it again, so do not set the clock, whether the service runs or not, until every such sandbox has ended or had its timeout set under the new build.

@@ -93,9 +93,9 @@ pub enum FailureCode {
     VolumeFsckFailed = 16,
     /// The volume needs a repair the automatic policy refuses to make.
     VolumeRepairRefused = 17,
-    /// The data key could not be unsealed, or the host has no encrypted data mount.
+    /// The host has no encrypted data mount, or the volume's key could not be made or removed.
     VolumeEncryption = 18,
-    /// The requested class is below the volume's own, or its geometry disagrees with the sidecar.
+    /// The requested class does not fit the volume, or its geometry disagrees with the sidecar.
     VolumeGeometry = 19,
     /// A destroy named an Instance the volume is not bound to; the volume is unchanged.
     VolumeInstanceMismatch = 20,

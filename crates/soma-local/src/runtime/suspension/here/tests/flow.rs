@@ -15,21 +15,12 @@ use super::super::{resume, settle_interrupted, suspend};
 use crate::{
     ResumeRequest, SuspendRequest, Suspended, SuspensionFailure,
     suspension::{Mark, Suspensions, suspension_id},
+    test_support::engine::{Mode, TestBackend},
 };
 
 mod incomplete;
 mod lost;
 mod sealing;
-#[allow(
-    dead_code,
-    unused_imports,
-    unreachable_pub,
-    reason = "the engine's test backend is shared whole and these tests use part of it"
-)]
-#[path = "../../../../../../soma/tests/support/mod.rs"]
-mod support;
-
-use support::{Mode, TestBackend};
 
 /// The engine's test backend, staging three small members for a suspension or failing it.
 struct Capturing(TestBackend, Option<BackendFailureKind>);

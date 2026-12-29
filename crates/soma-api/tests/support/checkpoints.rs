@@ -28,7 +28,10 @@ pub struct CheckpointFake {
     pub owned_answers: std::collections::VecDeque<
         Result<Option<soma_api::volumes::OwnedVolume>, soma_api::volumes::VolumeFailure>,
     >,
-    /// Leaves the listing as the storage trait gives it, as a facade with no store does.
+    /// The tenant kept beside the checkpoints, which a reboot leaves.
+    pub tenant: std::sync::Mutex<Option<String>>,
+    /// Leaves the listing as the storage trait gives it, as a facade with no store does; whose
+    /// checkpoints it keeps cannot be read then.
     pub unlisted: bool,
 }
 

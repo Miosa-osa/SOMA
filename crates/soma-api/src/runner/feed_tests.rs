@@ -2,11 +2,11 @@ use std::time::Instant;
 
 use super::{FeedEvent, ProjectScope, Wildcard};
 use crate::runner::feed_client::LineReader;
-use crate::runner::keys::Scopes;
 use crate::runner::keys::{
     KeyTable,
     tests::{TENANT, TOKEN, hash_of},
 };
+use crate::runner::keys::{PlanLimits, Scopes};
 
 #[test]
 fn parses_every_contract_event() {
@@ -58,6 +58,7 @@ fn parses_every_contract_event() {
             max_concurrent_share: Some(8),
             default_timeout_s: Some(600),
             max_lifetime_s: None,
+            plan: PlanLimits::default(),
         }
     );
     assert_eq!(

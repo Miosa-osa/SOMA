@@ -132,6 +132,40 @@ fn a_range_read_asks_for_exactly_the_range_and_stops_at_its_length() {
     assert_eq!(observed.poison(), 0);
 }
 
+/// Every answer in time and none of them useful held the host for as long as the guest liked.
+#[test]
+fn a_read_answered_a_byte_at_a_time_ends_with_the_time_of_the_whole_read() {
+    let budget = Duration::from_millis(500);
+    for ranged in [false, true] {
+        let (host, mut raw, observed) = repaired_host();
+        let asked = Instant::now();
+        let whole = asked + budget;
+        let host_thread = thread::spawn(move || {
+            if ranged {
+                host.read_range_until(b"/f", 0, 100, 100, whole).is_err()
+            } else {
+                host.read_whole_file_until(b"/f", 100, whole).is_err()
+            }
+        });
+        for _ in 0..3 {
+            let HostMessage::File { operation, .. } = raw.receive() else {
+                panic!("the host sends a file request");
+            };
+            raw.send(GuestMessage::file_outcome(
+                operation,
+                FileOutcome::Read {
+                    bytes: [7].into(),
+                    end: false,
+                },
+            ));
+        }
+        assert!(host_thread.join().expect("host thread"), "ranged: {ranged}");
+        assert!(asked.elapsed() < budget * 10, "ranged: {ranged}");
+        assert_eq!(observed.awaited_until(), Some(whole));
+        assert_eq!(observed.poison(), 1);
+    }
+}
+
 #[test]
 fn a_range_over_the_bound_is_refused_before_anything_is_sent() {
     let (host, _raw, observed) = repaired_host();

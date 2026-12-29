@@ -6,6 +6,7 @@
 //! is in the answer, so a dry run is exactly the applied run's plan.
 
 mod heads;
+mod leftovers;
 mod policy;
 mod remove;
 mod survey;
@@ -29,6 +30,7 @@ use super::{
 use crate::{
     InstanceHolds, Pin, PinSource, PruneError, PrunePlan, PruneReason, PruneRequest, PrunedEntry,
 };
+pub(in crate::backend::kvm) use heads::remove_left;
 use policy::{Decision, Holders, Verdict};
 use survey::{State, Surveyed};
 
@@ -116,25 +118,16 @@ pub(super) fn run<T: Clone + Retained>(
             *decision = remove::held_elsewhere();
         }
     }
-    // A leftover was already chosen for removal by the run that moved it; only a holder stops it.
-    let mut finished: Vec<Decision> = leftovers
-        .iter()
-        .map(|leftover| {
-            holders
-                .refusal(generation(leftover))
-                .unwrap_or_else(|| Decision::remove(PruneReason::Interrupted))
-        })
-        .collect();
+    let mut finished =
+        leftovers::decide(&inputs.root, &entries, &leftovers, &inputs.pins, &holders);
     if inputs.apply {
         apply(inputs, cache, &entries, &mut decisions, instances);
-        for (leftover, decision) in leftovers.iter().zip(finished.iter_mut()) {
-            if decision.verdict == Verdict::Remove
-                && let Err(refusal) = remove::delete(&leftover.path)
-            {
-                *decision = refusal;
-            }
+        for (leftover, decided) in leftovers.iter().zip(finished.iter_mut()) {
+            leftovers::settle(leftover, decided);
         }
     }
+    let finished = finished.into_iter().map(|decided| decided.decision);
+    let finished = finished.collect();
     Ok(report(inputs, &entries, decisions, &leftovers, finished))
 }
 
@@ -217,10 +210,16 @@ fn report(
     leftovers: &[Surveyed],
     finished: Vec<Decision>,
 ) -> PrunePlan {
-    let present: BTreeSet<&str> = entries
-        .iter()
-        .filter_map(|entry| entry.reference.as_deref())
-        .collect();
+    // A leftover that is kept is one that goes back into the root.
+    let kept = leftovers.iter().zip(&finished);
+    let present: BTreeSet<&str> =
+        entries
+            .iter()
+            .chain(kept.filter_map(|(entry, decision)| {
+                (decision.verdict == Verdict::Keep).then_some(entry)
+            }))
+            .filter_map(|entry| entry.reference.as_deref())
+            .collect();
     let mut plan = PrunePlan {
         root: inputs.root.display().to_string(),
         applied: inputs.apply,

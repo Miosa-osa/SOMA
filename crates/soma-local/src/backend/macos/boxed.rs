@@ -26,6 +26,9 @@ impl MacBackend {
         &mut self,
         request: &LaunchRequest<'_, Box<dyn Any + Send>>,
     ) -> Result<LaunchObservation, BackendFailure> {
+        // Until a container is asked for, one that is there is another launch's.
+        self.uncreated
+            .insert(request.instance_id().as_str().to_owned());
         if let Some(kind) = launch_refusal::refusal(request) {
             return Err(self.failure(request.operation_id(), kind));
         }

@@ -38,6 +38,8 @@ impl DirectoryVolumes {
             Sha256::digest(Request::WorkspaceImport(request.clone()).encode()).into();
         let operation = RequestFingerprint::new(intent).map_err(|_| IO_FAILURE)?;
         self.check_operation(target.operation, operation)?;
+        // Dropped after the index is let go, once the workspace is in it or will not be.
+        let _copying = self.copying(target.volume, target.instance)?;
         // Also before the copy, which can take minutes, so that a refusal of the destination does not.
         let state = self.turn(&[target.volume], &[target.instance])?;
         if let Some(existing) = self.replayed_workspace(request, &intent, &state)? {

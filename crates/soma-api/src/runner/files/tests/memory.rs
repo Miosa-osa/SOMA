@@ -5,15 +5,15 @@
 //! machine. Each answer follows the errno the agent's own call would see on Linux, reduced to the
 //! cause the protocol admits (`crates/soma-guest-agent/src/filesystem/failure.rs`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use soma::{FileAnswer, FileKind, FileOperation, FileRefusal, ManagedFailure};
 
-use crate::runner::files::guest::GuestFiles;
+use crate::runner::files::{guest::GuestFiles, path::GuestPath};
 
 mod tree;
 
-/// The modification time every node reports.
+/// The modification time a node reports unless the test sets another.
 pub(crate) const MODIFIED: u64 = 1_790_960_645;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -27,6 +27,8 @@ pub(crate) enum Node {
 #[derive(Debug, Default)]
 pub(crate) struct MemoryGuest {
     pub(crate) nodes: BTreeMap<String, Node>,
+    /// When a node was modified, by path, if not at [`MODIFIED`].
+    pub(crate) modified: BTreeMap<String, u64>,
     /// Plays a guest at API level 1: no stat, rename, mode, or ranged transfer, and a listing
     /// without sizes or times.
     pub(crate) level_one: bool,
@@ -51,6 +53,8 @@ pub(crate) struct MemoryGuest {
     pub(crate) rewritten: Option<(String, Vec<u8>)>,
     /// Every operation performed, by name, in order.
     pub(crate) log: Vec<&'static str>,
+    /// Directories already swept clean of abandoned temporary siblings on this guest.
+    pub(crate) swept: BTreeSet<String>,
 }
 
 impl MemoryGuest {
@@ -248,6 +252,16 @@ impl GuestFiles for MemoryGuest {
             (answer, _) => answer,
         };
         Ok(answer.unwrap_or_else(FileAnswer::Refused))
+    }
+
+    fn should_sweep_abandoned(&self, directory: &GuestPath) -> bool {
+        !self.swept.contains(directory.as_str())
+    }
+
+    fn mark_abandoned_swept(&mut self, directory: &GuestPath, clean: bool) {
+        if clean {
+            self.swept.insert(directory.as_str().to_owned());
+        }
     }
 }
 

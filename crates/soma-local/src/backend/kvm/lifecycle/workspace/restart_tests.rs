@@ -9,7 +9,7 @@ use soma_hostd::{
 };
 use soma_jail::ControlSocket;
 
-use super::{Duration, Live, Path, PathBuf, VolumeState, Workspace, call, owned_volume};
+use super::{Duration, Live, Path, PathBuf, VolumeState, Workspace, call, detach, owned_volume};
 use crate::backend::kvm::{
     KvmBackend, Role, held::Held, jailed::Jailed, runtime::tests::host::Host,
 };
@@ -104,7 +104,7 @@ fn a_detached_volume_is_not_attached_again_by_a_guest_restart() {
     let refused = Some(BackendFailureKind::ResourceConflict);
 
     // The guest let go of the volume, and the store's own record of it was not written.
-    backend.live.as_mut().expect("live").workspace_offline = true;
+    backend.live.as_mut().expect("live").workspace_offline = Some(detach.volume);
     let workspace = backend.current_workspace(&instance);
     assert_eq!(workspace, Workspace::Detached);
     let disk = workspace.attachment(&instance, GIB, Some(host.socket()));
@@ -125,6 +125,45 @@ fn a_detached_volume_is_not_attached_again_by_a_guest_restart() {
         matches!(owned, Ok(Reply::VolumeOwned { state, .. })
             if state == soma_hostd::volume::VolumeState::Detached.code()),
         "and the refusal left it detached"
+    );
+}
+
+/// The first detach was refused as busy although the machine had let go, and so was its repeat.
+#[test]
+fn a_detach_that_another_attach_overtook_is_done() {
+    let host = Host::serve();
+    let instance = InstanceId::new("b6".repeat(16)).expect("instance");
+    let (frame, _path) = attach(host.socket(), &instance);
+    let mut backend = machine(&instance);
+    let live = backend.live.as_mut().expect("live");
+    let next = InstanceId::new("b7".repeat(16)).expect("instance");
+    let (taken, _path) = attach(host.socket(), &next);
+    assert_eq!(taken.volume, frame.volume);
+    let busy = Ok(Reply::Failed(FailureCode::VolumeBusy as u16));
+
+    let refused = detach(live, host.socket(), frame);
+    assert_eq!(refused, busy, "nothing says that this machine let go of it");
+
+    live.workspace_offline = Some(frame.volume);
+    let done = Ok(Reply::VolumeDetached {
+        volume: frame.volume,
+        state: VolumeState::Detached.code(),
+    });
+    assert_eq!(detach(live, host.socket(), frame), done);
+    assert_eq!(detach(live, host.socket(), frame), done, "and a repeat");
+    let owned = call(
+        host.socket(),
+        &Request::VolumeOwned {
+            instance: taken.instance,
+        },
+    );
+    assert_eq!(
+        owned,
+        Ok(Reply::VolumeOwned {
+            volume: frame.volume,
+            state: VolumeState::Attached.code(),
+        }),
+        "the volume stays with the Instance that took it"
     );
 }
 

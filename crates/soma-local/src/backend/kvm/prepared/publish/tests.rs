@@ -30,7 +30,7 @@ fn publish_makes_generation_immediately_visible_in_catalog_and_is_idempotent_and
         Some(first.generation_id.as_str())
     );
     assert_eq!(created.summary.vcpus, Some(1));
-    assert_eq!(created.summary.memory_mib, Some(256));
+    assert_eq!(created.summary.memory_mib, Some(128));
     assert_eq!(created.summary.disk_mib, Some(256));
     assert_eq!(created.summary.compiler_policy, Some(1));
     assert_eq!(created.summary.refusal, None);
@@ -202,4 +202,25 @@ fn a_compile_without_a_writable_disk_is_refused_before_it_begins() {
         "{refused:?}"
     );
     assert!(!root.path().join(INCOMING).exists(), "nothing was staged");
+}
+
+/// The tool runs a guest without a jail, and the service holds its API keys in its environment.
+#[test]
+fn the_capture_tool_is_given_nothing_of_the_services_environment() {
+    let directory = tempfile::tempdir().expect("directory");
+    let entry = directory.path().join("entry");
+    // Stands in for the tool: the shell runs its first argument, which is the entry.
+    fs::write(&entry, "env > \"$0.environment\"\ntest \"$1\" = 512").expect("script");
+    assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+
+    compile_local::certify("/bin/sh".as_ref(), &entry, 512).expect("captured");
+
+    let seen = fs::read_to_string(directory.path().join("entry.environment")).expect("listed");
+    assert!(!seen.contains("CARGO_MANIFEST_DIR"));
+
+    fs::write(&entry, "echo first >&2; echo no KVM here >&2; exit 1").expect("script");
+    let refused = compile_local::certify("/bin/sh".as_ref(), &entry, 512).expect_err("failed");
+    assert!(
+        matches!(&refused, PublishPreparedError::CompileFailed(why) if why.ends_with("no KVM here"))
+    );
 }

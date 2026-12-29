@@ -102,17 +102,51 @@ fn a_released_bundle_is_carried_for_the_retention_and_at_least_once() {
     // The first snapshot after it may come later than the retention: it still carries it.
     let late = start + Duration::from_mins(9);
     assert_eq!(released.due(late, retention), vec![sample("aa", "01", 900)]);
+    released.written();
     assert!(released.due(late, retention).is_empty());
 
     released.push(sample("bb", "02", 5), late);
     let soon = late + Duration::from_mins(1);
     assert_eq!(released.due(soon, retention), vec![sample("bb", "02", 5)]);
+    released.written();
     assert_eq!(released.due(soon, retention), vec![sample("bb", "02", 5)]);
     assert!(
         released
             .due(late + Duration::from_mins(6), retention)
             .is_empty()
     );
+}
+
+/// The final counters are read once, so a file that cannot be written for longer than the
+/// retention must not cost a meter the last bytes of a bundle.
+#[test]
+fn a_released_bundle_outlasts_every_snapshot_that_could_not_be_written() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let missing = dir.path().join("later");
+    let path = missing.join("usage.json");
+    let start = Instant::now();
+    let released = Mutex::new(Released::off());
+    released.lock().expect("lock").turn_on();
+    released
+        .lock()
+        .expect("lock")
+        .push(sample("aa", "01", 900), start);
+
+    let mut last = BTreeMap::new();
+    for minutes in [1, 4, 9] {
+        let now = start + Duration::from_mins(minutes);
+        publish(&path, &released, &mut last, &[], now).expect_err("the directory is missing");
+    }
+    fs::create_dir(&missing).expect("the directory is back");
+    let now = start + Duration::from_mins(10);
+    publish(&path, &released, &mut last, &[], now).expect("written");
+    let text = fs::read_to_string(&path).expect("read");
+    assert!(text.contains("\"bytes_out\":900"), "{text}");
+
+    // Written once, and past the retention: it leaves the next one.
+    publish(&path, &released, &mut last, &[], now).expect("written");
+    let text = fs::read_to_string(&path).expect("read");
+    assert!(text.contains("\"bundles\":[]"), "{text}");
 }
 
 #[test]

@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::volume::keyring::HostKeyring;
 use crate::volume::repair::CreateError;
-use crate::{GenerationId, InstanceId};
+use crate::{GenerationId, InstanceId, OperationId, RequestFingerprint};
 
 fn instance(byte: u8) -> InstanceId {
     InstanceId::new([byte; 16]).expect("nonzero")
@@ -208,6 +208,7 @@ mod capacity;
 mod checking;
 mod encryption;
 mod keyring;
+mod operations;
 mod reclaim;
 mod repair;
 mod takeover;
@@ -271,7 +272,7 @@ fn a_live_attach_cannot_change_the_workspace_geometry_or_owner() {
     volumes.attach(&attach(1, 9, 1, 10)).unwrap();
     assert!(matches!(
         volumes.stage_live_attach(&attach(1, 9, 2, 20)),
-        Err(VolumeError::ChangedIntent)
+        Err(VolumeError::Geometry(_))
     ));
     assert!(matches!(
         volumes.stage_live_attach(&attach(1, 8, 3, 10)),

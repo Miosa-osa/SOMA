@@ -1,6 +1,6 @@
 //! Turning one prepared Generation into everything a machine needs to boot.
 
-use soma::{BackendFailureKind, InstanceId};
+use soma::BackendFailureKind;
 use soma_generation::generation_manifest::SnapshotBinding;
 use soma_guest::{LaunchNetwork, SecretFile};
 use soma_kvm::MachineContract;
@@ -29,8 +29,6 @@ pub(super) fn boot_for(
     volume: Option<soma::VolumeAttachment>,
     (resume, tuning): (Option<&std::path::Path>, LaunchTuning),
 ) -> Result<Boot, BackendFailureKind> {
-    let instance = &InstanceId::new(hex(identity.instance))
-        .map_err(|_| BackendFailureKind::WorkloadRejected)?;
     let manifest = &prepared.manifest;
     let open = |descriptor| {
         prepared
@@ -69,7 +67,7 @@ pub(super) fn boot_for(
     // A prepared entry may carry a snapshot taken once for the whole Generation: this launch
     // then resumes that machine instead of booting a kernel.
     let guest_cid = identity.guest_cid;
-    let restored = restored_members(prepared, instance, devices.overlay(), resume)?;
+    let restored = restored_members(prepared, devices.overlay(), resume)?;
     let source = if let Some((objects, overlay)) = restored {
         // The volume device is declared from the Instance's own file, which the launch opened:
         // there is no placeholder artifact to carry, because a file the store certified already
@@ -95,9 +93,7 @@ pub(super) fn boot_for(
     } else {
         {
             let overlay = template
-                .map(|template| {
-                    open(&template.descriptor).and_then(|file| private_head_from(file, instance))
-                })
+                .map(|template| open(&template.descriptor).and_then(private_head_from))
                 .transpose()?;
             Source::ColdBoot(cold_boot_config(ColdBootInputs {
                 kernel,
@@ -146,17 +142,6 @@ fn open_volume(
     }
 }
 
-/// The Instance identity as the lowercase hexadecimal its portable form is written in.
-fn hex(instance: [u8; 16]) -> String {
-    use std::fmt::Write as _;
-    instance
-        .iter()
-        .fold(String::with_capacity(32), |mut out, byte| {
-            let _ignored = write!(out, "{byte:02x}");
-            out
-        })
-}
-
 /// Bytes in one mebibyte.
 const MIB: u64 = 1024 * 1024;
 
@@ -201,7 +186,6 @@ type Restored = Option<(SnapshotObjects, Option<std::fs::File>)>;
 /// disagree with them.
 fn restored_members(
     prepared: &PreparedGeneration,
-    instance: &InstanceId,
     overlay_device: bool,
     resume: Option<&std::path::Path>,
 ) -> Result<Restored, BackendFailureKind> {
@@ -227,7 +211,7 @@ fn restored_members(
             .map_err(|_| BackendFailureKind::Unavailable)
     };
     let head = overlay_device
-        .then(|| open(overlay).and_then(|file| private_head_from(file, instance)))
+        .then(|| open(overlay).and_then(private_head_from))
         .transpose()?;
     Ok(Some((
         SnapshotObjects::adopt(open(state)?, open(memory)?, None),

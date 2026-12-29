@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use soma::{InstanceId, OperationId};
+use soma::InstanceId;
 use soma_hostd::{
     Admission, CleanRepair, CpuClass, CpuInventory, DirectoryVolumes, ExhaustedBehavior,
     GenerationId, HostProfile, Limits, MachineShape, MeasuredOverhead, MemoryClass,
@@ -29,11 +29,14 @@ use soma_netd::ProfileDigest;
 use soma_storage::{ClassName, TemplateDigest};
 
 use super::Ownership;
+use crate::backend::kvm::identity::LaunchIdentity;
 
 #[path = "runtime/test_host.rs"]
 pub(in crate::backend::kvm) mod host;
 #[path = "runtime/refusal_tests.rs"]
 mod refusal;
+#[path = "runtime/refused_launch_tests.rs"]
+mod refused_launch;
 #[path = "runtime/restart_tests.rs"]
 mod restart;
 
@@ -46,8 +49,9 @@ fn instance(tag: char) -> InstanceId {
     InstanceId::new(std::iter::repeat_n(tag, 32).collect::<String>()).expect("instance")
 }
 
-fn operation(tag: char) -> OperationId {
-    OperationId::new(std::iter::repeat_n(tag, 32).collect::<String>()).expect("operation")
+/// The identity one launch attempt of `instance` takes.
+fn attempt(instance: &InstanceId) -> LaunchIdentity {
+    LaunchIdentity::derive(instance).expect("attempt")
 }
 
 /// The table of switch values; the opening path is pinned in `kvm.rs` (SOMA#217).
@@ -77,7 +81,7 @@ fn no_configured_locator_keeps_the_in_process_lifecycle() {
     );
     let instance = instance('1');
     ownership
-        .register(&instance, &operation('2'), 3)
+        .register(&instance, attempt(&instance))
         .expect("registration is nothing to do without a Host Runtime");
     assert!(
         !ownership.is_live(&instance),
@@ -104,32 +108,28 @@ fn a_configured_host_runtime_that_is_not_serving_is_refused_rather_than_ignored(
     );
 }
 
+/// A host that died in a launch leaves its registration, and the same request sent again is
+/// cleaned up first and then launches as a second attempt.
 #[test]
-fn a_same_instance_restore_can_allocate_again_after_its_first_attempt_terminated() {
-    use super::super::identity::LaunchIdentity;
-    use soma::BackendFailureKind;
-
+fn an_interrupted_launch_registers_again_once_its_first_attempt_is_cleaned_up() {
     let host = Host::serve();
     let instance = instance('6');
-    let operation = operation('7');
-    let first = LaunchIdentity::derive(&instance).expect("first attempt");
-    let second = LaunchIdentity::derive(&instance).expect("second attempt");
     let owner = host.connect();
 
     owner
-        .register_jailed(&instance, &operation, first, true)
-        .expect("first restore attempt registered");
+        .register(&instance, attempt(&instance))
+        .expect("first attempt registered");
     assert_eq!(
-        owner.register_jailed(&instance, &operation, second, true),
-        Err(BackendFailureKind::ResourceConflict),
+        owner.register(&instance, attempt(&instance)),
+        Err(soma::BackendFailureKind::ResourceConflict),
         "a live registration cannot be replaced"
     );
     assert!(owner.release(&instance).expect("release the first attempt"));
     assert!(!owner.is_live(&instance));
 
     owner
-        .register_jailed(&instance, &operation, second, true)
-        .expect("retry can allocate after confirmed release");
+        .register(&instance, attempt(&instance))
+        .expect("a repeat can allocate after confirmed release");
     assert!(owner.is_live(&instance));
     assert!(
         owner
@@ -145,7 +145,7 @@ fn a_registered_instance_is_addressable_from_a_second_client() {
 
     let launcher = host.connect();
     launcher
-        .register(&instance, &operation('4'), 7)
+        .register(&instance, attempt(&instance))
         .expect("the Host accepts the registration");
     // Dropping the client that registered the Instance closes its connection and nothing else,
     // which is the whole difference from the in-process handle this replaces.
@@ -169,7 +169,7 @@ fn a_release_from_a_second_client_is_terminal() {
 
     let launcher = host.connect();
     launcher
-        .register(&instance, &operation('7'), 8)
+        .register(&instance, attempt(&instance))
         .expect("the Host accepts the registration");
     drop(launcher);
 

@@ -227,6 +227,7 @@ Anti-spoofing binds source addresses and interfaces to the owning lease.
 Each guest may have at most 16,384 open connections outward and as many on its published ports, because its flows also stand in the host's one connection table, and a full table refuses new connections to every sandbox and to the host.
 The kernel leaves a closed TCP connection out of that count and keeps it in the table for up to two minutes, so a guest may also open at most 200 connections outward each second after a burst of 2,000.
 A new connection past a limit is dropped and the ones already open go on.
+A guest may ping its own gateway 10 times each second after a burst of 20.
 Peer-to-peer forwarding is denied unless a named profile explicitly permits an admitted route.
 
 Each Machine receives its own assigned addresses, namespace, TAP, veth path, and conntrack zone.
@@ -235,6 +236,7 @@ The VMM cannot use that descriptor to create or reconfigure other host network d
 
 The protected-destination set includes the host, gateways, other tenants, control-plane endpoints, and every metadata endpoint defined by the certified substrate.
 It includes the applicable AWS, Google Cloud, and Azure metadata addresses on those substrates.
+The operator names the control-plane ranges with `--protected-range` on the broker and `SOMA_NETD_PROTECTED_RANGES` on the host.
 These denials remain active for `PublicInternet` and `Unrestricted` egress.
 
 Port reservations are transactional across the complete request.

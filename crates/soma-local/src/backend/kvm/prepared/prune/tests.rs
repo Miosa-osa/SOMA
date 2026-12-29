@@ -220,6 +220,53 @@ fn an_interrupted_removal_is_finished_by_the_next_applied_prune() {
     assert!(!leftover.exists());
 }
 
+/// The run that moved them died, and one was pinned and one started a sandbox since.
+#[test]
+fn an_interrupted_removal_that_is_wanted_again_is_put_back() {
+    let host = Host::new();
+    let left = |name: &str, reference: &str, fill: u8, age: u64| {
+        write_entry(&host.root().join(HOLDING).join(name), reference, fill, age);
+        format!("{HOLDING}/{name}")
+    };
+    let pinned = left("ref-01.1700000001", "node:22", 1, 10);
+    let older = left("ref-02.1700000002", "node:22", 2, 20);
+    let held = left("ref-03.1700000003", "python:3", 3, 10);
+    // This one was prepared again meanwhile, so the pin is served by what is in the root.
+    let replaced = left("ref-04.1700000004", "ruby:3", 4, 10);
+    host.certify("ruby:3", 5, 5);
+    let holds = InstanceHolds {
+        held: vec![(
+            InstanceId::new("a".repeat(32)).expect("instance"),
+            generation(3),
+        )],
+        unattributed: Vec::new(),
+    };
+
+    for apply in [false, true] {
+        let plan = host.run(&["node:22", "ruby:3"], apply, &mut || Ok(holds.clone()));
+        assert_eq!(verdict(&plan, &pinned), ("keep", PruneReason::Pinned));
+        assert!(plan.unmatched_keep.is_empty());
+        assert_eq!(verdict(&plan, &older), ("remove", PruneReason::Interrupted));
+        assert_eq!(
+            verdict(&plan, &held),
+            ("refused", PruneReason::HasInstances)
+        );
+        assert_eq!(
+            verdict(&plan, &replaced),
+            ("remove", PruneReason::Interrupted)
+        );
+        assert_eq!(host.root().join("ref-01").exists(), apply);
+    }
+
+    for back in ["ref-01", "ref-03"] {
+        assert!(host.root().join(back).join("generation.id").is_file());
+    }
+    let holding = std::fs::read_dir(host.root().join(HOLDING)).expect("holding directory");
+    assert_eq!(holding.count(), 0, "nothing waits any more");
+    let plan = host.run(&["node:22"], false, &mut || Ok(holds.clone()));
+    assert_eq!(verdict(&plan, "ref-01"), ("keep", PruneReason::Pinned));
+}
+
 #[test]
 fn a_named_head_no_instance_owns_refuses_every_removal() {
     let host = Host::new();

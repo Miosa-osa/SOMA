@@ -40,8 +40,8 @@ use super::clock::OperationClocks;
 pub(crate) use checkpoint::retention::{has_published, published_receipts};
 pub use checkpoint::{CheckpointArtifact, CheckpointExport, ImportRefusal, ImportStage};
 pub(crate) use checkpoint::{
-    discard_checkpoint, finish_discards, import_cold_workspace, install_import, open_export,
-    sweep_captures, verify_import,
+    discard_checkpoint, finish_discards, import_cold_workspace, open_export, record_tenants,
+    sweep_captures, tenant_of, verify_import,
 };
 pub(super) use host::LaunchHandoff;
 use host::Role;
@@ -103,9 +103,15 @@ pub(crate) fn prewarm_machine_hosts(target: usize) -> Result<(), soma::BackendFa
                 .filter(|value| *value > 0)
                 .unwrap_or(1024);
             let root = prepared::store_root().ok_or(soma::BackendFailureKind::Unavailable)?;
-            let prepared = prepared::find(Some(&root), reference.trim())
-                .map_err(|_| soma::BackendFailureKind::Unavailable)?;
-            Some(host::PrewarmPlan::new(prepared, memory_mib))
+            match prepared::find(Some(&root), reference.trim()) {
+                Ok(prepared) => Some(host::PrewarmPlan::new(prepared, memory_mib)),
+                // The hosts are still prepared, without a machine of this image in them.
+                Err(error) if error.is_of_one_entry() => {
+                    eprintln!("soma: {PREWARM_REFERENCE} cannot be prepared: {error:?}");
+                    None
+                }
+                Err(_) => return Err(soma::BackendFailureKind::Unavailable),
+            }
         }
         _ => None,
     };
@@ -122,6 +128,8 @@ pub(crate) struct KvmBackend {
     live: Option<lifecycle::Live>,
     /// The networks of machines that are gone whose release the broker has not confirmed.
     owed: Vec<(soma::InstanceId, network::Egress)>,
+    /// The Instance of the last launch in this process, until that launch claimed it.
+    unclaimed: Option<soma::InstanceId>,
     /// Machines restored before a request asked for one.
     machines: MachinePool,
     /// The one identity-free restored machine a per-Instance host prepared before its request.
@@ -219,6 +227,7 @@ impl KvmBackend {
             ownership,
             live: None,
             owed: Vec::new(),
+            unclaimed: None,
             primed: None,
             primed_jailed: None,
             machines: MachinePool::open(limits(prepared_target))

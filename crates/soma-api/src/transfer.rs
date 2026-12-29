@@ -6,7 +6,7 @@
 //! (`handler::transfer`). Every transfer route answers the platform tenant only and any other
 //! caller as if the route did not exist.
 
-use std::{io::BufReader, net::TcpStream};
+use std::{io::BufReader, net::TcpStream, time::Duration};
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use std::io::{Read as _, Write as _};
@@ -14,7 +14,7 @@ use std::io::{Read as _, Write as _};
 use crate::{
     envelope::{ApiError, failure_body},
     facade::SandboxFacade,
-    http::{incoming::Incoming, request::Request, response::Response},
+    http::{incoming::Incoming, request::Request, response::Response, server::CONNECTION_TIMEOUT},
     route::{TransferArtifact, TransferRoute},
     tenant::{TENANT_HEADER, identify},
 };
@@ -31,6 +31,17 @@ pub use refusal::refusal;
 
 /// The largest artifact one receive accepts: the largest durable volume class a host offers.
 pub const MAX_ARTIFACT_BYTES: u64 = 1 << 40;
+
+/// The slowest a sender of an artifact may be over the whole of it, in bytes a second.
+const MIN_ARTIFACT_RATE: u64 = 256 * 1024;
+
+/// How long an artifact of `length` bytes may take in all.
+///
+/// Without it a sender that keeps dripping bytes would hold its connection and its unfinished
+/// import for as long as it liked.
+const fn receive_limit(length: u64) -> Duration {
+    CONNECTION_TIMEOUT.saturating_add(Duration::from_secs(length / MIN_ARTIFACT_RATE))
+}
 
 /// Refuses every caller except the platform, as if the route did not exist.
 ///
@@ -168,7 +179,7 @@ struct Received<'a> {
 /// Receives one raw artifact body into the import stage, then answers once.
 ///
 /// Nothing is read before the caller is admitted, so a refused caller's body is never written
-/// anywhere; the connection closes after the answer.
+/// anywhere; the connection closes after the answer. The body may take `receive_limit` in all.
 pub fn serve_receive(
     reader: &mut BufReader<Incoming<'_>>,
     request: &Request,
@@ -179,7 +190,10 @@ pub fn serve_receive(
     let stream = reader.get_ref().stream();
     let outcome = platform_only(request)
         .and_then(|()| announced_length(request))
-        .and_then(|length| receive(reader, import, artifact, length));
+        .and_then(|length| {
+            reader.get_ref().allow(receive_limit(length));
+            receive(reader, import, artifact, length)
+        });
     answer(stream, operation, outcome);
 }
 

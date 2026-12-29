@@ -12,7 +12,6 @@ impl Recovery {
     /// A private head for this Instance cloned from the checkpoint's saved overlay.
     pub(super) fn clone_head(
         checkpoint: &RestoreArtifacts,
-        instance: &soma::InstanceId,
     ) -> Result<Option<File>, BackendFailureKind> {
         checkpoint
             .overlay
@@ -21,7 +20,7 @@ impl Recovery {
                 let template = template
                     .try_clone()
                     .map_err(|_| BackendFailureKind::Unavailable)?;
-                private_head_from(template, instance)
+                private_head_from(template)
             })
             .transpose()
     }

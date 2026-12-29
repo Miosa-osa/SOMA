@@ -57,6 +57,10 @@ impl Runner {
         let Some(instance_id) = id.instance_id() else {
             return RunnerResponse::platform(&PlatformError::sandbox_not_found());
         };
+        let plan = principal.tenant.policy.plan;
+        if let Err(refused) = plan.admit_resize(route, body) {
+            return RunnerResponse::platform(&refused);
+        }
         let mut request = Request::from_parts(
             method,
             format!("/v1/sandboxes/{}{suffix}", instance_id.as_str()),

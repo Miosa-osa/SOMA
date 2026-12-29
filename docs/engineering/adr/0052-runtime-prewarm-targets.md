@@ -27,6 +27,8 @@ The pool planner needs to set how many machines are prepared for each shape, rea
    - `prewarm_budget_exceeded` when the sum of `count * memory_mib` is above the host budget, with the budget and the request in the answer.
    The budget is `SOMA_PREWARM_BUDGET_MIB`, default 60 percent of the host's memory.
 5. The desired set is persisted under the state root (`prewarm-targets.json`, written to a temporary file and renamed) and read at start.
+   When `SOMA_HEAD_DIR` is set, a copy is written first under `prewarm/` in that directory, in a directory named after the state root, and is read when the state root holds no set.
+   A state root on a memory-backed mount is empty after a reboot, and the set names what to prepare and nothing that was running, so it still holds then.
    A persisted set wins over the environment defaults; with none, the environment's single shape applies exactly as before.
    A persisted set that cannot be read is reported in the readback (`source: "env_default"`, `persisted_error`) and the environment defaults apply, never a silent partial set.
 6. The readback per target is `target`, `prepared` (ready now), `building`, `last_failure`, and the counters `claimed_primed` and `claimed_miss` (launches that found no prepared machine for the key).

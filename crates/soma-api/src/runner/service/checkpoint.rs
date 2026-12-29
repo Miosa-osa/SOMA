@@ -113,6 +113,9 @@ impl Runner {
         let result = backend
             .call(move |facade| {
                 let receipt = facade.checkpoint(&instance_id, &op_id)?;
+                facade.record_checkpoint_tenants(&|sandbox| {
+                    (sandbox == &instance_id).then(|| tenant_id.clone())
+                });
                 if let Ok(state_digest) = GenerationId::new(receipt.state_digest.clone()) {
                     index.insert(RetainedCheckpoint {
                         tenant_id,

@@ -19,7 +19,7 @@
 # It destroys the machines at the end unless SOMA_PROOF_KEEP=1.
 #
 # Usage:
-#   scripts/api-restart-proof.sh [--machines N] [--evidence-dir DIR]
+#   scripts/api-restart-proof.sh [--machines N] [--evidence-dir DIR]    (--machines=N is the same)
 #
 # Environment:
 #   SOMA_PROOF_MACHINES         number of machines to host (default 8)
@@ -82,13 +82,16 @@ usage() {
     sed -n '3,/^[^#]/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' | sed '$d'
 }
 
-for argument in "$@"; do
-    case "${argument}" in
-        --machines=*) MACHINES="${argument#--machines=}" ;;
-        --evidence-dir=*) EVIDENCE="${argument#--evidence-dir=}" ;;
+while (( $# > 0 )); do
+    case "$1" in
+        --machines) MACHINES="${2:?--machines needs a value}"; shift ;;
+        --machines=*) MACHINES="${1#--machines=}" ;;
+        --evidence-dir) EVIDENCE="${2:?--evidence-dir needs a value}"; shift ;;
+        --evidence-dir=*) EVIDENCE="${1#--evidence-dir=}" ;;
         --help|-h) usage; exit 0 ;;
-        *) die "unknown argument: ${argument}" ;;
+        *) die "unknown argument: $1" ;;
     esac
+    shift
 done
 readonly MACHINES EVIDENCE
 

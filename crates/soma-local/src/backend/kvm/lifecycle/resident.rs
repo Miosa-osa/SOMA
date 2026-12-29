@@ -100,6 +100,7 @@ impl KvmBackend {
         if live.windowed {
             return Err(crate::CheckpointFailure::Unsupported);
         }
+        super::super::checkpoint::require_room(instance, operation, live.memory_mib)?;
         self.capture_at_boot_memory(instance, |backend| {
             let live = backend.addressed(instance, NotFound, Unconfirmed)?;
             super::super::checkpoint::perform(
@@ -199,8 +200,10 @@ impl KvmBackend {
         instance: &InstanceId,
         reason: CleanupReason,
     ) -> Result<CleanupEvidence, BackendFailureKind> {
-        // Rollback and uncertain command cleanup require a forced receipt, even if this
-        // particular guest would answer a graceful shutdown request.
+        if self.rolls_back_nothing(instance, reason) {
+            return Ok(lookup::not_owned_evidence());
+        }
+        // Rollback and uncertain command cleanup require a forced receipt, whatever the guest does.
         let force = match reason {
             CleanupReason::ForcedDestroy
             | CleanupReason::Suspended

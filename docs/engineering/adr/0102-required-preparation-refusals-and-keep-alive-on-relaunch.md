@@ -68,6 +68,10 @@ The running machine is left as it is.
 It is carried to the launch exactly as the field of a create is.
 A request that leaves it out starts a machine under the 30 minute idle ceiling, whatever the create asked for, and the reference now says so.
 The public runner ends sandboxes by its own lifetime rules and its create accepts no such field, so its restore route refuses the field with `400 invalid_input`.
+The runner itself sets the option on every launch, restore and fork it makes, because the lifetime it answered a create with is the one that holds.
+As first built it left the option unset, so a machine that was promised a longer life, or one without an end, was ended after 30 idle minutes while its record stayed ready.
+A machine the runner launched before that change keeps the ceiling until it ends.
+An exact repeat of a restore or fork operation that an earlier build answered is refused once with `409 state_conflict`, as a repeated create is below.
 
 The field is not recorded with the launch.
 The durable record refuses unknown fields, so a record that held it could not be read by the build before it, and whether launch options belong in the record is the decision already open for the CPU tier.

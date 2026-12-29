@@ -1,4 +1,4 @@
-//! What one guest may take of the connection table it shares with the host.
+//! What one guest may take of the connection table it shares with the host, and of its gateway.
 //!
 //! Every guest's flows also stand in the host's one connection table, and a full table refuses
 //! new connections to every sandbox and to the host itself. The usual maximum of that table is
@@ -21,7 +21,24 @@ pub const NEW_CONNECTIONS_PER_SECOND: u32 = 200;
 /// The connections one guest may open at once before [`NEW_CONNECTIONS_PER_SECOND`] applies.
 pub const NEW_CONNECTION_BURST: u32 = 2_000;
 
+/// The pings of its gateway one guest may send each second once its burst is spent.
+pub const GATEWAY_PINGS_PER_SECOND: u32 = 10;
+
+/// The pings of its gateway one guest may send at once before [`GATEWAY_PINGS_PER_SECOND`] applies.
+pub const GATEWAY_PING_BURST: u32 = 20;
+
 impl SandboxRuleset<'_> {
+    /// The input rule that refuses a ping of the gateway past the limit. It drops, and stands ahead
+    /// of every accept, because an answered ping is `established` and the rule for the replies to
+    /// the broker's own connections would take the ones a limited accept lets fall through.
+    pub(super) fn render_ping_limit(&self, out: &mut String) {
+        let _ = writeln!(
+            out,
+            "\t\tiifname \"{}\" icmp type echo-request limit rate over {GATEWAY_PINGS_PER_SECOND}/second burst {GATEWAY_PING_BURST} packets drop",
+            self.names.tap
+        );
+    }
+
     /// The forward rules that refuse a new connection past the limits. They stand ahead of every
     /// accept that can open one.
     pub(super) fn render_connection_limits(&self, out: &mut String) {

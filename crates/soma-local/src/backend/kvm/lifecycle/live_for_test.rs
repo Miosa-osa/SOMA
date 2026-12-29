@@ -13,7 +13,7 @@ impl Live {
         Self {
             instance: instance.clone(),
             held,
-            workspace_offline: false,
+            workspace_offline: None,
             paused: false,
             generation: GenerationId::new(format!("sha256:{}", "1".repeat(64))).expect("digest"),
             checkpoint_source: soma_vmm::sandbox::CheckpointSource {

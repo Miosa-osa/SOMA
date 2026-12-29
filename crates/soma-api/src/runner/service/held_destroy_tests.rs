@@ -52,8 +52,7 @@ async fn an_expired_sandbox_whose_destroy_gave_up_is_ended_by_a_later_sweep() {
     assert_eq!(runner.sandboxes().live(), 0);
 }
 
-/// The reaper claims a batch and destroys it one sandbox after another, and a caller's destroy can
-/// wait for its turn. A call answered as served in between would be about a sandbox that is gone
+/// The reaper's destroy and a caller's can both wait for their turn at a sandbox they claimed. A call answered as served in between would be about a sandbox that is gone
 /// a moment later, so each is refused until the destroy has ended or given the sandbox back.
 #[tokio::test]
 async fn nothing_starts_on_or_extends_a_sandbox_a_destroy_has_claimed() {

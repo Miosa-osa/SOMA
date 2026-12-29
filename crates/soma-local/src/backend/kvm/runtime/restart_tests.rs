@@ -55,7 +55,7 @@ fn a_launch_registers_over_a_connection_the_host_closed_meanwhile() {
 
     let instance = instance('8');
     primed
-        .register(&instance, &operation('9'), 9)
+        .register(&instance, attempt(&instance))
         .expect("the registration reached the Host that serves now");
     assert!(host.connect().is_live(&instance));
 }

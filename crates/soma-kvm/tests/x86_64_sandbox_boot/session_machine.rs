@@ -86,8 +86,45 @@ pub fn assert_orderly(evidence: &SandboxEvidence) {
     assert_eq!(evidence.mmio.transport_violations, 0, "{:?}", evidence.mmio);
     assert_eq!(evidence.mmio.notify_exits, 0, "{:?}", evidence.mmio);
     evidence::assert_ports_are_expected(evidence.vcpus.len(), &evidence.bus);
-    let text = String::from_utf8_lossy(&evidence.serial);
+    let text = without_kernel_lines(&String::from_utf8_lossy(&evidence.serial));
     assert!(text.contains("soma-guest-agent: ready"));
     assert!(text.contains("soma-guest-agent: shutdown acknowledged"));
     assert!(!text.contains("poisoned by"));
+}
+
+/// The console text without the kernel's own lines, which can land in the middle of the agent's.
+fn without_kernel_lines(serial: &str) -> String {
+    let mut text = String::with_capacity(serial.len());
+    let mut rest = serial;
+    while let Some(start) = rest.find('[') {
+        let (before, from) = rest.split_at(start);
+        text.push_str(before);
+        let stamped = from[1..].split_once(']').is_some_and(|(stamp, _)| {
+            stamp.contains('.')
+                && stamp
+                    .trim_start()
+                    .bytes()
+                    .all(|b| b == b'.' || b.is_ascii_digit())
+        });
+        let end = if stamped {
+            from.find('\n').map_or(from.len(), |at| at + 1)
+        } else {
+            1
+        };
+        if !stamped {
+            text.push('[');
+        }
+        rest = &from[end..];
+    }
+    text + rest
+}
+
+#[test]
+fn a_kernel_line_inside_an_agent_line_is_taken_out() {
+    let serial = "a[0]\r\nsoma-guest-agent[  249.704134] reboot: Restarting system\r\n\
+                  [  249.705324] reboot: machine restart\r\n: shutdown acknowledged\r\n";
+    assert_eq!(
+        without_kernel_lines(serial),
+        "a[0]\r\nsoma-guest-agent: shutdown acknowledged\r\n"
+    );
 }

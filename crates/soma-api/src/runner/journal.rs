@@ -27,10 +27,12 @@ const MAX_QUEUED_ENTRIES: usize = 1 << 18;
 
 mod preparation;
 mod refusal;
+mod size;
 mod writer;
 
 pub use preparation::LaunchPreparation;
 pub use refusal::RefusalKind;
+pub use size::Size;
 
 /// What one journal line records (contract C4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +77,9 @@ pub struct Entry {
     /// same status, so this is the only thing that tells them apart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal: Option<RefusalKind>,
+    /// The size asked for, on `create` lines that got as far as a launch.
+    #[serde(flatten)]
+    pub size: Option<Size>,
 }
 
 /// One journal line in contract field order.

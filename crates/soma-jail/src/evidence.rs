@@ -84,6 +84,8 @@ pub struct JailEvidence {
     pub status: ProcessStatus,
     /// The leaf name relative to the cgroup root; never a host path.
     pub leaf: String,
+    /// Optional limits that were asked for and that this kernel cannot hold.
+    pub skipped_limits: Vec<&'static str>,
     /// Standard streams plus manifest roles; the executable slot is closed by `execveat`.
     pub descriptor_count: u32,
     pub filter_phase: Phase,

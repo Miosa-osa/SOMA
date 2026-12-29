@@ -90,7 +90,7 @@ The service refuses work it cannot admit instead of letting it hold the pool:
   A destroy a caller sends to the runner takes one of its tenant's places for destroys, as the loopback listener's does, after the runner has claimed the sandbox and before any worker is leased.
   Refused, it is answered `429 TENANT_BUSY`, journaled with status 429, and the sandbox is given back as it was for the destroy sent again.
   The place is held until the worker the destroy leased is back in the pool, which can be after the request has gone.
-  The destroy the reaper sends for an expired or suspended sandbox takes no place: it is the runner's own work, one sandbox at a time.
+  The destroy the reaper sends for an expired or suspended sandbox takes no place: it is the runner's own work, bounded as said below.
   As first built, a runner destroy took no place, so the bound on one tenant's destroys held on the loopback listener and not on the runner.
   `runner::spawn` takes the admission the loopback listener counts against as a third argument, and `runner::spawn_on` is removed, so there is no other way to start a runner and a service cannot start one with a backend that counts against bounds of its own.
   A program that embeds the runner must pass the `CreateAdmission` its listener uses; nothing stops it from building a second one and passing that, and no test starts the service binary to check which it passes.
@@ -98,7 +98,10 @@ The service refuses work it cannot admit instead of letting it hold the pool:
   It is not `runtime_busy`, which tells a client to try another runner at once, because the sandbox lives on this one.
   A place is held by the call on the worker and not by the request, so it stays taken until the call has ended even when its caller has gone.
   The runner's reaper and its egress sweep take no place: they are the runner's own work.
-  The reaper holds one worker at a time, and the sweep holds as many as the closes it may run at once, a sixteenth of the pool, at least one and at most eight (ADR 0096).
+  The reaper holds a thirty-second of the pool, at least one worker and at most eight, and at most a quarter of those, or one, for one tenant's sandboxes.
+  In the default pool that is eight and two, so one tenant's slow endings delay no other tenant's sandboxes, and in a pool of fewer than 64 workers it is one, where a slow ending still delays every other.
+  As first built the reaper ended one sandbox at a time in every pool, so one that did not end held up the expiry of every tenant's for up to two and a half minutes.
+  The sweep holds as many as the closes it may run at once, a sixteenth of the pool, at least one and at most eight (ADR 0096).
   As this decision first described the sweep, it ran inside the reaper and held one worker.
   A restore and a fork on the runner are bounded by the create limit and by no tenant's share.
   A create, a restore and a fork hold their place in that limit until the launch has ended and its worker is back in the pool, also when the runner answered the create early or the client went away.
@@ -179,6 +182,7 @@ The authors of the later bounds reported these tests as passing, against a route
 - `an_ending_the_facade_gave_up_waiting_for_is_answered_as_the_callers_version_names_it` covers the stop, suspension and destroy routes, for a request that states 1.18, one that states 1.17 and one that states no version.
 - `a_bounded_stop_gives_up_while_a_command_runs_and_succeeds_once_it_has_ended` covers the engine's bounded wait.
 - `a_destroy_that_gave_up_waiting_is_answered_busy_and_finished_by_its_repeat` and `an_expired_sandbox_whose_destroy_gave_up_is_ended_by_a_later_sweep` cover the runner.
+- `a_tenants_slow_endings_hold_neither_another_tenants_nor_its_own_idle_sandboxes` in `crates/soma-api/src/runner/service/reap_tests.rs` covers the reaper's places against a fake host.
 - `file_calls_at_one_sandbox_are_held_to_its_share_of_the_pool`, `a_caller_that_goes_away_keeps_its_place_until_its_call_ends`, `commands_and_forwarded_calls_are_held_to_the_tenants_share_of_the_pool` and `calls_that_wait_for_the_machines_host_are_held_to_the_sandboxes_share` in `crates/soma-api/src/runner/service/turn_tests.rs` cover the runner, on a real pool of facades wired through `Backend::sharing` and a fake host.
 
 - `a_destroy_takes_one_of_its_tenants_places_in_the_admission_the_runner_was_given` in `crates/soma-api/tests/runner/admission.rs` starts a runner through `runner::spawn` with bounds for a pool of sixteen workers, which leave one place for a tenant's destroys, and checks that a second destroy of that tenant is refused; its author reported that it fails when `spawn` stops sharing the admission and when a destroy takes no place.

@@ -1,16 +1,11 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
-use soma::{InstanceId, LaunchMachineRequest, MachineName, MachineShape, OciImage, OperationId};
+use soma::{MachineName, MachineShape, OciImage, OperationId};
 
 use crate::{
-    envelope::failure_body,
-    facade::SandboxFacade,
-    failure::managed_error,
-    handler::checkpoint,
-    http::response::Response,
     runner::{
-        idle::Lifetime,
         ids::SandboxId,
+        journal::EntryKind,
         keys::Principal,
         principal::Placement,
         public_wire::PlatformError,
@@ -19,9 +14,10 @@ use crate::{
     wire::operation_id,
 };
 
-use super::{
-    Runner, RunnerResponse, TENANT_LABEL_PREFIX, Timing, forward, restore::destroyed_meanwhile,
-};
+use super::{Runner, RunnerResponse, TENANT_LABEL_PREFIX, Timing, entry, forward};
+
+mod launch;
+use launch::Forking;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -102,6 +98,13 @@ impl Runner {
         let Some(instance) = destination.instance_id() else {
             return RunnerResponse::runtime_busy();
         };
+        let created = entry(
+            EntryKind::Create,
+            principal,
+            placed.project_id.clone(),
+            Some(&destination),
+            201,
+        );
         // Either is the launch's from here and not this request's, which may be dropped under it.
         let (backend, reservation) = match self.reserve_fork(principal, &destination, named, placed)
         {
@@ -109,37 +112,22 @@ impl Runner {
             Ok(ForkDestination::New(reservation)) => (backend, Some(reservation)),
             Err(response) => return *response,
         };
-        let registry = Arc::clone(&self.sandboxes);
-        let config = Arc::clone(&self.config);
         let destination_id = destination.as_str().to_owned();
+        let forking = Forking {
+            registry: Arc::clone(&self.sandboxes),
+            launch: self.config.launch.clone(),
+            paperwork: self.journal.clone(),
+            asked: Instant::now(),
+            created,
+            reservation,
+            source,
+            checkpoint_id,
+            destination,
+            shape: stated,
+            plan: principal.tenant.policy.plan,
+        };
         let result = backend
-            .call(move |facade| {
-                let shape = match source_shape(facade, &source, stated) {
-                    Ok(shape) => shape.unwrap_or_else(|| config.launch.shape.clone()),
-                    Err(refused) => return refused,
-                };
-                let launch = LaunchMachineRequest::new(op_id, instance, image.clone(), shape)
-                    .with_ephemeral_writeback(config.launch.ephemeral_writeback)
-                    .with_huge_pages(config.launch.huge_pages)
-                    .with_cpu_tier(config.launch.cpu_tier())
-                    .with_name(owner);
-                let response = checkpoint::fork_as(
-                    facade,
-                    launch,
-                    &source,
-                    &checkpoint_id,
-                    destination.as_str(),
-                );
-                if response.status == 200 {
-                    if let Some(reservation) = reservation {
-                        reservation.confirm();
-                    } else if !registry.stands(&destination) {
-                        return destroyed_meanwhile(facade, &destination);
-                    }
-                    registry.launched_from(&destination, image);
-                }
-                response
-            })
+            .call(move |facade| forking.run(facade, op_id, instance, image, owner))
             .await;
         match result {
             Ok((response, call)) => {
@@ -217,15 +205,7 @@ impl Runner {
             return Err(Box::new(RunnerResponse::refusal(429, "rate_limited")));
         }
         let owner = super::restore::readmitted(principal, placed);
-        let lifetime = Lifetime::for_create(
-            principal
-                .tenant
-                .policy
-                .default_timeout_seconds
-                .unwrap_or(self.config.launch.default_timeout_seconds),
-            None,
-            principal.tenant.policy.max_lifetime_seconds,
-        );
+        let lifetime = self.readmitted_lifetime(principal);
         if !self
             .sandboxes
             .reserve_restore(destination.clone(), owner.clone(), lifetime)
@@ -238,25 +218,6 @@ impl Runner {
             destination.clone(),
         )))
     }
-}
-
-/// The shape to fork with: the one stated, or else the one `source` was launched with.
-///
-/// A fork is admitted only for the shape its source was launched with, and the source's durable
-/// record is the one place that has it for every sandbox: any size, before and after a restart.
-/// `None` is a source whose record holds none.
-fn source_shape(
-    facade: &mut dyn SandboxFacade,
-    source: &InstanceId,
-    stated: Option<MachineShape>,
-) -> Result<Option<MachineShape>, Response> {
-    if stated.is_some() {
-        return Ok(stated);
-    }
-    facade.recorded_shape(source).map_err(|failure| {
-        let error = managed_error(&failure);
-        Response::new(error.status(), failure_body("sandbox.fork", error))
-    })
 }
 
 fn enrich_fork_body(body: &[u8], destination_id: &str) -> Vec<u8> {

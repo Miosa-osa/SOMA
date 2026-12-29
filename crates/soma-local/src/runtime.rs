@@ -283,5 +283,6 @@ impl std::fmt::Debug for LocalRuntime {
 }
 
 mod control;
+mod publication;
 mod published;
 mod suspension;

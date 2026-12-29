@@ -204,3 +204,24 @@ async fn a_suspended_sandboxs_checkpoint_is_its_own_tenants_to_delete() {
         assert_eq!(answered.status, status, "{:?}", body_of(&answered));
     }
 }
+
+/// A reboot of the host clears every sandbox's record and leaves the checkpoints. A delete that
+/// names all of one was then told `404`, and its files stayed on the host.
+#[tokio::test]
+async fn after_a_reboot_a_checkpoint_is_still_its_own_tenants_to_delete() {
+    let engine = Arc::new(Engine::default());
+    engine.checkpoint_enabled.store(true, Ordering::SeqCst);
+    let sandbox = captured(&runner(&engine, r#""*""#, "null"), TOKEN).await;
+
+    let rebooted = runner(&engine, r#""*""#, "null");
+    second_tenant::admit(&rebooted, 4);
+    let path = format!("/api/v1/checkpoints/{}", backup());
+    let body = format!(
+        r#"{{"sandbox_id":"{sandbox}","state_digest":"sha256:{}"}}"#,
+        "22".repeat(32)
+    );
+    for (token, status) in [(OTHER_TOKEN, 404), (TOKEN, 200)] {
+        let answered = call_as(&rebooted, token, http::Method::DELETE, &path, &body).await;
+        assert_eq!(answered.status, status, "{:?}", body_of(&answered));
+    }
+}

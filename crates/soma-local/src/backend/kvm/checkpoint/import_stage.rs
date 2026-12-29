@@ -18,6 +18,7 @@ use std::{
         unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _},
     },
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 use sha2::{Digest as _, Sha256};
@@ -41,7 +42,7 @@ pub enum ImportRefusal {
     Checkpoint(CheckpointFailure),
     /// No stage exists for this import.
     Unknown,
-    /// Another request holds this import, or the volume store was busy or the workspace's
+    /// Another request holds this import or has just removed it, or the volume store was busy or the workspace's
     /// destination already owns a volume; the store changed nothing.
     Busy,
     /// The host already holds as many open imports as it accepts.
@@ -62,7 +63,7 @@ impl From<CheckpointFailure> for ImportRefusal {
 pub struct ImportStage {
     path: PathBuf,
     // The exclusive lock lives as long as this descriptor.
-    _lock: File,
+    lock: File,
 }
 
 impl ImportStage {
@@ -78,20 +79,29 @@ impl ImportStage {
     /// Refuses a host with no encrypted checkpoint root, a stage that is not a private
     /// directory, a stage another request holds, and a new stage beyond the host's cap.
     pub fn begin(import: &OperationId) -> Result<Self, ImportRefusal> {
-        let root = root()?;
+        Self::begin_in(&root()?, import)
+    }
+
+    fn begin_in(root: &Path, import: &OperationId) -> Result<Self, ImportRefusal> {
         let path = root.join(format!("{PREFIX}{}", import.as_str()));
         if fs::symlink_metadata(&path).is_err() {
-            limits::sweep_expired(&root);
-            if limits::open_imports(&root) >= limits::MAX_OPEN_IMPORTS {
+            limits::sweep_expired(root);
+            if limits::open_imports(root) >= limits::MAX_OPEN_IMPORTS {
                 return Err(ImportRefusal::TooManyImports);
             }
             match DirBuilder::new().mode(0o700).create(&path) {
-                Ok(()) => sync_directory(&root)?,
+                Ok(()) => sync_directory(root)?,
                 Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
                 Err(_) => return Err(CheckpointFailure::Storage.into()),
             }
         }
-        Self::lock(path)
+        let stage = Self::lock(path)?;
+        // Its age starts again, or the next import would remove it before its first artifact.
+        stage
+            .lock
+            .set_modified(SystemTime::now())
+            .map_err(|_| CheckpointFailure::Storage)?;
+        Ok(stage)
     }
 
     /// Opens the stage for `import` only if it exists, for a commit or an abort.
@@ -113,7 +123,10 @@ impl ImportStage {
             .read(true)
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
             .open(&path)
-            .map_err(|_| CheckpointFailure::Storage)?;
+            .map_err(|error| match error.kind() {
+                ErrorKind::NotFound => ImportRefusal::Busy,
+                _ => CheckpointFailure::Storage.into(),
+            })?;
         let meta = directory
             .metadata()
             .map_err(|_| CheckpointFailure::Storage)?;
@@ -125,9 +138,14 @@ impl ImportStage {
             rustix::fs::FlockOperation::NonBlockingLockExclusive,
         )
         .map_err(|_| ImportRefusal::Busy)?;
+        // Whoever held it last may have removed or published it before this lock was taken.
+        let held = |named: &fs::Metadata| named.dev() == meta.dev() && named.ino() == meta.ino();
+        if !fs::symlink_metadata(&path).is_ok_and(|named| held(&named)) {
+            return Err(ImportRefusal::Busy);
+        }
         Ok(Self {
             path,
-            _lock: directory,
+            lock: directory,
         })
     }
 
@@ -157,7 +175,6 @@ impl ImportStage {
         if fs::symlink_metadata(&target).is_ok() {
             return Err(CheckpointFailure::CaptureRefused.into());
         }
-        limits::require_room(self.path.parent().unwrap_or(&self.path), length)?;
         let part = self.path.join(format!("{}{PART}", artifact.filename()));
         let _ignored = fs::remove_file(&part);
         let mut file = OpenOptions::new()
@@ -167,8 +184,10 @@ impl ImportStage {
             .custom_flags(libc::O_NOFOLLOW)
             .open(&part)
             .map_err(|_| CheckpointFailure::Storage)?;
-        let written = copy_exact(source, &mut file, length)
-            .and_then(|digest| {
+        let root = self.path.parent().unwrap_or(&self.path);
+        let written = limits::reserve(root, &file, length)
+            .and_then(|()| {
+                let digest = copy_exact(source, &mut file, length)?;
                 file.sync_all().map_err(|_| CheckpointFailure::Storage)?;
                 fs::rename(&part, &target).map_err(|_| CheckpointFailure::Storage)?;
                 Ok(digest)
@@ -177,7 +196,7 @@ impl ImportStage {
                 let _ignored = fs::remove_file(&part);
             });
         sync_directory(&self.path)?;
-        Ok(written?)
+        written
     }
 
     /// Records the receipt the import will be verified against, replacing an earlier one.

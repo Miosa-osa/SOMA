@@ -115,6 +115,14 @@ fn render_human(
                     entry.host
                 )?;
             }
+            for record in &report.unreadable {
+                writeln!(
+                    stderr,
+                    "soma: the record of sandbox {} cannot be read: {}",
+                    record.instance_id.as_str(),
+                    record.reason
+                )?;
+            }
             Ok(())
         }
         None => render_failure(response, stderr),
@@ -227,7 +235,14 @@ fn render_failure(response: &Response, stderr: &mut impl Write) -> io::Result<()
     let error = response
         .error()
         .expect("a response without a result always has an error");
-    writeln!(stderr, "soma: {}: {}", error.code, error.message)
+    write!(stderr, "soma: {}: {}", error.code, error.message)?;
+    // A sandbox that may still be there can only be destroyed by its name.
+    if error.code == "cleanup_incomplete"
+        && let Some(receipt) = response.receipt()
+    {
+        write!(stderr, " (instance {})", receipt.instance_id().as_str())?;
+    }
+    writeln!(stderr)
 }
 
 const fn doctor_status(status: DoctorStatus) -> &'static str {

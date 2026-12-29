@@ -1,14 +1,15 @@
 //! Teardown of workers in every phase: the single-use worker is destroyed, its resources
 //! released by reference, and the ledger closed; nothing ever returns to `Sterile`.
 
+mod ends;
 mod types;
 
+pub(crate) use ends::End;
 pub use types::{DestroyReason, LifecycleError, ReleaseEvidence};
 
 use crate::{
-    Claiming, DestroyOutcome, Destroying, Phase, Pool, Record, RecordKind, Removal, Reservation,
-    ResourceBroker, ResourceRefs, ResourceRelease, Worker, WorkerHandle, WorkerId, WorkerIdentity,
-    WorkerLauncher,
+    Claiming, DestroyOutcome, Destroying, Phase, Pool, Removal, Reservation, ResourceBroker,
+    ResourceRefs, ResourceRelease, Worker, WorkerHandle, WorkerId, WorkerIdentity, WorkerLauncher,
     pool::{Owned, OwnedWorker, Prepared, transfer::Disposition},
 };
 
@@ -177,26 +178,21 @@ impl<L: WorkerLauncher, R: ResourceBroker> Pool<L, R> {
     ) -> ReleaseEvidence {
         let id = worker.id();
         let generation = worker.generation();
-        let destroying = Record::new(RecordKind::Destroying, id, generation, self.digest())
-            .detail(reason as u8)
-            .identity(identity);
-        let begun = self.record(&destroying).is_ok();
+        let end = End {
+            worker: id,
+            generation,
+            identity,
+            reason,
+        };
+        // One that fails is written again below, once the worker is gone.
+        let _ = self.record_destroying(&end);
         let destroyed = match handle {
             Some(handle) => handle.destroy(),
             None if identity.process != 0 => self.launcher().terminate(identity),
             None => no_process(),
         };
         let released = self.release_resources(resources);
-        if !begun {
-            // The ledger takes no `Dead` without it, and a start would bring back an Instance whose
-            // last record says it runs. Whether this one worked shows in the next.
-            let _ = self.record(&destroying);
-        }
-        let ledger = self
-            .record(
-                &Record::new(RecordKind::Dead, id, generation, self.digest()).detail(reason as u8),
-            )
-            .is_ok();
+        let ledger = self.close_entry(end);
         let _ = worker.finish();
         ReleaseEvidence {
             worker: id,

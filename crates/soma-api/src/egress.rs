@@ -200,6 +200,11 @@ pub(crate) fn launched(
     WINDOWS.launched(instance_id, launch, network);
 }
 
+/// Records what the restore `launch` launched: see [`Windows::restored`].
+pub(crate) fn restored(instance_id: &InstanceId, launch: &OperationId) {
+    WINDOWS.restored(instance_id, launch);
+}
+
 /// Forgets a sandbox whose machine is gone: its bundle, and any window on it, went with it.
 pub fn forget(instance_id: &InstanceId) {
     WINDOWS.forget(instance_id);

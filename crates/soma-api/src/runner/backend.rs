@@ -200,6 +200,11 @@ impl Backend {
         self.turns.window_closers()
     }
 
+    /// How many expired sandboxes the reaper may hold a facade for at once, as for the sweep.
+    pub(in crate::runner) const fn reapers(&self) -> WindowClosers {
+        self.turns.reapers()
+    }
+
     /// Leases a facade, runs `call` on it, and reports where the time went.
     ///
     /// # Errors

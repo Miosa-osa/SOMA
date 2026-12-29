@@ -145,11 +145,13 @@ mod tests {
         let stale = CgroupLeaf::open_existing(root.path(), "soma-reused").expect("stale");
         fs::remove_dir(&path).expect("removed under its owner");
         fs::create_dir(&path).expect("successor");
+        fs::write(path.join("cgroup.kill"), b"").expect("its kill file");
         assert_eq!(stale.name_state(), NameState::Gone);
         assert!(!stale.claim());
         // The kill is aimed at the directory the stale owner opened, which is gone.
         assert!(stale.kill_all().is_err());
-        assert!(!path.join("cgroup.kill").exists());
+        let written = fs::read(path.join("cgroup.kill")).expect("its kill file");
+        assert!(written.is_empty(), "the successor was killed");
         assert_eq!(stale.remove(Instant::now()), Ok(()));
         assert!(path.is_dir(), "the successor must survive");
     }
@@ -162,6 +164,7 @@ mod tests {
         let (root, aside) = (parent.path().join("cgroup"), parent.path().join("aside"));
         let jail = parent.path().join("jail");
         fs::create_dir_all(root.join("soma-unseen")).expect("leaf");
+        fs::write(root.join("soma-unseen/cgroup.kill"), b"").expect("its kill file");
         fs::create_dir(&jail).expect("jail root");
         let mut ledger = JailLedger::new("soma-unseen".into(), jail.clone());
         ledger.record_cgroup(CgroupLeaf::open_existing(&root, "soma-unseen").expect("leaf"));
@@ -187,7 +190,7 @@ mod tests {
         fs::remove_file(&root).expect("unblock");
         fs::rename(&aside, &root).expect("restore");
         // Both are retried once the name resolves again: the root goes, and the leaf reaches
-        // `rmdir`, which outside cgroupfs trips over the plain file the kill write left.
+        // `rmdir`, which outside cgroupfs trips over the plain file the kill is written to.
         assert_eq!(
             ledger.reconcile(Instant::now()),
             Disposition::Incomplete {

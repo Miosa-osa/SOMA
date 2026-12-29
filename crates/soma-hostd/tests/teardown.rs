@@ -5,7 +5,6 @@
 mod support;
 
 use std::{
-    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -15,14 +14,16 @@ use std::{
 
 use soma_hostd::{
     Admission, AssignedResources, AssignmentIntent, BootMark, ConstructFault, DestroyOutcome,
-    Liveness, Phase, Pool, PoolAdmission, PoolKey, ResourceBroker, ResourceFault, ResourceLiveness,
-    ResourceRefs, ResourceRelease, Runtime, SingleNode, WorkerId, WorkerIdentity, WorkerLauncher,
+    Liveness, Pool, PoolAdmission, PoolKey, Resource, ResourceBroker, ResourceFault,
+    ResourceFaultKind, ResourceLiveness, ResourceRefs, ResourceRelease, Runtime, SingleNode,
+    TransferFault, WorkerId, WorkerIdentity, WorkerLauncher,
     testing::{
         InProcessBroker, InProcessHandle, InProcessLauncher, ProcessTable, SterileResources,
     },
 };
 use support::{
-    admission, host_profile, instance, intent, key, ledger_dir, limits, op, open_with, shape,
+    admission, harness, host_profile, instance, intent, key, ledger_dir, limits, op, open_with,
+    shape,
 };
 
 type Interruption = Box<dyn FnOnce() + Send>;
@@ -225,50 +226,28 @@ fn a_claim_whose_teardown_left_something_gives_its_launch_slot_back() {
         .expect("no Launch is in progress, so another one is admitted");
 }
 
-/// Makes the next `count` appends of the ledger in `dir` fail, until what it returns is removed.
-fn refuse_appends(dir: &Path, count: u64) -> Vec<PathBuf> {
-    let last = std::fs::read_dir(dir)
-        .expect("ledger")
-        .filter_map(|entry| {
-            let name = entry.expect("entry").file_name();
-            u64::from_str_radix(name.to_str()?.strip_suffix(".rec")?, 16).ok()
-        })
-        .max()
-        .expect("records");
-    (last + 1..=last + count)
-        .map(|seq| {
-            // A directory where the record is staged, which no privilege can write as a file.
-            let staged = dir.join(format!("{seq:016x}.tmp"));
-            std::fs::create_dir(&staged).expect("in the way");
-            staged
-        })
-        .collect()
-}
-
+/// 2 is the vsock address of the host itself, which no guest may be given.
 #[test]
-fn a_destroyed_instance_stays_destroyed_across_a_restart_or_is_not_reported_complete() {
-    // One append that fails, and then every one the destroy makes.
-    for (failures, recorded) in [(1, true), (3, false)] {
-        let dir = ledger_dir();
-        let pool = open_with(dir.path(), &ProcessTable::new(), limits(1, 2), &admission());
-        pool.replenish_blocking().expect("replenish");
-        let runtime = Runtime::new(Arc::clone(&pool));
-        runtime.launch(&intent(1)).expect("launch");
-
-        let blocks = refuse_appends(dir.path(), failures);
-        let receipt = runtime.destroy(instance(1)).expect("destroy");
-        assert_eq!(receipt.complete, recorded);
-        assert_eq!(runtime.destroy(instance(1)), Ok(receipt), "a repeat agrees");
-        for block in blocks {
-            std::fs::remove_dir(block).expect("out of the way");
-        }
-
-        // A restarted daemon has an empty process table, so it keeps whatever still runs on record.
-        drop((runtime, pool));
-        let restarted = open_with(dir.path(), &ProcessTable::new(), limits(1, 2), &admission());
-        let report = restarted.reconcile().expect("reconcile");
-        assert_eq!(report.findings.is_empty(), recorded, "{report}");
-        let phase = restarted.ledger().entries().expect("entries")[&receipt.worker].phase;
-        assert_eq!(phase == Phase::Dead, recorded);
-    }
+fn a_launch_refused_for_its_machine_number_leaves_no_disk_or_network_reserved() {
+    let harness = harness(limits(1, 1));
+    harness.pool.replenish_blocking().expect("replenish");
+    let mut refused = intent(1);
+    refused.vsock_cid = 2;
+    let claim = harness
+        .pool
+        .claim(refused.operation, refused.fingerprint())
+        .expect("claim");
+    let failure = harness
+        .pool
+        .transfer(claim.grant.expect("grant"), &refused)
+        .expect_err("no guest has this number");
+    assert_eq!(
+        failure.fault,
+        TransferFault::Resource(ResourceFault {
+            resource: Resource::Network,
+            kind: ResourceFaultKind::Denied,
+        })
+    );
+    assert_eq!(harness.pool.broker().leased_heads(), 0);
+    assert_eq!(harness.pool.broker().live_bundles(), 0);
 }

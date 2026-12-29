@@ -22,6 +22,8 @@ pub(super) struct FailingCasStore {
     calls: Arc<AtomicUsize>,
     /// Whether a failing exchange writes its record before it fails.
     writes: bool,
+    /// Whether the process ends at a failing exchange, so that nothing after it happens.
+    dies: bool,
 }
 
 /// Every attempt a command that follows a launch makes to record its end.
@@ -34,6 +36,15 @@ impl FailingCasStore {
             failures: Arc::new(failures.into_iter().collect()),
             calls: Arc::new(AtomicUsize::new(0)),
             writes: false,
+            dies: false,
+        }
+    }
+
+    /// The same, but the process ends at a failing exchange; see [`cut_off`].
+    pub(super) fn dying<const N: usize>(failures: [usize; N]) -> Self {
+        Self {
+            dies: true,
+            ..Self::new(failures)
         }
     }
 
@@ -49,6 +60,12 @@ impl FailingCasStore {
     pub(super) fn exchanges(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
     }
+}
+
+/// Runs a call whose process ends at a write of a [`FailingCasStore::dying`].
+pub(super) fn cut_off<T>(call: impl FnOnce() -> T) {
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call));
+    assert!(ended.is_err(), "the call outlived its process");
 }
 
 impl StateStore for FailingCasStore {
@@ -72,6 +89,9 @@ impl StateStore for FailingCasStore {
     ) -> Result<StateRevision, StateStoreFailure> {
         let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
         if self.failures.contains(&call) {
+            if self.dies {
+                std::panic::resume_unwind(Box::new("the process ended"));
+            }
             if self.writes {
                 self.inner
                     .compare_exchange(instance_id, expected, replacement)?;

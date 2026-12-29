@@ -9,10 +9,11 @@
 //! The file belongs to the machine: it is made at launch, made again if a stopped host left it,
 //! kept while the machine's own guest restarts it, and removed with the machine. A launch that
 //! does not stand on it removes one a stopped host left, so the file is there only while the
-//! machine runs on it.
+//! machine runs on it. The file of a machine that was lost with its host is removed at the next
+//! start of the service ([`orphans`]).
 
 use std::fs::OpenOptions;
-use std::os::unix::fs::OpenOptionsExt as _;
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
 use soma::{BackendFailureKind, InstanceId, OperationId, VolumeAttachment};
@@ -20,6 +21,17 @@ use soma_generation::generation_manifest::PersistenceBinding;
 
 use super::boot::head::head_root;
 use super::lifecycle::LaunchExtras;
+
+mod held;
+mod orphans;
+pub(super) use held::exists;
+use held::refuse_held;
+pub(super) use orphans::sweep;
+
+/// Free bytes a launch leaves on the head root for the heads and scratch disks already there.
+///
+/// They are sparse and all grow into it. The volume store keeps as much on its own root.
+const HEAD_ROOT_RESERVE: u64 = 1 << 30;
 
 /// Removes a newly created scratch disk if the launch fails before owning the machine.
 pub(super) struct Guard<'a> {
@@ -60,17 +72,13 @@ pub(super) fn resolve<'a>(
             .as_ref()
             .is_some_and(|volume| volume.path == path);
         if !armed {
+            refuse_held(&path)?;
             remove(instance);
         }
         return Ok((extras.volume.clone(), Guard { instance, armed }));
     }
-    if let Some(directory) = path.parent() {
-        std::fs::create_dir_all(directory).map_err(unavailable)?;
-    }
-    // Emptied first, so a file a stopped host left is all zeros again before it is sized.
-    let file = std::fs::File::create(&path).map_err(unavailable)?;
-    file.set_len(u64::from(persistence.size_class_gib) << 30)
-        .map_err(unavailable)?;
+    refuse_held(&path)?;
+    create_empty(&path, persistence.size_class_gib, HEAD_ROOT_RESERVE)?;
     let guard = Guard {
         instance,
         armed: true,
@@ -79,9 +87,26 @@ pub(super) fn resolve<'a>(
     Ok((Some(VolumeAttachment::new(id, path)), guard))
 }
 
-/// Returns whether `instance` currently owns an ephemeral scratch disk on this host.
-pub(super) fn exists(instance: &InstanceId) -> bool {
-    path(instance).is_file()
+/// Makes an all-zero disk at `path`, on a root that has `reserve` bytes free.
+fn create_empty(path: &Path, size_class_gib: u32, reserve: u64) -> Result<(), BackendFailureKind> {
+    // Removed first, so a file a stopped host left neither counts as used nor keeps its bytes.
+    let _ = std::fs::remove_file(path);
+    require_room(path, reserve)?;
+    let file = std::fs::File::create(path).map_err(unavailable)?;
+    file.set_len(u64::from(size_class_gib) << 30)
+        .map_err(unavailable)
+}
+
+/// Makes the directory of `path`, and refuses as a full host when its filesystem has fewer than
+/// `bytes` free.
+fn require_room(path: &Path, bytes: u64) -> Result<(), BackendFailureKind> {
+    let directory = path.parent().ok_or(BackendFailureKind::Unavailable)?;
+    soma_storage::create_in_head_root(directory).map_err(unwritten)?;
+    let disk = rustix::fs::statvfs(directory).map_err(unavailable)?;
+    if disk.f_bavail.saturating_mul(disk.f_frsize) < bytes {
+        return Err(BackendFailureKind::CapacityExhausted);
+    }
+    Ok(())
 }
 
 /// The scratch disk `instance` already has, with what is on it.
@@ -100,13 +125,13 @@ pub(super) fn clone_from_checkpoint(
 ) -> Result<VolumeAttachment, BackendFailureKind> {
     let expected = u64::from(size_class_gib) << 30;
     let mut saved = super::checkpoint::open_volume(source, checkpoint).map_err(unavailable)?;
-    if saved.metadata().map_err(unavailable)?.len() != expected {
+    let disk = saved.metadata().map_err(unavailable)?;
+    if disk.len() != expected {
         return Err(BackendFailureKind::WorkloadRejected);
     }
     let dest_path = path(destination);
-    if let Some(directory) = dest_path.parent() {
-        std::fs::create_dir_all(directory).map_err(unwritten)?;
-    }
+    let written = disk.blocks().saturating_mul(512);
+    require_room(&dest_path, HEAD_ROOT_RESERVE.saturating_add(written))?;
     if let Err(refused) = copy_to(&mut saved, &dest_path) {
         let _ = std::fs::remove_file(&dest_path);
         return Err(refused);
@@ -152,16 +177,20 @@ fn unavailable<E>(_: E) -> BackendFailureKind {
 }
 
 fn path(instance: &InstanceId) -> PathBuf {
-    head_root()
-        .join("scratch-volumes")
-        .join(format!("{}.img", instance.as_str()))
+    directory().join(format!("{}.img", instance.as_str()))
+}
+
+fn directory() -> PathBuf {
+    head_root().join("scratch-volumes")
 }
 
 #[cfg(test)]
 mod tests {
     use soma::InstanceId;
 
-    use super::{Guard, LaunchExtras, copy_to, current, exists, path, remove, resolve};
+    use super::{
+        Guard, LaunchExtras, copy_to, create_empty, current, exists, path, remove, resolve,
+    };
     use crate::backend::kvm::lifecycle::LaunchTuning;
 
     /// A launch keeps the scratch disk it names, which is how a restart names its own, and no
@@ -216,6 +245,20 @@ mod tests {
             copy_to(&mut saved, std::path::Path::new("/dev/null/disk")),
             Err(soma::BackendFailureKind::Unavailable)
         );
+    }
+
+    /// Every launch was given a disk of its whole size class, however little was left to write to.
+    #[test]
+    fn a_root_below_its_reserve_gives_no_scratch_disk() {
+        let root = tempfile::tempdir().expect("root");
+        let disk = root.path().join("scratch-volumes").join("one.img");
+        create_empty(&disk, 1, 0).expect("a root with room");
+        assert_eq!(std::fs::metadata(&disk).expect("made").len(), 1 << 30);
+        assert_eq!(
+            create_empty(&disk, 1, u64::MAX),
+            Err(soma::BackendFailureKind::CapacityExhausted)
+        );
+        assert!(!disk.exists(), "nothing is left on the full root");
     }
 
     #[test]

@@ -12,7 +12,6 @@
 
 mod command;
 mod faults;
-use faults::left_on_its_own;
 mod generation;
 mod network;
 use command::guest_command;
@@ -257,8 +256,8 @@ impl Platform for KvmPlatform {
         }
         match session.shutdown() {
             Ok(evidence) => {
-                let acknowledged = left_on_its_own(&evidence.exit);
-                Ok(PlatformStop::released(acknowledged, !acknowledged))
+                let left = matches!(&evidence.exit, Ok(exit) if exit.ended_by_the_guest());
+                Ok(PlatformStop::released(evidence.stopped_cleanly(), !left))
             }
             // The shutdown exchange did not complete, and the sandbox thread finished the
             // machine on its way out, so the machine is gone and the receipt says the stop was

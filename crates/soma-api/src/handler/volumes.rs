@@ -21,8 +21,8 @@ use crate::{
 
 use super::{scope, success};
 
-/// The longest an attach or a destroy waits for another one of the same volume, as long as the
-/// host daemon lets a request wait for a check of its volume.
+/// The longest a change of a volume waits for another one of the same volume, as long as the host
+/// daemon lets a request wait for a check of its volume.
 const PATIENCE: Duration = Duration::from_secs(60);
 
 /// Serves one volume operation.
@@ -78,7 +78,7 @@ pub(super) fn serve<F: SandboxFacade + ?Sized>(
     // looked at again after the wait, which another change may have ended.
     let alone = admitted(facade).and_then(|()| match operation {
         VolumeOperation::Attach | VolumeOperation::Destroy => {
-            let alone = alone(facade.owners(), volume, PATIENCE)?;
+            let alone = changing(facade, volume)?;
             admitted(facade).map(|()| Some(alone))
         }
         VolumeOperation::Detach | VolumeOperation::Read => Ok(None),
@@ -117,6 +117,15 @@ pub(super) fn serve<F: SandboxFacade + ?Sized>(
         VolumeOperation::Detach | VolumeOperation::Read => {}
     }
     Ok(success(200, operation.name(), &report, None))
+}
+
+/// Holds `volume` for one change of it: an attach, a destroy, the start of the machine that gets it,
+/// or the detach of a sandbox that ended.
+pub(super) fn changing<F: SandboxFacade + ?Sized>(
+    facade: &F,
+    volume: &str,
+) -> Result<owners::Identity, ApiError> {
+    alone(facade.owners(), volume, PATIENCE)
 }
 
 /// Holds `volume` for one change of it, or refuses it as busy when another one, whose filesystem

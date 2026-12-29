@@ -97,6 +97,47 @@ fn create_collision_never_deletes_a_container_without_exact_soma_ownership() {
     assert!(!calls.iter().any(|call| call.arguments[0] == "delete"));
 }
 
+/// Both containers carry the label of the Instance, because the caller named the same one.
+#[test]
+fn a_create_over_a_container_of_another_launch_leaves_it_alone() {
+    let made_by = |mark: &str| {
+        let labels =
+            format!(r#""io.miosa.soma.instance":"{INSTANCE}","io.miosa.soma.launch":"{mark}""#);
+        success(
+            format!(
+                r#"[{{"configuration":{{"id":"soma-{INSTANCE}","labels":{{{labels}}}}},"id":"soma-{INSTANCE}"}}]"#
+            )
+            .into_bytes(),
+        )
+    };
+    let refused = || output(ExecutionStatus::Exited { code: 1 }, Vec::new(), Vec::new());
+    let request = create_request().with_launch("two".to_owned());
+
+    let (over_another, runner) = backend([Ok(refused()), Ok(made_by("one"))]);
+    assert_eq!(
+        over_another.create(&request).expect_err("in use"),
+        BackendError::InstanceInUse {
+            instance_id: instance()
+        }
+    );
+    let calls = runner.calls();
+    assert!(
+        calls[0]
+            .arguments
+            .contains(&"io.miosa.soma.launch=two".to_owned())
+    );
+    assert!(!calls.iter().any(|call| call.arguments[0] == "delete"));
+
+    let (over_its_own, runner) = backend([
+        Ok(refused()),
+        Ok(made_by("two")),
+        Ok(made_by("two")),
+        Ok(success(Vec::<u8>::new())),
+    ]);
+    over_its_own.create(&request).expect_err("refused");
+    assert_eq!(runner.calls().last().expect("calls").arguments[0], "delete");
+}
+
 #[test]
 fn terminal_managed_exec_returns_cleanup_uncertainty_when_delete_fails() {
     let (backend, _) = backend([

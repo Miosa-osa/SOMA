@@ -5,7 +5,8 @@
 //! its body says - an unknown route, a missing or unadmitted key - is given no body at all: it is
 //! answered from its headers, and nobody can make this process hold bytes just by sending them.
 //! An admitted caller's bodies are bounded one by one, and together by a budget, so that many
-//! connections each within their own bound still cannot hold more than the budget at once.
+//! connections each within their own bound still cannot hold more than the budget at once. An upload
+//! is charged to a second budget of the same size, for as much of it as has not reached the guest.
 //!
 //! What is decided is one value, from one look at the key. A request whose body is not read is
 //! answered here and goes no further, so a key that arrives a moment later cannot turn an unread
@@ -32,8 +33,8 @@ pub use budget::{BodyRoom, Unkept};
 pub enum Intake {
     /// Leaves it unread and sends this answer; the runner is not asked again.
     Answered(Box<RunnerResponse>),
-    /// Hands it on as it arrives, up to this many bytes.
-    Streamed(u64),
+    /// Hands it on as it arrives, up to `limit` bytes, the pieces that wait charged beside `room`.
+    Streamed { limit: u64, room: BodyRoom },
     /// Reads it whole first, up to `limit` bytes, charging `room` as they arrive
     /// ([`BodyRoom::keep`]). The transport keeps the room for as long as it holds the body.
     Whole { limit: usize, room: BodyRoom },
@@ -63,13 +64,13 @@ impl Runner {
             Ok(principal) => principal,
             Err(refusal) => return answered(unadmitted(refusal)),
         };
+        let streamed = |limit| Intake::Streamed {
+            limit,
+            room: self.uploads.room(Some(principal.key.tenant_id.clone())),
+        };
         let limit = match route {
-            Route::Files(_, FileCall::Upload) => {
-                return Intake::Streamed(files::MAX_UPLOAD_BODY_BYTES);
-            }
-            Route::Files(_, FileCall::RawUpload) => {
-                return Intake::Streamed(files::MAX_UPLOAD_FILE_BYTES);
-            }
+            Route::Files(_, FileCall::Upload) => return streamed(files::MAX_UPLOAD_BODY_BYTES),
+            Route::Files(_, FileCall::RawUpload) => return streamed(files::MAX_UPLOAD_FILE_BYTES),
             Route::Files(_, FileCall::Write) => files::MAX_JSON_WRITE_BODY_BYTES,
             _ => MAX_BODY_BYTES,
         };

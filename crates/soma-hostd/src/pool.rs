@@ -22,7 +22,7 @@ pub mod state;
 pub mod transfer;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     path::Path,
     sync::{
         Arc, Condvar, Mutex, RwLock,
@@ -120,6 +120,8 @@ pub struct Pool<L: WorkerLauncher, R: ResourceBroker> {
     slots: RwLock<Vec<Arc<Slot>>>,
     pub(crate) prepared: Mutex<PreparedTable<L, R>>,
     pub(crate) owned: Mutex<BTreeMap<WorkerId, Owned<L::Handle>>>,
+    /// The ends of torn down workers the ledger has not taken yet.
+    pub(crate) ends: Mutex<VecDeque<release::End>>,
     pub(crate) registry: Mutex<Registry>,
     pub(crate) registry_changed: Condvar,
     pub(crate) in_flight: AtomicUsize,
@@ -168,6 +170,7 @@ impl<L: WorkerLauncher, R: ResourceBroker> Pool<L, R> {
             slots: RwLock::new(Vec::new()),
             prepared: Mutex::new(BTreeMap::new()),
             owned: Mutex::new(BTreeMap::new()),
+            ends: Mutex::new(VecDeque::new()),
             registry: Mutex::new(registry),
             registry_changed: Condvar::new(),
             in_flight: AtomicUsize::new(0),

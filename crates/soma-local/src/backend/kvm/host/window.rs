@@ -20,6 +20,7 @@
 //! above hold for machines launched by this build and for no others.
 
 mod door;
+mod reopen;
 
 use std::{
     os::unix::net::{UnixListener, UnixStream},
@@ -71,6 +72,8 @@ struct Shared {
 struct State {
     /// When the egress must be denied: the end of the open window, or now for a deny still owed.
     due: Option<Instant>,
+    /// The open window and its end, until it is shut or somebody asks for that.
+    open: Option<(EgressSetRequest, Instant)>,
     /// A deny landed that the serve loop has not yet seen.
     shut: bool,
     ended: bool,
@@ -96,6 +99,7 @@ impl Shared {
         }
         let answer = deny();
         let mut state = locked(&self.state);
+        state.open = None;
         match answer {
             Ok(outcome) if !outcome.open => {
                 state.due = None;
@@ -194,16 +198,6 @@ impl Watch {
         channel::unbind(socket, listener);
     }
 
-    /// Replaces what denies, for the machine a restart started in place of the one that ended.
-    ///
-    /// The new machine holds a new bundle, which starts denied, so nothing is due.
-    pub(super) fn rebind(&self, deny: Option<Deny>) {
-        let mut turn = locked(&self.shared.turn);
-        *turn = deny;
-        let mut state = locked(&self.shared.state);
-        (state.due, state.shut) = (None, false);
-    }
-
     /// Runs one change of the rules the serve loop was asked for, in the watch's turn, and arms
     /// or clears the deadline by what the broker answered.
     ///
@@ -216,19 +210,34 @@ impl Watch {
         flip: impl FnOnce() -> Result<EgressSetOutcome, EgressSetFailure>,
     ) -> Result<EgressSetOutcome, EgressSetFailure> {
         let turn = locked(&self.shared.turn);
-        if request.open && turn.is_some() && !self.served() {
+        self.flip(turn.is_some(), request, None, flip)
+    }
+
+    /// [`Self::change`] in a turn the caller holds, of a machine that is `windowed` or not, with an
+    /// open that ends at `end` or, when that is not said, at the ceiling.
+    fn flip(
+        &self,
+        windowed: bool,
+        request: EgressSetRequest,
+        end: Option<Instant>,
+        flip: impl FnOnce() -> Result<EgressSetOutcome, EgressSetFailure>,
+    ) -> Result<EgressSetOutcome, EgressSetFailure> {
+        if request.open && windowed && !self.served() {
             return Err(EgressSetFailure::Unavailable);
         }
         let answer = flip();
         let mut state = locked(&self.shared.state);
+        state.open = state.open.filter(|_| request.open);
         match answer {
             Ok(outcome) => {
-                state.due = outcome.open.then(|| Instant::now() + self.ceiling);
+                let end = end.unwrap_or_else(|| Instant::now() + self.ceiling);
+                state.due = outcome.open.then_some(end);
+                state.open = outcome.open.then_some((request, end));
                 state.shut = false;
             }
             // Refused before the broker was asked: the rules are what they were.
             Err(EgressSetFailure::NotFound | EgressSetFailure::NotWindowed) => {}
-            Err(_) if turn.is_some() => state.due = Some(Instant::now()),
+            Err(_) if windowed => (state.due, state.open) = (Some(Instant::now()), None),
             Err(_) => {}
         }
         drop(state);

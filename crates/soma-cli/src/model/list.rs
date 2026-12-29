@@ -6,7 +6,7 @@
 //! into one word would report a dead sandbox as a usable one.
 
 use serde::Serialize;
-use soma::{BackendKind, InstanceId, SandboxEntry};
+use soma::{BackendKind, InstanceId, MachineListing};
 
 #[derive(Clone, Eq, PartialEq, Serialize)]
 pub struct SandboxListEntry {
@@ -22,13 +22,25 @@ pub struct SandboxListEntry {
 pub struct SandboxListReport {
     pub sandboxes: Vec<SandboxListEntry>,
     pub count: usize,
+    /// Records the store holds but could not read, named so that their absence from `sandboxes`
+    /// is not taken for the absence of the sandboxes. Omitted when there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unreadable: Vec<UnreadableListEntry>,
+}
+
+/// One record a listing could not read.
+#[derive(Clone, Eq, PartialEq, Serialize)]
+pub struct UnreadableListEntry {
+    pub instance_id: InstanceId,
+    pub reason: &'static str,
 }
 
 impl SandboxListReport {
     /// Builds the report from what the engine enumerated.
     #[must_use]
-    pub fn new(entries: &[SandboxEntry]) -> Self {
-        let sandboxes: Vec<SandboxListEntry> = entries
+    pub fn new(listing: &MachineListing) -> Self {
+        let sandboxes: Vec<SandboxListEntry> = listing
+            .entries()
             .iter()
             .map(|entry| SandboxListEntry {
                 instance_id: entry.instance_id().clone(),
@@ -41,6 +53,14 @@ impl SandboxListReport {
         Self {
             count: sandboxes.len(),
             sandboxes,
+            unreadable: listing
+                .unreadable()
+                .iter()
+                .map(|record| UnreadableListEntry {
+                    instance_id: record.instance_id().clone(),
+                    reason: record.reason(),
+                })
+                .collect(),
         }
     }
 }

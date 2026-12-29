@@ -1,9 +1,18 @@
 //! Uploads that wait behind a command in their sandbox, and what shares their connection.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    pin::Pin,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    task::{Context, Poll},
+    time::Duration,
+};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
+use hyper::body::{Body, Frame};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use rustls_pki_types::ServerName;
 
@@ -13,15 +22,42 @@ use crate::{
     support::{TOKEN, eventually},
 };
 
-type Sender = hyper::client::conn::http2::SendRequest<Full<Bytes>>;
+type Sender<B = Full<Bytes>> = hyper::client::conn::http2::SendRequest<B>;
 
-async fn send(mut sender: Sender, method: &str, path: String, body: Bytes) -> (u16, String) {
+/// A body handed over in pieces, each counted when the connection takes it.
+struct Counted {
+    left: Bytes,
+    taken: Arc<AtomicUsize>,
+}
+
+impl Body for Counted {
+    type Data = Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+        if self.left.is_empty() {
+            return Poll::Ready(None);
+        }
+        let length = self.left.len().min(256 * 1024);
+        let piece = self.left.split_to(length);
+        self.taken.fetch_add(length, Ordering::SeqCst);
+        Poll::Ready(Some(Ok(Frame::data(piece))))
+    }
+}
+
+async fn send<B>(mut sender: Sender<B>, method: &str, path: String, body: B) -> (u16, String)
+where
+    B: Body<Data = Bytes, Error = std::convert::Infallible> + Send + 'static,
+{
     let request = http::Request::builder()
         .method(method)
         .uri(format!("https://localhost{path}"))
         .header(http::header::AUTHORIZATION, format!("Bearer {TOKEN}"))
         .header(http::header::CONTENT_TYPE, "application/octet-stream")
-        .body(Full::new(body))
+        .body(body)
         .expect("request");
     let response = sender.send_request(request).await.expect("an answer");
     let status = response.status().as_u16();
@@ -30,7 +66,10 @@ async fn send(mut sender: Sender, method: &str, path: String, body: Bytes) -> (u
     (status, body)
 }
 
-async fn connected(address: std::net::SocketAddr) -> Sender {
+async fn connected<B>(address: std::net::SocketAddr) -> Sender<B>
+where
+    B: Body<Data = Bytes, Error = std::convert::Infallible> + Send + Unpin + 'static,
+{
     let connector = tokio_rustls::TlsConnector::from(Arc::new(client_tls(&[b"h2"])));
     let tcp = tokio::net::TcpStream::connect(address)
         .await
@@ -58,12 +97,17 @@ async fn a_command_is_served_beside_waiting_uploads(busy_from: u64) {
     let contents = Bytes::from(vec![b'x'; 48 * 1024 * 1024]);
     let uploads = ["a", "b", "c"].map(|name| {
         let path = format!("/api/v1/sandboxes/{id}/fs/raw?path=/tmp/{name}");
-        tokio::spawn(send(sender.clone(), "PUT", path, contents.clone()))
+        tokio::spawn(send(
+            sender.clone(),
+            "PUT",
+            path,
+            Full::new(contents.clone()),
+        ))
     });
     tokio::time::sleep(Duration::from_secs(8)).await;
     let path = format!("/api/v1/sandboxes/{id}/exec");
     let command = Bytes::from_static(br#"{"command":"true"}"#);
-    let (status, body) = send(sender.clone(), "POST", path, command).await;
+    let (status, body) = send(sender.clone(), "POST", path, Full::new(command)).await;
     assert_eq!(status, 200, "{body}");
 
     for upload in uploads {
@@ -100,11 +144,62 @@ async fn an_upload_that_has_arrived_waits_for_a_long_command() {
         *engine.busy_from.lock().expect("busy") = Some(busy_from);
         let path = format!("/api/v1/sandboxes/{id}/fs/raw?path=/tmp/a");
         let contents = Bytes::from(vec![b'x'; length]);
-        let upload = tokio::spawn(send(connected(address).await, "PUT", path, contents));
+        let upload = tokio::spawn(send(
+            connected(address).await,
+            "PUT",
+            path,
+            Full::new(contents),
+        ));
         tokio::time::sleep(Duration::from_secs(18)).await;
         assert!(!upload.is_finished(), "{length} bytes were not waited for");
         *engine.busy_from.lock().expect("busy") = None;
         let (status, body) = upload.await.expect("the upload");
         assert_eq!(status, 201, "{body}");
+    }
+}
+
+/// Every upload of a tenant is charged for what it holds, so many of them at once cost the service
+/// no more than the tenant's share and a few pieces each, and all of them still arrive.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn many_waiting_uploads_of_one_tenant_are_read_no_further_than_its_share() {
+    const MIB: usize = 1024 * 1024;
+    const UPLOADS: usize = 12;
+    let (engine, address, id) = sandbox().await;
+    *engine.busy_from.lock().expect("busy") = Some(0);
+    let contents = Bytes::from((0..=250).cycle().take(40 * MIB).collect::<Vec<u8>>());
+    let taken = Arc::new(AtomicUsize::new(0));
+    let mut uploads = Vec::new();
+    for upload in 0..UPLOADS {
+        let path = format!("/api/v1/sandboxes/{id}/fs/raw?path=/tmp/{upload}");
+        let body = Counted {
+            left: contents.clone(),
+            taken: Arc::clone(&taken),
+        };
+        let sender = connected(address).await;
+        uploads.push(tokio::spawn(send(sender, "PUT", path, body)));
+    }
+
+    // Until the runner reads no further. It gives a waiting upload up after 15 seconds.
+    let mut before = usize::MAX;
+    for _ in 0..10 {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let now = taken.load(Ordering::SeqCst);
+        if now == before {
+            break;
+        }
+        before = now;
+    }
+    // Beside the share, each has its flow control window and what its client has buffered to send,
+    // and four pieces of 256 KiB in the runner.
+    let most = 64 * MIB + UPLOADS * 7 * MIB;
+    assert!(before <= most, "{} MiB were read", before / MIB);
+
+    *engine.busy_from.lock().expect("busy") = None;
+    for (upload, sent) in uploads.into_iter().enumerate() {
+        let (status, body) = sent.await.expect("the upload");
+        assert_eq!(status, 201, "{body}");
+        let files = engine.files.lock().expect("files");
+        let file = files.get(format!("/tmp/{upload}").as_bytes());
+        assert!(file.is_some_and(|file| file[..] == contents[..]));
     }
 }

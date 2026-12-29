@@ -84,11 +84,13 @@ pub(super) fn release_resident(
 ///
 /// A guest that halted, shut down, reset, or reached its sentinel left on its own, which is a
 /// graceful release. Anything else means the host had to end a machine the guest was still in,
-/// and reporting that as graceful would describe a termination that did not happen.
+/// and reporting that as graceful would describe a termination that did not happen. Nor is a stop
+/// graceful that lost what the guest wrote to its durable volume.
 fn shutdown_method(evidence: &SandboxEvidence) -> CleanupMethod {
-    match evidence.exit {
-        Ok(exit) if exit.ended_by_the_guest() => CleanupMethod::Graceful,
-        Ok(_) | Err(_) => CleanupMethod::GracefulThenForced,
+    if evidence.stopped_cleanly() {
+        CleanupMethod::Graceful
+    } else {
+        CleanupMethod::GracefulThenForced
     }
 }
 

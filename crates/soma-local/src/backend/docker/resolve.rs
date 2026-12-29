@@ -5,7 +5,7 @@ use soma::{
 };
 
 use super::DockerBackend;
-use super::command::{CONTROL_TIMEOUT, command};
+use super::command::{CONTROL_TIMEOUT, command, command_interruptible};
 
 /// The only OCI architecture this host can execute through Docker without emulation.
 ///
@@ -50,7 +50,8 @@ impl DockerBackend {
             return Err(self.failure(operation, BackendFailureKind::Unsupported));
         };
         let platform = format!("linux/{architecture}");
-        let pulled = command(&["pull", "--platform", &platform, &image], CONTROL_TIMEOUT);
+        let pulled =
+            command_interruptible(&["pull", "--platform", &platform, &image], CONTROL_TIMEOUT);
         // An image that cannot be pulled may still be here, under a tag no registry serves.
         let inspected = command(
             &["image", "inspect", "--format", "{{json .}}", &image],

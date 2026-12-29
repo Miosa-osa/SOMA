@@ -6,7 +6,7 @@ third-party packages, standard library only, Python 3.10 or newer.
 
 The surface follows the ComputeSDK provider contract, because SOMA is meant to
 be reachable through the same interface every other sandbox provider exposes.
-Where the CLI cannot serve that contract yet, this SDK raises `NotSupportedYet`
+Where the CLI cannot serve that contract, this SDK raises `NotSupportedYet`
 naming the missing capability. It never emulates.
 
 ## Install
@@ -22,12 +22,11 @@ The `soma` binary must be on `PATH`, or you pass its path to `Soma(...)`.
 
 ## Worked example
 
-This runs today against a `soma` built from this repository. It uses `version`
-and `doctor`, which need no virtual machine, then shows the refusal that keeps
-the SDK honest.
+This runs today against a `soma` built from this repository. It uses `version`,
+`doctor` and `list`, which need no virtual machine.
 
 ```python
-from soma import NotSupportedYet, Soma
+from soma import Soma
 
 soma = Soma("./target/release/soma")
 
@@ -37,18 +36,15 @@ print(report["version"], report["envelope_schema"])
 health = soma.doctor()
 print(health["status"], health["backend"], health["reason"])
 
-try:
-    soma.list()
-except NotSupportedYet as refusal:
-    print("refused:", refusal.capability)
+print([sandbox.instance_id for sandbox in soma.list()])
 ```
 
-Output on a KVM host:
+Output on a KVM host with no sandboxes:
 
 ```
 1.0.0-alpha.1 soma.cli.v1
 probe_passed auto backend_probe_passed
-refused: sandbox.list
+[]
 ```
 
 Running a command needs a host whose backend can actually start a machine:
@@ -80,7 +76,7 @@ finally:
 | --- | --- |
 | `create(image, *, name, shape, instance_id, operation_id) -> Sandbox` | `soma machine launch` |
 | `get_by_id(instance_id) -> Sandbox` | `soma machine inspect` |
-| `list()` | refused |
+| `list() -> list[Sandbox]` | `soma machine list` |
 | `destroy(instance_id) -> str` | `soma machine destroy` |
 | `run(image, argv, ...) -> ExecResult` | `soma run` |
 | `version() -> dict` | `soma version` |
@@ -94,7 +90,12 @@ finally:
 | `inspect() -> Inspection` | `soma machine inspect` |
 | `stop() -> str` | `soma machine stop` |
 | `destroy() -> str` | `soma machine destroy` |
-| `filesystem` | refused, every method |
+| `filesystem.read_file(path) -> bytes` | `soma machine file read` |
+| `filesystem.write_file(path, contents)` | `soma machine file write` |
+| `filesystem.mkdir(path)` | `soma machine file mkdir` |
+| `filesystem.readdir(path) -> list[str]` | `soma machine file list` |
+| `filesystem.exists(path) -> bool` | `soma machine file exists` |
+| `filesystem.remove(path, *, recursive)` | `soma machine file remove` |
 
 `ExecResult` carries `stdout` and `stderr` as `bytes` (with `stdout_text` and
 `stderr_text` for the lossy decoded form), `exit_code`, `signal`, `status`, and
@@ -102,23 +103,13 @@ the CLI's `receipt`. `Shape` carries `vcpus`, `memory_mib`, `storage_mib`,
 `egress`, `dns`, `dns_servers` and `publish`; every field is optional so the
 CLI's own defaults stay the single source of truth.
 
-## What is refused, and why
+## Limits of the file operations
 
-* `list()` refuses because the command line has no enumeration verb at all.
-  Every operation addresses one sandbox by its exact 32-character instance
-  identity. Listing the state root directory from Python would be guessing at a
-  private on-disk layout, and would report sandboxes the runtime may no longer
-  own.
-* Every `filesystem` method refuses because the CLI exposes no file subcommand
-  and no guest path argument anywhere. The guest control protocol in
-  `crates/soma-guest` already carries all six operations, so what is missing is
-  the last hop from the command line to that protocol. Faking it by running
-  `cat` and `base64` in the guest would work only on images that ship those
-  tools, would corrupt payloads at the output limit, and would bypass every
-  bound the real protocol enforces.
+* One read or write holds at most 4 MiB. A larger read raises `FilesystemRefused` with the refusal `too_large`, and a larger write raises `SomaCliError`.
+* `mkdir` always creates missing parents, so `mkdir(path, parents=False)` raises `NotSupportedYet`.
+* `readdir` raises `OutputLimitExceeded` for a directory that does not fit in one listing, instead of returning part of it.
 
-Both refusals raise `NotSupportedYet`, which is not a `SomaCliError`, so a
-caller can tell "SOMA cannot do this" apart from "this attempt failed".
+`NotSupportedYet` is not a `SomaCliError`, so a caller can tell "SOMA cannot do this" apart from "this attempt failed".
 
 ## Errors
 
@@ -129,6 +120,7 @@ caller can tell "SOMA cannot do this" apart from "this attempt failed".
 | `StateConflict` | code `state_conflict` |
 | `GuestTimeout` | code `guest_timeout` |
 | `OutputLimitExceeded` | code `output_limit` |
+| `FilesystemRefused` | the guest declined a file operation; `refusal` is its reason |
 | `BackendUnavailable` | codes `backend_unavailable`, `unsupported_backend` |
 | `SomaCliError` | any other envelope error |
 | `ProtocolError` | the CLI printed no envelope, or an unreadable one |
@@ -136,6 +128,10 @@ caller can tell "SOMA cannot do this" apart from "this attempt failed".
 A nonzero guest exit is a result, not an exception: the CLI reports it as the
 error code `guest_nonzero`, and this SDK returns the `ExecResult` with that exit
 code, because a caller running a command wants the code back.
+
+A command that times out or reaches its output allowance raises, and the
+exception's `result` is an `ExecResult` with what the command printed until then.
+`result` is `None` for a failure that has no command output.
 
 ## Tests
 

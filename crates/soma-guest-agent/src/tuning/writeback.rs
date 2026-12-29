@@ -5,7 +5,13 @@
 //! a write-out it did not ask for. Capping the set in bytes removes that pause on the large shape;
 //! the ratios are zeroed first so the byte cap is the one that governs.
 
-use super::{DIRTY_EXPIRE_CENTISECS, dirty_background, write_sysctl};
+use std::path::Path;
+
+use super::{DIRTY_EXPIRE_CENTISECS, SYSCTLS, dirty_background, write_sysctl, write_sysctl_in};
+
+const EXPIRE: &str = "vm/dirty_expire_centisecs";
+/// The age limit of a machine that serves a durable volume, which is the kernel's own default.
+const VOLUME_DIRTY_EXPIRE_CENTISECS: u64 = 3_000;
 
 /// The complete writeback policy for a cap of `cap_bytes`, in the order it must be written.
 ///
@@ -16,7 +22,7 @@ fn policy(cap_bytes: u64) -> [(&'static str, u64); 5] {
         ("vm/dirty_background_ratio", 0),
         ("vm/dirty_bytes", cap_bytes),
         ("vm/dirty_background_bytes", dirty_background(cap_bytes)),
-        ("vm/dirty_expire_centisecs", DIRTY_EXPIRE_CENTISECS),
+        (EXPIRE, DIRTY_EXPIRE_CENTISECS),
     ]
 }
 
@@ -30,6 +36,22 @@ pub(super) fn apply(cap_bytes: u64) -> Result<(), String> {
         write_sysctl(name, value)?;
     }
     Ok(())
+}
+
+/// Puts the age limit back to the kernel's default for a machine that serves a durable volume.
+///
+/// The hour the capture was given suits a private head, which ends with its machine. A volume
+/// outlives it, so what waits in memory is what a crash or a forced end takes from the customer.
+///
+/// # Errors
+///
+/// Returns a short reason when the sysctl could not be written.
+pub fn write_back_soon() -> Result<(), String> {
+    write_back_soon_in(Path::new(SYSCTLS))
+}
+
+fn write_back_soon_in(sysctls: &Path) -> Result<(), String> {
+    write_sysctl_in(sysctls, EXPIRE, VOLUME_DIRTY_EXPIRE_CENTISECS)
 }
 
 #[cfg(test)]
@@ -51,5 +73,24 @@ mod tests {
                 ("vm/dirty_expire_centisecs", 360_000),
             ]
         );
+    }
+
+    #[test]
+    fn a_volume_ends_the_hour_a_large_machine_lets_writes_wait() {
+        let sysctls = tempfile::tempdir().expect("directory");
+        std::fs::create_dir(sysctls.path().join("vm")).expect("vm");
+        for (name, value) in policy(4 * GIB) {
+            write_sysctl_in(sysctls.path(), name, value).expect(name);
+        }
+
+        write_back_soon_in(sysctls.path()).expect("the age limit");
+
+        let read = |name: &str| std::fs::read_to_string(sysctls.path().join(name)).expect("value");
+        let seconds = read("vm/dirty_expire_centisecs")
+            .parse::<u64>()
+            .expect("a number")
+            / 100;
+        assert!(seconds <= 30, "writes wait {seconds} s");
+        assert_eq!(read("vm/dirty_bytes"), (4 * GIB).to_string());
     }
 }

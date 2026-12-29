@@ -8,6 +8,7 @@ mod config;
 mod egress;
 mod error;
 mod file_store;
+pub mod interrupt;
 mod pause;
 mod prepared_catalog;
 mod prepared_publish;

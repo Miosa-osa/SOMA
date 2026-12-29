@@ -45,7 +45,8 @@ pub(super) struct Live {
     pub(super) instance: InstanceId,
     /// Whichever process holds this Instance's machine.
     pub(super) held: Held,
-    pub(super) workspace_offline: bool,
+    /// The volume a live detach made the guest let go of, until one is attached again.
+    pub(super) workspace_offline: Option<soma_hostd::VolumeId>,
     pub(super) paused: bool,
     pub(super) generation: soma::GenerationId,
     pub(super) checkpoint_source: soma_vmm::sandbox::CheckpointSource,
@@ -241,7 +242,7 @@ impl KvmBackend {
         self.live = Some(Live {
             instance: instance.clone(),
             held: started.held,
-            workspace_offline: false,
+            workspace_offline: None,
             paused: false,
             generation: prepared.id.clone(),
             checkpoint_source,

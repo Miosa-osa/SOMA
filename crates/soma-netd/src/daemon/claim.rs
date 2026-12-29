@@ -87,7 +87,7 @@ pub(super) fn claim(
     // After the earlier bundle, which is given back whatever profile the claim names.
     if let Err(error) = state.broker.admits(instance, peer.uid(), intent) {
         eprintln!(
-            "soma-netd: claim refused: {error}; the host's SOMA_NETD_UPLINK, SOMA_NETD_RESOLVERS and SOMA_NETD_HOST_ADDRESSES must name what --uplink, --resolver and --host-address do, in the same order"
+            "soma-netd: claim refused: {error}; the host's SOMA_NETD_UPLINK, SOMA_NETD_RESOLVERS, SOMA_NETD_HOST_ADDRESSES and SOMA_NETD_PROTECTED_RANGES must name what --uplink, --resolver, --host-address and --protected-range do, in the same order"
         );
         abandon(state);
         return Reply::Failed(error_code(&error));
@@ -131,6 +131,11 @@ pub(super) fn hand_over(
     peer: PeerIdentity,
     assigned: Assigned,
 ) -> Reply {
+    let record = assigned.record();
+    let slot = (record.bundle, record.generation);
+    // The descriptor's header names the bundle, so from then on the peer can ask for its release.
+    // Such a release waits until the assignment is owned or taken back.
+    state.maps().busy.insert(slot);
     match deliver_descriptor(connection, &assigned) {
         Ok(reply) => {
             state.own(Owned {
@@ -143,10 +148,10 @@ pub(super) fn hand_over(
             eprintln!("soma-netd: claim refused: the frame path could not be delivered: {error}");
             let record = assigned.record();
             let identity = (record.instance, record.operation);
-            let slot = (record.bundle, record.generation);
             let held = (record.lease_index, record.zone);
             let evidence = release(&state.broker, assigned);
             state.refuse(identity, slot, held, &evidence);
+            state.settle(slot);
             Reply::Failed(error_code(&error))
         }
     }

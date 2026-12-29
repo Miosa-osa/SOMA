@@ -21,13 +21,13 @@ use std::{
 
 pub(crate) use ready::await_host_runtime;
 
-use soma::{BackendFailureKind, InstanceId, OperationId};
+use soma::{BackendFailureKind, InstanceId};
 use soma_hostd::{
     FailureCode,
     client::{ClientError, HostClient, Registration},
 };
 
-use super::identity::{LaunchIdentity, hex16};
+use super::identity::LaunchIdentity;
 
 /// The environment locator naming the Host Runtime socket this Backend registers with.
 pub(super) const SOCKET_VARIABLE: &str = "SOMA_HOSTD_SOCKET";
@@ -74,58 +74,22 @@ impl Ownership {
     ///
     /// Registration happens before the machine is built so that the identity has an owner from
     /// the moment it exists; a Launch that then fails withdraws it through [`Self::withdraw`].
+    ///
+    /// The claim is this attempt's own and not the caller's operation: the Host never gives an
+    /// operation a second worker, so the same request sent again after an interrupted attempt was
+    /// cleaned up would be refused for good. An attempt whose Instance is still owned is refused.
     pub(super) fn register(
         &self,
         instance: &InstanceId,
-        operation: &OperationId,
-        vsock_cid: u32,
-    ) -> Result<(), BackendFailureKind> {
-        let Self::HostRuntime(client, socket) = self else {
-            return Ok(());
-        };
-        Self::register_frame(
-            (client, socket),
-            instance,
-            hex16(operation.as_str())?,
-            vsock_cid,
-        )
-    }
-
-    pub(super) fn register_jailed(
-        &self,
-        instance: &InstanceId,
-        operation: &OperationId,
         launch: LaunchIdentity,
-        restoring_in_place: bool,
     ) -> Result<(), BackendFailureKind> {
-        if !restoring_in_place {
-            return self.register(instance, operation, launch.guest_cid);
-        }
         let Self::HostRuntime(client, socket) = self else {
             return Ok(());
         };
-        // The broker serializes same-instance restores under its restore lease and
-        // confirms teardown before retrying. Keep the logical operation stable in
-        // the broker, while hostd allocates each attempt under a fresh claim.
-        Self::register_frame(
-            (client, socket),
-            instance,
-            launch.operation,
-            launch.guest_cid,
-        )
-    }
-
-    fn register_frame(
-        (client, socket): (&HostClient, &Path),
-        instance: &InstanceId,
-        claim: [u8; 16],
-        vsock_cid: u32,
-    ) -> Result<(), BackendFailureKind> {
-        let frame = frame::launch_frame(instance, claim, vsock_cid)?;
+        let frame = frame::launch_frame(instance, launch.operation, launch.guest_cid)?;
         match again_if_unsent(client, socket, |host| host.launch(&frame)) {
             Ok(Registration::Live { .. }) => Ok(()),
-            // The Host holds a worker for this operation whose launch page it cannot repeat,
-            // so this Launch may not proceed under the same identity.
+            // The Host holds a worker for this claim whose launch page it cannot repeat.
             Ok(Registration::Replayed { .. }) => Err(BackendFailureKind::ResourceConflict),
             Err(error) => Err(launch_refusal(error)),
         }

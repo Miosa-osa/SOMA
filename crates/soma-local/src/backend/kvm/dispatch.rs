@@ -28,6 +28,7 @@ impl KvmBackend {
         &mut self,
         request: &LaunchRequest<'_, Box<dyn Any + Send>>,
     ) -> Result<LaunchObservation, BackendFailure> {
+        self.begin_claim(request.instance_id());
         self.launch_using(request, None)
     }
 

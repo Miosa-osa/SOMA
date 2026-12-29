@@ -2,11 +2,13 @@
 
 use std::{fs, io::Write as _, thread, time::Duration};
 
+use soma::{LaunchMachineRequest, MachineShape};
+
 use super::{
-    MemoryStateStore, Suspensions, happy, launch, resume, resuming, suspend, suspend_request,
-    suspension_id,
+    MemoryStateStore, Suspensions, happy, image, instance, launch, operation, resume, resuming,
+    suspend, suspend_request, suspension_id,
 };
-use crate::suspension::engine_request;
+use crate::suspension::{engine_request, note_vcpus};
 
 /// One failure of the store threw the staged members away, and the sandbox with them. The last
 /// attempt then began three seconds after the first, two before the time was up.
@@ -81,4 +83,41 @@ fn a_seal_whose_names_were_not_synced_is_settled_by_its_next_attempt() {
     drop(staging);
     assert_eq!(sealed.sealed_bytes, 18);
     resume(&mut engine, &suspensions, &resuming(&sealed, 'c')).expect("resumed");
+}
+
+/// A resume gave the machine back the CPU of its launch, whatever it had been resized to since.
+#[test]
+fn a_resume_has_the_cpu_the_machine_was_resized_to() {
+    let root = tempfile::tempdir().expect("root");
+    let suspensions = Suspensions::at(root.path());
+    let mut engine = happy(&MemoryStateStore::new());
+    for (suspended, resumed, resized, expected) in [('a', 'c', Some(1), 1), ('d', 'e', None, 4)] {
+        let shape = MachineShape::new(4, 16, 16).expect("shape");
+        engine
+            .launch_machine(LaunchMachineRequest::new(
+                operation(suspended),
+                instance(suspended),
+                image(),
+                shape,
+            ))
+            .expect("launch");
+        let request = suspend_request(suspended, 'b');
+        let id = suspension_id(&request);
+        let staging = suspensions.stage(id).expect("staged");
+        let profile = suspensions.ready().expect("ready");
+        // The machine's process notes it; one of an earlier build does not.
+        if let Some(vcpus) = resized {
+            note_vcpus(staging.path(), vcpus).expect("noted");
+        }
+        let ended = engine
+            .suspend_machine(&engine_request(&request, staging.path()))
+            .expect("read");
+        let sealed = suspensions
+            .seal(id, &staging, &request, (ended.receipt(), profile))
+            .expect("sealed");
+        let launched =
+            resume(&mut engine, &suspensions, &resuming(&sealed, resumed)).expect("resumed");
+        let shape = launched.receipt().requested_shape();
+        assert_eq!((shape.vcpu_count(), shape.memory_mib()), (expected, 16));
+    }
 }

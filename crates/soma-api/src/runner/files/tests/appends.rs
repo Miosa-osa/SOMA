@@ -94,7 +94,7 @@ fn an_append_refused_inside_a_transfer_is_not_answered_as_having_added_nothing()
 #[test]
 fn an_append_that_creates_its_file_is_unsafe_to_retry_only_from_the_rename_on() {
     let lost = ManagedFailure::Backend(BackendFailureKind::Unavailable);
-    let steps = ["stat", "stat", "mkdir", "write_range", "rename"];
+    let steps = ["stat", "stat", "mkdir", "write_range", "list", "rename"];
     for (answered, step) in steps.into_iter().enumerate() {
         let mut guest = MemoryGuest {
             answers_left: Some(answered),

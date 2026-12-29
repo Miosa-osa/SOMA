@@ -6,6 +6,7 @@ use soma_guest::HostLaunchMaterial;
 use soma_kvm::snapshot::compatibility::Incompatibility;
 use soma_kvm::x86_64::{NetworkAttachment, SnapshotError, prepare_checkpoint, prepare_fork};
 
+use super::super::inputs::deliver;
 use super::{
     Boot, PendingActivation, Request, Response, SessionError, Source, drive_checkpoint, report,
 };
@@ -78,7 +79,7 @@ pub(super) fn recover(
         prepared.attach_network(attachment);
     }
     let mut restored = None;
-    let delivered = material.deliver_with(|page| {
+    let delivered = deliver(material, |page| {
         restored = Some(prepared.resume(page)?);
         Ok::<(), soma_kvm::x86_64::SnapshotError>(())
     });

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from . import envelope as envelopes
 from .envelope import ExecResult
-from .errors import NotSupportedYet, ProtocolError
+from .errors import ProtocolError
 from .process import Cli, Runner
 from .sandbox import Sandbox, guest_argv
 
@@ -107,13 +107,16 @@ class Soma:
         return sandbox
 
     def list(self) -> list[Sandbox]:
-        """Refused: the CLI cannot enumerate sandboxes."""
+        """Return a handle to every sandbox the state root holds.
 
-        raise NotSupportedYet(
-            "sandbox.list",
-            "the soma command line has no enumeration command; every operation "
-            "addresses one sandbox by its exact instance identity",
-        )
+        A sandbox that was destroyed is not listed. One that stopped, or whose
+        machine is gone, still is; `Sandbox.inspect` reports its state.
+        """
+
+        listed = (self._cli.invoke(["machine", "list"]).result or {}).get("sandboxes")
+        if not isinstance(listed, list):
+            raise ProtocolError("machine.list returned no sandboxes")
+        return [Sandbox(_listed_instance_id(entry), self._cli) for entry in listed]
 
     def destroy(self, instance_id: str) -> str:
         """Force-destroy a sandbox by identity and return its reported state."""
@@ -165,6 +168,13 @@ class Soma:
 
         arguments = ["doctor", "--strict"] if strict else ["doctor"]
         return self._cli.invoke(arguments).result or {}
+
+
+def _listed_instance_id(entry: object) -> str:
+    instance_id = entry.get("instance_id") if isinstance(entry, dict) else None
+    if not isinstance(instance_id, str):
+        raise ProtocolError("machine.list returned an entry with no instance identity")
+    return instance_id
 
 
 def _result_instance_id(result: dict[str, object] | None) -> str:

@@ -113,6 +113,9 @@ impl Sandboxes {
         let unrecorded = saved.is_none();
         let settled = unrecorded.then(|| id.clone());
         let mut records = self.lock();
+        if self.is_stray(&id) {
+            return false;
+        }
         let std::collections::hash_map::Entry::Vacant(vacant) = records.entry(id) else {
             return false;
         };

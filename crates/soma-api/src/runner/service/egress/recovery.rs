@@ -20,7 +20,7 @@ use crate::runner::ids::SandboxId;
 
 use super::{
     Runner,
-    change::Change,
+    change::{Change, owe_deny},
     sweep::{Place, Sweep, Turn},
 };
 
@@ -84,15 +84,19 @@ impl Sweep {
                     id: &asked,
                     instance: &instance,
                 }
-                .recover();
+                .recover()
             })
             .await;
         if answered.is_err() {
             eprintln!("soma-api: runner could not ask the host of {id} to deny its egress");
+            owe_deny(&self.windows, &id);
         }
+        let settled = matches!(answered, Ok((true, _)));
+        self.closing.ended(&id, settled);
         place.free();
         // Windows may have run out behind this ask, and they go before the next recovered sandbox.
-        self.run(Turn::Any);
+        // A deny still owed waits for a later sweep, as one whose close failed does.
+        self.run(if settled { Turn::Any } else { Turn::Untried });
         let ended = |left: &mut usize| *left = left.saturating_sub(1);
         self.closing.recovery.unanswered.send_modify(ended);
     }
@@ -109,12 +113,12 @@ impl Runner {
     ///
     /// A sandbox that holds no window answers that there is nothing to change, which is ignored.
     /// The ones that answered are windowed, and are recorded as such. One that answered with its
-    /// egress still open is windowed too, and is not shut: this pass records no window for it, so
-    /// nothing here asks it again, and it is logged for the operator.
+    /// egress still open, or could not be asked, is logged and recorded as owed a deny, which the
+    /// sweep then asks for until the host confirms it.
     ///
     /// Each was recorded as one that may be windowed when it was adopted, and only its host's
-    /// own word changes that. Until its host has answered, and for good when it could not be
-    /// asked, an open asks the host instead of being refused.
+    /// own word changes that. Until its host has answered, an open asks the host instead of being
+    /// refused.
     pub(in crate::runner::service) async fn close_recovered_windows(
         &self,
         recovered: &[SandboxId],

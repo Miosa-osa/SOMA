@@ -101,26 +101,25 @@ said="$(STUB_REFERENCE='' PATH="$WORK/bin:$PATH" SOMA_JUMP=jump SOMA_GATE_HOST=g
     fail 'the sequence went on after a carry that failed'
 [[ "$said" == *'could not carry'* ]] || fail "a carry that lost files was accepted: $said"
 
-# The report names the binary of the running service, and a service that is not running ends the
-# sequence. Gate 1 is red against this stub, which does not matter here.
-# shellcheck disable=SC2016 # the stub expands it
-printf '#!/bin/sh\necho "$STUB_PID"\n' >"$WORK/bin/systemctl"
-chmod +x "$WORK/bin/systemctl"
-sleep 60 >/dev/null 2>&1 &
-STUB_PID=$!
-sequence_against() {
-    mkdir "$WORK/$1"
-    STUB_PID="$2" STUB_PLACED=0 PATH="$WORK/bin:$PATH" SOMA_JUMP=jump SOMA_GATE_HOST=gate \
-        SOMA_BUILD_HOST=build SOMA_PROTECTED_HOSTS=other "$TEST_REPO_ROOT/scripts/stepa-gate.sh" \
-        --reference stub:1 --gate 1 --report-dir "$WORK/$1" 2>&1
-}
-digest="$(sha256sum <"$(command -v sleep)" | cut -d' ' -f1)" # /proc may still show the shell here
-said="$(sequence_against running "$STUB_PID")" && fail 'gate 1 passed against a stub that keeps no file'
-grep -qx -- "- runtime digest: $digest" "$WORK"/running/*.md ||
-    fail "the report does not name the binary of the running service: $said"
-kill "$STUB_PID"
-said="$(sequence_against stopped 0)" && fail 'the sequence went on with no service running'
-[[ "$said" == *'could not hash the running soma-api'* ]] || fail "no refusal of a stopped service: $said"
+# The report names the running service binary, and a stopped service ends the sequence (Linux /proc).
+if [[ -r /proc/$$/exe ]]; then
+    # shellcheck disable=SC2016 # the stub expands it
+    printf '#!/bin/sh\necho "$STUB_PID"\n' >"$WORK/bin/systemctl"; chmod +x "$WORK/bin/systemctl"
+    sleep 60 >/dev/null 2>&1 & STUB_PID=$!
+    sequence_against() {
+        mkdir "$WORK/$1"
+        STUB_PID="$2" STUB_PLACED=0 PATH="$WORK/bin:$PATH" SOMA_JUMP=jump SOMA_GATE_HOST=gate \
+            SOMA_BUILD_HOST=build SOMA_PROTECTED_HOSTS=other "$TEST_REPO_ROOT/scripts/stepa-gate.sh" \
+            --reference stub:1 --gate 1 --report-dir "$WORK/$1" 2>&1
+    }
+    digest="$(sha256sum <"$(command -v sleep)" | cut -d' ' -f1)"
+    said="$(sequence_against running "$STUB_PID")" && fail 'gate 1 passed against a stub that keeps no file'
+    grep -qx -- "- runtime digest: $digest" "$WORK"/running/*.md ||
+        fail "the report does not name the binary of the running service: $said"
+    kill "$STUB_PID"
+    said="$(sequence_against stopped 0)" && fail 'the sequence went on with no service running'
+    [[ "$said" == *'could not hash the running soma-api'* ]] || fail "no refusal of a stopped service: $said"
+fi
 
 # From here the gate host is real enough to answer: ssh runs the API helper the sequence would
 # have placed there, and curl is a sandbox whose /workspace is a directory of this test. Every
@@ -151,7 +150,7 @@ case "$remote" in
         ;;
     *"'cat /proc/sys/kernel/random/boot_id'")
         now="$(head -1 "$STUB_LOG.boot")"
-        [[ "$(wc -l <"$STUB_LOG.boot")" -eq 1 ]] || sed -i 1d "$STUB_LOG.boot"
+        [[ "$(wc -l <"$STUB_LOG.boot")" -eq 1 ]] || { tail -n +2 "$STUB_LOG.boot" >"$STUB_LOG.boot.n" && mv "$STUB_LOG.boot.n" "$STUB_LOG.boot"; }
         [[ "$now" != down ]] || exit 255
         printf '%s\n' "$now"
         ;;

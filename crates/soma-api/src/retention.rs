@@ -25,7 +25,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use soma::{InstanceId, MachineRelease, ManagedFailure, TerminalCensus};
+use soma::{InstanceId, MachineRelease, ManagedFailure, StateRevision, TerminalCensus};
 
 use crate::facade::SandboxFacade;
 
@@ -98,7 +98,8 @@ impl<F: SandboxFacade + ?Sized> TerminalRecords for F {
 #[derive(Debug)]
 pub struct Retention {
     window: Duration,
-    first_seen: HashMap<InstanceId, Instant>,
+    /// With the revision each record had then.
+    first_seen: HashMap<InstanceId, (Option<StateRevision>, Instant)>,
     reconciled: Option<InstanceId>,
 }
 
@@ -115,17 +116,22 @@ impl Retention {
     /// Takes the Instances that are terminal now and returns those that have been terminal for a
     /// whole window.
     ///
-    /// An Instance missing from `terminal` is forgotten: it was released, here or by another
-    /// process, and an identity created again later starts a new window.
-    pub fn due(&mut self, terminal: Vec<InstanceId>, now: Instant) -> Vec<InstanceId> {
-        let mut seen = HashMap::with_capacity(terminal.len());
+    /// An Instance missing from `census` is forgotten: it was released, here or by another
+    /// process, and an identity created again later starts a new window. So does one whose record
+    /// changed: it was launched and ended again between two sweeps.
+    pub fn due(&mut self, census: &TerminalCensus, now: Instant) -> Vec<InstanceId> {
+        let mut seen = HashMap::with_capacity(census.terminal().len());
         let mut due = Vec::new();
-        for instance_id in terminal {
-            let first = self.first_seen.get(&instance_id).copied().unwrap_or(now);
+        for instance_id in census.terminal().to_vec() {
+            let revision = census.revision(&instance_id);
+            let first = match self.first_seen.get(&instance_id) {
+                Some((before, first)) if *before == revision => *first,
+                _ => now,
+            };
             if now.saturating_duration_since(first) >= self.window {
                 due.push(instance_id.clone());
             }
-            seen.insert(instance_id, first);
+            seen.insert(instance_id, (revision, first));
         }
         self.first_seen = seen;
         due
@@ -173,7 +179,7 @@ pub fn sweep<R: TerminalRecords + ?Sized>(
     drop(facade);
     let records = census.records();
     let terminal = census.terminal().len();
-    let due = retention.due(census.into_terminal(), now);
+    let due = retention.due(&census, now);
     let mut released = 0_usize;
     for batch in due.chunks(RELEASES_PER_LEASE) {
         let Some(mut facade) = open() else {

@@ -125,6 +125,10 @@ The volume could then be neither read, attached nor destroyed.
   It looks for the operation on every volume, so a restore whose volume has moved to another Instance is refused, where it was first answered as nothing staged.
   A store whose root is not on the encrypted data mount answers that nothing was staged only while its records, which are kept off that mount, name no volume.
   Otherwise the mount may be the one that is missing, and it refuses.
+- A copy of the checkpoint goes on after the worker that asked for it has died, and nothing on the volume shows it before it is whole.
+  As first built a reconciliation meanwhile was answered as nothing staged, and the copy then left a stage that nobody would finish.
+  The store now remembers each restore it is copying for, and a copy whose restore was settled is thrown away when it ends.
+  The same restore may be sent again at once: it makes a copy of its own.
 - A destroy that ends an unanswered restore and keeps nothing asks for the same reversal, because no repeat will be admitted that would.
   When nobody answers, or the store is busy, off its mount or could not read or write its files, the destroy fails with `VolumeBusy` and the record stays as it is, so the destroy sent again asks again.
   As first built a store that could not read or write, for want of room for example, was taken to have refused for good, and the only record that could ask again was replaced.

@@ -173,9 +173,9 @@ async fn respond(
     let (body, streamed) = match runner.intake(&parts.method, path, key) {
         // Refused, or a health check: the body is not read, and nothing is held.
         Intake::Answered(response) => return encode_hyper(*response, None),
-        Intake::Streamed(limit) => {
+        Intake::Streamed { limit, room } => {
             let (sender, streamed) = StreamedBody::channel();
-            tokio::spawn(body::pump_hyper(body, parts.version, sender, limit));
+            tokio::spawn(body::pump_hyper(body, parts.version, sender, limit, room));
             (Bytes::new(), Some(streamed))
         }
         Intake::Whole {

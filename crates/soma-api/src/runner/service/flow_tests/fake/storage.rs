@@ -50,6 +50,24 @@ impl SandboxStorage for Fake {
         Ok(self.0.fake_checkpoints(instance))
     }
 
+    fn record_checkpoint_tenants(&self, owner: &dyn Fn(&soma::InstanceId) -> Option<String>) {
+        let held = self.0.checkpoints.lock().expect("checkpoints");
+        let mut tenants = self.0.checkpoint_tenants.lock().expect("tenants");
+        for receipt in held.values() {
+            if let Some(tenant) = owner(&receipt.instance_id) {
+                tenants.entry(receipt.instance_id.clone()).or_insert(tenant);
+            }
+        }
+    }
+
+    fn checkpoint_tenant(
+        &self,
+        instance: &soma::InstanceId,
+    ) -> Result<Option<String>, soma_local::CheckpointFailure> {
+        let tenants = self.0.checkpoint_tenants.lock().expect("tenants");
+        Ok(tenants.get(instance).cloned())
+    }
+
     fn discard_checkpoint(
         &mut self,
         instance: &soma::InstanceId,

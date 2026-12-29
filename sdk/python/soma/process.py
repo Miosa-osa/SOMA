@@ -12,7 +12,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from . import envelope as envelopes
-from .envelope import Envelope
+from .envelope import Envelope, ExecResult
 from .errors import ProtocolError, error_for_code
 
 __all__ = ["Cli", "Completed", "Runner", "subprocess_runner"]
@@ -109,4 +109,20 @@ class Cli:
             retryable=bool(failure.get("retryable", False)),
             exit_code=completed.exit_code,
             receipt=envelope.receipt,
+            result=_captured(envelope),
         )
+
+
+def _captured(envelope: Envelope) -> ExecResult | None:
+    """What the guest command left in a failure envelope, if it is there.
+
+    A body that cannot be read is left out, because the failure the CLI reports
+    says more than an error about its attachment.
+    """
+
+    if envelope.result is None or "execution" not in envelope.result:
+        return None
+    try:
+        return envelopes.exec_result(envelope)
+    except ProtocolError:
+        return None

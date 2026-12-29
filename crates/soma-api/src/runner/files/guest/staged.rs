@@ -17,7 +17,7 @@
 use soma::{FileAnswer, FileKind, FileOperation, FileRefusal};
 
 use super::{
-    GuestFiles, Stop, ask, bytes, make_directory, remove, rename, set_mode, stat,
+    GuestFiles, Stop, abandoned, ask, bytes, make_directory, remove, rename, set_mode, stat,
     transfer::{TRANSFER, read_range, temporary_name, write_ranges},
 };
 use crate::runner::files::path::GuestPath;
@@ -103,11 +103,24 @@ impl Staged {
         if !self.made && self.mode & READABLE_FOR_ALL != 0 {
             // World-readable files need no private pre-create step: create and write the first
             // transfer in one guest call, then adjust the mode only when it differs from 0o644.
-            write_ranges(guest, &self.temporary, &mut self.written, bytes, true)?;
+            let mut swept = false;
+            match write_ranges(guest, &self.temporary, &mut self.written, bytes, true) {
+                Ok(()) => {}
+                Err(Stop::Refused(FileRefusal::Failed))
+                    if self.written == 0 && self.reclaim_abandoned(guest)? =>
+                {
+                    swept = true;
+                    write_ranges(guest, &self.temporary, &mut self.written, bytes, true)?;
+                }
+                Err(stop) => return Err(stop),
+            }
             if self.mode != DEFAULT_FILE_MODE {
                 set_mode(guest, &self.temporary, self.mode)?;
             }
             self.made = true;
+            if !swept {
+                self.sweep_abandoned(guest)?;
+            }
             return Ok(());
         }
         self.make(guest)?;
@@ -124,8 +137,45 @@ impl Staged {
                 set_mode(guest, &self.temporary, self.mode)?;
             }
             self.made = true;
+            // First of all, so that a write to a full disk gets their space.
+            self.sweep_abandoned(guest)?;
         }
         Ok(())
+    }
+
+    /// Removes abandoned siblings in the target's directory when that directory is due a sweep.
+    fn sweep_abandoned(&self, guest: &mut dyn GuestFiles) -> Result<(), Stop> {
+        let parent = self.temporary.parent();
+        if !guest.should_sweep_abandoned(&parent) {
+            return Ok(());
+        }
+        match abandoned::remove_beside(guest, &self.temporary) {
+            Ok(sweep) => {
+                guest.mark_abandoned_swept(&parent, !sweep.remaining);
+                Ok(())
+            }
+            // A backend failure (dead sandbox or disconnected caller) stops the write rather than
+            // continuing to rename; any guest refusal leaves the write unaffected.
+            Err(Stop::Failed(failure)) => Err(Stop::Failed(failure)),
+            Err(_) => {
+                guest.mark_abandoned_swept(&parent, false);
+                Ok(())
+            }
+        }
+    }
+
+    /// Reclaims abandoned siblings after a refused initial fast-path write (such as a full disk),
+    /// bypassing the sweep cooldown; returns `true` if at least one sibling was removed.
+    fn reclaim_abandoned(&self, guest: &mut dyn GuestFiles) -> Result<bool, Stop> {
+        let parent = self.temporary.parent();
+        match abandoned::remove_beside(guest, &self.temporary) {
+            Ok(sweep) => {
+                guest.mark_abandoned_swept(&parent, !sweep.remaining);
+                Ok(sweep.removed > 0)
+            }
+            Err(Stop::Failed(failure)) => Err(Stop::Failed(failure)),
+            Err(_) => Ok(false),
+        }
     }
 
     /// Renames the sibling over the target, the one step that changes it, or copies it through the

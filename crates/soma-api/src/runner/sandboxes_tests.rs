@@ -8,7 +8,7 @@ use crate::runner::{
     idle::Lifetime,
     ids::SandboxId,
     journal::ExpireReason,
-    principal::{Tenant, TenantPolicy},
+    principal::{PlanLimits, Tenant, TenantPolicy},
 };
 
 pub(super) fn owner(tenant: &str, created: Instant, slot: &Arc<AtomicI64>) -> Owner {
@@ -124,6 +124,7 @@ fn the_tenant_share_is_a_counter_given_back_once_per_sandbox() {
         max_concurrent_share: Some(1),
         default_timeout_seconds: None,
         max_lifetime_seconds: None,
+        plan: PlanLimits::default(),
     };
     let tenant = Tenant::new(policy, Arc::new(AtomicI64::new(0)));
 

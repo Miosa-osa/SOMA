@@ -7,11 +7,11 @@
 
 use soma::{
     BackendFailure, BackendFailureKind, CleanupDisposition, CleanupEvidence, CleanupMethod,
-    InstanceId,
+    CleanupReason, InstanceId,
 };
 
 use super::{KvmBackend, Live};
-use crate::backend::kvm::held::Held;
+use crate::backend::kvm::{held::Held, host::Role, identity::LaunchIdentity};
 
 impl KvmBackend {
     pub(in crate::backend::kvm) fn fail(
@@ -20,6 +20,43 @@ impl KvmBackend {
         kind: BackendFailureKind,
     ) -> BackendFailure {
         BackendFailure::new(kind, self.clocks.elapsed_ns(operation))
+    }
+
+    /// Notes that the launch of `instance` that begins has made nothing yet.
+    ///
+    /// Only for a machine this process would hold itself: a hosted launch settles its own.
+    pub(in crate::backend::kvm) fn begin_claim(&mut self, instance: &InstanceId) {
+        self.unclaimed = matches!(self.role, Role::Resident).then(|| instance.clone());
+    }
+
+    /// Gives the Host Runtime, where one is configured, ownership of the Instance identity from
+    /// before the machine exists, so a later process can address and end this Instance rather
+    /// than finding nothing once this process is gone.
+    ///
+    /// From here on the rollback of the launch releases the Instance, unless the Host said that
+    /// another launch has it.
+    pub(in crate::backend::kvm) fn register(
+        &mut self,
+        operation: &soma::OperationId,
+        instance: &InstanceId,
+        identity: LaunchIdentity,
+    ) -> Result<(), BackendFailure> {
+        let registered = self.ownership.register(instance, identity);
+        if registered != Err(BackendFailureKind::ResourceConflict) {
+            self.unclaimed = None;
+        }
+        registered.map_err(|kind| self.fail(operation, kind))
+    }
+
+    /// Whether this is the rollback of a launch that ended before it claimed its Instance.
+    /// Everything there is under the Instance then belongs to the machine that has it, the Host's
+    /// record of it included.
+    pub(super) fn rolls_back_nothing(
+        &mut self,
+        instance: &InstanceId,
+        reason: CleanupReason,
+    ) -> bool {
+        self.unclaimed.take().as_ref() == Some(instance) && reason == CleanupReason::Rollback
     }
 
     /// What an operation naming an Instance this process is not driving reports.

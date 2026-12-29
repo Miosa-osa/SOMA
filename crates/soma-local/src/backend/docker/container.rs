@@ -43,17 +43,53 @@ pub(super) fn state(name: &str) -> ContainerState {
     state_within(name, CONTROL_TIMEOUT)
 }
 
-fn state_within(name: &str, timeout: Duration) -> ContainerState {
+/// The label that holds the mark of the launch a container was created for.
+pub(super) const LAUNCH_LABEL: &str = "com.miosa.soma.launch";
+
+/// Whose container has a name.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Maker {
+    /// The launch that was asked about made it.
+    ThisLaunch,
+    /// It was there before that launch, or another one made it.
+    Another,
+    /// The daemon answered, and has no such container.
+    Absent,
+    /// The daemon gave no answer, so nothing is known.
+    Unreachable,
+}
+
+/// Whether the launch with `mark` made the container.
+pub(super) fn maker(name: &str, mark: &str) -> Maker {
+    let format = format!("{{{{.Names}}}} {{{{.Label \"{LAUNCH_LABEL}\"}}}}");
+    match list(name, &format, CONTROL_TIMEOUT) {
+        None => Maker::Unreachable,
+        Some(listed) if listed.is_empty() => Maker::Absent,
+        Some(listed) if listed.ends_with(&format!(" {mark}")) => Maker::ThisLaunch,
+        Some(_) => Maker::Another,
+    }
+}
+
+/// The line the daemon lists the container with, which is empty when it has none.
+fn list(name: &str, format: &str, timeout: Duration) -> Option<String> {
     // Docker keeps names with a leading slash, and a client that stands in for it may not.
     let filter = format!("name=^/?{name}$");
     let listed = command(
-        &["ps", "--all", "--filter", &filter, "--format", "{{.State}}"],
+        &["ps", "--all", "--filter", &filter, "--format", format],
         timeout,
     );
-    if !listed.succeeded() {
+    listed.succeeded().then(|| {
+        String::from_utf8_lossy(&listed.stdout.bytes)
+            .trim()
+            .to_owned()
+    })
+}
+
+fn state_within(name: &str, timeout: Duration) -> ContainerState {
+    let Some(listed) = list(name, "{{.State}}", timeout) else {
         return ContainerState::Unreachable;
-    }
-    match String::from_utf8_lossy(&listed.stdout.bytes).trim() {
+    };
+    match listed.as_str() {
         "" => ContainerState::Absent,
         "running" => ContainerState::Running,
         "paused" => ContainerState::Paused,

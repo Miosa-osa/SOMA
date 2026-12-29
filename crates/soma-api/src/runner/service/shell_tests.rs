@@ -133,7 +133,16 @@ fn a_line_does_what_a_shell_would_do_with_it() {
         "set | grep -c '^__soma_line='",
     ] {
         let long = format!("{line}\n#{}", "x".repeat(4_096));
-        assert_eq!(run(&long), run(line), "{line:?}");
+        let (long_res, short_res) = (run(&long), run(line));
+        // Apple's `/bin/sh` (bash 3.2) exits 1 from `eval` on a syntax error where `-c` exits 2.
+        #[cfg(target_os = "macos")]
+        if line == "echo a\n)" {
+            assert_eq!(long_res.1, short_res.1, "{line:?}");
+            assert!(long_res.0.is_some_and(|code| code != 0), "{long_res:?}");
+            assert!(short_res.0.is_some_and(|code| code != 0), "{short_res:?}");
+            continue;
+        }
+        assert_eq!(long_res, short_res, "{line:?}");
     }
     // The newlines it ends with are part of it, and it needs nothing from the caller's `PATH`.
     let word = "x".repeat(4_096);

@@ -48,8 +48,8 @@ pub const PAUSE: Duration = behind_own_request(super::BOOT_DEADLINE);
 /// One whole filesystem operation.
 ///
 /// A whole-file transfer is several bounded records rather than one, so this covers the loop and
-/// not a single exchange; the guest protocol bounds each record inside it. The one record that
-/// takes longer adds [`crate::control::file_work`].
+/// not a single exchange; the guest protocol bounds each record inside it, and all the records of
+/// a read together with [`soma_guest::FILE_READ_BUDGET`]. The one record that takes longer adds [`crate::control::file_work`].
 pub const FILE: Duration = behind_own_request(Duration::from_secs(120));
 /// One terminal operation: the longest wait a read may ask for, and room for the exchange.
 pub const PTY: Duration = behind_own_request(Duration::from_millis(

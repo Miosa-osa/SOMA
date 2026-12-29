@@ -4,6 +4,7 @@
 use std::{sync::PoisonError, time::Duration};
 
 use super::{Milestone, Paused, Running, SandboxEvidence, SandboxMachine, Stage};
+use crate::virtio::{BlockDevice, MmioBus, MmioTransport};
 use crate::x86_64::{
     error::{MachineError, Phase},
     event_loop::EventLoopReport,
@@ -86,6 +87,7 @@ impl SandboxMachine {
             exits,
             ..
         } = self;
+        let (lost_overlay_writes, lost_volume_writes) = lost_writes(&shared.lock());
         drop(shared);
         drop(machine);
         let mut timeline = timeline
@@ -123,6 +125,8 @@ impl SandboxMachine {
             uart,
             mmio,
             devices,
+            lost_overlay_writes,
+            lost_volume_writes,
             launch_page_retired: retired,
             exits: exits.counts(),
         }
@@ -205,6 +209,14 @@ impl SandboxMachine {
         };
         (reports, devices, retired)
     }
+}
+
+/// What the host's disk refused to take from the guest, for the private head and the volume.
+fn lost_writes(bus: &MmioBus) -> (u32, u32) {
+    let lost = |disk: Option<&MmioTransport<BlockDevice>>| {
+        disk.map_or(0, |disk| disk.device().counters().lost_writes)
+    };
+    (lost(bus.overlay()), lost(bus.volume()))
 }
 
 /// The machine's outcome: the first failure any vCPU reported, or the first exit.

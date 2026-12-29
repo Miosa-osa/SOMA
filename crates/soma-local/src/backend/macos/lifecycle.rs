@@ -4,8 +4,9 @@ use soma::{
     InspectionObservation, InspectionRequest, IsolationClass, LaunchObservation, LaunchRequest,
     LaunchTimes, NetworkCleanupEvidence, PreparationClass,
 };
-use soma_macos::{CreateMachine, GuestCommand, MachineShape, StopOptions};
+use soma_macos::{BackendError, CreateMachine, GuestCommand, MachineShape, StopOptions};
 
+use super::super::launch_mark::launch_mark;
 use super::{
     adapter::{MacBackend, MacPreparedWorkload},
     config::{STOP_GRACE_SECONDS, control_limits, mac_instance},
@@ -44,8 +45,13 @@ impl MacBackend {
             keeper,
             control_limits(),
         )
-        .with_network(prepared_network.configuration().clone());
-        if let Err(error) = self.backend.create(&create) {
+        .with_network(prepared_network.configuration().clone())
+        .with_launch(launch_mark());
+        let created = self.backend.create(&create);
+        if !matches!(created, Err(BackendError::InstanceInUse { .. })) {
+            self.uncreated.remove(request.instance_id().as_str());
+        }
+        if let Err(error) = created {
             // Whether a container was made is left for the release that follows to find out, so
             // it does not say that one was removed when there was none.
             return Err(self.map_error(operation, &error));
@@ -151,8 +157,12 @@ impl MacBackend {
         let operation = request.operation_id();
         let started = self.clocks.elapsed_ns(operation);
         let key = request.instance_id().as_str();
+        let uncreated = self.uncreated.remove(key);
         let method = if self.already_cleaned.remove(key) {
             Some(CleanupMethod::Forced)
+        } else if uncreated && request.reason() == CleanupReason::Rollback {
+            // The launch being rolled back made nothing: the container there is another's.
+            None
         } else {
             let instance = mac_instance(key)
                 .map_err(|_| self.failure(operation, BackendFailureKind::WorkloadRejected))?;

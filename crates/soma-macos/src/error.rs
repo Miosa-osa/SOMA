@@ -98,6 +98,10 @@ impl CommandFailure {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BackendError {
     UnsupportedHost,
+    /// Another launch made the container this Instance already has, and it was left alone.
+    InstanceInUse {
+        instance_id: InstanceId,
+    },
     UnsupportedVersion {
         found: String,
         supported: &'static str,
@@ -133,6 +137,7 @@ impl fmt::Display for BackendError {
             Self::UnsupportedHost => {
                 formatter.write_str("macOS virtualization backend unavailable")
             }
+            Self::InstanceInUse { .. } => formatter.write_str("the sandbox ID is already in use"),
             Self::UnsupportedVersion { .. } => {
                 formatter.write_str("Apple container CLI version is unsupported")
             }

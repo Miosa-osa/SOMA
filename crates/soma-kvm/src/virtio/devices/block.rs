@@ -94,6 +94,8 @@ pub use self::config::BlockConfigError;
 pub struct BlockCounters {
     pub ok: u32,
     pub io_error: u32,
+    /// The writes and flushes among `io_error`, each of which may have cost the guest data.
+    pub lost_writes: u32,
     pub unsupported: u32,
     pub malformed: u32,
 }

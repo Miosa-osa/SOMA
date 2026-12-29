@@ -33,9 +33,19 @@ impl<I: HostControlIo> RepairedHostControl<I> {
     /// Returns a redacted File error after poisoning the transport exactly once, including when
     /// the guest answers a read with something other than read bytes or reports no progress.
     pub fn read_whole_file(
+        self,
+        path: &[u8],
+        maximum: usize,
+    ) -> Result<(Self, WholeFileRead), ControlError> {
+        self.read_whole_file_until(path, maximum, deadline::file_read())
+    }
+
+    /// [`Self::read_whole_file`] with one deadline for all of its records.
+    pub(in crate::control) fn read_whole_file_until(
         mut self,
         path: &[u8],
         maximum: usize,
+        deadline: Instant,
     ) -> Result<(Self, WholeFileRead), ControlError> {
         let mut collected: Vec<u8> = Vec::new();
         let mut offset: u64 = 0;
@@ -51,7 +61,7 @@ impl<I: HostControlIo> RepairedHostControl<I> {
                 offset,
                 length: u32::try_from(wanted).unwrap_or(u32::MAX),
             };
-            let (session, outcome) = self.file(request)?;
+            let (session, outcome) = self.file_until(request, deadline::file().min(deadline))?;
             self = session;
             let (bytes, end) = match outcome {
                 FileOutcome::Read { bytes, end } => (bytes, end),

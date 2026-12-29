@@ -15,7 +15,7 @@ use soma_hostd::{
 use soma_vmm::sandbox::WorkspaceChange;
 
 use crate::backend::kvm::{
-    KvmBackend, held, jailed_volume::open_locked, runtime::SOCKET_VARIABLE, scratch_volume,
+    KvmBackend, held, jailed_volume::open_owned, runtime::SOCKET_VARIABLE, scratch_volume,
 };
 
 use super::Live;
@@ -120,7 +120,7 @@ impl KvmBackend {
     /// The workspace the machine this process holds for `instance` has now.
     pub(in crate::backend::kvm) fn current_workspace(&self, instance: &InstanceId) -> Workspace {
         let live = self.live.as_ref();
-        if live.is_some_and(|live| live.workspace_offline) {
+        if live.is_some_and(|live| live.workspace_offline.is_some()) {
             Workspace::Detached
         } else if scratch_volume::exists(instance) {
             Workspace::Scratch
@@ -164,7 +164,7 @@ impl KvmBackend {
 }
 
 fn attach(live: &mut Live, socket: &std::path::Path, frame: AttachFrame) -> Transition {
-    if live.workspace_offline {
+    if live.workspace_offline.is_some() {
         let binding = call(socket, &Request::WorkspaceStage(frame.clone()))?;
         let Reply::VolumeOpened {
             volume,
@@ -180,21 +180,48 @@ fn attach(live: &mut Live, socket: &std::path::Path, frame: AttachFrame) -> Tran
         }
         let capacity = NonZeroU64::new(u64::from(size_class_gib) << 30)
             .ok_or(BackendFailureKind::WorkloadRejected)?;
-        let file = open_locked(&PathBuf::from(path), capacity)?;
+        let disk = VolumeAttachment::new(*volume.as_bytes(), path);
+        let file = open_owned(Some(socket), frame.instance, &disk, capacity)?;
         confirm_worker(live, WorkspaceChange::Attach(file))?;
-        live.workspace_offline = false;
+        live.workspace_offline = None;
     }
     call(socket, &Request::WorkspaceCommit(frame))
 }
 
 fn detach(live: &mut Live, socket: &std::path::Path, frame: DetachFrame) -> Transition {
+    let reply = release(live, socket, frame)?;
+    // Once the machine has let go of the volume, another Instance may take it before the store
+    // has recorded that. It is detached from this one all the same, and a repeat finds the same.
+    let taken = matches!(reply, Reply::Failed(code) if code == FailureCode::VolumeBusy as u16)
+        && live.workspace_offline == Some(frame.volume)
+        && !owns(socket, frame)?;
+    if taken {
+        return Ok(Reply::VolumeDetached {
+            volume: frame.volume,
+            state: VolumeState::Detached.code(),
+        });
+    }
+    Ok(reply)
+}
+
+/// Whether the store may still have the volume as this Instance's own.
+fn owns(socket: &std::path::Path, frame: DetachFrame) -> Result<bool, BackendFailureKind> {
+    let instance = frame.instance;
+    Ok(match call(socket, &Request::VolumeOwned { instance })? {
+        Reply::VolumeOwned { volume, .. } => volume == frame.volume,
+        Reply::Failed(code) => code != FailureCode::VolumeMissing as u16,
+        _ => return Err(BackendFailureKind::Unavailable),
+    })
+}
+
+fn release(live: &mut Live, socket: &std::path::Path, frame: DetachFrame) -> Transition {
     let admitted = call(socket, &Request::WorkspaceAdmitDetach(frame))?;
     if !matches!(admitted, Reply::VolumeOwned { volume, .. } if volume == frame.volume) {
         return fail_or_unavailable(admitted);
     }
-    if !live.workspace_offline {
+    if live.workspace_offline.is_none() {
         confirm_worker(live, WorkspaceChange::Detach)?;
-        live.workspace_offline = true;
+        live.workspace_offline = Some(frame.volume);
     }
     call(socket, &Request::VolumeDetach(frame))
 }

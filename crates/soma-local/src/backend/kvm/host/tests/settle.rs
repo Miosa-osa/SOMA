@@ -4,6 +4,7 @@
 //! reports; the broker is one that answers over its real protocol.
 
 use std::{
+    cell::Cell,
     sync::atomic::Ordering,
     time::{Duration, Instant},
 };
@@ -104,4 +105,39 @@ fn a_restarted_machine_is_denied_by_its_own_bundle_and_owes_nothing_for_the_last
         host::set_egress(directory.path(), &id, CLOSED),
         Err(EgressSetFailure::NotWindowed)
     );
+}
+
+/// Its opener was told how long it is open, and does not learn that the guest restarted itself.
+#[test]
+fn a_restarted_machine_gets_the_window_back_for_the_time_it_had_left() {
+    let directory = tempfile::tempdir().expect("directory");
+    let id = instance(ONE);
+    let socket = channel::socket_path(directory.path(), &id);
+    let watch = Watch::start(&socket, &id, Some(broker(0).0));
+    assert_eq!(watch.change(OPEN, || Ok(OPENED)), Ok(OPENED));
+    let end = watch.due();
+    let asked = Cell::new(None);
+    let restart = |closes: bool| {
+        watch.rebind(Some(broker(0).0));
+        if closes {
+            assert_eq!(host::set_egress(directory.path(), &id, CLOSED), Ok(DENIED));
+        }
+        asked.set(None);
+        watch.reopen(|request| {
+            asked.set(Some(request));
+            Ok(OPENED)
+        });
+    };
+
+    // Also a second time: the window is still the same one.
+    for _restart in 0..2 {
+        restart(false);
+        assert_eq!(asked.get(), Some(OPEN));
+        assert_eq!(watch.due(), end);
+    }
+
+    // A close that comes while the guest restarts is the last word.
+    restart(true);
+    assert_eq!(asked.get(), None);
+    assert!(watch.due().is_none());
 }

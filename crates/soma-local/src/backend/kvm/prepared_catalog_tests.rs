@@ -3,7 +3,9 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{CANDIDATE, GENERATION_ID, INCOMING, REFERENCE, STORE_DIRECTORY, catalog_in};
+use super::{
+    CANDIDATE, GENERATION_ID, INCOMING, REFERENCE, STORE_DIRECTORY, catalog_in, preload_in,
+};
 
 fn scratch(label: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!(
@@ -48,6 +50,37 @@ fn every_entry_is_listed_with_the_answer_a_launch_would_get() {
     );
     assert!(listed.iter().all(|summary| summary.ceiling_mib.is_none()));
     std::fs::remove_dir_all(root).ok();
+}
+
+/// The service opens this way at its start, so one image that was never certified, or was damaged,
+/// kept every sandbox of the host from being served.
+#[test]
+fn an_image_that_cannot_launch_does_not_keep_the_service_from_starting() {
+    let root = scratch("preload");
+    entry(&root, "unfinished", "node:22", false);
+    entry(&root, "damaged", "python:3.12", true);
+    entry(&root, "nameless", " ", true);
+    entry(&root, "one", "alpine:3.20", true);
+    entry(&root, "two", "alpine:3.20", true);
+    // Each facade of the service opens one backend.
+    for _ in 0..2 {
+        assert_eq!(preload_in(&root), Ok(()));
+    }
+    assert_eq!(
+        super::find(Some(&root), "node:22").expect_err("a request is refused on its own"),
+        super::PreparedError::Uncertified
+    );
+
+    let link = root.with_extension("link");
+    std::os::unix::fs::symlink(&root, &link).expect("link the root");
+    let linked = preload_in(&link);
+    std::fs::remove_file(link).ok();
+    std::fs::remove_dir_all(&root).ok();
+    assert_eq!(linked, Err(super::PreparedError::Linked));
+    assert_eq!(
+        preload_in(&root),
+        Err(super::PreparedError::StoreUnreadable)
+    );
 }
 
 #[test]

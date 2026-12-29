@@ -38,3 +38,5 @@ mod recovery;
 mod release;
 #[path = "durable_lifecycle/settlement.rs"]
 mod settlement;
+#[path = "durable_lifecycle/unrecorded.rs"]
+mod unrecorded;

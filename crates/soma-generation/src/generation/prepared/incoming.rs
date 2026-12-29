@@ -157,50 +157,39 @@ fn unavailable(detail: &str) -> PreparedPublishError {
     PreparedPublishError::new(PreparedPublishErrorKind::StoreUnavailable, detail)
 }
 
+fn create_private_dir(path: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(path)
+}
+
 /// Ensures `<store_root>/.incoming` exists as a private non-symlink directory.
 pub(super) fn ensure_incoming_dir(store_root: &Path) -> Result<PathBuf, PreparedPublishError> {
     require_real_dir(store_root, "prepared store root")?;
     let incoming = store_root.join(INCOMING);
-    match fs::symlink_metadata(&incoming) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            return Err(verify_err(
-                ".incoming inside prepared store is a symbolic link",
-            ));
-        }
-        Ok(meta) if meta.is_dir() => {}
-        Ok(_) => {
-            return Err(PreparedPublishError::new(
-                PreparedPublishErrorKind::StoreUnavailable,
-                ".incoming inside prepared store is not a directory",
-            ));
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir(&incoming).map_err(|_| {
-                PreparedPublishError::new(
-                    PreparedPublishErrorKind::StoreUnavailable,
-                    "failed to create .incoming directory in prepared store",
-                )
-            })?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                fs::set_permissions(&incoming, fs::Permissions::from_mode(0o700)).map_err(
-                    |_| {
-                        PreparedPublishError::new(
-                            PreparedPublishErrorKind::StoreUnavailable,
-                            "failed to set private permissions on .incoming",
-                        )
-                    },
-                )?;
-            }
-            sync_directory(store_root)?;
-        }
+    // Made first and looked at after, so of two publishers on a new store the slower one goes on
+    // with the directory of the other.
+    match create_private_dir(&incoming) {
+        Ok(()) => sync_directory(store_root)?,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
         Err(_) => {
-            return Err(PreparedPublishError::new(
-                PreparedPublishErrorKind::StoreUnavailable,
-                ".incoming inside prepared store cannot be described",
+            return Err(unavailable(
+                "failed to create .incoming directory in prepared store",
             ));
         }
+    }
+    let meta = fs::symlink_metadata(&incoming)
+        .map_err(|_| unavailable(".incoming inside prepared store cannot be described"))?;
+    if meta.file_type().is_symlink() {
+        return Err(verify_err(
+            ".incoming inside prepared store is a symbolic link",
+        ));
+    }
+    if !meta.is_dir() {
+        return Err(unavailable(
+            ".incoming inside prepared store is not a directory",
+        ));
     }
     Ok(incoming)
 }
@@ -208,6 +197,44 @@ pub(super) fn ensure_incoming_dir(store_root: &Path) -> Result<PathBuf, Prepared
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn publishers_that_meet_on_a_new_store_all_get_its_private_staging_root() {
+        for _ in 0..100 {
+            let store = tempfile::tempdir().expect("store");
+            let start = std::sync::Barrier::new(8);
+            std::thread::scope(|scope| {
+                for _ in 0..8 {
+                    scope.spawn(|| {
+                        start.wait();
+                        ensure_incoming_dir(store.path()).expect("staging root");
+                    });
+                }
+            });
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mode = fs::metadata(store.path().join(INCOMING))
+                    .expect("made")
+                    .permissions()
+                    .mode();
+                assert_eq!(mode & 0o777, 0o700);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_or_a_file_in_the_place_of_the_staging_root_is_refused() {
+        let elsewhere = tempfile::tempdir().expect("elsewhere");
+        let store = tempfile::tempdir().expect("store");
+        let incoming = store.path().join(INCOMING);
+        std::os::unix::fs::symlink(elsewhere.path(), &incoming).expect("link");
+        assert!(ensure_incoming_dir(store.path()).is_err());
+        fs::remove_file(&incoming).expect("unlinked");
+        fs::write(&incoming, b"").expect("file");
+        assert!(ensure_incoming_dir(store.path()).is_err());
+    }
 
     #[test]
     fn claimed_stages_are_removed_without_holding_the_incoming_lock() {

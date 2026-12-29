@@ -1,16 +1,24 @@
 //! Heads still named on disk, and the Instance each one was made for.
 //!
-//! A head is cloned and unlinked in one step (`boot::head`), so a head root normally names no head
-//! at all: a running machine's head exists only as the descriptor its machine holds, and that
-//! machine's Instance record already names its Generation. A head that is still named is one whose
-//! unlink never ran. A head records nothing about its Generation; its name is the Instance it was
-//! made for, so that name is the only way to tie it to one. The fan directory holds template
-//! replicas, which are copies rather than heads, and is not read.
+//! A head never has a name (`boot::head`), so a head root normally names no head at all: a running
+//! machine's head exists only as the descriptor its machine holds, and that machine's Instance
+//! record already names its Generation. A head that is named is one an earlier release, which
+//! named a head for a moment, was killed before it unlinked. A head records nothing about its
+//! Generation; its name is the Instance it was made for, so that name is the only way to tie it to
+//! one. A `fan` directory an earlier build could be given holds template replicas, which are
+//! copies rather than heads, and is not read.
 
 use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
+    time::{Duration, SystemTime},
 };
+
+use soma::InstanceId;
+
+/// How long after its last write a named head may belong to a machine host of an earlier release
+/// that is still making it.
+const MAKING: Duration = Duration::from_mins(2);
 
 /// One head still named under the head root.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -60,6 +68,37 @@ pub(super) fn named_heads(root: &Path) -> Result<Vec<NamedHead>, String> {
     Ok(heads)
 }
 
+/// Removes the heads under `root` whose maker was killed before it unlinked them.
+///
+/// No machine uses one by its name, and while one is there no prepared Generation is released.
+pub(in crate::backend::kvm) fn remove_left(root: &Path) {
+    let heads = match named_heads(root) {
+        Ok(heads) => heads,
+        Err(error) => {
+            eprintln!("soma: the head root could not be searched for heads left behind: {error}");
+            return;
+        }
+    };
+    for NamedHead { name, path } in heads {
+        let left = InstanceId::new(name).is_ok()
+            && std::fs::symlink_metadata(&path).is_ok_and(|head| {
+                // A write in the future is one from before the clock was set back.
+                let young = |at: SystemTime| at.elapsed().is_ok_and(|age| age < MAKING);
+                head.is_file() && !head.modified().is_ok_and(young)
+            });
+        if !left {
+            continue;
+        }
+        match std::fs::remove_file(&path) {
+            Ok(()) => eprintln!("soma: removed the head {} left behind", path.display()),
+            Err(error) => eprintln!(
+                "soma: the head {} left behind was not removed: {error}",
+                path.display()
+            ),
+        }
+    }
+}
+
 /// Whether `name` is a shard directory: `h` and at least two digits (`soma_storage::shard`).
 fn is_shard(name: &str) -> bool {
     name.strip_prefix('h')
@@ -95,6 +134,39 @@ mod tests {
             .map(|head| head.name)
             .collect();
         assert_eq!(names, ["leaked", "unsharded"]);
+    }
+
+    /// One of these kept every prepared Generation of the host from being released.
+    #[test]
+    fn only_heads_no_launch_can_still_be_making_are_removed() {
+        let root = tempfile::tempdir().expect("head root");
+        let long_ago = SystemTime::now() - Duration::from_hours(1);
+        let file = |name: &str, written| {
+            let path = root.path().join(name);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("directory");
+            let file = std::fs::File::create(&path).expect("file");
+            file.set_modified(written).expect("dated");
+            path
+        };
+        let head = |shard: &str, byte: &str| format!("{shard}{}", byte.repeat(16));
+        let gone = [
+            file(&head("h03/", "a1"), long_ago),
+            file(&head("", "a2"), long_ago),
+        ];
+        let kept = [
+            file(&head("h03/", "a3"), SystemTime::now()),
+            file("h03/notes", long_ago),
+            file(&head("fan/", "a4"), long_ago),
+            file("scratch-volumes/a5.img", long_ago),
+        ];
+
+        remove_left(root.path());
+
+        assert!(gone.iter().all(|path| !path.exists()));
+        for path in kept {
+            assert!(path.exists(), "{}", path.display());
+        }
+        remove_left(&root.path().join("absent"));
     }
 
     #[test]

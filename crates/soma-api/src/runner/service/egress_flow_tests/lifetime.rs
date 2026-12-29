@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use soma::BackendFailureKind;
+use soma::{BackendFailureKind, ManagedFailure};
 
 use crate::runner::{ids::SandboxId, sandboxes::TOMBSTONE_RETENTION};
 
@@ -22,7 +22,8 @@ async fn a_windowed_create_whose_early_launch_fails_is_forgotten_with_its_tombst
     let engine = Arc::new(Engine::default());
     let (release, gate) = mpsc::channel();
     *engine.launch_gate.lock().expect("gate") = Some(gate);
-    *engine.launch_refusal.lock().expect("refusal") = Some(BackendFailureKind::Unavailable);
+    *engine.launch_refusal.lock().expect("refusal") =
+        Some(ManagedFailure::Backend(BackendFailureKind::Unavailable));
     let runner = runner(&engine, r#""*""#, "null");
 
     let created = call(

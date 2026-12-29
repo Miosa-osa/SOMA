@@ -161,19 +161,21 @@ fn a_resume_keeps_the_workload_s_lines_and_a_first_boot_writes_the_whole_hosts_f
     let workload = format!("{booted}10.0.0.9 db\n");
     std::fs::write(etc.path().join("hosts"), &workload).expect("file");
     let last = Some((&first, "soma-a"));
+    // The Instance is a new one, and its programs still ask for the name the kernel kept.
+    let name = crate::identity::hostname_after(last.map(|(_, name)| name), &[7; 16]);
     assert_eq!(
-        names::write_identity(etc.path(), last, (&first, "soma-a")),
+        names::write_identity(etc.path(), last, (&first, &name)),
         Ok(())
     );
     assert_eq!(read("hosts"), workload);
 
     assert_eq!(
-        names::write_identity(etc.path(), last, (&second, "soma-b")),
+        names::write_identity(etc.path(), last, (&second, &name)),
         Ok(())
     );
     assert_eq!(
         read("hosts"),
-        "127.0.0.1 localhost\n10.0.0.6 soma-b\n10.0.0.9 db\n"
+        "127.0.0.1 localhost\n10.0.0.6 soma-a\n10.0.0.9 db\n"
     );
     assert_eq!(
         read("resolv.conf"),

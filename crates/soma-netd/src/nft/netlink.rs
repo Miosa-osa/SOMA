@@ -29,6 +29,8 @@ const NLMSG_ERROR: u16 = 2;
 const NLMSG_DONE: u16 = 3;
 const NLM_F_REQUEST: u16 = 0x001;
 const NLM_F_DUMP: u16 = 0x300;
+/// Set by the kernel on a dump that a change of what it lists ran into.
+const NLM_F_DUMP_INTR: u16 = 0x010;
 const NFNL_SUBSYS_NFTABLES: u16 = 10;
 const NFT_MSG_NEWTABLE: u16 = 0;
 const NFT_MSG_GETTABLE: u16 = 1;
@@ -47,6 +49,15 @@ const RECEIVE: usize = 32 * 1024;
 /// full buffers is not an answer worth acting on; refusing is safer than the silent shortening
 /// a captured standard output would have produced.
 const RECEIVES: usize = 64;
+
+/// Dumps one listing may take before it is refused because the tables keep changing.
+const DUMPS: usize = 16;
+
+/// A dump that may have missed a table, or named one twice, because one came or went meanwhile.
+const INTERRUPTED: Error = Error::Kernel {
+    step: Step::Netlink,
+    errno: libc::EINTR,
+};
 
 /// Reports whether one `inet` table exists in the calling thread's namespace.
 pub(crate) fn table_exists(name: &str) -> Result<bool, Error> {
@@ -79,7 +90,29 @@ fn presence(reply: &[u8]) -> Result<bool, Error> {
 }
 
 /// Lists the `inet` table names of the calling thread's namespace, sorted.
+///
+/// # Errors
+///
+/// Returns a read failure, also when every one of [`DUMPS`] dumps was interrupted: a listing
+/// that may miss a table proves none gone.
 pub(crate) fn list_tables() -> Result<Vec<String>, Error> {
+    uninterrupted(dump_tables)
+}
+
+/// Repeats `dump` until one was not interrupted, or fails otherwise.
+fn uninterrupted(
+    mut dump: impl FnMut() -> Result<Vec<String>, Error>,
+) -> Result<Vec<String>, Error> {
+    for _ in 1..DUMPS {
+        match dump() {
+            Err(INTERRUPTED) => {}
+            ended => return ended,
+        }
+    }
+    dump()
+}
+
+fn dump_tables() -> Result<Vec<String>, Error> {
     let socket = open()?;
     send(&socket, &request(NLM_F_REQUEST | NLM_F_DUMP, None))?;
     let mut names = Vec::new();
@@ -129,6 +162,7 @@ const fn kind_of(kind: u16) -> u16 {
 /// One netlink message taken off the front of a reply buffer.
 struct Framed<'a> {
     kind: u16,
+    flags: u16,
     body: &'a [u8],
     rest: &'a [u8],
 }
@@ -147,6 +181,7 @@ fn split(reply: &[u8]) -> Result<Framed<'_>, Error> {
     }
     Ok(Framed {
         kind: u16::from_ne_bytes([reply[4], reply[5]]),
+        flags: u16::from_ne_bytes([reply[6], reply[7]]),
         body: &reply[NLMSG_HDRLEN..length],
         rest: &reply[length..],
     })
@@ -166,6 +201,9 @@ fn collect(reply: &[u8], names: &mut Vec<String>) -> Result<bool, Error> {
     while !rest.is_empty() {
         let message = split(rest)?;
         rest = message.rest;
+        if message.flags & NLM_F_DUMP_INTR != 0 {
+            return Err(INTERRUPTED);
+        }
         match message.kind {
             NLMSG_DONE => return Ok(true),
             NLMSG_ERROR => match errno(message.body)? {
