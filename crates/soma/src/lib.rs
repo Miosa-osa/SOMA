@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod backend;
+mod checkpoint_guest;
 mod engine;
 mod evidence;
 mod fingerprint;
@@ -22,6 +23,7 @@ pub use backend::{
     PtyRefusal, PtyRejected, PtyRequest, ResolutionObservation, ResolutionRequest, SandboxLiveness,
     SuspendObservation, SuspendRequest, check_guest_path,
 };
+pub use checkpoint_guest::{CheckpointFlush, CheckpointGuest, CheckpointPrograms};
 pub use engine::{
     DestroyMachineRequest, Engine, ExecuteMachineRequest, FailurePhase, FileMachineRequest,
     InspectMachineRequest, LaunchMachineRequest, LaunchSettlement, MachineDestroy,

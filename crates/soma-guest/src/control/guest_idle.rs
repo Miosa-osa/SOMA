@@ -34,6 +34,7 @@ pub(super) fn accept<I: ControlIo>(
         HostMessage::File { operation, .. } => (ControlStage::File, *operation),
         HostMessage::Workspace { operation, .. } => (ControlStage::Workspace, *operation),
         HostMessage::Pty { operation, .. } => (ControlStage::Pty, *operation),
+        HostMessage::Hold { operation, .. } => (ControlStage::Hold, *operation),
         HostMessage::Shutdown { operation } => (ControlStage::Shutdown, *operation),
         HostMessage::Suspend { operation } => (ControlStage::Suspend, *operation),
         // Repair happened once, before this owner was ever idle, so asking for it again is a
@@ -67,6 +68,10 @@ pub(super) fn accept<I: ControlIo>(
         HostMessage::Pty { operation, request } => (
             GuestState::PtyPending(operation),
             GuestRequest::Pty { operation, request },
+        ),
+        HostMessage::Hold { operation, request } => (
+            GuestState::HoldPending(operation),
+            GuestRequest::Hold { operation, request },
         ),
         HostMessage::Shutdown { operation } => (
             GuestState::ShutdownPending(operation),

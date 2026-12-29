@@ -48,11 +48,15 @@ pub(super) enum Step<I: HostControlIo> {
 }
 
 /// Whether a capture of `machine` into `target` could succeed, or the answer of its refusal, whose
-/// reason goes to the log.
+/// reason goes to the log. One that `may` not be suspended at all is refused without looking.
 pub(super) fn admit(
+    may: bool,
     machine: &SandboxMachine,
     target: &SuspendTarget,
 ) -> Result<SuspendAdmission, Response> {
+    if !may {
+        return Err(Response::SuspendRefused);
+    }
     machine
         .admit_suspension(&target.directory, target.available_bytes)
         .map_err(|error| {

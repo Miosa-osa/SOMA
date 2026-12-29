@@ -16,7 +16,7 @@ use super::superblock::{ext4_superblock_ok, verify_superblock};
 use super::{BootFailure, BootStep, VOLUME_DEVICE, failure};
 
 /// Where the durable volume is mounted for the composed root to bind from.
-pub(super) const VOLUME_MOUNT: &str = "/mnt/volume";
+pub const VOLUME_MOUNT: &str = "/mnt/volume";
 
 /// The persistent paths a Step A volume carries, in the order ADR 0053 declares them.
 ///

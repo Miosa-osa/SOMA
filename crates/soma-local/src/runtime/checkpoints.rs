@@ -24,7 +24,9 @@ impl LocalRuntime {
 
     /// Captures a running hosted Machine through its owning process.
     ///
-    /// Repeating the same operation id returns the existing durable receipt.
+    /// Repeating the same operation id returns the existing durable receipt. With `flush_millis`
+    /// the guest first writes its files to its disks, within that time;
+    /// [`Self::checkpoint_guest`] says whether it did.
     ///
     /// # Errors
     ///
@@ -33,6 +35,7 @@ impl LocalRuntime {
         &self,
         instance: &soma::InstanceId,
         operation: &soma::OperationId,
+        flush_millis: Option<u32>,
     ) -> Result<crate::CheckpointReceipt, crate::CheckpointFailure> {
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         {
@@ -40,11 +43,11 @@ impl LocalRuntime {
                 .host_directory
                 .as_deref()
                 .ok_or(crate::CheckpointFailure::Unsupported)?;
-            crate::backend::checkpoint_machine(directory, instance, operation)
+            crate::backend::checkpoint_machine(directory, instance, operation, flush_millis)
         }
         #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
         {
-            let _ = (instance, operation);
+            let _ = (instance, operation, flush_millis);
             Err(crate::CheckpointFailure::Unsupported)
         }
     }

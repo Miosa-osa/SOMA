@@ -30,9 +30,9 @@ pub use kvm::{CapturedIn, capture_place, capture_source};
 pub use kvm::{CheckpointArtifact, CheckpointExport, ImportRefusal, ImportStage};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use kvm::{
-    admit_requested, discard_checkpoint, finish_discards, has_published, import_cold_workspace,
-    kept_checkpoints, kept_records, open_export, published_receipts, record_tenants,
-    settle_requested, sweep_captures, take_back, tenant_of, verify_import,
+    admit_requested, discard_checkpoint, finish_discards, guest_of, has_published,
+    import_cold_workspace, kept_checkpoints, kept_records, open_export, published_receipts,
+    record_tenants, settle_requested, sweep_captures, take_back, tenant_of, verify_import,
 };
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use kvm::{await_host_runtime, host_machine};

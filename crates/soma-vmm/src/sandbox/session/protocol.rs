@@ -108,8 +108,8 @@ pub enum Response {
     Resumed,
     /// Outcome of the live workspace handoff.
     Workspace(soma_guest::WorkspaceOutcome),
-    /// Result of writing and verifying one unpublished checkpoint.
-    Checkpointed(Result<Box<CheckpointManifest>, CheckpointJobError>),
+    /// Result of writing and verifying one unpublished checkpoint, and what its guest did.
+    Checkpointed(Result<Box<(CheckpointManifest, soma::CheckpointGuest)>, CheckpointJobError>),
     /// The request was refused because the guest is paused.
     GuestPaused,
     /// The machine stopped and released everything it owned.

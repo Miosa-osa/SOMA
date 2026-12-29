@@ -53,6 +53,8 @@ pub use window::{MAX_OUTPUT_WINDOW_BYTES, MAX_REPLY_BYTES, OutputStream, OutputW
 /// (`ReadDirectoryFrom`), a directory made with a mode and its parents (`MakeDirectoryWith`),
 /// and a whole-file replacement (`Replace`), whose bytes travel raw after the request header.
 ///
-/// Version 5 is version 4 with one more request: `capture`, which boots the source machine of a
-/// Generation and writes its snapshot into the files that came with it.
+/// Version 5 is version 4 with one more request, `capture`, which boots the source machine of a
+/// Generation and writes its snapshot into the files that came with it. It also gives a
+/// checkpoint request the time its guest may take to write its files, and its answer what the
+/// guest did.
 pub const CONTROL_PROTOCOL_VERSION: u16 = 5;

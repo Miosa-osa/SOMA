@@ -12,6 +12,7 @@ use soma_guest::{
 
 use crate::executor::{self, ExecutorFault, OutputSink, SinkFault};
 use crate::filesystem;
+use crate::hold;
 use crate::pid1;
 use crate::pty::Terminal;
 use crate::repair::{Controller, Fault, Poisoned, Ready, Suspending};
@@ -172,6 +173,12 @@ pub fn serve<I: ControlIo>(
     // be there when the caller's next request arrives. It is created here rather than lazily so
     // that the loop owns it for exactly as long as it owns the session.
     let mut terminal = Terminal::new();
+    // Whoever held the terminal is gone with the session, so it is ended as a close would, jobs too.
+    let mut succeed = |terminal: &mut Terminal| {
+        let connected = reconnect()?;
+        let _ = terminal.perform(&PtyRequest::Close);
+        Ok(connected)
+    };
     loop {
         // The wait below reaps while it is idle; this covers a caller whose requests arrive
         // faster than that wait ever times out. A request that itself waits, a command or a
@@ -179,16 +186,15 @@ pub fn serve<I: ControlIo>(
         pid1::reap_due();
         let (next, request) = match control.next_request(Instant::now() + REQUEST_WAIT) {
             Ok(request) => request,
-            Err(error) if error.class() == ControlFailureClass::Io => match reconnect() {
-                Ok(connected) => {
-                    // The caller that held the terminal is gone and its successor cannot name
-                    // the session, so it is ended as a close would end it, jobs included.
-                    let _ = terminal.perform(&PtyRequest::Close);
-                    control = connected;
-                    continue;
+            Err(error) if error.class() == ControlFailureClass::Io => {
+                match succeed(&mut terminal) {
+                    Ok(connected) => {
+                        control = connected;
+                        continue;
+                    }
+                    Err(fault) => return controller.poison(fault).into(),
                 }
-                Err(fault) => return controller.poison(fault).into(),
-            },
+            }
             Err(_) => return controller.poison(Fault::Control).into(),
         };
         match request {
@@ -223,6 +229,20 @@ pub fn serve<I: ControlIo>(
                 match next.workspace_outcome(outcome, Instant::now() + OUTCOME_BUDGET) {
                     Ok(after) => control = after,
                     Err(_) => return controller.poison(Fault::Control).into(),
+                }
+            }
+            GuestRequest::Hold { request, .. } => {
+                let outcome = hold::perform(request);
+                let answered = match next.hold_outcome(outcome, Instant::now() + OUTCOME_BUDGET) {
+                    // This may be a copy captured meanwhile, whose session ended with the capture.
+                    Err(error) if error.class() == ControlFailureClass::Io => {
+                        succeed(&mut terminal)
+                    }
+                    answered => answered.map_err(|_| Fault::Control),
+                };
+                match answered {
+                    Ok(after) => control = after,
+                    Err(fault) => return controller.poison(fault).into(),
                 }
             }
             GuestRequest::Pty { request, .. } => {

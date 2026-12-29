@@ -14,6 +14,7 @@
 //! work they call sits in the sibling modules below.
 
 mod activation;
+mod checkpoint;
 mod commands;
 mod drive;
 mod entry;

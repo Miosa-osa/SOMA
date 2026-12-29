@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use crate::{
     envelope::{ApiError, ENVELOPE_SCHEMA, failure_body},
     filesystem::FilesystemBody,
-    handler::checkpoint::TenantRequestBody,
+    handler::checkpoint::{CheckpointBody, TenantRequestBody},
     handler::network::OpenEgressBody,
     handler::prewarm::PrewarmSetBody,
     handler::suspension::{ResumeBody, SuspendBody},
@@ -178,7 +178,8 @@ fn surface() -> String {
     routes.dedup();
     lines.extend(routes);
     bodies::checkpoint_requires_its_operation();
-    lines.push("body CheckpointBody operation_id(required) tenant_request".to_owned());
+    let accepted = fields::<CheckpointBody>().replace("operation_id", "operation_id(required)");
+    lines.push(format!("body CheckpointBody {accepted}"));
     bodies::discard_requires_both_its_fields();
     for (name, accepted) in [
         ("AutosizeBody", fields::<crate::autosize::AutosizeBody>()),

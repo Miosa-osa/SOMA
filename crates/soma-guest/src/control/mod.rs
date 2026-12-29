@@ -37,6 +37,7 @@ mod exchange;
 mod guest;
 mod guest_connect;
 mod guest_file;
+mod guest_hold;
 mod guest_idle;
 mod guest_pty;
 mod guest_state;
@@ -59,8 +60,9 @@ pub use error::{ControlError, ControlFailureClass, ControlStage};
 pub const CONTROL_VSOCK_PORT: u32 = 0x534f_4d41;
 pub use guest::GuestControl;
 pub use host::{
-    GUEST_API_PROBE_PREFIX, GuestApi, HostControl, MAX_PROBE_NONCE_BYTES, RangeRead, RangeWrite,
-    RepairedHostControl, SecretPlacement, SecretStage, WholeFileRead, WholeFileWrite,
+    GUEST_API_PROBE_PREFIX, GuestApi, HostControl, MAX_PROBE_NONCE_BYTES, Owed, OwedAnswer,
+    RangeRead, RangeWrite, RepairedHostControl, SecretPlacement, SecretStage, WholeFileRead,
+    WholeFileWrite,
 };
 pub use io::{ControlIo, HostControlIo};
 pub use outcome::{ExecuteOutcome, OutputSource};

@@ -194,7 +194,7 @@ fn an_inspection_leaves_a_running_machine_that_stopped_answering() {
         Err(crate::PauseFailure::Unavailable)
     );
     assert_eq!(
-        host::checkpoint(directory_path, asked, &operation),
+        host::checkpoint(directory_path, asked, &operation, None),
         Err(crate::CheckpointFailure::Unconfirmed)
     );
     assert_eq!(

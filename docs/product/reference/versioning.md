@@ -67,6 +67,7 @@ The broker and host daemon must both support those requests for same-instance re
 Worker control protocol 3 carries the certified volume capacity on the same-instance recovery request.
 Worker control protocol 4 adds three file requests: a directory listing from a cursor, a directory made with a mode, and a whole-file replacement whose bytes travel raw after the request header.
 Worker control protocol 5 adds the request that captures a Generation in the jail ([ADR 0120](../../engineering/adr/0120-paused-sandboxes-outlive-a-reboot-and-capture-runs-in-the-jail.md)).
+Worker control protocol 5 gives a checkpoint request the time its guest may take to write its files, and its answer what the guest did.
 A supervisor and a worker that state different numbers refuse each other, so the pair is installed together as before.
 Runner protocol 2 reads the optional `scopes` of a `key_upsert` feed event and enforces them on every runner route, and confines a project-scoped key to its projects.
 A control plane that reads runner protocol 1 is serving a runner on which every key it feeds can use every route.
@@ -80,6 +81,7 @@ Each level is defined once, here, and `soma_guest::GUEST_API_LEVEL` is the highe
 | --- | --- | --- |
 | 1 | The original protocol: commands, terminals, and whole-file reads, writes, listings without metadata, existence checks, removals, and directory creation. A guest that does not echo the probe nonce is level 1. | The protocol before ADR 0051 |
 | 2 | Everything in level 1, plus stat, rename, ranged reads and writes, permission changes, and listings with size, mode, and modification time. | ADR 0051 |
+| 7 | Everything in the levels below, plus holding and releasing the workload around a capture, with an optional limit for writing its files first. | [ADR 0121](../../engineering/adr/0121-hold-the-workload-around-a-checkpoint-and-write-its-files-on-request.md) |
 
 A new level adds one row with what it allows, raises `soma_guest::GUEST_API_LEVEL`, and keeps every lower level working: a host sends a request of a level only to a guest that answered at least that level, and refuses it before the wire otherwise.
 

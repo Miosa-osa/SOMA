@@ -87,6 +87,8 @@ impl From<SnapshotError> for CheckpointError {
 /// the source resumes, including after a rejected capture.
 /// If pausing times out before any state mutation, the source resumes cleanly and capture is
 /// refused without poisoning the live machine.
+/// `resumed` runs as soon as the source runs again, because hashing what was captured can take
+/// minutes after that. It is not called when the source was never paused.
 /// The host must discard the staging files on error and authenticate the result before publication.
 ///
 /// # Errors
@@ -97,6 +99,7 @@ impl From<SnapshotError> for CheckpointError {
 pub fn capture_checkpoint(
     sandbox: &SandboxMachine,
     request: &CheckpointRequest<'_>,
+    resumed: impl FnOnce(),
 ) -> Result<CheckpointManifest, CheckpointError> {
     validate_targets(&request.targets)?;
     CandidateId::new(request.candidate_id).map_err(SnapshotError::from)?;
@@ -131,6 +134,7 @@ pub fn capture_checkpoint(
             resume,
         });
     }
+    resumed();
     let captured = capture?;
     Ok(finish_capture(captured, request, sandbox.hotplug_region())?)
 }

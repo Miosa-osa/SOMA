@@ -15,6 +15,8 @@ pub struct CheckpointFake {
     /// An earlier discard retired a checkpoint and its files could not be removed, so no
     /// listing shows it.
     pub unfinished_discard: bool,
+    /// How long each capture gave the guest to write its files.
+    pub flushes: Vec<Option<u32>>,
     /// Why the host refuses a capture; `None` is a host with no checkpoint store.
     pub capture_refusal: Option<soma_local::CheckpointFailure>,
     /// A restore of the sandbox was cut off after it replaced its volume's disk.
@@ -65,6 +67,7 @@ impl soma_api::TenantStorage for CheckpointFake {
         limits: soma_local::CheckpointLimits,
         instance: &soma::InstanceId,
         _operation: &soma::OperationId,
+        _flush_millis: Option<u32>,
     ) -> Result<soma_local::CheckpointReceipt, soma_local::TenantCheckpointFailure> {
         let kept = self.published.len() as u64;
         if let Some(most) = limits.max_count.filter(|most| kept >= *most) {

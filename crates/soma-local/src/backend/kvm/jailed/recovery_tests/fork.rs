@@ -53,14 +53,20 @@ fn sealed_forks_keep_independent_identities_memory_and_disks() {
         &source,
         &prepared.id,
         &checkpoint_id,
-        CheckpointSource {
-            instance_id: instance_bytes(&source).unwrap(),
-            candidate_id: generation_bytes(&prepared.id).unwrap(),
-            root_digest: Digest::from_bytes(*prepared.manifest.root.descriptor.digest.as_bytes()),
-            contract: MachineContract::require(prepared.manifest.machine_contract.version).unwrap(),
-            has_overlay: true,
-            has_volume: false,
-        },
+        (
+            CheckpointSource {
+                instance_id: instance_bytes(&source).unwrap(),
+                candidate_id: generation_bytes(&prepared.id).unwrap(),
+                root_digest: Digest::from_bytes(
+                    *prepared.manifest.root.descriptor.digest.as_bytes(),
+                ),
+                contract: MachineContract::require(prepared.manifest.machine_contract.version)
+                    .unwrap(),
+                has_overlay: true,
+                has_volume: false,
+            },
+            None,
+        ),
         false,
     )
     .expect("publish isolated fixture checkpoint");

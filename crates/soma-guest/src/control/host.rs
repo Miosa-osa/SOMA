@@ -17,6 +17,7 @@ use super::{
 mod admission;
 mod end;
 mod file;
+mod hold;
 mod network;
 mod operation;
 mod pty;
@@ -26,6 +27,7 @@ mod whole_file;
 
 use operation::fresh_operation;
 
+pub use hold::{Owed, OwedAnswer};
 pub use secret::{SecretPlacement, SecretStage};
 
 mod workspace;
@@ -237,6 +239,7 @@ impl<I: HostControlIo> RepairedHostControl<I> {
                 | GuestMessage::SuspendAck { .. }
                 | GuestMessage::FileOutcome { .. }
                 | GuestMessage::WorkspaceOutcome { .. }
+                | GuestMessage::HoldOutcome { .. }
                 | GuestMessage::PtyOutcome { .. } => {
                     return Err(self
                         .channel
@@ -255,6 +258,7 @@ fn message_operation(message: &GuestMessage) -> OperationId {
         | GuestMessage::Terminal { operation, .. }
         | GuestMessage::FileOutcome { operation, .. }
         | GuestMessage::WorkspaceOutcome { operation, .. }
+        | GuestMessage::HoldOutcome { operation, .. }
         | GuestMessage::PtyOutcome { operation, .. }
         | GuestMessage::ShutdownAck { operation }
         | GuestMessage::SuspendAck { operation } => *operation,

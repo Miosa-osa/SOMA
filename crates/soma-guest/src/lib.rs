@@ -33,6 +33,8 @@
 
 #![forbid(unsafe_code)]
 
+use std::time::Duration;
+
 mod activation;
 mod application;
 mod binding;
@@ -48,12 +50,13 @@ mod secret;
 pub use activation::{ActivationChallenge, ActivationReceipt, ActivationScope};
 pub use application::{
     CommandContext, DetailedEntry, DirectoryEntry, EntryKind, EnvironmentPair, FIXED_BODY_SIZE,
-    FileFailure, FileOutcome, FileRequest, GuestCommand, GuestMessage, HostMessage,
-    LEVEL_TWO_ARGUMENT_BYTES, MAX_ARGUMENT_BYTES, MAX_ARGUMENTS, MAX_BODY_SIZE, MAX_CHUNK_BYTES,
-    MAX_ENTRIES, MAX_ENVIRONMENT, MAX_FIELD_BYTES, MAX_FILE_MODE, MAX_OUTPUT_CHUNK_BYTES,
-    MAX_PATH_BYTES, MAX_PTY_CHUNK_BYTES, MAX_PTY_COLUMNS, MAX_PTY_ROWS, MAX_PTY_WAIT_MILLIS,
-    MAX_STDIN_BYTES, MAX_TIMEOUT_MILLIS, MAX_USER_BYTES, OperationId, OutputChunk, PtyFailure,
-    PtyOutcome, PtyRequest, PtySize, TerminalReport, TerminalStatus,
+    FileFailure, FileOutcome, FileRequest, FlushOutcome, GuestCommand, GuestMessage, HoldOutcome,
+    HoldRequest, HostMessage, LEVEL_TWO_ARGUMENT_BYTES, MAX_ARGUMENT_BYTES, MAX_ARGUMENTS,
+    MAX_BODY_SIZE, MAX_CHUNK_BYTES, MAX_ENTRIES, MAX_ENVIRONMENT, MAX_FIELD_BYTES, MAX_FILE_MODE,
+    MAX_OUTPUT_CHUNK_BYTES, MAX_PATH_BYTES, MAX_PTY_CHUNK_BYTES, MAX_PTY_COLUMNS, MAX_PTY_ROWS,
+    MAX_PTY_WAIT_MILLIS, MAX_STDIN_BYTES, MAX_TIMEOUT_MILLIS, MAX_USER_BYTES, OperationId,
+    OutputChunk, ProgramHold, PtyFailure, PtyOutcome, PtyRequest, PtySize, TerminalReport,
+    TerminalStatus,
 };
 pub use binding::SessionBinding;
 pub use capture_warm::{
@@ -64,8 +67,8 @@ pub use control::{
     CONTROL_VSOCK_PORT, ControlError, ControlFailureClass, ControlIo, ControlStage,
     EXECUTE_DELIVERY_GRACE, ExecuteOutcome, FILE_READ_BUDGET, FILE_WORK_BUDGET, FLUSH_BUDGET,
     GUEST_API_PROBE_PREFIX, GuestApi, GuestControl, GuestRequest, HostControl, HostControlIo,
-    MAX_PROBE_NONCE_BYTES, OutputSource, RangeRead, RangeWrite, RepairedHostControl,
-    SecretPlacement, SecretStage, WholeFileRead, WholeFileWrite,
+    MAX_PROBE_NONCE_BYTES, OutputSource, Owed, OwedAnswer, RangeRead, RangeWrite,
+    RepairedHostControl, SecretPlacement, SecretStage, WholeFileRead, WholeFileWrite,
 };
 pub use error::Error;
 pub(crate) use handshake::{
@@ -102,8 +105,18 @@ pub const APPLICATION_PROTOCOL_VERSION: u16 = 1;
 /// decodes at most [`LEVEL_TWO_ARGUMENT_BYTES`].
 /// Level 5 identifies an agent with both authenticated suspension and checkpoint network repair.
 /// Level 6 adds authenticated workspace mount transitions.
+/// Level 7 adds the hold of the workload's programs around a capture (ADR 0121).
 /// Two earlier development branches each used level 4 for one of these features.
-pub const GUEST_API_LEVEL: u8 = 6;
+pub const GUEST_API_LEVEL: u8 = 7;
+
+/// How long a guest keeps the programs of its workload held when nobody releases them.
+///
+/// A guest whose host is gone, or whose request to release them was lost, lets them go by itself
+/// after this, once its random source is fresh. A host begins and ends the pause of a capture
+/// well within it.
+pub const PROGRAM_HOLD_LIMIT: Duration = Duration::from_secs(30);
+/// How long a guest waits to see every program stopped before it answers that it could not.
+pub const PROGRAM_STOP_BUDGET: Duration = Duration::from_secs(2);
 
 pub use application::{WorkspaceAction, WorkspaceOutcome};
 

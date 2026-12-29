@@ -4,8 +4,7 @@ This list holds decisions that a round of defect fixes raised and deliberately d
 Each needs an owner to choose, and then an ADR before the code changes.
 Remove an entry when its ADR is written.
 
-The ADRs from the same rounds, 0081 to 0117 and 0120, and the amendment to ADR 0031 are proposed and also wait for approval.
-The ADRs from the same rounds, 0081 to 0117 and 0119, and the amendment to ADR 0031 are proposed and also wait for approval.
+The ADRs from the same rounds, 0081 to 0117 and 0119 to 0121, and the amendment to ADR 0031 are proposed and also wait for approval.
 Older ADRs gained sentences in the same rounds: 0020, 0021, 0034, 0038, 0042, 0058, 0077 and 0079, which are accepted, and 0048, 0049, 0051, 0052, 0053, 0054, 0055 and 0056, which are proposed.
 None of them was run on KVM.
 
@@ -27,20 +26,6 @@ Telling the two apart needs `StateStore` to offer a turn that can be tried witho
 The limitation is stated in `crates/soma/src/engine/managed_inspection/executing.rs`.
 [ADR 0095](0095-terminal-turn-wait-and-stopped-command-output.md) proposes `StateStore::turn_within`, which is that turn, and uses it for terminal calls only.
 Using it in an inspection is still undecided.
-
-### Keep copies of one checkpoint from drawing the same random values
-
-Until the guest agent has refreshed the kernel's random generator, the processes of two forks or restores of one checkpoint can draw the same values ([ADR 0058](0058-resident-checkpoints.md)).
-Decide between two ways to close it.
-A VM generation identifier device lets the guest kernel refresh itself on restore, and needs ACPI in a guest kernel built without it, a new device in the machine contract, and new Generations; its driver also runs on an interrupt, so a short time remains.
-Freezing the customer's processes before every capture, and thawing them after the refresh, leaves no such time, and needs a new guest request and a pause the running source notices at each checkpoint.
-
-### Flush the guest's files before a checkpoint
-
-A checkpoint does not ask the guest to write out its files, so a recovery that uses only the disk of a checkpoint can miss recent changes ([ADR 0067](0067-import-detached-workspaces-for-cold-recovery.md)).
-Asking for it needs a new guest request and a new guest API level, and each checkpoint then waits for the flush, which can take minutes on a large sandbox with a slow disk.
-The receipt needs a field that says whether the flush worked, and a build that reads receipts today refuses one with a field it does not know.
-Decide whether every checkpoint flushes, only one that asks for it, or none.
 
 ### Say in the answer of a suspend that writes were lost
 

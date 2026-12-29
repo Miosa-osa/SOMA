@@ -20,11 +20,15 @@ use crate::{
 /// it has never seen is not an addition to a caller that matches on the old one.
 pub const IN_PROGRESS_SINCE: ApiVersion = ApiVersion::new(1, 18);
 
+/// The first API version whose callers are sent what a guest did around its checkpoint
+/// (ADR 0121). Every other one is sent the receipt it knows, member for member.
+const CHECKPOINT_GUEST_SINCE: ApiVersion = ApiVersion::new(1, 19);
+
 thread_local! {
-    /// Whether the request this thread is answering states [`IN_PROGRESS_SINCE`] or later.
-    /// False outside a request: nothing there stated a version, so nothing there is sent a
+    /// The version the request this thread is answering states.
+    /// None outside a request: nothing there stated a version, so nothing there is sent a
     /// code that only a stated version asks for.
-    static SINCE_IN_PROGRESS: Cell<bool> = const { Cell::new(false) };
+    static STATED: Cell<Option<ApiVersion>> = const { Cell::new(None) };
 }
 
 /// The request a thread is answering, for as long as this is held.
@@ -34,19 +38,18 @@ thread_local! {
 /// is not `Send`: it ends on the thread it began on.
 #[must_use = "the request is being answered only while this is held"]
 pub struct Answering {
-    outer: bool,
+    outer: Option<ApiVersion>,
     thread: PhantomData<*const ()>,
 }
 
 impl Answering {
     /// Begins answering `request` on this thread.
     pub fn request(request: &Request) -> Self {
-        let since = request
+        let stated = request
             .header(API_VERSION_HEADER)
-            .and_then(|stated| ApiVersion::parse(stated.trim()))
-            .is_some_and(|stated| stated >= IN_PROGRESS_SINCE);
+            .and_then(|stated| ApiVersion::parse(stated.trim()));
         Self {
-            outer: SINCE_IN_PROGRESS.replace(since),
+            outer: STATED.replace(stated),
             thread: PhantomData,
         }
     }
@@ -54,14 +57,23 @@ impl Answering {
 
 impl Drop for Answering {
     fn drop(&mut self) {
-        SINCE_IN_PROGRESS.set(self.outer);
+        STATED.set(self.outer);
     }
 }
 
 /// Whether the request being answered on this thread stated a version that knows the codes
 /// [`IN_PROGRESS_SINCE`] lists.
 pub(super) fn since_in_progress() -> bool {
-    SINCE_IN_PROGRESS.get()
+    states(IN_PROGRESS_SINCE)
+}
+
+/// Whether the request being answered on this thread is sent [`CHECKPOINT_GUEST_SINCE`]'s note.
+pub(crate) fn since_checkpoint_guest() -> bool {
+    states(CHECKPOINT_GUEST_SINCE)
+}
+
+fn states(version: ApiVersion) -> bool {
+    STATED.get().is_some_and(|stated| stated >= version)
 }
 
 /// The refusal of an operation the sandbox's machine could not take now, to a caller that knows

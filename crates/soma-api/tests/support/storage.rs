@@ -17,12 +17,26 @@ impl SandboxStorage for FakeFacade {
     fn checkpoint(
         &mut self,
         _instance: &soma::InstanceId,
-        _operation: &soma::OperationId,
+        operation: &soma::OperationId,
+        flush_millis: Option<u32>,
     ) -> Result<soma_local::CheckpointReceipt, soma_local::CheckpointFailure> {
-        Err(self
-            .checkpoints
-            .capture_refusal
-            .unwrap_or(soma_local::CheckpointFailure::Unsupported))
+        self.checkpoints.flushes.push(flush_millis);
+        let published = &self.checkpoints.published;
+        let known = published
+            .iter()
+            .find(|receipt| &receipt.checkpoint_id == operation);
+        let refusal = self.checkpoints.capture_refusal;
+        known
+            .cloned()
+            .ok_or(refusal.unwrap_or(soma_local::CheckpointFailure::Unsupported))
+    }
+
+    fn checkpoint_guest(&self, _: &soma_local::CheckpointReceipt) -> soma::CheckpointGuest {
+        soma::CheckpointGuest {
+            programs: soma::CheckpointPrograms::Frozen,
+            stopped_ms: Some(41),
+            flush: soma::CheckpointFlush::Written,
+        }
     }
 
     fn checkpoints(

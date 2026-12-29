@@ -73,12 +73,15 @@ pub(crate) fn checkpoint(
     directory: &Path,
     instance: &InstanceId,
     operation: &soma::OperationId,
+    flush_millis: Option<u32>,
 ) -> Result<crate::CheckpointReceipt, crate::CheckpointFailure> {
     let call = Call::Checkpoint {
         instance_id: instance.clone(),
         operation_id: operation.clone(),
+        flush_millis,
     };
-    let ceiling = super::super::checkpoint::CHECKPOINT_CEILING + CONTROL_CEILING;
+    let work = super::super::checkpoint::CHECKPOINT_CEILING;
+    let ceiling = soma_vmm::sandbox::ceiling::checkpoint(work, flush_millis) + CONTROL_CEILING;
     match ask(directory, instance, &call, TURN_CEILING, ceiling) {
         Ok(Answer::Checkpointed(receipt))
             if &receipt.instance_id == instance && &receipt.checkpoint_id == operation =>

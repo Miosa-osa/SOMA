@@ -7,11 +7,10 @@ use soma_guest::{GuestApi, RepairedHostControl, WorkspaceAction, WorkspaceOutcom
 use soma_kvm::x86_64::SandboxMachine;
 
 use super::super::{
-    CheckpointJob, CheckpointJobError, SessionError, WorkspaceChange,
+    SessionError, WorkspaceChange,
     ceiling::{LAST_PAUSE_GRACE, PAUSE_GRACE},
     identity::fresh16,
     io::HostIo,
-    session::Response,
 };
 use super::files::nonce_text;
 
@@ -26,15 +25,6 @@ pub(super) struct Workspace {
 impl Workspace {
     pub(super) const fn is_offline(&self) -> bool {
         self.offline
-    }
-
-    pub(super) fn checkpoint(&self, job: &CheckpointJob, machine: &SandboxMachine) -> Response {
-        let outcome = if self.is_offline() {
-            Err(CheckpointJobError::CaptureRefused)
-        } else {
-            job.capture(machine).map(Box::new)
-        };
-        Response::Checkpointed(outcome)
     }
 
     pub(super) fn change<'a>(

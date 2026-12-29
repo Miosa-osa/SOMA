@@ -1,6 +1,6 @@
 use std::os::fd::AsFd as _;
 
-use soma::BackendFailureKind;
+use soma::{BackendFailureKind, CheckpointGuest};
 use soma_kvm::snapshot::Digest;
 use soma_vmm::{
     control::{Outcome, Request},
@@ -15,7 +15,7 @@ impl Jailed {
     pub(in crate::backend::kvm) fn checkpoint(
         &mut self,
         job: &CheckpointJob,
-    ) -> Result<Digest, CheckpointFailure> {
+    ) -> Result<(Digest, CheckpointGuest), CheckpointFailure> {
         if !self.is_usable() || self.instance.as_bytes() != &job.source.instance_id {
             return Err(CheckpointFailure::Unconfirmed);
         }
@@ -27,14 +27,16 @@ impl Jailed {
             descriptors.push(volume.as_fd());
         }
         let reply = self.control.ask_with_files(
-            &Request::Checkpoint(job.source),
+            &Request::Checkpoint(job.source, job.flush_millis),
             &descriptors,
-            ceiling::behind_own_request(super::super::checkpoint::CHECKPOINT_CEILING)
-                + WORKER_SLACK,
+            ceiling::checkpoint(
+                super::super::checkpoint::CHECKPOINT_CEILING,
+                job.flush_millis,
+            ) + WORKER_SLACK,
         );
         match reply {
-            Ok(Outcome::Checkpointed(instance, digest)) if instance == self.instance => {
-                Ok(Digest::from_bytes(digest))
+            Ok(Outcome::Checkpointed(instance, digest, guest)) if instance == self.instance => {
+                Ok((Digest::from_bytes(digest), guest))
             }
             Ok(Outcome::Rejected(reason)) if reason == "unknown request" => {
                 Err(CheckpointFailure::Unsupported)

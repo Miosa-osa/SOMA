@@ -82,7 +82,8 @@ pub(super) fn perform(backend: &mut KvmBackend, call: Call) -> Answer {
         Call::Checkpoint {
             instance_id,
             operation_id,
-        } => match backend.checkpoint_resident(&instance_id, &operation_id) {
+            flush_millis,
+        } => match backend.checkpoint_resident(&instance_id, &operation_id, flush_millis) {
             Ok(receipt) => Answer::Checkpointed(receipt),
             Err(failure) => Answer::CheckpointRefused(failure),
         },

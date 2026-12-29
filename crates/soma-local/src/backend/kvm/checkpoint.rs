@@ -2,11 +2,13 @@
 
 mod discard;
 mod export;
+mod guest_note;
 mod import;
 mod import_stage;
 mod workspace_import;
 pub(crate) use export::open_export;
 pub use export::{CheckpointArtifact, CheckpointExport};
+pub(crate) use guest_note::guest_of;
 pub(crate) use import::verify_import;
 pub use import_stage::{ImportRefusal, ImportStage};
 pub(crate) use workspace_import::import_cold_workspace;
@@ -84,7 +86,7 @@ pub(super) fn perform(
     instance: &InstanceId,
     generation: &GenerationId,
     operation: &OperationId,
-    source: CheckpointSource,
+    (source, flush_millis): (CheckpointSource, Option<u32>),
     paused: bool,
 ) -> Result<CheckpointReceipt, CheckpointFailure> {
     let root = configured_root()?;
@@ -123,8 +125,9 @@ pub(super) fn perform(
             .then(|| stage.open(OVERLAY))
             .transpose()?,
         volume: source.has_volume.then(|| stage.open(VOLUME)).transpose()?,
+        flush_millis,
     };
-    let reported = held.checkpoint(job)?;
+    let (reported, guest) = held.checkpoint(job)?;
     let receipt = read_staged(
         &stage.path,
         instance,
@@ -134,6 +137,7 @@ pub(super) fn perform(
         volume_id,
     )?
     .receipt;
+    guest_note::keep(&stage.path, guest);
     stage.publish(&root, &published, &receipt)?;
     // Each sealed artifact is recorded with the digest capture already verified; none is read.
     let sealed = |digest: &String| {

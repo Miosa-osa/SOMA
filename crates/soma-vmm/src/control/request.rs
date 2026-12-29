@@ -74,9 +74,10 @@ pub enum Request {
     /// A worker that predates it refuses the word, which the supervisor reads as a machine that
     /// cannot resize its memory.
     Memory(InstanceId, Option<u64>),
-    /// Capture the matching resident machine into file descriptors carried by this packet.
+    /// Capture the matching resident machine into file descriptors carried by this packet, giving
+    /// its guest this many milliseconds to write its files first, if any.
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    Checkpoint(crate::sandbox::CheckpointSource),
+    Checkpoint(crate::sandbox::CheckpointSource, Option<u32>),
     /// Detach the declared workspace, or attach one backed by the supplied file descriptor.
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     Workspace {
@@ -155,13 +156,14 @@ impl Request {
                 format!("memory {} {bytes}", hex(instance.as_bytes()))
             }
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-            Self::Checkpoint(source) => format!(
-                "checkpoint {} {} {} {} {}",
+            Self::Checkpoint(source, flush_millis) => format!(
+                "checkpoint {} {} {} {} {} {}",
                 hex(&source.instance_id),
                 hex(&source.candidate_id),
                 hex(source.root_digest.as_bytes()),
                 source.contract.version(),
                 u8::from(source.has_overlay) | (u8::from(source.has_volume) << 1),
+                flush_millis.map_or("-".to_owned(), |millis| millis.to_string()),
             ),
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
             Self::Workspace { instance, attach } => {
@@ -275,7 +277,7 @@ impl Request {
             "resume" => decode::decode_instance(&mut tokens).map(Self::Resume),
             "memory" => decode::decode_memory(&mut tokens),
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-            "checkpoint" => decode::decode_checkpoint(&mut tokens).map(Self::Checkpoint),
+            "checkpoint" => decode::decode_checkpoint(&mut tokens),
             _ => Err(ControlError::UnknownRequest),
         }
     }

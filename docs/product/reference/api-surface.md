@@ -180,6 +180,7 @@ A runner sends one owner at most 512 calls at once, and a further one waits for 
 | 1.17 | sha256:65235991b2a17e2e3b4f94d3abba85c77e846c39a619e11f89ea5bcaba4c9ca3 | Makes `GET /v1/capacity`, `POST /v1/prepared/prune` and `PUT /v1/prewarm` platform-only, and adds the refusals `sandbox_busy`, `connection_limit` and `request_timeout`, a per-tenant `runtime_busy`, and `resize_unavailable` and `unsupported_backend` on autosize (ADR 0115). |
 | 1.18 | sha256:2ecdf3bbad610abfc5a2edd1558cecd63f32d36233bb70d465e744e834fc7b78 | Adds optional `require_prepared` to `POST /v1/sandboxes` with the refusal `409 prepared_pool_short`, and `revision` and `if_revision` on the prewarm routes with the refusal `409 revision_mismatch` (ADR 0090). It also carries the other additions of the same round, which their own sections and ADRs describe. Adds optional `rootfs_tar_sha256` and `reuse_existing` to `POST /v1/prepared/generations`, which a service before 1.18 refuses as unknown fields, and `oci_manifest_digest` to `PreparedSummary` on that route and on `GET /v1/prepared` (ADR 0094). Adds the retryable refusal `409 operation_in_progress` for a sandbox between two states (ADR 0091), and `result.cpu_tier` in the answer to a create that names `cpu_tier` (ADR 0092). Adds `GET /v1/sandboxes/{instance}/checkpoints`, `discard_checkpoints` and `retained_checkpoints` on `DELETE /v1/sandboxes/{instance}`, optional `shape` and `name` on restore and fork with the refusal `409 shape_not_recorded`, and the capture refusals `sandbox_paused`, `memory_plugged` and `volume_not_attached` (ADR 0093). Adds optional `turn_wait_ms` on the terminal routes with the retryable refusal `429 turn_busy`, a `result` carrying the captured output on `413 output_limit` and `504 guest_timeout` of a command, and `terminal` limits in `GET /v1/version` (ADR 0095). Adds `executable_digest` to `GET /v1/version` and `volume_store` to `GET /v1/capacity` (ADR 0100). Adds optional `keep_alive` to restore, fork and the suspension resume, and the refusal `422 prepared_not_offered` for a `require_prepared` create that a host never serves from its pool (ADR 0102). |
 | 1.19 | sha256:520789d8b6445f4c8e7bbe6de4e3920fc4f40e654f3072933bc4fb27a0b49bad | Adds `GET /v1/checkpoints`, the checkpoints the caller keeps on this host with the disk space each takes, and optional `tenant_request` on `POST /v1/sandboxes/{instance}/checkpoints` with the refusals `403 checkpoint_count_exceeded`, `403 checkpoint_bytes_exceeded` and `409 checkpoint_tenant_unknown` (ADR 0119). |
+| 1.19 | sha256:cbdae0137c15730db091a0a795ccee1750ff19bc630ea578c5226dbe72414495 | Adds optional `flush_timeout_ms` to `POST /v1/sandboxes/{instance}/checkpoints`, and `guest`, what the guest did around the capture, to its answer and to `GET /v1/sandboxes/{instance}/checkpoints` ([ADR 0121](../../engineering/adr/0121-hold-the-workload-around-a-checkpoint-and-write-its-files-on-request.md)). |
 
 The upstream development branch numbered these additions 1.1 through 1.3 before integration.
 The integrated API continues the resident lifecycle sequence and serves both sets of routes starting at 1.8.
@@ -251,7 +252,7 @@ route PUT /v1/checkpoints/imports/{import}/state checkpoint.import.receive
 route PUT /v1/checkpoints/imports/{import}/workspace checkpoint.import.receive
 route PUT /v1/prewarm prewarm.set
 route PUT /v1/sandboxes/{instance}/autosize sandbox.autosize
-body CheckpointBody operation_id(required) tenant_request
+body CheckpointBody operation_id(required) tenant_request flush_timeout_ms
 body AutosizeBody enabled min_cpu max_cpu min_memory_mb max_memory_mb
 body CheckpointCommitBody owner receipt absent tenant
 body CheckpointExportBody owner receipt artifact
@@ -336,10 +337,31 @@ The source may be active or stopped.
 The request must use the source owner's bearer key and an isolated shape.
 
 A fork, and a restore of a checkpoint, continue the programs that were running when the checkpoint was made.
-The guest refreshes the kernel's random source before the sandbox reports ready, but those programs already run in the moments before that, and in two copies of one checkpoint they can draw the same random values then.
+The guest holds those programs from before the capture until the copy's kernel has a fresh random source, so two copies do not draw the same values from the kernel.
+A checkpoint whose `guest.programs` is not `frozen` does not give that: its programs may already run in the moments before the refresh, and in two copies they can draw the same random values then.
 A program that keeps a random generator of its own, seeded before the checkpoint, repeats its values in every copy until it is seeded again.
 Create keys, tokens and identifiers that must be unique in a process started after the copy reports ready, or have the program seed its generator again then.
 
+## What the guest does around a capture
+
+A checkpoint stops the sandbox's programs for a moment, so that no copy runs one before it has random values of its own.
+`POST /v1/sandboxes/{instance}/checkpoints` accepts an optional `flush_timeout_ms`, from 1 to 300000, from 1.19.
+With it the guest first writes its files to its disks, for at most that long, while its programs still run, and the checkpoint is captured whether that worked or not.
+Without it nothing is written out, as before.
+
+The answer then carries `guest`, a note of what the guest did, for a request that states `soma-api-version` 1.19 or later or that names `flush_timeout_ms`.
+Each entry of `GET /v1/sandboxes/{instance}/checkpoints` carries it for a request that states 1.19 or later.
+
+- `programs` is `frozen` when every program stood still, `incomplete` when not all were seen to in time, `unsupported` for a guest agent that cannot do it, `no_answer` for a guest that did not answer in time, and `unknown` for a checkpoint without a note.
+- `stopped_ms` is how long the programs of the running sandbox stood still, and is absent when they were not held or the guest did not confirm the release in time.
+- `flush` is `not_requested`, `written`, `timed_out`, `failed`, `unsupported`, `no_answer` or `unknown`.
+
+A slow or silent guest delays the answer by no more than about a minute and a half beyond `flush_timeout_ms`, and never refuses the checkpoint.
+Sending the same `operation_id` again answers the checkpoint that was taken and its note, and writes nothing.
+The note stays on the host: an export does not carry it, and an imported checkpoint answers `unknown`.
+The export and import routes accept a receipt with `guest` and ignore that member.
+`POST /api/v1/sandboxes/{id}/checkpoints` on the public runner takes the same field and answers `guest` beside `result`.
+See [ADR 0121](../../engineering/adr/0121-hold-the-workload-around-a-checkpoint-and-write-its-files-on-request.md).
 
 ## Capture refusals and the list of published checkpoints
 

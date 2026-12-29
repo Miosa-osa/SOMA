@@ -5,7 +5,7 @@ use soma::{
 
 use crate::envelope::ApiError;
 
-mod answering;
+pub(crate) mod answering;
 
 pub use answering::{Answering, IN_PROGRESS_SINCE};
 

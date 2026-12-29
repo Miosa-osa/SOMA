@@ -26,6 +26,7 @@ pub(super) fn capture<F: SandboxFacade + ?Sized>(
     operation: &OperationId,
     request: &TenantRequestBody,
     caller: &TenantId,
+    flush_millis: Option<u32>,
 ) -> Result<CheckpointReceipt, ApiError> {
     // The platform may ask for its tenant, and the checkpoint is then that tenant's.
     let owner = match facade.owners() {
@@ -44,7 +45,8 @@ pub(super) fn capture<F: SandboxFacade + ?Sized>(
         max_count: request.max_count,
         max_bytes: request.max_bytes,
     };
-    tenant_storage::capture_for(facade, tenant, limits, instance, operation).map_err(refusal)
+    tenant_storage::capture_for(facade, tenant, limits, instance, operation, flush_millis)
+        .map_err(refusal)
 }
 
 fn tenant_unknown() -> ApiError {

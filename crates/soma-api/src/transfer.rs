@@ -76,6 +76,7 @@ fn answer(stream: &TcpStream, operation: &'static str, outcome: Result<Response,
 #[serde(deny_unknown_fields)]
 pub struct ExportBody {
     pub owner: soma::MachineName,
+    #[serde(deserialize_with = "crate::handler::checkpoint::guest::echoed")]
     pub receipt: soma_local::CheckpointReceipt,
     pub artifact: String,
 }

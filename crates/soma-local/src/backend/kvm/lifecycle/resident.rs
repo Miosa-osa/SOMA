@@ -91,12 +91,12 @@ impl KvmBackend {
         &mut self,
         instance: &InstanceId,
         operation: &soma::OperationId,
+        flush_millis: Option<u32>,
     ) -> Result<crate::CheckpointReceipt, crate::CheckpointFailure> {
         use crate::CheckpointFailure::{NotFound, Unconfirmed};
         let live = self.addressed(instance, NotFound, Unconfirmed)?;
-        // The checkpoint records the launch policy, but it cannot restore a window's
-        // current posture or deadline. Capture must refuse before it can publish state
-        // that a later fixed-policy restore might reopen.
+        // The checkpoint records the launch policy and not a window's current posture or deadline,
+        // so a later fixed-policy restore might reopen what the window had closed.
         if live.windowed {
             return Err(crate::CheckpointFailure::Unsupported);
         }
@@ -108,7 +108,7 @@ impl KvmBackend {
                 instance,
                 &live.generation,
                 operation,
-                live.checkpoint_source,
+                (live.checkpoint_source, flush_millis),
                 live.paused,
             )
         })

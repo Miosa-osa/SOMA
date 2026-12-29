@@ -89,6 +89,7 @@ impl SandboxStorage for Fake {
         &mut self,
         instance: &soma::InstanceId,
         operation: &soma::OperationId,
+        _flush_millis: Option<u32>,
     ) -> Result<soma_local::CheckpointReceipt, soma_local::CheckpointFailure> {
         self.ask_host();
         self.0.fake_checkpoint(instance, operation)
@@ -103,6 +104,10 @@ impl SandboxStorage for Fake {
             return Inherited.checkpoints(instance);
         }
         Ok(self.0.fake_checkpoints(instance))
+    }
+
+    fn checkpoint_guest(&self, _: &soma_local::CheckpointReceipt) -> soma::CheckpointGuest {
+        crate::handler::checkpoint::guest::tests::HELD
     }
 
     fn record_checkpoint_tenants(&self, owner: &dyn Fn(&soma::InstanceId) -> Option<String>) {
@@ -154,6 +159,7 @@ impl crate::TenantStorage for Fake {
         limits: soma_local::CheckpointLimits,
         instance: &soma::InstanceId,
         operation: &soma::OperationId,
+        _flush_millis: Option<u32>,
     ) -> Result<soma_local::CheckpointReceipt, soma_local::TenantCheckpointFailure> {
         self.ask_host();
         let kept = self.0.checkpoints.lock().expect("checkpoints").len() as u64;

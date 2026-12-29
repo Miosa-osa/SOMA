@@ -7,7 +7,7 @@ impl LocalRuntime {
     ///
     /// The checkpoint counts against `limits`, which [`Self::checkpoint_machine`], for the
     /// platform's own captures, knows nothing of. One that turns out larger than what is left is
-    /// removed again before this answers.
+    /// removed again before this answers. `flush_millis` is as in [`Self::checkpoint_machine`].
     ///
     /// # Errors
     ///
@@ -18,6 +18,7 @@ impl LocalRuntime {
         operation: &soma::OperationId,
         tenant: &str,
         limits: crate::CheckpointLimits,
+        flush_millis: Option<u32>,
     ) -> Result<crate::CheckpointReceipt, crate::TenantCheckpointFailure> {
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         {
@@ -25,7 +26,7 @@ impl LocalRuntime {
                 return Err(crate::CheckpointFailure::Unsupported.into());
             }
             let published = crate::backend::admit_requested(instance, operation, tenant, limits)?;
-            let receipt = self.checkpoint_machine(instance, operation)?;
+            let receipt = self.checkpoint_machine(instance, operation, flush_millis)?;
             let settled = crate::backend::settle_requested(instance, operation, tenant, limits);
             // One that was there before this request is not this request's to remove.
             if settled.is_err() && !published {
@@ -35,7 +36,7 @@ impl LocalRuntime {
         }
         #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
         {
-            let _ = (self, instance, operation, tenant, limits);
+            let _ = (self, instance, operation, tenant, limits, flush_millis);
             Err(crate::CheckpointFailure::Unsupported.into())
         }
     }

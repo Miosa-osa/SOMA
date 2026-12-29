@@ -13,6 +13,8 @@ use crate::facade::SandboxFacade;
 pub trait TenantStorage {
     /// Captures a sandbox because its tenant asked for it, which counts against `limits`.
     ///
+    /// `flush_millis` is how long the guest may take to write its files first.
+    ///
     /// # Errors
     ///
     /// Returns the limit that is reached, or the failure of the capture.
@@ -22,6 +24,7 @@ pub trait TenantStorage {
         limits: CheckpointLimits,
         instance: &InstanceId,
         operation: &OperationId,
+        flush_millis: Option<u32>,
     ) -> Result<CheckpointReceipt, TenantCheckpointFailure>;
 
     /// Lists checkpoints of this host with the disk space each takes.
@@ -45,8 +48,9 @@ impl TenantStorage for LocalRuntime {
         limits: CheckpointLimits,
         instance: &InstanceId,
         operation: &OperationId,
+        flush_millis: Option<u32>,
     ) -> Result<CheckpointReceipt, TenantCheckpointFailure> {
-        self.checkpoint_for_tenant(instance, operation, tenant, limits)
+        self.checkpoint_for_tenant(instance, operation, tenant, limits, flush_millis)
     }
 
     fn kept(&self, of: CheckpointsOf<'_>) -> Result<Vec<KeptCheckpoint>, CheckpointFailure> {
@@ -68,14 +72,15 @@ pub(crate) fn capture_for<F: SandboxFacade + ?Sized>(
     limits: CheckpointLimits,
     instance: &InstanceId,
     operation: &OperationId,
+    flush_millis: Option<u32>,
 ) -> Result<CheckpointReceipt, TenantCheckpointFailure> {
     if let Some(checkpoints) = facade.tenant_storage() {
-        return checkpoints.capture_for(tenant, limits, instance, operation);
+        return checkpoints.capture_for(tenant, limits, instance, operation, flush_millis);
     }
     if limits != CheckpointLimits::default() {
         return Err(CheckpointFailure::Unsupported.into());
     }
-    Ok(facade.checkpoint(instance, operation)?)
+    Ok(facade.checkpoint(instance, operation, flush_millis)?)
 }
 
 /// Lists checkpoints of the facade's host, which one that keeps no account of them cannot.

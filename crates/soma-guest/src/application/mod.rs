@@ -2,6 +2,7 @@ mod command;
 mod filesystem;
 mod frame;
 mod guest;
+mod hold;
 mod host;
 mod operation;
 mod output;
@@ -19,6 +20,7 @@ pub use filesystem::{
     MAX_CHUNK_BYTES, MAX_ENTRIES, MAX_FILE_MODE, MAX_PATH_BYTES,
 };
 pub use guest::GuestMessage;
+pub use hold::{FlushOutcome, HoldOutcome, HoldRequest, ProgramHold};
 pub use host::HostMessage;
 pub use operation::OperationId;
 pub use output::{MAX_OUTPUT_CHUNK_BYTES, OutputChunk};

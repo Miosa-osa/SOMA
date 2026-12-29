@@ -4,6 +4,7 @@ use super::{
     LifecycleOutcome, OwnedVolume, VolumeBinding, VolumeBody, VolumeFailure, VolumeOperation,
     VolumeReport, outcomes::unsupported_suspension,
 };
+use soma_local::SuspensionFailure;
 
 /// Checkpoint publication, sealed Suspensions and the host daemon's durable data volumes.
 ///
@@ -56,7 +57,7 @@ pub trait SandboxStorage {
     fn suspend(
         &mut self,
         _request: &soma_local::SuspendRequest,
-    ) -> Result<soma_local::Suspended, soma_local::SuspensionFailure> {
+    ) -> Result<soma_local::Suspended, SuspensionFailure> {
         Err(unsupported_suspension())
     }
 
@@ -68,7 +69,7 @@ pub trait SandboxStorage {
     fn resume_suspension(
         &mut self,
         _request: &soma_local::ResumeRequest,
-    ) -> Result<LifecycleOutcome, soma_local::SuspensionFailure> {
+    ) -> Result<LifecycleOutcome, SuspensionFailure> {
         Err(unsupported_suspension())
     }
 
@@ -77,10 +78,7 @@ pub trait SandboxStorage {
     /// # Errors
     ///
     /// Returns the typed suspension failure; `Unknown` when none of that identity is held.
-    fn suspension_tenant(
-        &mut self,
-        _suspension_id: &str,
-    ) -> Result<String, soma_local::SuspensionFailure> {
+    fn suspension_tenant(&mut self, _suspension_id: &str) -> Result<String, SuspensionFailure> {
         Err(unsupported_suspension())
     }
 
@@ -92,9 +90,7 @@ pub trait SandboxStorage {
     /// # Errors
     ///
     /// Returns the typed suspension failure when they cannot be read.
-    fn suspension_holds(
-        &mut self,
-    ) -> Result<soma_local::InstanceHolds, soma_local::SuspensionFailure> {
+    fn suspension_holds(&mut self) -> Result<soma_local::InstanceHolds, SuspensionFailure> {
         Ok(soma_local::InstanceHolds::default())
     }
 
@@ -103,14 +99,12 @@ pub trait SandboxStorage {
     /// # Errors
     ///
     /// Returns the typed suspension failure.
-    fn discard_suspension(
-        &mut self,
-        _suspension_id: &str,
-    ) -> Result<(), soma_local::SuspensionFailure> {
+    fn discard_suspension(&mut self, _suspension_id: &str) -> Result<(), SuspensionFailure> {
         Err(unsupported_suspension())
     }
 
-    /// Captures a running sandbox for the supplied operation identity.
+    /// Captures a running sandbox for the supplied operation identity. With `_flush_millis` its
+    /// guest first gets that long to write its files; [`Self::checkpoint_guest`] says if it did.
     ///
     /// # Errors
     ///
@@ -119,6 +113,7 @@ pub trait SandboxStorage {
         &mut self,
         _instance: &soma::InstanceId,
         _operation: &soma::OperationId,
+        _flush_millis: Option<u32>,
     ) -> Result<soma_local::CheckpointReceipt, soma_local::CheckpointFailure> {
         Err(soma_local::CheckpointFailure::Unsupported)
     }
@@ -139,6 +134,11 @@ pub trait SandboxStorage {
         _instance: &soma::InstanceId,
     ) -> Result<Vec<soma_local::CheckpointReceipt>, soma_local::CheckpointFailure> {
         Err(soma_local::CheckpointFailure::Unsupported)
+    }
+
+    /// What a sandbox's guest did around a capture, as its host noted it.
+    fn checkpoint_guest(&self, _: &soma_local::CheckpointReceipt) -> soma::CheckpointGuest {
+        soma::CheckpointGuest::UNKNOWN
     }
 
     /// Keeps the tenant `owner` names for a sandbox beside each of its checkpoints that has none.

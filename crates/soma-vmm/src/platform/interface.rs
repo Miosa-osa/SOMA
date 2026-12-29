@@ -114,7 +114,10 @@ pub(crate) trait Platform: Send {
         &mut self,
         _job: crate::sandbox::CheckpointJob,
         _deadline: std::time::Duration,
-    ) -> Result<soma_kvm::snapshot::Digest, crate::sandbox::CheckpointJobError> {
+    ) -> Result<
+        (soma_kvm::snapshot::Digest, soma::CheckpointGuest),
+        crate::sandbox::CheckpointJobError,
+    > {
         Err(crate::sandbox::CheckpointJobError::CaptureRefused)
     }
 

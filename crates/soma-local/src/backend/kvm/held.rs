@@ -140,12 +140,15 @@ impl Held {
     pub(super) fn checkpoint(
         &mut self,
         job: soma_vmm::sandbox::CheckpointJob,
-    ) -> Result<soma_kvm::snapshot::Digest, crate::CheckpointFailure> {
+    ) -> Result<(soma_kvm::snapshot::Digest, soma::CheckpointGuest), crate::CheckpointFailure> {
         use soma_vmm::sandbox::CheckpointJobError;
         match self {
             Self::Resident(session) => session
                 .checkpoint(job, super::checkpoint::CHECKPOINT_CEILING)
-                .map(|manifest| soma_kvm::snapshot::Digest::of(&manifest.encode()))
+                .map(|(manifest, guest)| {
+                    let digest = soma_kvm::snapshot::Digest::of(&manifest.encode());
+                    (digest, guest)
+                })
                 .map_err(|error| match error {
                     CheckpointJobError::CaptureRefused => crate::CheckpointFailure::CaptureRefused,
                     CheckpointJobError::SourceUnconfirmed => crate::CheckpointFailure::Unconfirmed,

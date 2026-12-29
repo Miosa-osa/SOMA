@@ -49,7 +49,8 @@ The captured kernel's random generator is part of the memory every copy starts f
 The agent refreshes it first thing after it notices the lost control connection, and it can only do that once the vCPUs run, so the captured processes run beside it until then.
 Two copies of one checkpoint can draw the same values in that time, which was not measured.
 Nothing in the guest can close this alone, because the captured processes are already runnable when the machine starts.
-The choices are in [the pending decisions](README-pending-decisions.md).
+[ADR 0121](0121-hold-the-workload-around-a-checkpoint-and-write-its-files-on-request.md) closes it for a guest agent of API level 7: the processes are held before the capture and let go after the refresh.
+It stays for a checkpoint of an older agent.
 
 ## Same-Instance restore
 

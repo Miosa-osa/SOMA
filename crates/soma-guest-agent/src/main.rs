@@ -40,6 +40,8 @@ mod filesystem;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod held;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod hold;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod hotplug;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod identity;

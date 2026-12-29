@@ -2,7 +2,6 @@
 
 use serde::Serialize;
 use soma::InstanceId;
-use soma_local::CheckpointReceipt;
 
 use crate::{
     envelope::ApiError,
@@ -13,6 +12,8 @@ use crate::{
     route::Route,
     tenant::TenantId,
 };
+
+use super::guest::Taken;
 
 /// Keeps the recorded owner of each sandbox beside its checkpoints, which outlive the record.
 pub(in crate::handler) fn keep_owners<F: SandboxFacade + ?Sized>(facade: &F) {
@@ -84,7 +85,7 @@ pub(in crate::handler) fn own_again<F: SandboxFacade + ?Sized>(
 #[derive(Serialize)]
 struct Published<'a> {
     instance_id: &'a InstanceId,
-    checkpoints: Vec<CheckpointReceipt>,
+    checkpoints: Vec<Taken>,
 }
 
 /// Answers the receipt of every checkpoint the sandbox has published on this host.
@@ -99,7 +100,10 @@ pub(in crate::handler) fn list<F: SandboxFacade + ?Sized>(
 ) -> Result<Response, ApiError> {
     let checkpoints = facade
         .checkpoints(instance)
-        .map_err(super::refusal::listing)?;
+        .map_err(super::refusal::listing)?
+        .into_iter()
+        .map(|receipt| Taken::of(facade, receipt, false))
+        .collect();
     Ok(super::super::success(
         200,
         "sandbox.checkpoint.list",

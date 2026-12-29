@@ -43,6 +43,18 @@ impl HostControlIo for MemoryIo {
     fn commit_repair(&mut self, _deadline: Instant) -> Result<(), ()> {
         Ok(())
     }
+
+    fn await_input(&mut self, deadline: Instant) -> Result<bool, ()> {
+        if self.buffered.is_empty() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.incoming.recv_timeout(left) {
+                Ok(bytes) => self.buffered.extend(bytes),
+                Err(mpsc::RecvTimeoutError::Timeout) => return Ok(false),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(()),
+            }
+        }
+        Ok(true)
+    }
 }
 
 fn pair() -> (MemoryIo, MemoryIo) {
@@ -58,6 +70,18 @@ fn pair() -> (MemoryIo, MemoryIo) {
 
 /// A repaired session whose guest takes a shutdown as its very next request and acknowledges it.
 pub(in super::super) fn serving_a_shutdown() -> (RepairedHostControl<MemoryIo>, JoinHandle<()>) {
+    served_by(|guest| {
+        let deadline = Instant::now() + Duration::from_mins(1);
+        let (guest, request) = guest.next_request(deadline).expect("a next request");
+        assert!(matches!(request, GuestRequest::Shutdown { .. }));
+        guest.shutdown_ack(deadline).expect("acknowledged");
+    })
+}
+
+/// A repaired session whose guest does what `serve` says with every request after the repair.
+pub(in super::super) fn served_by(
+    serve: impl FnOnce(GuestControl<MemoryIo>) + Send + 'static,
+) -> (RepairedHostControl<MemoryIo>, JoinHandle<()>) {
     let network = LaunchNetwork::new(
         3,
         1,
@@ -86,10 +110,7 @@ pub(in super::super) fn serving_a_shutdown() -> (RepairedHostControl<MemoryIo>, 
     let guest = std::thread::spawn(move || {
         let guest = GuestControl::connect(guest, guest_io, deadline).expect("guest session");
         let (guest, _) = guest.next_request(deadline).expect("prepare");
-        let guest = guest.repair_complete(deadline).expect("repaired");
-        let (guest, request) = guest.next_request(deadline).expect("a next request");
-        assert!(matches!(request, GuestRequest::Shutdown { .. }));
-        guest.shutdown_ack(deadline).expect("acknowledged");
+        serve(guest.repair_complete(deadline).expect("repaired"));
     });
     let repaired = HostControl::connect(host, host_io)
         .expect("host session")
