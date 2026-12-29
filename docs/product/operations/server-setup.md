@@ -228,6 +228,7 @@ The file has to belong to root or to the user the service runs as, and its group
 Suspensions sealed under the key in either of the former places can still be resumed, and so can those sealed under a key whose file has other permissions.
 Set `SOMA_SUSPENSION_ENCRYPTED_MOUNT` to the name of a device mapping, such as `data` for `/dev/mapper/data`, to refuse suspensions and resumes while the store is not on it.
 Without it nothing checks the disk, and a suspension on a plain disk writes the guest's memory there in the clear before it is sealed.
+The store has to be on a permanent disk: in a state root in memory a reboot destroys every suspended sandbox, and the service writes a warning to its log at each suspension there.
 Start the service only after the host's clock is synchronised, because a clock that is far ahead expires Suspensions early.
 No Suspension is destroyed by the clock in the first ten minutes after a boot.
 After that an expired Suspension is kept for one more hour and is destroyed only when the clock still says then that it expired, so a clock that is set right within the hour costs nothing.

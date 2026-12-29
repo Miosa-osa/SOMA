@@ -1,7 +1,7 @@
 //! What has to hold before a machine is ended for its Suspension.
 
 use soma::{BackendFailureKind, ManagedFailure, TerminalStatus};
-use soma_hostd::HostProfileDigest;
+use soma_hostd::{HostProfileDigest, volume::placement::on_volatile_mount};
 
 use super::{
     SuspensionFailure,
@@ -21,7 +21,26 @@ impl Suspensions {
             .ready()
             .map_err(|error| SuspensionFailure::Store(describe(&error)))?;
         self.check_key_is_private()?;
+        if let Ok(mounts) = std::fs::read_to_string("/proc/self/mounts")
+            && let Some(warning) = self.lost_at_a_reboot(&mounts)
+        {
+            eprintln!("soma: {warning}");
+        }
         host_profile().map_err(|error| SuspensionFailure::Store(error.to_string()))
+    }
+
+    /// What the operator has to know of a store that is in memory by the mount table `mounts`.
+    ///
+    /// It is not refused: what is suspended there resumes for as long as the host stays up.
+    pub(super) fn lost_at_a_reboot(&self, mounts: &str) -> Option<String> {
+        let store = self.root.canonicalize().ok()?;
+        on_volatile_mount(mounts, &store).then(|| {
+            format!(
+                "the suspension store {} is in memory, so a reboot of this host destroys every \
+                 suspended sandbox; keep the state root on a disk",
+                store.display()
+            )
+        })
     }
 }
 

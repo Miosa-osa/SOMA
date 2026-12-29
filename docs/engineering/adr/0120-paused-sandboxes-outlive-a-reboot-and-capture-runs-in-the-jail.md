@@ -106,6 +106,7 @@ A pause whose copy could not be written, for example on a full disk, still succe
 - A pause, a resume and the destroy of a paused sandbox each sync one more small file on the checkpoint disk; the cost was not measured.
 - The Suspensions of [ADR 0034](0034-per-sandbox-state-and-suspension.md) are not changed: they lie whole in the state root, with their key, and are as permanent as it is.
   A host that uses them needs its state root on a disk.
+  Each suspension into a store on `tmpfs` or `ramfs` is named on the log, and is not refused, because it is sound for as long as the host stays up.
 - The record of a sandbox's tenant still lies in the state root and is gone after a reboot.
   `soma-api` writes it again when the tenant that is kept beside all of the sandbox's checkpoints names the sandbox, so that tenant can resume it, attach its volume and start it, and any other tenant still reads it as absent.
 
