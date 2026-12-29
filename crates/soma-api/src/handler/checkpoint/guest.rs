@@ -4,7 +4,11 @@ use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use soma::CheckpointGuest;
 use soma_local::CheckpointReceipt;
 
-use crate::facade::SandboxFacade;
+use crate::{facade::SandboxFacade, version::ApiVersion};
+
+/// The first API version whose callers are sent what a guest did around its checkpoint.
+/// Every other one is sent the receipt it knows, member for member.
+const GUEST_SINCE: ApiVersion = ApiVersion::new(1, 19);
 
 /// How long the guest may take to write its files before the capture; naming it asks for that.
 #[derive(Clone, Copy, Deserialize)]
@@ -46,7 +50,7 @@ impl Taken {
         receipt: CheckpointReceipt,
         asked: bool,
     ) -> Self {
-        let told = asked || crate::failure::answering::since_checkpoint_guest();
+        let told = asked || crate::failure::stated_since(GUEST_SINCE);
         let guest = told.then(|| facade.checkpoint_guest(&receipt));
         Self { receipt, guest }
     }

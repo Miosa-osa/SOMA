@@ -771,6 +771,11 @@ A write, `filesystem/chmod` and `filesystem/rename` have the same hour, because 
 A sandbox held by a machine host of an earlier build keeps the former limit of 10 seconds, for a write, a chmod and a rename too, until it is launched again.
 One that takes longer than its limit ends the sandbox, which then reads `stopped` with the reason `machine_lost` ([ADR 0090](../../engineering/adr/0090-keep-alive-required-preparation-and-prewarm-revision.md)).
 `filesystem/remove` leaves out a `/` or `/.` at the end of `path`, so `link/` removes the link and never what it names; before, a recursive remove of it emptied the directory the link named and answered `wrong_kind`.
+A filesystem call waits at most 25 seconds behind another operation of its sandbox, most often a command, when its request states `soma-api-version` 1.19 or later.
+It is then answered `429 turn_busy`, which is retryable: nothing was read or changed, and the same call may be sent again.
+A request that states an earlier version, or none, waits for as long as the operation takes, as before.
+On the public runner every `fs`, `files` and forwarded `filesystem` call has that bound: the first two are answered `429 SANDBOX_BUSY`, and a forwarded one `429 turn_busy`.
+The bound there is on the first of the guest operations a call is made of; a call of which one was served goes on, and an upload is given up in the same way before each of its transfers.
 A filesystem call that waits behind another operation of its sandbox when its caller closes the connection is given up and never carried out, so a save its caller gave up on does not land on a later one.
 Closing only the sending side of the connection counts as closing it while the call waits.
 On the public runner, cancelling the one request over HTTP/2 or HTTP/3 counts as closing the connection does.

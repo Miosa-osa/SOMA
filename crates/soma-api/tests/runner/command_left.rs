@@ -1,6 +1,10 @@
-//! Commands whose client went away while they waited for their sandbox.
+//! Commands whose client went away while they waited for their sandbox, and file calls that waited
+//! as long as one may.
 
-use std::{sync::atomic::Ordering, time::Duration};
+use std::{
+    sync::atomic::Ordering,
+    time::{Duration, Instant},
+};
 
 use crate::{
     clients::h2,
@@ -37,4 +41,56 @@ async fn a_command_whose_client_left_while_it_waited_never_runs() {
         .await;
         assert_eq!(engine.executes.load(Ordering::SeqCst), ran + 1, "{route}");
     }
+}
+
+/// A client with the usual limit of 30 seconds could not tell whether its save was made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_call_behind_a_long_command_is_told_to_retry_and_did_nothing() {
+    let (engine, address, id) = sandbox().await;
+    *engine.busy_from.lock().expect("busy") = Some(0);
+    let calls = [
+        (
+            "PUT",
+            "fs/raw?path=/tmp/a",
+            "contents",
+            r#""code":"SANDBOX_BUSY""#,
+        ),
+        (
+            "POST",
+            "fs/write",
+            r#"{"path":"/tmp/b","content":"new"}"#,
+            r#""code":"SANDBOX_BUSY""#,
+        ),
+        (
+            "GET",
+            "fs/download?path=/tmp/c",
+            "",
+            r#""code":"SANDBOX_BUSY""#,
+        ),
+        (
+            "POST",
+            "filesystem/write",
+            r#"{"path":"/tmp/d","content":"bmV3"}"#,
+            r#""code":"turn_busy""#,
+        ),
+    ];
+    let started = Instant::now();
+    let asked = calls.map(|(method, route, body, code)| {
+        let path = format!("/api/v1/sandboxes/{id}/{route}");
+        tokio::spawn(async move {
+            let answer = h2(address, method, &path, Some(TOKEN), body).await;
+            (route, code, answer, started.elapsed().as_secs())
+        })
+    });
+    for call in asked {
+        let answered = tokio::time::timeout(Duration::from_secs(60), call).await;
+        let (route, code, answer, waited) = answered.expect("an answer").expect("the call");
+        assert_eq!(answer.status, 429, "{route}: {}", answer.text);
+        assert!(answer.text.contains(code), "{route}: {}", answer.text);
+        assert!(answer.text.contains(r#""retryable":true"#), "{route}");
+        assert!((20..29).contains(&waited), "{route} waited {waited} s");
+    }
+    *engine.busy_from.lock().expect("busy") = None;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(engine.files.lock().expect("files").is_empty());
 }

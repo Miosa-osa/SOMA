@@ -58,3 +58,40 @@ No API version is needed for this: the only caller whose answer changes is one t
 
 Each fails when the caller is not handed on; the one for the machine host then waits longer than its test may take.
 Nothing was run on KVM, and no test covers the command of a create, or HTTP/3.
+
+## A file call that waits too long is answered busy
+
+A filesystem call waited behind a command for as long as the command ran.
+A client that waits 30 seconds, which many HTTP clients do, gave up on it and could not tell whether a write had been made.
+
+A filesystem call now waits 25 seconds for its sandbox and is then given up: nothing was sent, and the answer says so and that the call may be sent again.
+25 seconds is short of the usual limit of a client by enough for the answer to arrive, and by the second a request may wait for a worker.
+
+- The wait is one deadline over the Instance turn and the turn at the machine host.
+  `soma::FileCaller::waiting_at_most` takes a caller for gone once the time has passed, so the engine and the machine host's client need nothing new.
+- On the loopback listener the answer is the `429 turn_busy` that a machine that could not take a request already answers.
+  Only a request that states API 1.19 or later has the bound.
+  An earlier version, or none, waits as it did, because a client written for it may count on that.
+- The public runner has no version of this API to state, so all of its file calls have the bound.
+  They answer the `429 SANDBOX_BUSY` that a sandbox with too many calls already answers, and a forwarded `filesystem` call answers `429 turn_busy`.
+- Most runner calls are several guest operations.
+  The bound is on the first one that has to be served, so that a call refused as busy did nothing; a call that has begun goes on, and is given up when its client leaves.
+  An append counts its wait for the sandbox's other appends in its 25 seconds.
+  An upload has the bound at each transfer, because it fills a temporary file that is removed when it is given up, and keeps its shorter one of 15 seconds while its body arrives.
+- Commands and terminal calls have no such bound: a command is dropped when its caller leaves, and a terminal call states `turn_wait_ms`.
+- The command line and the MCP server wait as before.
+
+### Consequences
+
+- A client of the runner whose file call waited longer than 25 seconds behind a command is now refused with a retryable answer it already had to handle, and must send it again.
+- A client that tries again at once may wait another 25 seconds, and holds a worker while it does, within the share of its sandbox.
+- After a restart of the service during a command, the first call to that sandbox still waits up to two minutes for the machine host to say that the command is over (ADR 0117), whatever version it states.
+- A runner call that is caught between two of its guest operations by another caller's command can still wait longer than 25 seconds.
+
+### Evidence
+
+- `a_file_call_that_waited_as_long_as_it_may_is_answered_busy_and_never_sent` in `crates/soma/tests/durable_lifecycle/left_command.rs` covers the engine.
+- `crates/soma-api/tests/file_busy.rs` covers the answer and the time for a request that states 1.19, and that 1.18 and no version wait on.
+- `a_file_call_behind_a_long_command_is_told_to_retry_and_did_nothing` in `crates/soma-api/tests/runner/command_left.rs` covers an upload, a write, a download and a forwarded write on the runner over HTTP/2.
+
+All of them use fakes in place of a machine; nothing was run on KVM.

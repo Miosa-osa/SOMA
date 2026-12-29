@@ -20,14 +20,9 @@ use crate::{
 /// it has never seen is not an addition to a caller that matches on the old one.
 pub const IN_PROGRESS_SINCE: ApiVersion = ApiVersion::new(1, 18);
 
-/// The first API version whose callers are sent what a guest did around its checkpoint
-/// (ADR 0121). Every other one is sent the receipt it knows, member for member.
-const CHECKPOINT_GUEST_SINCE: ApiVersion = ApiVersion::new(1, 19);
-
 thread_local! {
-    /// The version the request this thread is answering states.
-    /// None outside a request: nothing there stated a version, so nothing there is sent a
-    /// code that only a stated version asks for.
+    /// The version the request this thread is answering states. None outside a request: nothing
+    /// there is sent a code that only a stated version asks for.
     static STATED: Cell<Option<ApiVersion>> = const { Cell::new(None) };
 }
 
@@ -61,37 +56,40 @@ impl Drop for Answering {
     }
 }
 
-/// Whether the request being answered on this thread stated a version that knows the codes
-/// [`IN_PROGRESS_SINCE`] lists.
-pub(super) fn since_in_progress() -> bool {
-    states(IN_PROGRESS_SINCE)
-}
-
-/// Whether the request being answered on this thread is sent [`CHECKPOINT_GUEST_SINCE`]'s note.
-pub(crate) fn since_checkpoint_guest() -> bool {
-    states(CHECKPOINT_GUEST_SINCE)
-}
-
-fn states(version: ApiVersion) -> bool {
+/// Whether the request being answered on this thread stated `version` or a later one.
+pub(crate) fn stated_since(version: ApiVersion) -> bool {
     STATED.get().is_some_and(|stated| stated >= version)
 }
 
-/// The refusal of an operation the sandbox's machine could not take now, to a caller that knows
-/// it. Every other one is answered as for a host that did not answer.
+/// Whether the request being answered stated [`IN_PROGRESS_SINCE`] or a later version, and so
+/// is sent the codes that version gave to conditions an earlier one answered otherwise.
+///
+/// Outside a request nothing stated a version, so this is false there.
+#[must_use]
+pub fn named_codes_known() -> bool {
+    stated_since(IN_PROGRESS_SINCE)
+}
+
+/// The refusal of an operation the sandbox's machine could not take now.
 ///
 /// The machine host served other requests for the whole wait, or could not be reached for a
 /// reason of this process's own, or hung up before it listened. The message says only what holds
 /// for all of them: nothing was done, so sending the request again cannot do anything twice.
+pub(crate) const TURN_BUSY: ApiError = ApiError::new(
+    429,
+    "turn_busy",
+    "the sandbox's machine could not take the request now; nothing was done, retry",
+    true,
+);
+
+/// [`TURN_BUSY`] to a caller that knows it. Every other one is answered as for a host that did not
+/// answer.
 pub(super) fn machine_busy() -> ApiError {
-    if !since_in_progress() {
-        return super::backend_error(soma::BackendFailureKind::Unavailable);
+    if named_codes_known() {
+        TURN_BUSY
+    } else {
+        super::backend_error(soma::BackendFailureKind::Unavailable)
     }
-    ApiError::new(
-        429,
-        "turn_busy",
-        "the sandbox's machine could not take the request now; nothing was done, retry",
-        true,
-    )
 }
 
 /// The refusal of a restore, a fork or a destroy that the host's volume store was too busy for,

@@ -1,4 +1,4 @@
-//! Commands whose caller went away.
+//! Commands whose caller went away, and file calls that wait for a while only.
 
 use std::{
     sync::{
@@ -9,7 +9,10 @@ use std::{
     time::Duration,
 };
 
-use soma::{BackendFailureKind, Engine, FileCaller, ManagedFailure, MemoryStateStore};
+use soma::{
+    BackendFailureKind, Engine, FileCaller, FileMachineRequest, FileOperation, ManagedFailure,
+    MemoryStateStore,
+};
 
 use crate::{
     fixtures::{execute_request, instance, launch_request, operation},
@@ -63,4 +66,51 @@ fn a_command_whose_caller_left_while_it_waited_never_runs_and_a_started_one_runs
     let calls = calls.lock().expect("call log poisoned").clone();
     assert_eq!(calls.iter().filter(|call| **call == "execute").count(), 2);
     assert!(!calls.contains(&"cleanup"), "{calls:?}");
+}
+
+/// A client gave up on a read or a write behind a longer command without knowing what became of it.
+#[test]
+fn a_file_call_that_waited_as_long_as_it_may_is_answered_busy_and_never_sent() {
+    let (backend, calls) = TestBackend::new(Mode::Happy);
+    let (backend, gate) = backend.with_execute_gate();
+    let store = MemoryStateStore::new();
+    let mut engine = Engine::with_state_store(backend.clone(), store.clone());
+    engine
+        .launch_machine(launch_request(operation('1'), instance()))
+        .expect("launch");
+    let mut save = |digit| {
+        let write = FileOperation::Write {
+            path: b"/workspace/a".to_vec(),
+            bytes: b"new".to_vec(),
+        };
+        let caller = FileCaller::waiting_at_most(None, Duration::from_millis(400));
+        let save = FileMachineRequest::new(operation(digit), instance(), write);
+        engine.file_machine(save.asked_by(Some(caller)))
+    };
+    let command = {
+        let (backend, store) = (backend.clone(), store.clone());
+        thread::spawn(move || {
+            Engine::with_state_store(backend, store)
+                .execute_machine(execute_request(operation('4'), instance()))
+        })
+    };
+    gate.wait_until_started();
+    // The gate opens in the end either way, so that a call that waits on is seen here.
+    let opener = {
+        let gate = gate.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_secs(5));
+            gate.release();
+        })
+    };
+
+    assert_eq!(
+        save('6').expect_err("the command is still running"),
+        ManagedFailure::Backend(BackendFailureKind::MachineBusy)
+    );
+    assert!(!calls.lock().expect("calls").contains(&"file"));
+
+    opener.join().expect("joins");
+    command.join().expect("joins").expect("the command");
+    save('7').expect("the same save is served afterwards");
 }

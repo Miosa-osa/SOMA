@@ -137,6 +137,12 @@ impl SandboxFacade for FakeFacade {
         if let Some(running) = self.command_running.take() {
             running(request.caller());
         }
+        // As the engine gives up a call that had to wait.
+        if request.caller().is_some_and(soma::FileCaller::is_gone) {
+            return Err(ManagedFailure::Backend(
+                soma::BackendFailureKind::MachineBusy,
+            ));
+        }
         let operation = request.operation().clone();
         let answer = answer_for(&mut self.files, &operation);
         Ok(FileOutcome {

@@ -84,6 +84,8 @@ impl Runner {
         let request_is_here = Arc::new(());
         let backend = backend.asked_by(&request_is_here);
         request.caller = backend.caller().cloned();
+        // The runner's callers state no version of this API.
+        request.bounds_file_wait = true;
         let resizing = method == Method::Patch && suffix == "/resources";
         let note = resizing.then(|| self.note(EntryKind::Resize, principal, &id));
         match self.served(&backend, request, note.flatten()).await {

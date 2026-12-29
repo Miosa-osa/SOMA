@@ -7,16 +7,8 @@ use crate::envelope::ApiError;
 
 pub(crate) mod answering;
 
-pub use answering::{Answering, IN_PROGRESS_SINCE};
-
-/// Whether the request being answered stated [`IN_PROGRESS_SINCE`] or a later version, and so
-/// is sent the codes that version gave to conditions an earlier one answered otherwise.
-///
-/// Outside a request nothing stated a version, so this is false there.
-#[must_use]
-pub fn named_codes_known() -> bool {
-    answering::since_in_progress()
-}
+pub use answering::{Answering, IN_PROGRESS_SINCE, named_codes_known};
+pub(crate) use answering::{TURN_BUSY, stated_since};
 
 /// Translates a facade managed failure into an HTTP refusal.
 ///
@@ -273,7 +265,7 @@ fn state_error(kind: ManagedStateError) -> ApiError {
         // was left unfinished. That is neither absence nor a settled refusal, so it has its own
         // code and is retryable; a caller that reads it as final would release a sandbox that
         // is about to exist. A destroy is what ends a launch nothing will finish (ADR 0091).
-        ManagedStateError::RecoveryRequired if answering::since_in_progress() => ApiError::new(
+        ManagedStateError::RecoveryRequired if named_codes_known() => ApiError::new(
             409,
             "operation_in_progress",
             "the sandbox is between states: a launch, a command or a teardown has not finished; \

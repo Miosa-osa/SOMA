@@ -1,6 +1,10 @@
 //! Whether whoever asked for a filesystem operation or a command is still there to be answered.
 
-use std::{fmt, sync::Arc};
+use std::{
+    fmt,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 /// Tells whether the caller of one filesystem operation or one command has gone away.
 ///
@@ -18,6 +22,16 @@ impl FileCaller {
     #[must_use]
     pub fn new(gone: impl Fn() -> bool + Send + Sync + 'static) -> Self {
         Self(Arc::new(gone))
+    }
+
+    /// `caller`, or one that never leaves, taken for gone also once `wait` from now has passed.
+    ///
+    /// An operation asked by it that still waits then is given up as one of a busy machine, so that
+    /// its caller can be told so instead of running out of patience itself.
+    #[must_use]
+    pub fn waiting_at_most(caller: Option<Self>, wait: Duration) -> Self {
+        let asked = Instant::now();
+        Self::new(move || asked.elapsed() >= wait || caller.as_ref().is_some_and(Self::is_gone))
     }
 
     #[must_use]

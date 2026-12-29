@@ -48,6 +48,9 @@ pub struct Request {
     /// Who to ask whether the client is still there, while a file call or a command waits
     /// its turn.
     pub(crate) caller: Option<soma::FileCaller>,
+    /// Whether a file call is answered as busy once it has waited
+    /// [`FILE_TURN_WAIT`](crate::filesystem::FILE_TURN_WAIT), whatever version the request states.
+    pub(crate) bounds_file_wait: bool,
 }
 
 impl Request {
@@ -69,6 +72,7 @@ impl Request {
             body,
             http11: true,
             caller: None,
+            bounds_file_wait: false,
         }
     }
 
@@ -129,14 +133,9 @@ impl Request {
         let line = read_line(reader, MAX_REQUEST_LINE_BYTES)?;
         let (method, path, http11) = request_line(&line)?;
         let headers = read_headers(reader)?;
-        Ok(Self {
-            method,
-            path,
-            headers,
-            body: Vec::new(),
-            http11,
-            caller: None,
-        })
+        let mut request = Self::from_parts(method, path, headers, Vec::new());
+        request.http11 = http11;
+        Ok(request)
     }
 
     /// Reads the bounded body announced by the headers [`Self::read_head_from`] read.
