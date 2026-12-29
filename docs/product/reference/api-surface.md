@@ -666,6 +666,10 @@ A fork that fails removes that volume once its machine is gone.
 The volume stays, and its tenant can destroy it, when the machine is not proven gone, when the process that holds the machine was killed, or when the sandbox already ran and its launch was then undone.
 A copy whose fork was cut off can still be under way after the fork has failed, and a destroy or a read of it is answered `409 VolumeBusy` until it has ended.
 An attach by another tenant answers `409 VolumeBusy`.
+An attach may name a larger `size_class_gib` than the volume has; it is accepted, and the volume keeps its size, because a volume is never resized.
+From 1.19 the answers of an attach and of `GET /v1/volumes/{volume}` carry `result.size_class_gib`, the size the volume has ([ADR 0118](../../engineering/adr/0118-waiting-requests-that-end-and-answers-that-say-what-happened.md)).
+An attach whose volume the host then does not describe is still answered `200` and leaves the field out, and a read tells it later.
+A request that states an earlier version or none is not sent the field.
 An attach, a detach, a destroy or a read of a volume waits while that volume is checked, and not while another one is ([ADR 0053](../../engineering/adr/0053-durable-data-volume.md)).
 An attach that creates a volume also waits while the host creates another one, so that each is admitted on the free space the one before it left.
 An attach and a destroy of one volume are also served one at a time, whichever service on the host receives them, so a repeat waits for the request before it.

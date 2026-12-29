@@ -130,3 +130,26 @@ The same resume, sent again under its own `operation_id`, now returns the sandbo
 - `crates/soma-api/tests/resume_repeat.rs` covers the answer, the four cases that still read `404`, and the repeat that takes up a launch.
 
 Nothing was run on KVM.
+
+## An attach says how large the volume is
+
+The owner of a volume may name a larger class than the volume has, because a control plane that claims a volume back after a reboot does not know its size.
+The volume keeps its size, and the answer did not say so.
+A caller that recorded what it had asked for learned of the difference only later, when a detach and attach on the running sandbox was refused for the size.
+
+The answer to an attach now carries `size_class_gib`, the size of the volume as the host has it.
+
+- The frame `soma-hostd` answers an attach with has a fixed length and no room for the size.
+  A longer one would be unreadable to a service that is not restarted together with the daemon.
+  The service therefore reads the volume with the request that already exists, while it still holds the volume against any other change, and nothing on the daemon's socket changes.
+- A read that fails does not undo the attach.
+  The answer then leaves the field out rather than repeating what was asked.
+- `GET /v1/volumes/{volume}` carries the field too, for a caller that lost the answer.
+- Both carry it only to a request that states API 1.19 or later.
+
+### Evidence
+
+- `an_attach_says_how_large_the_volume_is_and_not_what_was_asked` in `crates/soma-api/tests/volume_size.rs` covers the answer with a facade in place of the daemon.
+- `the_owner_claims_its_volume_back_with_a_larger_class_and_can_start` in `crates/soma-hostd` already covers that the volume keeps its size.
+
+Nothing was run against a running daemon.
