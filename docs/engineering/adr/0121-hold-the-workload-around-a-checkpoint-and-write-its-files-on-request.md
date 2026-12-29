@@ -75,6 +75,12 @@ The files are written before the hold and not during it, so that the workload do
 What a program writes between the two is in the captured memory and may be missing from the disk.
 A program that must have everything on the disk finishes its own writes before the checkpoint is asked for.
 
+`written` says that the disks took everything.
+The guest asks the private head itself, through a descriptor it opened at boot, because the `OverlayFS` root composed over the head does not pass on that a write was refused.
+A head that turned read-only after an error counts as failed.
+Linux reports a refused write once and then treats the data as written, so after one the agent answers `failed` for as long as that disk stays mounted.
+That also holds for a file that was deleted or written again since, which the agent cannot know.
+
 The outcome never refuses the capture.
 A caller that needs the files on the disk reads `flush` and discards a checkpoint that does not say `written`.
 
@@ -133,6 +139,6 @@ It needs a new Generation, so each image takes it up when it is built again, and
 
 ## Verification
 
-Unit tests cover the messages, the order of hold, capture and release, a late answer, an older guest, a refused capture, stopping programs that fork, an already stopped group, a file system that does not answer, the note, and both API routes.
+Unit tests cover the messages, the order of hold, capture and release, a late answer, an older guest, a refused capture, stopping programs that fork, an already stopped group, a file system that does not answer or once refused a write, the note, and both API routes.
 No test here ran on KVM.
-Still to be shown on a KVM host with a Generation built with this agent: that the kernel stops and starts real programs and containers, how long `stopped_ms` is, that two forks of one checkpoint draw different values from their first instruction on, and that written files are on the disk.
+Still to be shown on a KVM host with a Generation built with this agent: that the kernel stops and starts real programs and containers, how long `stopped_ms` is, that two forks of one checkpoint draw different values from their first instruction on, that written files are on the disk, and that a disk which refuses a write makes the answer `failed`.

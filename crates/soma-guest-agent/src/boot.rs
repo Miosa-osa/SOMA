@@ -31,6 +31,7 @@ mod volume;
 
 pub use self::{
     declared::Declared,
+    upper::head,
     volume::{VOLUME_MOUNT, Workspace},
 };
 

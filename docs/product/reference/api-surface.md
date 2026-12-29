@@ -355,6 +355,7 @@ Each entry of `GET /v1/sandboxes/{instance}/checkpoints` carries it for a reques
 - `programs` is `frozen` when every program stood still, `incomplete` when not all were seen to in time, `unsupported` for a guest agent that cannot do it, `no_answer` for a guest that did not answer in time, and `unknown` for a checkpoint without a note.
 - `stopped_ms` is how long the programs of the running sandbox stood still, and is absent when they were not held or the guest did not confirm the release in time.
 - `flush` is `not_requested`, `written`, `timed_out`, `failed`, `unsupported`, `no_answer` or `unknown`.
+  Once a disk has refused a write, every later answer is `failed` for as long as that disk stays mounted, because the data may still be missing on it.
 
 A slow or silent guest delays the answer by no more than about a minute and a half beyond `flush_timeout_ms`, and never refuses the checkpoint.
 Sending the same `operation_id` again answers the checkpoint that was taken and its note, and writes nothing.

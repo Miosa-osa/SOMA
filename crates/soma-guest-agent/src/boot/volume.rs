@@ -94,7 +94,9 @@ fn mount_ext4() -> Result<(), BootFailure> {
     .map_err(|errno| BootFailure {
         step: BootStep::VolumeMount,
         errno: errno.0,
-    })
+    })?;
+    crate::hold::volume_mounted();
+    Ok(())
 }
 
 /// Binds one persistent path from the volume onto the composed root.
