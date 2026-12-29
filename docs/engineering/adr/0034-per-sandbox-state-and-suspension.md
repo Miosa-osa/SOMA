@@ -349,9 +349,15 @@ Where this cut differs from the decision and the gates below, stated so nobody r
   A sweep as a runtime opens destroys nothing by the clock while the Host has been up for less than ten minutes, because the clock may not be set yet, and leaves it to the next sweep.
   A resume of an expired Suspension is refused and leaves it to the sweep, so one refused under a wrong clock can be resumed once the clock is right.
   As first built a Host that started with its clock far ahead destroyed Suspensions that had not expired, as soon as a runtime opened.
-  A clock that is still wrong after those ten minutes, or that jumps ahead later, is believed: one that is never synchronised must still expire.
+  After those ten minutes, a sweep that finds a Suspension expired notes that durably and destroys nothing.
+  A later sweep destroys it once the Host has been up for one more hour and the clock still says that it expired; when the clock says otherwise the note is removed and the Suspension can be resumed again.
+  The owner decided this grace on 2026-12-29, because what a wrong clock destroyed never came back.
+  The hour is counted by the uptime of the Host and not by its clock, so a reboot begins it again and a restart of the service does not.
+  In that hour the Suspension also holds its Generation from being pruned, because a corrected clock makes it one that can be resumed.
+  `SOMA_SUSPENSION_EXPIRY_GRACE` set to `0`, `off` or `false` turns the grace off; an earlier build ignores the notes and destroys at once.
+  A clock that is wrong for longer than that is believed: one that is never synchronised must still expire.
   A Host whose clock can be wrong for longer starts the service only once it is synchronised, for example after `time-sync.target` with a unit enabled that waits for it.
-  `a_host_that_just_started_destroys_nothing_by_its_clock` covers this over ordinary directories.
+  `a_host_that_just_started_destroys_nothing_by_its_clock`, `an_expired_suspension_is_kept_for_one_hour_and_goes_only_if_it_is_expired_then` and `the_hour_begins_again_after_a_reboot_and_not_after_a_restart_of_the_service` cover this over ordinary directories.
 - `the_host_key_lies_outside_the_store_and_one_that_lay_inside_still_opens_its_own`, `only_a_host_that_requires_an_encrypted_disk_refuses_another`, `a_key_file_inside_the_store_is_refused_before_a_machine_is_ended`, `an_entry_that_cannot_be_removed_keeps_no_other_from_going`, `a_sweep_finishes_a_destruction_that_got_as_far_as_the_key` and `a_destruction_that_could_not_be_synced_is_not_answered` cover these rules over ordinary directories; none was run on a KVM host or on an encrypted disk.
 - `a_full_disk_during_a_resume_keeps_the_suspension` writes the plaintext to `/dev/full`, `a_head_is_counted_by_what_it_holds_and_not_by_its_size` measures a sparse 10 GiB file, and `a_machine_the_disk_has_no_room_for_is_refused_and_runs_on` has a test backend report the shortage; none of these rules was run on a KVM host.
 - Expiry is checked when a Suspension is opened and by a sweep that is no durable operation; there is no store ceiling at admission beyond the check of free room, and nothing is reserved; the one-hour gap run and the secret-redelivery gate have not been run.

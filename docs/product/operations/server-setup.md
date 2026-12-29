@@ -225,7 +225,11 @@ Suspensions sealed under the key in either of the former places can still be res
 Set `SOMA_SUSPENSION_ENCRYPTED_MOUNT` to the name of a device mapping, such as `data` for `/dev/mapper/data`, to refuse suspensions and resumes while the store is not on it.
 Without it nothing checks the disk, and a suspension on a plain disk writes the guest's memory there in the clear before it is sealed.
 Start the service only after the host's clock is synchronised, because a clock that is far ahead expires Suspensions early.
-No Suspension is destroyed by the clock in the first ten minutes after a boot; after that the clock is believed, right or wrong.
+No Suspension is destroyed by the clock in the first ten minutes after a boot.
+After that an expired Suspension is kept for one more hour and is destroyed only when the clock still says then that it expired, so a clock that is set right within the hour costs nothing.
+In that hour it cannot be resumed while the clock says that it expired, it still takes its room on the disk, and it still keeps its Generation from being pruned.
+The hour begins at the first sweep that finds it expired, which runs every ten minutes, and begins again after a reboot of the host.
+Set `SOMA_SUSPENSION_EXPIRY_GRACE` to `0`, `off` or `false` for the service to have expired Suspensions destroyed at the next sweep instead.
 The deadlines of running sandboxes do not depend on that: a restart of the service on the same boot counts the time that has passed, whatever the wall clock was set to.
 The exception is a sandbox whose lifetime entry an earlier build wrote: its deadlines follow the wall clock until its timeout is next set, which writes the entry again.
 A restart does not write it again, so do not set the clock, whether the service runs or not, until every such sandbox has ended or had its timeout set under the new build.

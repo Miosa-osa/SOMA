@@ -17,6 +17,7 @@ use super::{
     profile::host_profile,
     store::{Kept, Suspensions, create_private, now_unix},
 };
+use sweep::up;
 
 /// Seals three small members as `byte`'s Suspension, the way a suspended Instance's are.
 fn sealed(root: &Path, byte: u8, expires_unix: u64) -> SuspensionId {
@@ -134,7 +135,7 @@ fn a_mark_remembers_that_its_resume_was_sent_again_over_an_unsettled_attempt() {
 /// The suspended Instance's record names nothing, so a prune removed the Generation its resume
 /// launches again.
 #[test]
-fn a_suspension_holds_its_generation_until_it_expires() {
+fn a_suspension_holds_its_generation_until_its_hour_after_the_expiry_is_over() {
     let root = tempfile::tempdir().expect("root");
     let suspensions = Suspensions::at(root.path());
     assert_eq!(
@@ -142,11 +143,18 @@ fn a_suspension_holds_its_generation_until_it_expires() {
         crate::InstanceHolds::default()
     );
     let live = sealed(root.path(), 1, now_unix() + 600);
-    let _expired = sealed(root.path(), 2, 2);
+    let expired = sealed(root.path(), 2, 2);
     let named = |id: SuspensionId| InstanceId::new(id.hex()).expect("identity");
     let generation = soma::GenerationId::new(format!("sha256:{}", "07".repeat(32)));
-    let holds = suspensions.generation_holds().expect("read");
-    assert_eq!(holds.held, [(named(live), generation.expect("generation"))]);
+    let generation = generation.expect("generation");
+    let mut held = suspensions.generation_holds().expect("read").held;
+    held.sort();
+    let both = [live, expired].map(|id| (named(id), generation.clone()));
+    assert_eq!(held, both, "a clock that is set right resumes both");
+    suspensions.sweep(Some(&up(20)));
+    let holds = suspensions.generation_holds_at(Some(&up(80)));
+    let holds = holds.expect("read");
+    assert_eq!(holds.held, [(named(live), generation)]);
     assert!(holds.unattributed.is_empty());
 
     // One being sealed, and one whose header is damaged or gone, may need any of them.
@@ -156,7 +164,8 @@ fn a_suspension_holds_its_generation_until_it_expires() {
     fs::write(suspensions.root.join(damaged.hex()).join("header"), b"x").expect("damaged");
     let headless = SuspensionId::new([5; 16]).expect("identity");
     fs::create_dir_all(suspensions.root.join(headless.hex())).expect("directory");
-    let holds = suspensions.generation_holds().expect("read");
+    let holds = suspensions.generation_holds_at(Some(&up(80)));
+    let holds = holds.expect("read");
     assert_eq!(holds.held.len(), 1);
     assert_eq!(holds.unattributed, [sealing, damaged, headless].map(named));
 
@@ -207,7 +216,8 @@ fn a_sweep_removes_what_nobody_holds_and_leaves_what_is_in_use() {
         fs::write(directory.join("memory.raw"), b"guest memory").expect("member");
     }
 
-    suspensions.sweep();
+    suspensions.sweep(Some(&up(20)));
+    suspensions.sweep(Some(&up(80)));
 
     for gone in [&staging, &abandoned, &partial] {
         assert!(!gone.exists(), "{}", gone.display());
@@ -231,7 +241,7 @@ fn a_sweep_destroys_nothing_it_could_not_look_up() {
     // A link to itself is a path every lookup fails on.
     std::os::unix::fs::symlink(&sealed, &sealed).expect("unreadable");
 
-    suspensions.sweep();
+    suspensions.sweep(Some(&up(20)));
 
     fs::remove_file(&sealed).expect("the link is still there");
     fs::rename(&away, &sealed).expect("back");
@@ -250,7 +260,7 @@ fn a_sweep_finishes_a_destruction_that_was_interrupted() {
     let directory = suspensions.root.join(id.hex());
     fs::remove_file(directory.join("header")).expect("interrupted");
 
-    suspensions.sweep();
+    suspensions.sweep(Some(&up(20)));
 
     assert!(!directory.exists());
     let keys = suspensions.root.join("records").join("keys");

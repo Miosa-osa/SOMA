@@ -2,7 +2,18 @@
 
 use std::time::Duration;
 
-use super::*;
+use super::{
+    super::{grace::Moment, host_key::Stated},
+    *,
+};
+
+/// This host, `minutes` after it started.
+pub(super) fn up(minutes: u64) -> Moment {
+    Moment {
+        boot: "this boot".to_owned(),
+        uptime: Duration::from_mins(minutes),
+    }
+}
 
 /// The first failure ended its step, on every pass, so whatever was listed after it stayed.
 #[test]
@@ -39,7 +50,8 @@ fn an_entry_that_cannot_be_removed_keeps_no_other_from_going() {
         fs::write(path.join("memory.raw"), b"guest memory").expect("memory");
     }
 
-    suspensions.sweep();
+    suspensions.sweep(Some(&up(20)));
+    suspensions.sweep(Some(&up(80)));
 
     assert!(key.exists() && partial(5).exists());
     for id in &ids[1..] {
@@ -61,7 +73,7 @@ fn a_sweep_finishes_a_destruction_that_got_as_far_as_the_key() {
     fs::remove_dir_all(keys.join(id.hex())).expect("interrupted");
     suspensions.header(&id.hex()).expect("still named");
 
-    suspensions.sweep();
+    suspensions.sweep(Some(&up(20)));
 
     assert!(!suspensions.root.join(id.hex()).exists());
     assert!(!suspensions.kept_path(id).exists());
@@ -78,7 +90,7 @@ fn a_host_that_just_started_destroys_nothing_by_its_clock() {
     let keys = suspensions.root.join("records").join("keys");
     fs::remove_dir_all(keys.join(interrupted.hex())).expect("interrupted");
 
-    suspensions.sweep_on_open(Duration::from_mins(1));
+    suspensions.sweep_on_open(Some(&up(1)));
     let request = resume(id, 'a');
     let claim = suspensions.claim_for(&request).expect("the resume");
     assert!(matches!(
@@ -92,6 +104,83 @@ fn a_host_that_just_started_destroys_nothing_by_its_clock() {
     assert!(!suspensions.holds(interrupted).expect("looked up"));
 
     // A clock that is never set is believed in the end.
-    suspensions.sweep_on_open(Duration::from_mins(10));
+    suspensions.sweep_on_open(Some(&up(10)));
+    suspensions.sweep_on_open(Some(&up(70)));
+    assert!(!suspensions.holds(id).expect("looked up"));
+}
+
+/// Seals `byte`'s Suspension again under another expiry, which is what it is to set the clock.
+fn sealed_anew(root: &Path, byte: u8, expires_unix: u64) {
+    let suspensions = Suspensions::at(root);
+    let id = SuspensionId::new([byte; 16]).expect("identity");
+    fs::remove_dir_all(suspensions.root.join(id.hex())).expect("the earlier one");
+    sealed(root, byte, expires_unix);
+}
+
+/// A clock that ran ahead destroyed at once what had not expired. It is kept for an hour, in
+/// which no resume gets it, and goes only when the clock still says so after that.
+#[test]
+fn an_expired_suspension_is_kept_for_one_hour_and_goes_only_if_it_is_expired_then() {
+    let root = tempfile::tempdir().expect("root");
+    let suspensions = Suspensions::at(root.path());
+    let (stays_expired, set_right) = (sealed(root.path(), 1, 2), sealed(root.path(), 2, 2));
+    let holds = |id| suspensions.holds(id).expect("looked up");
+    let request = resume(stays_expired, 'a');
+    let refused = || {
+        let claim = suspensions.claim_for(&request).expect("the resume");
+        matches!(
+            suspensions.open(&claim, &request),
+            Err(SuspensionFailure::Expired)
+        )
+    };
+
+    suspensions.sweep(Some(&up(20)));
+    suspensions.sweep(Some(&up(79)));
+    assert!(holds(stays_expired) && holds(set_right) && refused());
+
+    sealed_anew(root.path(), 2, now_unix() + 600);
+    suspensions.sweep(Some(&up(80)));
+    assert!(!holds(stays_expired));
+    assert!(!suspensions.expired_path(stays_expired).exists());
+    let request = resume(set_right, 'b');
+    let claim = suspensions.claim_for(&request).expect("the resume");
+    suspensions.open(&claim, &request).expect("opened");
+    drop(claim);
+
+    // Its hour begins anew when it does expire.
+    sealed_anew(root.path(), 2, 2);
+    suspensions.sweep(Some(&up(90)));
+    assert!(holds(set_right));
+}
+
+/// How long the host was down is known only to the clock that may be wrong, and a host that does
+/// not say how long it is up cannot tell that the hour is over.
+#[test]
+fn the_hour_begins_again_after_a_reboot_and_not_after_a_restart_of_the_service() {
+    let root = tempfile::tempdir().expect("root");
+    let id = sealed(root.path(), 1, 2);
+    let holds = || Suspensions::at(root.path()).holds(id).expect("looked up");
+    let rebooted = |minutes| Moment {
+        boot: "the next boot".to_owned(),
+        ..up(minutes)
+    };
+
+    Suspensions::at(root.path()).sweep(Some(&up(20)));
+    for now in [None, Some(rebooted(90)), Some(rebooted(149))] {
+        Suspensions::at(root.path()).sweep(now.as_ref());
+        assert!(holds(), "{now:?}");
+    }
+    Suspensions::at(root.path()).sweep(Some(&rebooted(150)));
+    assert!(!holds());
+}
+
+#[test]
+fn a_host_that_keeps_nothing_expired_destroys_it_at_the_first_sweep() {
+    let root = tempfile::tempdir().expect("root");
+    let id = sealed(root.path(), 1, 2);
+    let suspensions = Suspensions::stated(root.path(), Stated::default());
+
+    suspensions.sweep(Some(&up(20)));
+
     assert!(!suspensions.holds(id).expect("looked up"));
 }

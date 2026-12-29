@@ -16,6 +16,8 @@ use soma::{
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod custody;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod grace;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod holds;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod host_key;

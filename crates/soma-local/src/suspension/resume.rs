@@ -29,7 +29,9 @@ impl Suspensions {
         // Read under the claim: the holder before this one may have resumed it.
         let (id, header) = self.header(&claim.id.hex())?;
         // Left to the sweep, which knows when the host's clock can be believed.
-        if header.expired_at(now_unix()) {
+        // Read once: the store destroys what is expired by the time it is told.
+        let now = now_unix();
+        if header.expired_at(now) {
             return Err(SuspensionFailure::Expired);
         }
         let store = self.store();
@@ -54,7 +56,7 @@ impl Suspensions {
             .map_err(|error| SuspensionFailure::Store(error.to_string()))?;
         let directory = plaintext.path();
         let opened = store
-            .open(id, now_unix(), directory)
+            .open(id, now, directory)
             .map_err(|error| match error {
                 StoreError::Expired => SuspensionFailure::Expired,
                 StoreError::Missing => SuspensionFailure::Unknown,
@@ -67,12 +69,7 @@ impl Suspensions {
                 )
                 .map_err(|error| SuspensionFailure::Store(error.to_string()))
             });
-        if let Err(failure) = opened {
-            if matches!(failure, SuspensionFailure::Expired) {
-                let _ignored = fs::remove_file(self.kept_path(id));
-            }
-            return Err(failure);
-        }
+        opened?;
         Ok(Opened {
             id,
             plaintext,

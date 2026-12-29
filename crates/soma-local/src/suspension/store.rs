@@ -146,10 +146,11 @@ impl Suspensions {
         Ok(())
     }
 
-    /// Removes the key, the members and then the sidecar, by which a sweep finds an unfinished
-    /// removal.
+    /// Removes the key, the members, what was noted of its expiry and then the sidecar, by which a
+    /// sweep finds an unfinished removal.
     pub(super) fn remove(&self, id: SuspensionId) -> Result<(), String> {
         self.store().destroy(id).map_err(|error| describe(&error))?;
+        let _ignored = self.forget_expired(id);
         let _ignored = fs::remove_file(self.kept_path(id));
         Ok(())
     }

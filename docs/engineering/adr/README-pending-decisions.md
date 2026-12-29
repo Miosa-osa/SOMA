@@ -351,8 +351,6 @@ These were found while the records above were written and are not yet fixed.
 - A suspension checks for free room and reserves none, so a disk that other writers fill between that check and the end of the seal still costs the sandbox and its state.
   Its allowance for what the guest flushes last is no strict bound either, and guest memory is counted at its full size, so a suspension of an idle sandbox can be refused that would have fitted.
   Closing the first needs a reservation (ADR 0034).
-- A host whose clock is far ahead still destroys Suspensions that have not expired, once it has been up for ten minutes or when the clock jumps while it runs (ADR 0034).
-  Decide whether an expired Suspension may be kept for a grace period, so that a wrong clock can be corrected first.
 - A host that does not set `SOMA_SUSPENSION_ENCRYPTED_MOUNT` is not asked whether its suspension store is on an encrypted disk, and stages guest memory in the clear on one that is not (ADR 0034).
   Decide whether a production host must set it, which refuses suspensions on hosts that carry them out today.
   No suspension of a sandbox with an activated network has run on a KVM host since the host lowers its link gate for one.
