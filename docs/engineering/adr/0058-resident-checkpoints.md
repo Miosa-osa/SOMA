@@ -95,6 +95,7 @@ A published checkpoint keeps its stopped Instance record and its exact prepared 
 The terminal record sweep consults the checkpoint directory before releasing a stopped record, and prepared-Generation pruning includes each published checkpoint as a holder.
 Both checks operate on atomically published directories and fail closed when checkpoint metadata cannot be read.
 Files still being staged do not hold a terminal record or a Generation.
+The stopped record of an Instance with a published checkpoint is also kept beside the checkpoints, so that a reboot that clears the state root leaves it restorable ([ADR 0120](0120-paused-sandboxes-outlive-a-reboot-and-capture-runs-in-the-jail.md)).
 
 A capture is written into `.staging-` and 32 hexadecimal digits under the checkpoint root, and holds the sandbox's memory in the clear.
 The capture holds an exclusive advisory lock on that directory until it ends, which the kernel releases when its process dies.

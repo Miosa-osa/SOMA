@@ -34,8 +34,8 @@ pub(crate) use kvm::{
 };
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use kvm::{
-    discard_checkpoint, finish_discards, has_published, import_cold_workspace, open_export,
-    published_receipts, record_tenants, sweep_captures, tenant_of, verify_import,
+    discard_checkpoint, finish_discards, has_published, import_cold_workspace, kept_records,
+    open_export, published_receipts, record_tenants, sweep_captures, tenant_of, verify_import,
 };
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use kvm::{

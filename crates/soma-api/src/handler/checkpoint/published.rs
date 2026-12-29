@@ -7,6 +7,7 @@ use soma_local::CheckpointReceipt;
 use crate::{
     envelope::ApiError,
     facade::SandboxFacade,
+    handler::scope,
     http::response::Response,
     owners::{Access, Resource},
     route::Route,
@@ -43,7 +44,7 @@ pub(in crate::handler) fn kept_for<F: SandboxFacade + ?Sized>(
     };
     let access = owners
         .access(Resource::Sandbox, sandbox.as_str(), tenant.as_str())
-        .map_err(|_| crate::handler::scope::unavailable())?;
+        .map_err(|_| scope::unavailable())?;
     if access != Access::Unclaimed || tenant.is_platform() {
         return Ok(false);
     }
@@ -51,6 +52,33 @@ pub(in crate::handler) fn kept_for<F: SandboxFacade + ?Sized>(
         .checkpoint_tenant(sandbox)
         .map_err(super::refusal::listing)?;
     Ok(kept.as_deref() == Some(tenant.as_str()))
+}
+
+/// Records `tenant` as the owner of a sandbox on this host that has none, when the tenant kept
+/// beside all of its checkpoints is that one.
+///
+/// A reboot can clear the owner while the record of a paused sandbox is taken back, and its
+/// tenant could otherwise neither resume it nor attach its volume (ADR 0120).
+///
+/// # Errors
+///
+/// Returns a refusal when that cannot be read: answered as absent, a caller would give up a
+/// sandbox that is still there.
+pub(in crate::handler) fn own_again<F: SandboxFacade + ?Sized>(
+    facade: &mut F,
+    sandbox: &InstanceId,
+    tenant: &TenantId,
+) -> Result<(), ApiError> {
+    if !scope::unowned_here(facade, sandbox, tenant)? {
+        return Ok(());
+    }
+    let kept = facade
+        .checkpoint_tenant(sandbox)
+        .map_err(super::refusal::listing)?;
+    if kept.as_deref() == Some(tenant.as_str()) {
+        scope::claim(facade, Resource::Sandbox, sandbox.as_str(), tenant)?;
+    }
+    Ok(())
 }
 
 #[derive(Serialize)]

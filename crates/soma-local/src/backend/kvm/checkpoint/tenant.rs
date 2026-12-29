@@ -98,7 +98,7 @@ fn tenant_in(root: &Path, instance: &InstanceId) -> Result<Option<String>, Check
 }
 
 /// Every checkpoint in `root`, published or retired, with the Instance its name gives it.
-fn kept(root: &Path) -> std::io::Result<Vec<(InstanceId, PathBuf)>> {
+pub(super) fn kept(root: &Path) -> std::io::Result<Vec<(InstanceId, PathBuf)>> {
     let mut kept = Vec::new();
     for entry in fs::read_dir(root)? {
         let entry = entry?;

@@ -8,7 +8,7 @@ pub(super) mod cloned;
 mod launched;
 mod published;
 pub(crate) mod refusal;
-pub(super) use published::{keep_owners, kept_for, list};
+pub(super) use published::{keep_owners, kept_for, list, own_again};
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]

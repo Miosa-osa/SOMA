@@ -40,8 +40,8 @@ use super::clock::OperationClocks;
 pub(crate) use checkpoint::retention::{has_published, published_receipts};
 pub use checkpoint::{CheckpointArtifact, CheckpointExport, ImportRefusal, ImportStage};
 pub(crate) use checkpoint::{
-    discard_checkpoint, finish_discards, import_cold_workspace, open_export, record_tenants,
-    sweep_captures, tenant_of, verify_import,
+    discard_checkpoint, finish_discards, import_cold_workspace, kept_records, open_export,
+    record_tenants, sweep_captures, tenant_of, verify_import,
 };
 pub(super) use host::LaunchHandoff;
 use host::Role;

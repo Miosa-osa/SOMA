@@ -236,6 +236,17 @@ Resume or discard the Suspensions that matter before such an update, or compare 
 One that is refused is kept until it expires, and resumes again when the host is started with the earlier kernel and microcode.
 [ADR 0034](../../engineering/adr/0034-per-sandbox-state-and-suspension.md) says what is checked and what a rollback does.
 
+## Paused sandboxes and a reboot
+
+A sandbox that is paused by a checkpoint and a stop is resumed from its checkpoint and its record.
+The checkpoint is in `SOMA_CHECKPOINT_DIR`, and the record is in the state root, which may be in memory.
+`soma-api` therefore keeps a copy of the record of each such sandbox in `.discarded-records` in the checkpoint directory, and puts it back after a reboot.
+Leave that directory alone; without it these sandboxes cannot be resumed after a reboot.
+The copy is bound to the host's `/etc/machine-id` and to the path of the state root, so keep both over a reboot.
+Set `SOMA_KEEP_PAUSED_RECORDS=0` to turn this off, for the service and for every `soma` command on that state root.
+Before a rollback to a build that does not have it, start this build once with that setting: an older build refuses the record of a sandbox that is kept this way.
+[ADR 0120](../../engineering/adr/0120-paused-sandboxes-outlive-a-reboot-and-capture-runs-in-the-jail.md) states the rules.
+
 ## Generations that must be rebuilt to take a volume
 
 A Generation takes a data volume only if it declared the volume device when it was built, and that declaration is part of its identity, so it cannot be added to an existing Generation.
