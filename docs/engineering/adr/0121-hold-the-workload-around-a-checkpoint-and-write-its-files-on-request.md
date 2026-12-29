@@ -95,6 +95,8 @@ The agent closes its descriptor of the volume before it unmounts the volume, and
 Unmounting would have to write the same data, and the host allows five minutes for both.
 
 The outcome never refuses the capture.
+A guest whose flush ran out of time is still writing when it is paused, and its queues hold requests that the device thread never took.
+The capture carries those requests of the disks out first, while the guest is paused, and a restored machine learns of them as the source does.
 A caller that needs the files on the disk reads `flush` and discards a checkpoint that does not say `written`.
 
 ## The note
