@@ -1,10 +1,14 @@
 //! What outlives a machine: the storage half of the facade the handlers drive.
 
+use std::time::Duration;
+
+use soma::{InstanceId, ManagedFailure, OperationId};
+use soma_local::{CheckpointFailure, CheckpointReceipt, SuspensionFailure};
+
 use super::{
     LifecycleOutcome, OwnedVolume, VolumeBinding, VolumeBody, VolumeFailure, VolumeOperation,
     VolumeReport, outcomes::unsupported_suspension,
 };
-use soma_local::SuspensionFailure;
 
 /// Checkpoint publication, sealed Suspensions and the host daemon's durable data volumes.
 ///
@@ -27,8 +31,8 @@ pub trait SandboxStorage {
     /// Returns the facade's typed managed failure when that cannot be read.
     fn termination_interrupted(
         &mut self,
-        _instance_id: &soma::InstanceId,
-    ) -> Result<bool, soma::ManagedFailure> {
+        _instance_id: &InstanceId,
+    ) -> Result<bool, ManagedFailure> {
         Ok(false)
     }
 
@@ -42,8 +46,8 @@ pub trait SandboxStorage {
     /// Returns a storage failure if ownership could not be verified.
     fn checkpoint_owner(
         &mut self,
-        _instance: &soma::InstanceId,
-    ) -> Result<Option<soma::MachineName>, soma::ManagedFailure> {
+        _instance: &InstanceId,
+    ) -> Result<Option<soma::MachineName>, ManagedFailure> {
         Ok(None)
     }
 
@@ -71,6 +75,19 @@ pub trait SandboxStorage {
         _request: &soma_local::ResumeRequest,
     ) -> Result<LifecycleOutcome, SuspensionFailure> {
         Err(unsupported_suspension())
+    }
+
+    /// What the resume `operation` of a Suspension came to, if the host remembers one.
+    ///
+    /// # Errors
+    ///
+    /// Returns the typed suspension failure when it cannot be read.
+    fn earlier_resume(
+        &mut self,
+        _suspension_id: &str,
+        _operation: &OperationId,
+    ) -> Result<Option<soma_local::EarlierResume>, SuspensionFailure> {
+        Ok(None)
     }
 
     /// The tenant a Suspension was sealed for.
@@ -111,11 +128,11 @@ pub trait SandboxStorage {
     /// Returns the ownership, capture, or publication failure.
     fn checkpoint(
         &mut self,
-        _instance: &soma::InstanceId,
-        _operation: &soma::OperationId,
+        _instance: &InstanceId,
+        _operation: &OperationId,
         _flush_millis: Option<u32>,
-    ) -> Result<soma_local::CheckpointReceipt, soma_local::CheckpointFailure> {
-        Err(soma_local::CheckpointFailure::Unsupported)
+    ) -> Result<CheckpointReceipt, CheckpointFailure> {
+        Err(CheckpointFailure::Unsupported)
     }
 
     /// The receipt of every checkpoint a sandbox has published on this host.
@@ -131,9 +148,9 @@ pub trait SandboxStorage {
     /// when the store cannot be read.
     fn checkpoints(
         &mut self,
-        _instance: &soma::InstanceId,
-    ) -> Result<Vec<soma_local::CheckpointReceipt>, soma_local::CheckpointFailure> {
-        Err(soma_local::CheckpointFailure::Unsupported)
+        _instance: &InstanceId,
+    ) -> Result<Vec<CheckpointReceipt>, CheckpointFailure> {
+        Err(CheckpointFailure::Unsupported)
     }
 
     /// What a sandbox's guest did around a capture, as its host noted it.
@@ -142,7 +159,7 @@ pub trait SandboxStorage {
     }
 
     /// Keeps the tenant `owner` names for a sandbox beside each of its checkpoints that has none.
-    fn record_checkpoint_tenants(&self, _owner: &dyn Fn(&soma::InstanceId) -> Option<String>) {}
+    fn record_checkpoint_tenants(&self, _owner: &dyn Fn(&InstanceId) -> Option<String>) {}
 
     /// The one tenant kept beside every checkpoint of a sandbox, which outlives a reboot.
     ///
@@ -151,8 +168,8 @@ pub trait SandboxStorage {
     /// Returns the storage failure when the store cannot be read.
     fn checkpoint_tenant(
         &self,
-        _instance: &soma::InstanceId,
-    ) -> Result<Option<String>, soma_local::CheckpointFailure> {
+        _instance: &InstanceId,
+    ) -> Result<Option<String>, CheckpointFailure> {
         Ok(None)
     }
 
@@ -168,11 +185,11 @@ pub trait SandboxStorage {
     /// Returns a refusal if the durable publication cannot be safely removed.
     fn discard_checkpoint(
         &mut self,
-        _instance: &soma::InstanceId,
-        _checkpoint: &soma::OperationId,
+        _instance: &InstanceId,
+        _checkpoint: &OperationId,
         _state_digest: &soma::GenerationId,
-    ) -> Result<(), soma_local::CheckpointFailure> {
-        Err(soma_local::CheckpointFailure::Unsupported)
+    ) -> Result<(), CheckpointFailure> {
+        Err(CheckpointFailure::Unsupported)
     }
 
     /// Finishes every discard of a sandbox's checkpoints that stopped before its files were gone.
@@ -184,8 +201,8 @@ pub trait SandboxStorage {
     /// Returns a refusal while a discarded checkpoint's files are still on the host.
     fn finish_checkpoint_discards(
         &mut self,
-        _instance: &soma::InstanceId,
-    ) -> Result<(), soma_local::CheckpointFailure> {
+        _instance: &InstanceId,
+    ) -> Result<(), CheckpointFailure> {
         Ok(())
     }
 
@@ -198,9 +215,9 @@ pub trait SandboxStorage {
     fn open_checkpoint_export(
         &mut self,
         _owner: &soma::MachineName,
-        _receipt: &soma_local::CheckpointReceipt,
-    ) -> Result<soma_local::CheckpointExport, soma_local::CheckpointFailure> {
-        Err(soma_local::CheckpointFailure::Unsupported)
+        _receipt: &CheckpointReceipt,
+    ) -> Result<soma_local::CheckpointExport, CheckpointFailure> {
+        Err(CheckpointFailure::Unsupported)
     }
 
     /// Verifies and publishes a capture received from off-host storage (ADR 0065, ADR 0066).
@@ -212,17 +229,14 @@ pub trait SandboxStorage {
     fn commit_checkpoint_import(
         &mut self,
         _owner: &soma::MachineName,
-        _receipt: &soma_local::CheckpointReceipt,
+        _receipt: &CheckpointReceipt,
         _stage: &soma_local::ImportStage,
         _absent: bool,
-    ) -> Result<(), soma_local::CheckpointFailure> {
-        Err(soma_local::CheckpointFailure::Unsupported)
+    ) -> Result<(), CheckpointFailure> {
+        Err(CheckpointFailure::Unsupported)
     }
 
-    /// Performs one durable data volume operation through the host daemon.
-    ///
-    /// The volume store lives inside `soma-hostd` (ADR 0053 Step A), so a backend with no host
-    /// control socket configured reports the missing capability rather than an invented answer.
+    /// Performs one durable data volume operation through the host daemon (ADR 0053 Step A).
     ///
     /// # Errors
     ///
@@ -247,7 +261,7 @@ pub trait SandboxStorage {
     fn volume_owned(
         &mut self,
         _instance: &str,
-        _limit: Option<std::time::Duration>,
+        _limit: Option<Duration>,
     ) -> Result<Option<OwnedVolume>, VolumeFailure> {
         Ok(None)
     }
@@ -261,11 +275,7 @@ pub trait SandboxStorage {
     ///
     /// Returns the typed volume failure when the host cannot say: it is copying or deleting the
     /// volume, its volume root is not mounted, or it did not answer.
-    fn volume_gone(
-        &mut self,
-        _volume: &str,
-        _limit: std::time::Duration,
-    ) -> Result<bool, VolumeFailure> {
+    fn volume_gone(&mut self, _volume: &str, _limit: Duration) -> Result<bool, VolumeFailure> {
         Ok(false)
     }
 
@@ -279,9 +289,9 @@ pub trait SandboxStorage {
     /// Returns the durable-store failure when the sandbox's record cannot be read.
     fn unfinished_restore(
         &mut self,
-        _instance: &soma::InstanceId,
+        _instance: &InstanceId,
         _volume: &[u8; 16],
-    ) -> Result<bool, soma::ManagedFailure> {
+    ) -> Result<bool, ManagedFailure> {
         Ok(false)
     }
 

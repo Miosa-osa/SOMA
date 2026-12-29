@@ -95,3 +95,38 @@ A filesystem call now waits 25 seconds for its sandbox and is then given up: not
 - `a_file_call_behind_a_long_command_is_told_to_retry_and_did_nothing` in `crates/soma-api/tests/runner/command_left.rs` covers an upload, a write, a download and a forwarded write on the runner over HTTP/2.
 
 All of them use fakes in place of a machine; nothing was run on KVM.
+
+## A resume sent again names the sandbox the first one started
+
+A resume spends its Suspension.
+A caller that lost the answer and sent the same request again was told `404 suspension_not_found`, while the sandbox it had started ran and was billed.
+When the host had chosen the sandbox's identity, the caller had no name for it.
+
+The same resume, sent again under its own `operation_id`, now returns the sandbox the first one started.
+
+- Before a spent Suspension is destroyed, the host writes one small file in its suspension store, named by the Suspension.
+  It holds the operation, the Instance and the tenant, and nothing of the sandbox's state.
+  A resume that a crash cut short after its machine ran leaves the same file when it is settled.
+- A file is kept for 24 hours, and at most 1024 are; the oldest goes for a newer one.
+  Neither is a setting: a repeat comes within minutes, and the files together stay below a few hundred kilobytes.
+- The answer is given from the Instance's own record, and only while that says that the machine of this very resume runs.
+  Once the sandbox has ended there is none to return, and the repeat reads `404` as before.
+- The tenant kept in the file is compared first.
+  Another tenant, another operation and a request that names another sandbox read the same `404`, word for word, as when nothing was ever there.
+- While the Suspension is still there, a repeat that names no sandbox takes up the identity its first attempt was launching, instead of drawing another that is refused beside it.
+- The file is a hint and never custody.
+  One that cannot be written or read back costs a repeat its answer, and never keeps a Suspension or starts a second sandbox.
+- Only a request that states API 1.19 or later is answered so.
+
+### Consequences
+
+- A repeat reaches its answer only on the host that held the Suspension.
+- Resumes that spent their Suspension before this version left no file, and their repeats answer `404`.
+
+### Evidence
+
+- `a_spent_suspension_still_names_the_sandbox_its_resume_started` in `crates/soma-local` covers a finished and an interrupted resume with a real suspension store and the engine's test backend.
+- `what_is_remembered_of_spent_suspensions_is_bounded_and_ages_out` in `crates/soma-local` covers both bounds.
+- `crates/soma-api/tests/resume_repeat.rs` covers the answer, the four cases that still read `404`, and the repeat that takes up a launch.
+
+Nothing was run on KVM.

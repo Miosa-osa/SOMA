@@ -32,6 +32,8 @@ mod seal;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod size;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod spent;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod store;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod sweep;
@@ -88,6 +90,17 @@ pub struct ResumeRequest {
     ///
     /// A Suspension does not record what its machine was launched with, so a resume states it.
     pub keep_alive: bool,
+}
+
+/// A resume sent earlier under the same operation, which took the Suspension it names.
+#[derive(Clone, Debug)]
+pub struct EarlierResume {
+    /// The Instance it launched or began to launch.
+    pub instance_id: InstanceId,
+    /// Whose Suspension it was. Nobody else may be told that there was one.
+    pub tenant: String,
+    /// The receipt of its launch, while that Instance is on record as running.
+    pub receipt: Option<ExecutionReceipt>,
 }
 
 /// Why a suspension or a resume did not happen.

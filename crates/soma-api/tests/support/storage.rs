@@ -145,11 +145,28 @@ impl SandboxStorage for FakeFacade {
         &mut self,
         request: &soma_local::ResumeRequest,
     ) -> Result<LifecycleOutcome, soma_local::SuspensionFailure> {
-        self.suspended_for = None;
+        let tenant = self.suspended_for.take().unwrap_or_default().to_owned();
+        self.checkpoints.resumed = Some((
+            request.operation_id.clone(),
+            soma_local::EarlierResume {
+                instance_id: request.instance_id.clone(),
+                tenant,
+                receipt: Some(receipt()),
+            },
+        ));
         Ok(LifecycleOutcome {
             instance_id: request.instance_id.clone(),
             receipt: receipt(),
         })
+    }
+
+    fn earlier_resume(
+        &mut self,
+        _suspension_id: &str,
+        operation: &soma::OperationId,
+    ) -> Result<Option<soma_local::EarlierResume>, soma_local::SuspensionFailure> {
+        let resumed = self.checkpoints.resumed.clone();
+        Ok(resumed.and_then(|(made, earlier)| (&made == operation).then_some(earlier)))
     }
 
     fn suspension_holds(

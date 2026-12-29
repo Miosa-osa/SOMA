@@ -35,6 +35,8 @@ pub struct CheckpointFake {
     /// Leaves the listing as the storage trait gives it, as a facade with no store does; whose
     /// checkpoints it keeps cannot be read then.
     pub unlisted: bool,
+    /// The resume that spent the suspension, which the host remembers for its repeat.
+    pub resumed: Option<(soma::OperationId, soma_local::EarlierResume)>,
 }
 
 /// A storage facade that overrides nothing.

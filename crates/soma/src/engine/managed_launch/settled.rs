@@ -1,7 +1,7 @@
 //! What a durable record says became of its Instance's launch, for a caller that started one
 //! and did not live to read its answer.
 
-use crate::{Backend, InstanceId, OperationId, OperationKind, StateStore};
+use crate::{Backend, ExecutionReceipt, InstanceId, OperationId, OperationKind, StateStore};
 
 use super::{Engine, ManagedFailure};
 use crate::engine::machine_state::{
@@ -178,6 +178,38 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             launch,
             suspension: Some(suspension_id),
         })
+    }
+
+    /// The receipt of the launch `launch` that resumed `suspension_id` as `instance`, while the
+    /// record says its machine runs. A machine that has ended, or is ending, answers none.
+    ///
+    /// # Errors
+    ///
+    /// Returns the durable-store failure if the record cannot be read.
+    pub fn resumed_receipt(
+        &mut self,
+        instance: &InstanceId,
+        launch: &OperationId,
+        suspension_id: &str,
+    ) -> Result<Option<ExecutionReceipt>, ManagedFailure> {
+        let asked = Asked {
+            instance,
+            launch,
+            suspension: Some(suspension_id),
+        };
+        Ok(
+            match self
+                .load_machine(instance)?
+                .map(|stored| stored.machine.phase)
+            {
+                Some(DurablePhase::Active { active } | DurablePhase::Executing { active, .. })
+                    if asked.is_active(&active) =>
+                {
+                    Some(active.launch_receipt.clone())
+                }
+                _ => None,
+            },
+        )
     }
 
     fn settlement(&mut self, asked: &Asked<'_>) -> Result<LaunchSettlement, ManagedFailure> {

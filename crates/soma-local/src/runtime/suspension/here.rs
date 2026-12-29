@@ -76,7 +76,7 @@ fn settle_interrupted<B: Backend, S: StateStore>(
     for (mut claim, mark) in suspensions.interrupted() {
         let settled = match launched(engine, claim.id(), &mark) {
             Launched::No => claim.clear().map_err(|error| error.to_string()),
-            Launched::Yes => suspensions.destroy_claimed(claim),
+            Launched::Yes => suspensions.destroy_resumed(claim, &mark),
             Launched::Unsettled => continue,
         };
         if let Err(error) = settled {
@@ -174,7 +174,7 @@ fn resume<B: Backend, S: StateStore>(
             }
             Launched::Yes => {
                 suspensions
-                    .destroy_claimed(claim)
+                    .destroy_resumed(claim, &mark)
                     .map_err(SuspensionFailure::Store)?;
                 return Err(SuspensionFailure::Unknown);
             }
@@ -199,12 +199,7 @@ fn resume<B: Backend, S: StateStore>(
         }
     };
     // The Instance runs, and its caller needs the answer whatever happens to the Suspension.
-    // One that could not be destroyed stays marked as spent, and the sweep tries again. When that
-    // note could not be written this is the only attempt before another resume or its expiry.
-    if let Err(error) = claim.mark_ran() {
-        eprintln!("soma: a resumed suspension could not be marked as spent: {error}");
-    }
-    if let Err(error) = suspensions.destroy_claimed(claim) {
+    if let Err(error) = suspensions.destroy_resumed(claim, &Mark::of(request)) {
         eprintln!("soma: a resumed suspension could not be destroyed yet: {error}");
     }
     Ok(launch)

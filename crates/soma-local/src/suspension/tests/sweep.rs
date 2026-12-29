@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use super::{
-    super::{grace::Moment, host_key::Stated},
+    super::{grace::Moment, host_key::Stated, spent::MAX_KEPT},
     *,
 };
 
@@ -183,4 +183,40 @@ fn a_host_that_keeps_nothing_expired_destroys_it_at_the_first_sweep() {
     suspensions.sweep(Some(&up(20)));
 
     assert!(!suspensions.holds(id).expect("looked up"));
+}
+
+/// What is remembered for the repeat of a resume stays small however many there were, and goes
+/// after a day.
+#[test]
+fn what_is_remembered_of_spent_suspensions_is_bounded_and_ages_out() {
+    let root = tempfile::tempdir().expect("root");
+    let suspensions = Suspensions::at(root.path());
+    let spent = suspensions.root.join("spent");
+    fs::create_dir_all(&spent).expect("directory");
+    let hours_ago = |name: String, hours| {
+        let file = fs::File::create(spent.join(name)).expect("record");
+        let written = std::time::SystemTime::now() - Duration::from_hours(hours);
+        file.set_modified(written).expect("its age");
+    };
+    for n in 0..MAX_KEPT {
+        hours_ago(format!("{n:032x}"), 1);
+    }
+    hours_ago("oldest".to_owned(), 2);
+
+    // Taken by a resume, one more Suspension is remembered in place of the oldest two.
+    let id = sealed(root.path(), 1, now_unix() + 600);
+    let request = resume(id, 'c');
+    let mut claim = suspensions.claim_for(&request).expect("claim");
+    claim.write(&Mark::of(&request)).expect("marked");
+    suspensions
+        .destroy_resumed(claim, &Mark::of(&request))
+        .expect("destroyed");
+    let count = || fs::read_dir(&spent).expect("listed").count();
+    assert_eq!(count(), MAX_KEPT);
+    assert!(!spent.join("oldest").exists());
+    assert!(spent.join(id.hex()).exists());
+
+    hours_ago(format!("{:032x}", MAX_KEPT - 1), 25);
+    suspensions.sweep(None);
+    assert_eq!(count(), MAX_KEPT - 1);
 }

@@ -264,7 +264,8 @@ pub use error::{LocalFailure, LocalFailureKind};
 pub use file_store::{FileStateStore, SERVICE_DIRECTORY};
 pub use runtime::LocalRuntime;
 pub use suspension::{
-    RESUME_GENERATION_FILE, ResumeRequest, SuspendRequest, Suspended, SuspensionFailure,
+    EarlierResume, RESUME_GENERATION_FILE, ResumeRequest, SuspendRequest, Suspended,
+    SuspensionFailure,
 };
 
 mod protocols;

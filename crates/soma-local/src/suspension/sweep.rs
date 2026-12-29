@@ -17,6 +17,7 @@ use soma_hostd::{SuspensionId, suspension::store::StoreError};
 use super::{
     custody::{Claim, Mark, entries, remove_abandoned, remove_tree, report},
     grace::Moment,
+    spent::{KEPT_FOR, MAX_KEPT},
     store::{Suspensions, now_unix, parse_id},
 };
 
@@ -87,6 +88,10 @@ impl Suspensions {
             ("opened plaintext", self.sweep_plaintext("open")),
             ("interrupted seals", self.sweep_partials()),
             ("ended suspensions", self.sweep_ended(now, clock_is_set)),
+            (
+                "spent suspensions",
+                self.forget_spent(MAX_KEPT, clock_is_set.then_some(KEPT_FOR)),
+            ),
         ] {
             if let Err(error) = swept {
                 eprintln!("soma: suspension sweep of {what}: {error}");
@@ -152,6 +157,9 @@ impl Suspensions {
             };
             let ended = claim.mark().map_err(|error| error.to_string());
             let removed = ended.and_then(|mark| {
+                if let Some(mark) = mark.as_ref().filter(|mark| mark.ran) {
+                    return self.destroy_resumed(claim, mark);
+                }
                 match self.judge(id, mark.as_ref(), clock_is_set) {
                     Judged::Ended => return self.destroy_claimed(claim),
                     Judged::Expired(at) if self.kept_its_hour(id, at, now) => {

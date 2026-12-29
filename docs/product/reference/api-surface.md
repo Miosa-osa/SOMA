@@ -730,9 +730,12 @@ A discard answered `500 suspension_store_failed` is sent again until it answers 
 The resumed sandbox has no open terminal: a suspension ends the shell of the one that was open, and the program in its foreground unless that ignores a hangup, while what runs in its background and every other process goes on ([ADR 0034](../../engineering/adr/0034-per-sandbox-state-and-suspension.md)).
 A terminal call after the resume needs a new `terminal/open`, and output the old terminal had not delivered is lost.
 The resumed sandbox's `/etc/hosts` keeps the workload's own lines, and only the line that names the suspended sandbox is replaced ([ADR 0106](../../engineering/adr/0106-a-command-ends-when-its-group-lets-go-of-its-output.md)).
-A resume that answered has spent its Suspension, so the same request sent again answers `404 suspension_not_found`.
-That answer does not name the sandbox the first request started, and a sandbox whose `instance_id` the host chose is then found only among the caller's running sandboxes, so a caller that must not lose it states its own `instance_id`.
-A resume whose answer was lost while the Suspension is still held is sent again with the same `operation_id` and `instance_id`.
+A resume that answered has spent its Suspension, and a resume of it under another `operation_id`, or under none, answers `404 suspension_not_found`.
+The same request sent again with the same `operation_id` is answered `201` with the sandbox the first one started, when it states `soma-api-version` 1.19 or later ([ADR 0118](../../engineering/adr/0118-waiting-requests-that-end-and-answers-that-say-what-happened.md)).
+The host remembers that for 24 hours, and for the last 1024 Suspensions that were resumed on it.
+A repeat that states another `instance_id` than the first one's sandbox, one of another tenant, and one whose sandbox has ended since answer the same `404`, as every repeat does to a request that states an earlier version or none.
+A caller that leaves `operation_id` out cannot repeat its resume, because the service draws one for each request.
+A resume whose answer was lost while the Suspension is still held is sent again with the same `operation_id`, and with the same `instance_id` when it stated one; from 1.19 on one that stated none takes up the sandbox the first request was launching.
 It starts no second sandbox over a record that says the first one ran: the exact request is replayed while that record is active, and anything else is refused with `409 state_conflict`.
 A resume whose machine ran and was not published leaves the Suspension in use: every other resume of it is answered `409 resource_conflict` until it is discarded or expires.
 

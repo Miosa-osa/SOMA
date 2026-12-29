@@ -38,6 +38,14 @@ impl<F: SandboxFacade> SandboxStorage for FacadeLease<F> {
         self.deref_mut().resume_suspension(request)
     }
 
+    fn earlier_resume(
+        &mut self,
+        suspension_id: &str,
+        operation: &soma::OperationId,
+    ) -> Result<Option<soma_local::EarlierResume>, soma_local::SuspensionFailure> {
+        self.deref_mut().earlier_resume(suspension_id, operation)
+    }
+
     fn suspension_tenant(
         &mut self,
         suspension_id: &str,

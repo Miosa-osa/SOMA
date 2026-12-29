@@ -41,6 +41,14 @@ impl SandboxStorage for LocalFacade {
         Ok(lifecycle(outcome.receipt()))
     }
 
+    fn earlier_resume(
+        &mut self,
+        suspension_id: &str,
+        operation: &soma::OperationId,
+    ) -> Result<Option<soma_local::EarlierResume>, soma_local::SuspensionFailure> {
+        self.runtime.earlier_resume(suspension_id, operation)
+    }
+
     fn suspension_tenant(
         &mut self,
         suspension_id: &str,
