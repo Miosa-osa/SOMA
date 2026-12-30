@@ -7,7 +7,12 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{BootFailure, BootStep, Declared, OVERLAY_DEVICE, ROOT_DEVICE, VOLUME_DEVICE};
+use super::{
+    BootFailure, BootStep, Declared, EXTRA_VOLUME_DEVICES, OVERLAY_DEVICE, ROOT_DEVICE,
+    VOLUME_DEVICE,
+};
+
+const EXTRA_VOLUME_NAMES: [&str; 4] = ["vdd", "vde", "vdf", "vdg"];
 
 const DEVICE_POLL: Duration = Duration::from_millis(5);
 /// FUSE control device created by `devtmpfs` when `CONFIG_FUSE_FS=y`.
@@ -65,6 +70,9 @@ fn present(declared: Declared) -> bool {
     is_block_device(ROOT_DEVICE)
         && (!declared.overlay || is_block_device(OVERLAY_DEVICE))
         && (!declared.volume || is_block_device(VOLUME_DEVICE))
+        && EXTRA_VOLUME_DEVICES[..usize::from(declared.extra_volumes)]
+            .iter()
+            .all(|path| is_block_device(path))
 }
 
 /// The names of the guest's virtio block devices under `/sys/block`.
@@ -96,6 +104,9 @@ fn expected_block_devices(declared: Declared) -> BTreeSet<String> {
     if declared.volume {
         names.insert("vdc".to_owned());
     }
+    for name in &EXTRA_VOLUME_NAMES[..usize::from(declared.extra_volumes)] {
+        names.insert((*name).to_owned());
+    }
     names
 }
 
@@ -116,6 +127,7 @@ mod tests {
             overlay: true,
             net: true,
             volume: false,
+            extra_volumes: 0,
         };
         assert_eq!(expected_block_devices(writable).len(), 2);
         assert_eq!(expected_block_devices(Declared::default()).len(), 1);
@@ -132,6 +144,7 @@ mod tests {
             overlay: true,
             net: false,
             volume: true,
+            extra_volumes: 0,
         };
         let names = expected_block_devices(with_volume);
         assert_eq!(names.len(), 3);
@@ -143,11 +156,25 @@ mod tests {
             overlay: false,
             net: false,
             volume: true,
+            extra_volumes: 0,
         };
         let names = expected_block_devices(volume_only);
         assert_eq!(names.len(), 2);
         assert!(names.contains("vdc") && !names.contains("vdb"));
         assert_eq!(volume_only.block_devices(), 2);
+
+        let with_extra = Declared {
+            overlay: true,
+            net: true,
+            volume: true,
+            extra_volumes: 4,
+        };
+        let names = expected_block_devices(with_extra);
+        assert_eq!(names.len(), 7);
+        for dev in ["vda", "vdb", "vdc", "vdd", "vde", "vdf", "vdg"] {
+            assert!(names.contains(dev), "missing {dev}");
+        }
+        assert_eq!(with_extra.block_devices(), 7);
     }
 
     #[test]

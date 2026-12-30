@@ -27,8 +27,8 @@ pub use request::{
     Stop, TimeoutMillis,
 };
 pub use spec::{
-    ContractVersion, DeclaredDevices, DiskBytes, Generation, HotplugBytes, MachineSpec,
-    MemoryBytes, SpecError, VcpuCount,
+    ContractVersion, DeclaredDevices, DiskBytes, Generation, HotplugBytes, MAX_EXTRA_VOLUMES,
+    MachineSpec, MemoryBytes, SpecError, VcpuCount,
 };
 
 #[cfg(test)]

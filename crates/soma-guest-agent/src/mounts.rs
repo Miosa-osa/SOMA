@@ -65,6 +65,19 @@ pub fn unmount(target: &str) -> Result<(), Errno> {
     check(unsafe { libc::umount2(target.as_ptr(), libc::UMOUNT_NOFOLLOW) })
 }
 
+/// Flushes dirty data and metadata for the filesystem mounted at `path`.
+///
+/// # Errors
+///
+/// Returns the kernel errno from opening `path` or invoking `syncfs`.
+pub fn syncfs(path: &str) -> Result<(), Errno> {
+    use std::os::fd::AsRawFd as _;
+    let file = std::fs::File::open(path)
+        .map_err(|error| Errno(error.raw_os_error().unwrap_or(libc::EIO)))?;
+    // SAFETY: `syncfs` takes one live descriptor and touches no memory of this process.
+    check(unsafe { libc::syncfs(file.as_raw_fd()) })
+}
+
 /// Moves an existing mount from `from` to `to`.
 ///
 /// # Errors

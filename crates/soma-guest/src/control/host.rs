@@ -30,6 +30,7 @@ use operation::fresh_operation;
 pub use hold::{Owed, OwedAnswer};
 pub use secret::{SecretPlacement, SecretStage};
 
+mod extra_volume;
 mod workspace;
 
 pub use ranged::{GUEST_API_PROBE_PREFIX, GuestApi, MAX_PROBE_NONCE_BYTES, RangeRead, RangeWrite};
@@ -240,6 +241,7 @@ impl<I: HostControlIo> RepairedHostControl<I> {
                 | GuestMessage::FileOutcome { .. }
                 | GuestMessage::WorkspaceOutcome { .. }
                 | GuestMessage::HoldOutcome { .. }
+                | GuestMessage::ExtraVolumeOutcome { .. }
                 | GuestMessage::PtyOutcome { .. } => {
                     return Err(self
                         .channel
@@ -259,6 +261,7 @@ fn message_operation(message: &GuestMessage) -> OperationId {
         | GuestMessage::FileOutcome { operation, .. }
         | GuestMessage::WorkspaceOutcome { operation, .. }
         | GuestMessage::HoldOutcome { operation, .. }
+        | GuestMessage::ExtraVolumeOutcome { operation, .. }
         | GuestMessage::PtyOutcome { operation, .. }
         | GuestMessage::ShutdownAck { operation }
         | GuestMessage::SuspendAck { operation } => *operation,

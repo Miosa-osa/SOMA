@@ -1,12 +1,11 @@
 use crate::{Execute, Generation, InstanceId, Launch, Stop};
 
-use super::{ControlError, field::hex, window::OutputWindow};
+use super::{ControlError, window::OutputWindow};
 
 mod decode;
 mod encode;
 
 use decode::{decode_execute, decode_generation, decode_launch, decode_output, decode_stop};
-use encode::{encode_claim, encode_execute, encode_execute_in, encode_generation, encode_launch};
 
 /// The largest control packet a worker accepts.
 ///
@@ -84,6 +83,17 @@ pub enum Request {
         instance: InstanceId,
         attach: bool,
     },
+    /// Live-attach an extra data volume (`SCM_RIGHTS` descriptor) to `slot` (`0..4`).
+    AttachExtraVolume {
+        instance: InstanceId,
+        slot: u8,
+        read_only: bool,
+    },
+    /// Live-detach the extra data volume currently attached to `slot` (`0..4`).
+    DetachExtraVolume {
+        instance: InstanceId,
+        slot: u8,
+    },
     /// Narrow the seccomp filter to its steady-state phase.
     Seal,
     /// Leave with this exit status.
@@ -100,88 +110,7 @@ impl Request {
     /// error introduced alongside a future contract change rather than hostile input.
     #[must_use]
     pub fn encode(&self) -> String {
-        match self {
-            Self::Attest => "attest".to_owned(),
-            Self::Prepare(generation) => encode_generation("prepare", generation),
-            Self::Capture(generation) => encode_generation("capture", generation),
-            Self::Claim {
-                launch,
-                has_network,
-            } => encode_claim(launch, *has_network),
-            Self::Launch(launch) => match launch.generation().devices().volume_capacity() {
-                Some(capacity) => encode_launch(&format!("launch_volume {capacity}"), launch),
-                None => encode_launch("launch", launch),
-            },
-            Self::Recover(launch, digest) => {
-                let verb = launch.generation().devices().volume_capacity().map_or_else(
-                    || "recover".to_owned(),
-                    |capacity| format!("recover_volume {capacity}"),
-                );
-                encode_launch(&format!("{verb} {}", hex(digest)), launch)
-            }
-            Self::Fork(launch, digest, source) => {
-                let verb = launch.generation().devices().volume_capacity().map_or_else(
-                    || "fork".to_owned(),
-                    |capacity| format!("fork_volume {capacity}"),
-                );
-                encode_launch(
-                    &format!("{verb} {} {}", hex(source.as_bytes()), hex(digest)),
-                    launch,
-                )
-            }
-            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-            Self::AttestArtifact(record) => decode::attestation::encode(record),
-            Self::Execute(execute) => encode_execute(execute),
-            Self::ExecuteStreaming(execute) => encode_execute_in("execute_stream", execute),
-            Self::Output(window) => format!(
-                "output {} {} {} {}",
-                hex(window.operation_id().as_bytes()),
-                window.stream().token(),
-                window.offset(),
-                window.length(),
-            ),
-            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-            Self::Pty(request) => format!(
-                "pty {} {} {}",
-                hex(request.operation_id().as_bytes()),
-                hex(request.instance_id().as_bytes()),
-                hex(&serde_json::to_vec(request.operation())
-                    .expect("terminal operation serializes")),
-            ),
-            Self::File(instance) => format!("file {}", hex(instance.as_bytes())),
-            Self::Pause(instance) => format!("pause {}", hex(instance.as_bytes())),
-            Self::Resume(instance) => format!("resume {}", hex(instance.as_bytes())),
-            Self::Memory(instance, None) => format!("memory {}", hex(instance.as_bytes())),
-            Self::Memory(instance, Some(bytes)) => {
-                format!("memory {} {bytes}", hex(instance.as_bytes()))
-            }
-            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-            Self::Checkpoint(source, flush_millis) => format!(
-                "checkpoint {} {} {} {} {} {}",
-                hex(&source.instance_id),
-                hex(&source.candidate_id),
-                hex(source.root_digest.as_bytes()),
-                source.contract.version(),
-                u8::from(source.has_overlay) | (u8::from(source.has_volume) << 1),
-                flush_millis.map_or("-".to_owned(), |millis| millis.to_string()),
-            ),
-            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-            Self::Workspace { instance, attach } => {
-                let verb = if *attach {
-                    "workspace_attach"
-                } else {
-                    "workspace_detach"
-                };
-                format!("{verb} {}", hex(instance.as_bytes()))
-            }
-            Self::Stop(stop) => format!(
-                "stop {} {}",
-                hex(stop.operation_id().as_bytes()),
-                hex(stop.instance_id().as_bytes())
-            ),
-            Self::Seal => "seal".to_owned(),
-            Self::Shutdown(status) => format!("shutdown {status}"),
-        }
+        encode::encode_request(self)
     }
 
     /// Parses one request packet.
@@ -273,6 +202,8 @@ impl Request {
                     attach: verb == "workspace_attach",
                 })
             }
+            "extra_volume_attach" => decode::decode_extra_volume_attach(&mut tokens),
+            "extra_volume_detach" => decode::decode_extra_volume_detach(&mut tokens),
             "file" => decode::decode_instance(&mut tokens).map(Self::File),
             "resume" => decode::decode_instance(&mut tokens).map(Self::Resume),
             "memory" => decode::decode_memory(&mut tokens),

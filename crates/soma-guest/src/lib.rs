@@ -106,8 +106,9 @@ pub const APPLICATION_PROTOCOL_VERSION: u16 = 1;
 /// Level 5 identifies an agent with both authenticated suspension and checkpoint network repair.
 /// Level 6 adds authenticated workspace mount transitions.
 /// Level 7 adds the hold of the workload's programs around a capture (ADR 0121).
+/// Level 8 adds authenticated extra data-volume mount transitions (`/mnt/volumes/0..3`).
 /// Two earlier development branches each used level 4 for one of these features.
-pub const GUEST_API_LEVEL: u8 = 7;
+pub const GUEST_API_LEVEL: u8 = 8;
 
 /// How long a guest keeps the programs of its workload held when nobody releases them.
 ///
@@ -118,7 +119,10 @@ pub const PROGRAM_HOLD_LIMIT: Duration = Duration::from_secs(30);
 /// How long a guest waits to see every program stopped before it answers that it could not.
 pub const PROGRAM_STOP_BUDGET: Duration = Duration::from_secs(2);
 
-pub use application::{WorkspaceAction, WorkspaceOutcome};
+pub use application::{
+    EXTRA_VOLUME_SLOT_COUNT, ExtraVolumeAction, ExtraVolumeOutcome, ExtraVolumeRequest,
+    ExtraVolumeStatus, WorkspaceAction, WorkspaceOutcome,
+};
 
 /// The console line a guest agent prints just before it ends a machine its guest shut down.
 ///

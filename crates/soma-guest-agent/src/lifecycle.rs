@@ -12,12 +12,13 @@ use soma_guest::{
 
 use crate::executor::{self, ExecutorFault, OutputSink, SinkFault};
 use crate::filesystem;
-use crate::hold;
 use crate::pid1;
 use crate::pty::Terminal;
 use crate::repair::{Controller, Fault, Poisoned, Ready, Suspending};
 use crate::shutdown;
 use crate::timings::{self, Step};
+
+mod dispatch;
 
 /// Longest wait for `Prepare`, which the host sends as soon as the session is authenticated.
 pub const PREPARE_CEILING: Duration = Duration::from_hours(24);
@@ -164,7 +165,7 @@ pub fn serve<I: ControlIo>(
     control: GuestControl<I>,
     mut reconnect: impl FnMut() -> Result<GuestControl<I>, Fault>,
     quiesce: impl FnOnce() -> Result<(), Fault>,
-    workspace: &mut crate::boot::Workspace,
+    storage: &mut crate::boot::Storage,
 ) -> Served {
     let mut quiesce = Some(quiesce);
     let mut controller = controller;
@@ -224,29 +225,25 @@ pub fn serve<I: ControlIo>(
                 // A filesystem request is not a command, so it takes no lifecycle transition:
                 // the controller counts commands, and counting these among them would make the
                 // ledger describe work that never ran a process.
-                let outcome = filesystem::perform(&request);
-                match next.file_outcome(&outcome, Instant::now() + OUTCOME_BUDGET) {
+                match dispatch::file(next, &request) {
                     Ok(after) => control = after,
-                    Err(_) => return controller.poison(Fault::Control).into(),
+                    Err(fault) => return controller.poison(fault).into(),
                 }
             }
             GuestRequest::Workspace { action, .. } => {
-                let outcome = workspace.perform(action);
-                match next.workspace_outcome(outcome, Instant::now() + OUTCOME_BUDGET) {
+                match dispatch::workspace(next, storage, action) {
                     Ok(after) => control = after,
-                    Err(_) => return controller.poison(Fault::Control).into(),
+                    Err(fault) => return controller.poison(fault).into(),
+                }
+            }
+            GuestRequest::ExtraVolume { request, .. } => {
+                match dispatch::extra_volume(next, storage, request) {
+                    Ok(after) => control = after,
+                    Err(fault) => return controller.poison(fault).into(),
                 }
             }
             GuestRequest::Hold { request, .. } => {
-                let outcome = hold::perform(request);
-                let answered = match next.hold_outcome(outcome, Instant::now() + OUTCOME_BUDGET) {
-                    // This may be a copy captured meanwhile, whose session ended with the capture.
-                    Err(error) if error.class() == ControlFailureClass::Io => {
-                        succeed(&mut terminal)
-                    }
-                    answered => answered.map_err(|_| Fault::Control),
-                };
-                match answered {
+                match dispatch::hold(next, request, || succeed(&mut terminal)) {
                     Ok(after) => control = after,
                     Err(fault) => return controller.poison(fault).into(),
                 }
@@ -254,10 +251,9 @@ pub fn serve<I: ControlIo>(
             GuestRequest::Pty { request, .. } => {
                 // A terminal request is not a command either, so it takes no lifecycle
                 // transition, for the same reason a filesystem request takes none.
-                let outcome = terminal.perform(&request);
-                match next.pty_outcome(&outcome, Instant::now() + TERMINAL_BUDGET) {
+                match dispatch::pty(next, &mut terminal, &request) {
                     Ok(after) => control = after,
-                    Err(_) => return controller.poison(Fault::Control).into(),
+                    Err(fault) => return controller.poison(fault).into(),
                 }
             }
             GuestRequest::Shutdown { .. } => match controller.stop(Ok(())) {

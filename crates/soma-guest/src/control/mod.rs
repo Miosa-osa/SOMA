@@ -36,6 +36,7 @@ mod error;
 mod exchange;
 mod guest;
 mod guest_connect;
+mod guest_extra_volume;
 mod guest_file;
 mod guest_hold;
 mod guest_idle;

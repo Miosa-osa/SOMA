@@ -24,7 +24,9 @@ impl KvmPlatform {
             return Err(RestoreFailure::at_restore(Recovery::DoNotRetry));
         }
         let volume_capacity_bytes = declared.volume_capacity().map(std::num::NonZeroU64::get);
-        if !resources.volume_matches_capacity(declared.volume_capacity()) {
+        if !resources.volume_matches_capacity(declared.volume_capacity())
+            || (declared.extra_volumes() > 0 && volume_capacity_bytes.is_none())
+        {
             return Err(RestoreFailure::at_restore(Recovery::DoNotRetry));
         }
         let overlay_capacity_bytes = declared
@@ -82,7 +84,8 @@ impl KvmPlatform {
             contract,
             devices: DeviceSet::new(declared.writable_disk(), declared.network())
                 .with_mem(hotplug.is_some())
-                .with_volume(volume_capacity_bytes.is_some()),
+                .with_volume(volume_capacity_bytes.is_some())
+                .with_extra_volumes(declared.extra_volumes()),
             hotplug,
             volume_capacity_bytes,
             huge_pages: launch.huge_pages(),

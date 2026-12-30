@@ -36,6 +36,9 @@ pub enum Outcome {
     /// The authenticated workspace result for the matching Instance.
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     Workspace(InstanceId, soma_guest::WorkspaceOutcome),
+    /// The authenticated extra data-volume result for the matching Instance and slot (`0..4`).
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    ExtraVolume(InstanceId, u8, soma_guest::ExtraVolumeStatus),
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     Checkpointed(InstanceId, [u8; 32], soma::CheckpointGuest),
     CheckpointUnconfirmed,
@@ -104,6 +107,8 @@ impl Outcome {
             "file_complete" => resident_instance(rest).map(Self::FileComplete),
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
             "workspace" => workspace(rest),
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            "extra_volume" => extra_volume(rest),
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
             "checkpointed" => checkpointed(rest),
             "checkpoint_unconfirmed" => {
@@ -188,6 +193,22 @@ fn workspace(text: &str) -> Result<Outcome, ControlError> {
     };
     field::end(tokens)?;
     Ok(Outcome::Workspace(instance, outcome))
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn extra_volume(text: &str) -> Result<Outcome, ControlError> {
+    use soma_guest::ExtraVolumeStatus;
+
+    let mut tokens = text.split_whitespace();
+    let instance = InstanceId::new(field::identifier(tokens.next(), "instance")?)
+        .map_err(|_| ControlError::InvalidValue("instance"))?;
+    let slot = field::extra_volume_slot(tokens.next())?;
+    let code = field::number::<u8>(tokens.next(), "extra volume status")?;
+    let status = ExtraVolumeStatus::from_u8(code)
+        .filter(|status| *status != ExtraVolumeStatus::Inconsistent)
+        .ok_or(ControlError::InvalidValue("extra volume status"))?;
+    field::end(tokens)?;
+    Ok(Outcome::ExtraVolume(instance, slot, status))
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

@@ -21,6 +21,8 @@ pub enum Suspension {
     Refused,
     /// Refused the same way, because the target's filesystem may not hold the members.
     NoRoom,
+    /// Refused because one or more extra data volumes are still attached; detach them first.
+    ExtraVolumesAttached,
 }
 
 impl Session {
@@ -43,6 +45,7 @@ impl Session {
             // A paused guest cannot retire its session, and was asked nothing: it stays paused.
             Ok(Response::SuspendRefused | Response::GuestPaused) => Ok(Suspension::Refused),
             Ok(Response::SuspendNoRoom) => Ok(Suspension::NoRoom),
+            Ok(Response::SuspendExtraVolumesAttached) => Ok(Suspension::ExtraVolumesAttached),
             Ok(Response::Suspended(captured)) => {
                 self.poisoned = true;
                 self.join();

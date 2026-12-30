@@ -46,7 +46,8 @@ fn failing_slot(error: DescriptorError) -> u32 {
         | DescriptorError::Device { slot }
         | DescriptorError::NotSeqpacket { slot }
         | DescriptorError::Unexpected { slot }
-        | DescriptorError::Dup { slot, .. } => slot,
+        | DescriptorError::Dup { slot, .. }
+        | DescriptorError::InvalidSize { slot } => slot,
         DescriptorError::CloseRange(_) => u32::MAX,
     }
 }

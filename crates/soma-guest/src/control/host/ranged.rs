@@ -71,6 +71,12 @@ impl GuestApi {
         matches!(self, Self::Level(level) if level >= 7)
     }
 
+    /// Whether the guest accepts authenticated extra data-volume mount transitions (`/mnt/volumes/0..3`).
+    #[must_use]
+    pub const fn has_extra_volumes(self) -> bool {
+        matches!(self, Self::Level(level) if level >= 8)
+    }
+
     /// Whether this guest answers level 2 file requests: stat, rename, ranges, and chmod.
     #[must_use]
     pub const fn has_ranged_files(self) -> bool {

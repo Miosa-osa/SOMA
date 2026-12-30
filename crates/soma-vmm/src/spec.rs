@@ -162,6 +162,9 @@ impl MachineSpec {
     }
 }
 
+/// Maximum number of extra dynamic data-volume slots (`0..=4`, mapping to `/dev/vdd`..`/dev/vdg`).
+pub const MAX_EXTRA_VOLUMES: u8 = 4;
+
 /// The optional devices a Generation declared.
 ///
 /// The machine a provider builds must be the machine the Generation was certified as, so the
@@ -174,6 +177,7 @@ pub struct DeclaredDevices {
     writable_disk: bool,
     network: bool,
     volume_capacity: Option<NonZeroU64>,
+    extra_volumes: u8,
 }
 
 impl DeclaredDevices {
@@ -183,6 +187,7 @@ impl DeclaredDevices {
             writable_disk,
             network,
             volume_capacity: None,
+            extra_volumes: 0,
         }
     }
 
@@ -191,6 +196,35 @@ impl DeclaredDevices {
     pub const fn with_volume_capacity(mut self, volume_capacity: NonZeroU64) -> Self {
         self.volume_capacity = Some(volume_capacity);
         self
+    }
+
+    /// Declares `count` (`0..=4`) extra dynamic data-volume slots beside slot 6.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `count > MAX_EXTRA_VOLUMES`. Use [`Self::try_with_extra_volumes`] for untrusted
+    /// inputs.
+    #[must_use]
+    pub const fn with_extra_volumes(mut self, count: u8) -> Self {
+        assert!(count <= MAX_EXTRA_VOLUMES, "extra volume count exceeds 4");
+        self.extra_volumes = count;
+        self
+    }
+
+    /// Fallible version of [`Self::with_extra_volumes`], returning `None` if `count > 4`.
+    #[must_use]
+    pub const fn try_with_extra_volumes(mut self, count: u8) -> Option<Self> {
+        if count > MAX_EXTRA_VOLUMES {
+            return None;
+        }
+        self.extra_volumes = count;
+        Some(self)
+    }
+
+    /// Number of declared extra dynamic data-volume slots (`0..=4`).
+    #[must_use]
+    pub const fn extra_volumes(self) -> u8 {
+        self.extra_volumes
     }
 
     /// The declared capacity of the durable volume slot.

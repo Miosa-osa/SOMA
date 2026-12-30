@@ -25,6 +25,9 @@ pub(super) fn reply(
             Err(CheckpointJobError::CaptureRefused) => {
                 Reply::Rejected("checkpoint capture refused")
             }
+            Err(CheckpointJobError::ExtraVolumesAttached) => {
+                Reply::Rejected("extra volumes attached")
+            }
             Err(CheckpointJobError::SourceUnconfirmed) => Reply::CheckpointUnconfirmed,
         },
     };

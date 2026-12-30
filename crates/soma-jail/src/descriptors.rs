@@ -15,13 +15,15 @@ use std::{
     os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd},
 };
 
-use self::inspect::{expect_kind, expect_slot, stat_slot};
+use self::inspect::{expect_kind, expect_regular_file_size, expect_slot, stat_slot};
 use crate::manifest::{DescriptorKind, DescriptorManifest, DescriptorRole, STANDARD_STREAMS};
 
 /// `/dev/kvm` is character device 10:232.
 pub const KVM_DEVICE: (u32, u32) = (10, 232);
 /// `/dev/net/tun` is character device 10:200.
 pub const TAP_DEVICE: (u32, u32) = (10, 200);
+/// Required block alignment (4 KiB) for dynamically attached data-volume descriptors.
+pub const DATA_VOLUME_BLOCK_BYTES: u64 = 4096;
 
 /// How deep verification may look.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -71,6 +73,10 @@ pub enum DescriptorError {
         errno: i32,
     },
     CloseRange(i32),
+    /// A received data-volume regular file is empty or not aligned to 4 KiB blocks.
+    InvalidSize {
+        slot: u32,
+    },
 }
 
 impl fmt::Display for DescriptorError {
@@ -89,6 +95,9 @@ impl fmt::Display for DescriptorError {
                 write!(formatter, "dup3 into slot {slot} failed (errno {errno})")
             }
             Self::CloseRange(errno) => write!(formatter, "close_range failed (errno {errno})"),
+            Self::InvalidSize { slot } => {
+                write!(formatter, "slot {slot} has empty or unaligned volume size")
+            }
         }
     }
 }
@@ -258,4 +267,22 @@ pub fn verify_received_descriptor(
         errno: libc::EBADF,
     })?;
     expect_slot(slot, role, VerificationDepth::Sealed)
+}
+
+/// Verifies one dynamically transferred [`DescriptorRole::DataVolume`] descriptor using `fstat`
+/// alone (safe inside the steady-state seccomp filter), returning its byte length.
+///
+/// Accepts both read-only and read-write regular files whose length is positive and a multiple of
+/// [`DATA_VOLUME_BLOCK_BYTES`] (4 KiB).
+///
+/// # Errors
+///
+/// Returns [`DescriptorError::Missing`], [`DescriptorError::Kind`], or
+/// [`DescriptorError::InvalidSize`] when the descriptor is inadmissible.
+pub fn verify_received_data_volume(fd: BorrowedFd<'_>) -> Result<u64, DescriptorError> {
+    let slot = u32::try_from(fd.as_raw_fd()).map_err(|_| DescriptorError::Missing {
+        slot: u32::MAX,
+        errno: libc::EBADF,
+    })?;
+    expect_regular_file_size(slot, DATA_VOLUME_BLOCK_BYTES)
 }

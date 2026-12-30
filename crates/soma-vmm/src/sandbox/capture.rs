@@ -141,6 +141,7 @@ fn config(generation: &Generation, disks: SourceDisks) -> Result<SandboxConfig, 
     let length = |file: &File| file.metadata().map(|metadata| metadata.len()).ok();
     if disks.overlay.is_some() != declared.writable_disk()
         || disks.volume.as_ref().and_then(length) != capacity
+        || (declared.extra_volumes() > 0 && capacity.is_none())
     {
         return Err("the disks are not the ones the Generation declares".to_owned());
     }
@@ -175,7 +176,8 @@ fn config(generation: &Generation, disks: SourceDisks) -> Result<SandboxConfig, 
         contract,
         devices: DeviceSet::new(declared.writable_disk(), declared.network())
             .with_mem(hotplug.is_some())
-            .with_volume(capacity.is_some()),
+            .with_volume(capacity.is_some())
+            .with_extra_volumes(declared.extra_volumes()),
         hotplug,
         ephemeral_writeback: false,
         huge_pages: false,
@@ -226,13 +228,18 @@ mod tests {
     #[test]
     fn the_source_machine_is_the_one_the_generation_declares() {
         let declared = DeclaredDevices::new(true, true)
-            .with_volume_capacity(NonZeroU64::new(8192).expect("capacity"));
+            .with_volume_capacity(NonZeroU64::new(8192).expect("capacity"))
+            .with_extra_volumes(4);
         let config = config(&generation(declared), disks(Some(8192))).expect("a machine");
         assert_eq!((config.vcpus, config.ram_bytes), (2, 1 << 30));
         assert_eq!(config.contract.version(), 3);
         assert!(config.devices.mem() && config.devices.volume() && config.devices.net());
+        assert_eq!(config.devices.extra_volumes(), 4);
         assert_eq!(config.hotplug.map(|region| region.size), Some(1 << 30));
         assert!(config.disks.volume_placeholder, "no tenant's volume");
+
+        let without_vdc = DeclaredDevices::new(true, true).with_extra_volumes(2);
+        assert!(super::config(&generation(without_vdc), disks(None)).is_err());
     }
 
     #[test]

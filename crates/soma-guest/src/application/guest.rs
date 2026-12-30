@@ -1,8 +1,8 @@
 use crate::Error;
 
 use super::{
-    FileOutcome, HoldOutcome, OperationId, OutputChunk, PtyOutcome, TerminalReport,
-    WorkspaceOutcome, frame,
+    ExtraVolumeOutcome, FileOutcome, HoldOutcome, OperationId, OutputChunk, PtyOutcome,
+    TerminalReport, WorkspaceOutcome, frame,
 };
 
 /// A guest-to-host application message carried by one authenticated record.
@@ -62,6 +62,13 @@ pub enum GuestMessage {
         /// What the guest did.
         outcome: HoldOutcome,
     },
+    /// Reports whether one extra data-volume slot changed mount state.
+    ExtraVolumeOutcome {
+        /// Identity of this exact mount operation.
+        operation: OperationId,
+        /// Targeted slot and structured result.
+        outcome: ExtraVolumeOutcome,
+    },
     /// Acknowledges a graceful Shutdown request.
     ShutdownAck {
         /// Identity of the Stop operation.
@@ -111,6 +118,12 @@ impl GuestMessage {
         Self::PtyOutcome { operation, outcome }
     }
 
+    /// Creates one extra data-volume mount answer.
+    #[must_use]
+    pub const fn extra_volume_outcome(operation: OperationId, outcome: ExtraVolumeOutcome) -> Self {
+        Self::ExtraVolumeOutcome { operation, outcome }
+    }
+
     /// Creates a graceful Shutdown acknowledgement.
     #[must_use]
     pub const fn shutdown_ack(operation: OperationId) -> Self {
@@ -154,6 +167,11 @@ impl GuestMessage {
             Self::HoldOutcome { operation, outcome } => {
                 frame::encode(frame::Kind::HoldOutcome, *operation, &outcome.encode_body())
             }
+            Self::ExtraVolumeOutcome { operation, outcome } => frame::encode(
+                frame::Kind::ExtraVolumeOutcome,
+                *operation,
+                &outcome.encode_body(),
+            ),
             Self::ShutdownAck { operation } => {
                 frame::encode(frame::Kind::ShutdownAck, *operation, &[])
             }
@@ -202,6 +220,10 @@ impl GuestMessage {
                 operation: decoded.operation,
                 outcome: HoldOutcome::decode(decoded.body)?,
             }),
+            frame::Kind::ExtraVolumeOutcome => Ok(Self::ExtraVolumeOutcome {
+                operation: decoded.operation,
+                outcome: ExtraVolumeOutcome::decode(decoded.body)?,
+            }),
             frame::Kind::ShutdownAck if decoded.body.is_empty() => {
                 Ok(Self::shutdown_ack(decoded.operation))
             }
@@ -211,6 +233,7 @@ impl GuestMessage {
             frame::Kind::File
             | frame::Kind::Workspace
             | frame::Kind::Hold
+            | frame::Kind::ExtraVolume
             | frame::Kind::Suspend
             | frame::Kind::SuspendAck
             | frame::Kind::Pty

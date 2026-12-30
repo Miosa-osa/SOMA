@@ -71,6 +71,7 @@ impl<I: HostControlIo> RepairedHostControl<I> {
             | GuestMessage::Terminal { .. }
             | GuestMessage::WorkspaceOutcome { .. }
             | GuestMessage::HoldOutcome { .. }
+            | GuestMessage::ExtraVolumeOutcome { .. }
             | GuestMessage::FileOutcome { .. }
             | GuestMessage::RepairComplete { .. }
             | GuestMessage::SuspendAck { .. }

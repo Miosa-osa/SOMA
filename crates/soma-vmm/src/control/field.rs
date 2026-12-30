@@ -82,6 +82,26 @@ pub(super) fn tuning(bits: &str) -> Result<(bool, bool), ControlError> {
     }
 }
 
+/// Decodes one non-zero `extra_volumes=<1..=4>` slot count.
+pub(super) fn extra_volumes(count: &str) -> Result<u8, ControlError> {
+    match count {
+        "1" => Ok(1),
+        "2" => Ok(2),
+        "3" => Ok(3),
+        "4" => Ok(4),
+        _ => Err(ControlError::InvalidValue("extra volumes")),
+    }
+}
+
+/// Decodes one extra volume slot index (`0..4`).
+pub(super) fn extra_volume_slot(token: Option<&str>) -> Result<u8, ControlError> {
+    let slot = number::<u8>(token, "extra volume slot")?;
+    if slot >= crate::MAX_EXTRA_VOLUMES {
+        return Err(ControlError::InvalidValue("extra volume slot"));
+    }
+    Ok(slot)
+}
+
 /// Rejects a packet that carries more fields than its form takes.
 pub(super) fn end<'a>(mut tokens: impl Iterator<Item = &'a str>) -> Result<(), ControlError> {
     if tokens.next().is_some() {

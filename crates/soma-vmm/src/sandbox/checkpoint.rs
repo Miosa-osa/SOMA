@@ -46,6 +46,8 @@ pub struct CheckpointJob {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CheckpointJobError {
     CaptureRefused,
+    /// One or more extra data volumes (`slots 7..=10`) are still attached; detach them first.
+    ExtraVolumesAttached,
     SourceUnconfirmed,
 }
 
@@ -127,6 +129,9 @@ impl Session {
                 Response::Checkpointed(Err(CheckpointJobError::CaptureRefused))
                 | Response::GuestPaused,
             ) => Err(CheckpointJobError::CaptureRefused),
+            Ok(Response::Checkpointed(Err(CheckpointJobError::ExtraVolumesAttached))) => {
+                Err(CheckpointJobError::ExtraVolumesAttached)
+            }
             _ => {
                 self.poison(SessionError::Gone);
                 Err(CheckpointJobError::SourceUnconfirmed)
@@ -212,6 +217,46 @@ mod tests {
         session
             .pause()
             .expect("the live session continues serving requests after a refused checkpoint");
+        drop(session);
+        worker.join().expect("worker");
+    }
+
+    #[test]
+    fn extra_volumes_attached_refuses_checkpoint_without_poisoning_the_session() {
+        let (request_tx, request_rx) = channel::<Request>();
+        let (response_tx, response_rx) = channel();
+        let worker = std::thread::spawn(move || {
+            while let Ok(request) = request_rx.recv() {
+                match request {
+                    Request::Checkpoint(_) => {
+                        response_tx
+                            .send(Response::Checkpointed(Err(
+                                CheckpointJobError::ExtraVolumesAttached,
+                            )))
+                            .expect("send");
+                    }
+                    Request::Pause => {
+                        response_tx.send(Response::Paused).expect("send");
+                    }
+                    _ => {}
+                }
+            }
+        });
+        let mut session = Session {
+            requests: request_tx,
+            responses: response_rx,
+            thread: None,
+            poisoned: false,
+            pending: None,
+            head_reads: Vec::new(),
+        };
+
+        let err = session
+            .checkpoint(dummy_job(), Duration::from_secs(5))
+            .unwrap_err();
+        assert_eq!(err, CheckpointJobError::ExtraVolumesAttached);
+        assert!(session.is_usable());
+        session.pause().expect("session stays usable");
         drop(session);
         worker.join().expect("worker");
     }

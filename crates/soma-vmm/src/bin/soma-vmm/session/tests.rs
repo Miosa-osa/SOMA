@@ -58,3 +58,40 @@ fn a_worker_whose_operation_met_the_guests_own_end_exits_as_the_guest_ended_it()
         exit::GUEST_POWER_OFF
     );
 }
+
+#[test]
+fn extra_volume_attach_without_descriptor_is_rejected_without_ending_session() {
+    let (supervisor, worker) = UnixDatagram::pair().expect("control pair");
+    supervisor
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("timeout");
+    let served = std::thread::spawn(move || {
+        let slot = u32::try_from(worker.as_raw_fd()).expect("slot");
+        let manifest = DescriptorManifest::new(vec![DescriptorRole::Control]).expect("manifest");
+        serve(&Channel::open(slot).expect("channel"), &manifest)
+    });
+    let instance = InstanceId::new([2; 16]).expect("instance");
+    let attach = Request::AttachExtraVolume {
+        instance,
+        slot: 0,
+        read_only: false,
+    }
+    .encode();
+    let mut reply = [0u8; 512];
+    supervisor.send(attach.as_bytes()).expect("attach");
+    let count = supervisor.recv(&mut reply).expect("reply");
+    assert_eq!(
+        std::str::from_utf8(&reply[..count]).expect("utf8"),
+        "rejected missing extra volume descriptor"
+    );
+
+    let detach = Request::DetachExtraVolume { instance, slot: 0 }.encode();
+    supervisor.send(detach.as_bytes()).expect("detach");
+    let count = supervisor.recv(&mut reply).expect("reply");
+    assert!(reply[..count].starts_with(b"failure "));
+
+    supervisor
+        .send(Request::Shutdown(0).encode().as_bytes())
+        .expect("shutdown");
+    assert_eq!(served.join().expect("served"), 0);
+}

@@ -1,14 +1,12 @@
 //! Mount transitions for the one durable workspace slot declared by the Generation.
 
-use std::fs::{File, OpenOptions};
-use std::io;
-use std::os::unix::fs::OpenOptionsExt as _;
+use std::fs::File;
 
 use soma_guest::{WorkspaceAction, WorkspaceOutcome};
 
 use super::{
-    BootFailure, PERSISTENCE_PATHS, VOLUME_DEVICE, bind_path, compose, mount_device, mount_ext4,
-    mounts, unmount_ext4,
+    BootFailure, PERSISTENCE_PATHS, VOLUME_DEVICE, bind_path, claim_block_device, compose,
+    mount_device, mount_ext4, mounts, unmount_ext4,
 };
 
 enum State {
@@ -73,7 +71,7 @@ impl Workspace {
         if unmount_ext4().is_err() {
             return self.restore_binds(&PERSISTENCE_PATHS);
         }
-        match claim_device() {
+        match claim_block_device(VOLUME_DEVICE) {
             Ok(lease) => {
                 self.0 = State::Offline(lease);
                 WorkspaceOutcome::Ready
@@ -109,7 +107,7 @@ impl Workspace {
     }
 
     fn reclaim(&mut self) -> WorkspaceOutcome {
-        if let Ok(lease) = claim_device() {
+        if let Ok(lease) = claim_block_device(VOLUME_DEVICE) {
             self.0 = State::Offline(lease);
             WorkspaceOutcome::Refused
         } else {
@@ -129,12 +127,4 @@ impl Workspace {
         self.0 = State::Inconsistent;
         WorkspaceOutcome::Inconsistent
     }
-}
-
-fn claim_device() -> io::Result<File> {
-    // Linux's exclusive block open also detects filesystem holders in other mount namespaces.
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_EXCL | libc::O_NOFOLLOW)
-        .open(VOLUME_DEVICE)
 }

@@ -1,6 +1,8 @@
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod checkpoint;
 mod execute;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod extra_volume;
 mod fault;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod file;

@@ -3,6 +3,103 @@
 use crate::{Execute, Generation, Launch};
 
 use super::super::field::{hex, tagged};
+use super::Request;
+
+pub(super) fn encode_request(request: &Request) -> String {
+    match request {
+        Request::Attest => "attest".to_owned(),
+        Request::Prepare(generation) => encode_generation("prepare", generation),
+        Request::Capture(generation) => encode_generation("capture", generation),
+        Request::Claim {
+            launch,
+            has_network,
+        } => encode_claim(launch, *has_network),
+        Request::Launch(launch) => match launch.generation().devices().volume_capacity() {
+            Some(capacity) => encode_launch(&format!("launch_volume {capacity}"), launch),
+            None => encode_launch("launch", launch),
+        },
+        Request::Recover(launch, digest) => {
+            let verb = launch.generation().devices().volume_capacity().map_or_else(
+                || "recover".to_owned(),
+                |capacity| format!("recover_volume {capacity}"),
+            );
+            encode_launch(&format!("{verb} {}", hex(digest)), launch)
+        }
+        Request::Fork(launch, digest, source) => {
+            let verb = launch.generation().devices().volume_capacity().map_or_else(
+                || "fork".to_owned(),
+                |capacity| format!("fork_volume {capacity}"),
+            );
+            encode_launch(
+                &format!("{verb} {} {}", hex(source.as_bytes()), hex(digest)),
+                launch,
+            )
+        }
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        Request::AttestArtifact(record) => super::decode::attestation::encode(record),
+        Request::Execute(execute) => encode_execute(execute),
+        Request::ExecuteStreaming(execute) => encode_execute_in("execute_stream", execute),
+        Request::Output(window) => format!(
+            "output {} {} {} {}",
+            hex(window.operation_id().as_bytes()),
+            window.stream().token(),
+            window.offset(),
+            window.length(),
+        ),
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        Request::Pty(request) => format!(
+            "pty {} {} {}",
+            hex(request.operation_id().as_bytes()),
+            hex(request.instance_id().as_bytes()),
+            hex(&serde_json::to_vec(request.operation()).expect("terminal operation serializes")),
+        ),
+        Request::File(instance) => format!("file {}", hex(instance.as_bytes())),
+        Request::Pause(instance) => format!("pause {}", hex(instance.as_bytes())),
+        Request::Resume(instance) => format!("resume {}", hex(instance.as_bytes())),
+        Request::Memory(instance, None) => format!("memory {}", hex(instance.as_bytes())),
+        Request::Memory(instance, Some(bytes)) => {
+            format!("memory {} {bytes}", hex(instance.as_bytes()))
+        }
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        Request::Checkpoint(source, flush_millis) => format!(
+            "checkpoint {} {} {} {} {} {}",
+            hex(&source.instance_id),
+            hex(&source.candidate_id),
+            hex(source.root_digest.as_bytes()),
+            source.contract.version(),
+            u8::from(source.has_overlay) | (u8::from(source.has_volume) << 1),
+            flush_millis.map_or("-".to_owned(), |millis| millis.to_string()),
+        ),
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        Request::Workspace { instance, attach } => {
+            let verb = if *attach {
+                "workspace_attach"
+            } else {
+                "workspace_detach"
+            };
+            format!("{verb} {}", hex(instance.as_bytes()))
+        }
+        Request::AttachExtraVolume {
+            instance,
+            slot,
+            read_only,
+        } => format!(
+            "extra_volume_attach {} {slot} {}",
+            hex(instance.as_bytes()),
+            u8::from(*read_only),
+        ),
+        Request::DetachExtraVolume { instance, slot } => {
+            format!("extra_volume_detach {} {slot}", hex(instance.as_bytes()))
+        }
+        Request::Stop(stop) => format!(
+            "stop {} {}",
+            hex(stop.operation_id().as_bytes()),
+            hex(stop.instance_id().as_bytes())
+        ),
+        Request::Seal => "seal".to_owned(),
+        Request::Shutdown(status) => format!("shutdown {status}"),
+    }
+}
 
 pub(super) fn encode_launch(verb: &str, launch: &Launch) -> String {
     let machine = launch.generation().machine();
@@ -28,6 +125,10 @@ pub(super) fn encode_launch(verb: &str, launch: &Launch) -> String {
     if tuning != 0 {
         text.push_str(" tuning=");
         text.push_str(&tuning.to_string());
+    }
+    if devices.extra_volumes() > 0 {
+        text.push_str(" extra_volumes=");
+        text.push_str(&devices.extra_volumes().to_string());
     }
     text
 }
@@ -56,6 +157,10 @@ pub(super) fn encode_generation(verb: &str, generation: &Generation) -> String {
     if let Some(hotplug) = machine.hotplug() {
         text.push(' ');
         text.push_str(&hotplug.get().to_string());
+    }
+    if devices.extra_volumes() > 0 {
+        text.push_str(" extra_volumes=");
+        text.push_str(&devices.extra_volumes().to_string());
     }
     text
 }

@@ -4,16 +4,62 @@
 //! The guest first reads the assigned device after it accepts fresh launch authority.
 //! Every persistent path must be mounted before the guest can report readiness.
 
-use std::{fs, io, os::fd::AsRawFd as _};
+use std::{
+    fs::{self, File, OpenOptions},
+    io,
+    os::{fd::AsRawFd as _, unix::fs::OpenOptionsExt as _},
+};
 
+mod extra;
 mod live;
+mod mountinfo;
 
+pub use extra::ExtraVolumes;
 pub use live::Workspace;
+
+use soma_guest::{ExtraVolumeOutcome, ExtraVolumeRequest, WorkspaceAction, WorkspaceOutcome};
 
 use crate::mounts;
 
 use super::superblock::{ext4_superblock_ok, verify_superblock};
-use super::{BootFailure, BootStep, VOLUME_DEVICE, failure};
+use super::{BootFailure, BootStep, Declared, VOLUME_DEVICE, failure};
+
+/// Combined guest ownership of the slot-6 workspace volume and extra slots `0..4`.
+pub struct Storage {
+    workspace: Workspace,
+    extra_volumes: ExtraVolumes,
+}
+
+impl Storage {
+    /// Creates storage state from the immutable Generation declaration.
+    #[must_use]
+    pub fn new(declared: Declared) -> Self {
+        Self {
+            workspace: Workspace::new(declared.volume),
+            extra_volumes: ExtraVolumes::new(declared.extra_volumes),
+        }
+    }
+
+    /// Mounts the workspace (if declared) and claims exclusive offline leases on extra slots.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first failed device, mount, or lease check.
+    pub fn boot(&mut self) -> Result<(), BootFailure> {
+        self.workspace.boot()?;
+        self.extra_volumes.boot()
+    }
+
+    /// Applies one authenticated workspace mount transition.
+    pub fn perform_workspace(&mut self, action: WorkspaceAction) -> WorkspaceOutcome {
+        self.workspace.perform(action)
+    }
+
+    /// Applies one authenticated extra data-volume mount transition.
+    pub fn perform_extra_volume(&mut self, request: ExtraVolumeRequest) -> ExtraVolumeOutcome {
+        self.extra_volumes.perform(request)
+    }
+}
 
 /// Where the durable volume is mounted for the composed root to bind from.
 const VOLUME_MOUNT: &str = "/mnt/volume";
@@ -119,8 +165,16 @@ fn bind_path(path: &str) -> Result<(), BootFailure> {
     })
 }
 
+pub(super) fn claim_block_device(path: &str) -> io::Result<File> {
+    // Linux's exclusive block open also detects filesystem holders in other mount namespaces.
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_EXCL | libc::O_NOFOLLOW)
+        .open(path)
+}
+
 #[allow(unsafe_code)]
-fn discard_placeholder_cache(device: &fs::File) -> io::Result<()> {
+pub(super) fn discard_placeholder_cache(device: &fs::File) -> io::Result<()> {
     const BLKFLSBUF: libc::c_ulong = 0x1261;
     // SAFETY: BLKFLSBUF takes no pointer or other argument and the open file owns the fd.
     let result = unsafe { libc::ioctl(device.as_raw_fd(), crate::ioctl::request(BLKFLSBUF)) };

@@ -150,7 +150,10 @@ impl Held {
                     (digest, guest)
                 })
                 .map_err(|error| match error {
-                    CheckpointJobError::CaptureRefused => crate::CheckpointFailure::CaptureRefused,
+                    CheckpointJobError::CaptureRefused
+                    | CheckpointJobError::ExtraVolumesAttached => {
+                        crate::CheckpointFailure::CaptureRefused
+                    }
                     CheckpointJobError::SourceUnconfirmed => crate::CheckpointFailure::Unconfirmed,
                 }),
             Self::Jailed(jailed) => jailed.checkpoint(&job),
@@ -199,7 +202,7 @@ impl Held {
                         }
                         Ok(true)
                     }
-                    Ok(Suspension::Refused) => Ok(false),
+                    Ok(Suspension::Refused | Suspension::ExtraVolumesAttached) => Ok(false),
                     Ok(Suspension::NoRoom) => Err(BackendFailureKind::CapacityExhausted),
                     Err(error) => Err(failure_kind(error)),
                 }

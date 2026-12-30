@@ -51,9 +51,13 @@ pub(super) enum Step<I: HostControlIo> {
 /// reason goes to the log. One that `may` not be suspended at all is refused without looking.
 pub(super) fn admit(
     may: bool,
+    extra_attached: bool,
     machine: &SandboxMachine,
     target: &SuspendTarget,
 ) -> Result<SuspendAdmission, Response> {
+    if machine.any_extra_volume_attached() || extra_attached {
+        return Err(Response::SuspendExtraVolumesAttached);
+    }
     if !may {
         return Err(Response::SuspendRefused);
     }
@@ -67,6 +71,19 @@ pub(super) fn admit(
                 Response::SuspendRefused
             }
         })
+}
+
+/// Runs suspend admission and the guest suspend exchange in one step.
+pub(super) fn serve<I: HostControlIo>(
+    may: bool,
+    extra_attached: bool,
+    machine: &SandboxMachine,
+    target: &SuspendTarget,
+    (repaired, guest_api): (RepairedHostControl<I>, &mut Option<GuestApi>),
+    responses: &Sender<Response>,
+) -> Result<Step<I>, SessionError> {
+    let admission = admit(may, extra_attached, machine, target);
+    ask(repaired, admission, guest_api, responses)
 }
 
 /// Asks the guest to suspend, or refuses with nothing sent and hands the untouched session back.

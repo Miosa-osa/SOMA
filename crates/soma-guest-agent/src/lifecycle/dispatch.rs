@@ -1,0 +1,71 @@
+//! Single-request dispatch helpers for the guest-agent lifecycle loop.
+
+use std::time::Instant;
+
+use soma_guest::{
+    ControlFailureClass, ControlIo, ExtraVolumeRequest, FileRequest, GuestControl, HoldRequest,
+    PtyRequest, WorkspaceAction,
+};
+
+use crate::filesystem;
+use crate::hold;
+use crate::pty::Terminal;
+use crate::repair::Fault;
+
+use super::{OUTCOME_BUDGET, TERMINAL_BUDGET};
+
+pub(super) fn hold<I: ControlIo>(
+    control: GuestControl<I>,
+    request: HoldRequest,
+    reconnect: impl FnOnce() -> Result<GuestControl<I>, Fault>,
+) -> Result<GuestControl<I>, Fault> {
+    let outcome = hold::perform(request);
+    match control.hold_outcome(outcome, Instant::now() + OUTCOME_BUDGET) {
+        // This may be a copy captured meanwhile, whose session ended with the capture.
+        Err(error) if error.class() == ControlFailureClass::Io => reconnect(),
+        answered => answered.map_err(|_| Fault::Control),
+    }
+}
+
+pub(super) fn file<I: ControlIo>(
+    control: GuestControl<I>,
+    request: &FileRequest,
+) -> Result<GuestControl<I>, Fault> {
+    let outcome = filesystem::perform(request);
+    control
+        .file_outcome(&outcome, Instant::now() + OUTCOME_BUDGET)
+        .map_err(|_| Fault::Control)
+}
+
+pub(super) fn workspace<I: ControlIo>(
+    control: GuestControl<I>,
+    storage: &mut crate::boot::Storage,
+    action: WorkspaceAction,
+) -> Result<GuestControl<I>, Fault> {
+    let outcome = storage.perform_workspace(action);
+    control
+        .workspace_outcome(outcome, Instant::now() + OUTCOME_BUDGET)
+        .map_err(|_| Fault::Control)
+}
+
+pub(super) fn extra_volume<I: ControlIo>(
+    control: GuestControl<I>,
+    storage: &mut crate::boot::Storage,
+    request: ExtraVolumeRequest,
+) -> Result<GuestControl<I>, Fault> {
+    let outcome = storage.perform_extra_volume(request);
+    control
+        .extra_volume_outcome(outcome, Instant::now() + OUTCOME_BUDGET)
+        .map_err(|_| Fault::Control)
+}
+
+pub(super) fn pty<I: ControlIo>(
+    control: GuestControl<I>,
+    terminal: &mut Terminal,
+    request: &PtyRequest,
+) -> Result<GuestControl<I>, Fault> {
+    let outcome = terminal.perform(request);
+    control
+        .pty_outcome(&outcome, Instant::now() + TERMINAL_BUDGET)
+        .map_err(|_| Fault::Control)
+}
