@@ -49,6 +49,7 @@ impl BlockState {
             BlockRole::ImmutableRoot => 0,
             BlockRole::PrivateOverlay => 1,
             BlockRole::DurableVolume => 2,
+            BlockRole::ExtraVolume => 3,
         };
         raw[14..18].copy_from_slice(&self.blk_size.to_le_bytes());
         raw[18..26].copy_from_slice(&self.capacity_sectors.to_le_bytes());
@@ -68,6 +69,7 @@ impl BlockState {
             0 => BlockRole::ImmutableRoot,
             1 => BlockRole::PrivateOverlay,
             2 => BlockRole::DurableVolume,
+            3 => BlockRole::ExtraVolume,
             _ => return Err(DeviceStateError::Malformed),
         };
         let mut serial = [0u8; BLOCK_SERIAL_LEN];

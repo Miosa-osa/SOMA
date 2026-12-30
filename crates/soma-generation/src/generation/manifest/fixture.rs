@@ -122,6 +122,7 @@ pub(crate) fn profile_v1() -> GenerationManifest {
             ttl_seconds: 3600,
         },
         persistence: PersistenceBinding::default(),
+        extra_volume_slots: 0,
     }
 }
 

@@ -150,8 +150,8 @@ impl SandboxMachine {
         }
     }
 
-    /// Wakes the device thread so host-side work reaches the guest.
-    pub(in crate::x86_64) fn wake_devices(&self) {
+    /// Wakes the device thread so host-side work and config-change IRQs reach the guest.
+    pub fn wake_devices(&self) {
         let _ignored = self.host_work.write(1);
     }
 

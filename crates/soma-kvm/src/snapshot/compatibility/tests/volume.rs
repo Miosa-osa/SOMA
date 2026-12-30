@@ -95,3 +95,70 @@ fn the_six_slot_profile_is_the_one_captured_before_the_volume_slot_existed() {
         }
     }
 }
+
+fn manifest_with_extra_devices(kinds: &[DeviceKind]) -> Manifest {
+    let base = sample_manifest();
+    let mut sections = base.sections().to_vec();
+    for kind in kinds {
+        let role = SectionRole::device(kind.slot()).expect("device role");
+        sections.push(Section::new(role, device_fixtures::sample(*kind).encode()).unwrap());
+    }
+    sections.sort_by_key(|section| section.role().code());
+    Manifest::new(base.header().clone(), sections).unwrap()
+}
+
+fn host_with_extra_devices(kinds: &[DeviceKind]) -> HostProfile {
+    let mut host = matching_host();
+    for kind in kinds {
+        host.devices.push(Some(DeviceExpectation {
+            kind: *kind,
+            negotiated_features: device_fixtures::features_for(*kind),
+            queue_limits: device_fixtures::queue_limits_for(*kind),
+        }));
+    }
+    host
+}
+
+#[test]
+fn extra_volume_sections_are_required_when_declared_and_rejected_when_undeclared() {
+    let seven = [DeviceKind::VolumeBlock];
+    let eleven = [
+        DeviceKind::VolumeBlock,
+        DeviceKind::ExtraVolume0,
+        DeviceKind::ExtraVolume1,
+        DeviceKind::ExtraVolume2,
+        DeviceKind::ExtraVolume3,
+    ];
+    let seven_manifest = manifest_with_extra_devices(&seven);
+    let eleven_manifest = manifest_with_extra_devices(&eleven);
+    let six_host = matching_host();
+    let seven_host = host_with_extra_devices(&seven);
+    let eleven_host = host_with_extra_devices(&eleven);
+
+    // 6-slot host refuses unexpected Device6 and Device7 sections.
+    assert_eq!(
+        check(&six_host, &seven_manifest),
+        Err(Incompatibility::UnexpectedSection(SectionRole::Device6))
+    );
+    let only_extra0 = manifest_with_extra_devices(&[DeviceKind::ExtraVolume0]);
+    assert_eq!(
+        check(&six_host, &only_extra0),
+        Err(Incompatibility::UnexpectedSection(SectionRole::Device7))
+    );
+
+    // 7-slot host accepts 7-slot manifest and rejects unexpected Device7.
+    assert_eq!(check(&seven_host, &seven_manifest), Ok(()));
+    assert_eq!(
+        check(&seven_host, &eleven_manifest),
+        Err(Incompatibility::UnexpectedSection(SectionRole::Device7))
+    );
+
+    // 11-slot host accepts matching 11-slot manifest and rejects missing Device7.
+    assert_eq!(check(&eleven_host, &eleven_manifest), Ok(()));
+    let decoded = Manifest::decode(&eleven_manifest.encode()).expect("decode 11-slot");
+    assert_eq!(check(&eleven_host, &decoded), Ok(()));
+    assert_eq!(
+        check(&eleven_host, &seven_manifest),
+        Err(Incompatibility::MissingSection(SectionRole::Device7))
+    );
+}

@@ -174,7 +174,8 @@ impl ManifestParts<'_> {
         // policy version alone cannot say whether this machine has one.
         let devices = template
             .device_set()
-            .with_volume(profile.persistence.enabled);
+            .with_volume(profile.persistence.enabled)
+            .with_extra_volumes(profile.extra_volume_slots);
         Ok(GenerationManifest {
             compiler_policy_version: profile.policy_version,
             source: SourceBinding {
@@ -244,6 +245,7 @@ impl ManifestParts<'_> {
             // Step A persistence comes from the profile: only the profile that writes policy 4
             // enables it, and every profile below it builds a Generation with no durable volume.
             persistence: profile.persistence.clone(),
+            extra_volume_slots: profile.extra_volume_slots,
         })
     }
 }

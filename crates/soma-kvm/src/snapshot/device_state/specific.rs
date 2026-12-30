@@ -43,7 +43,13 @@ impl DeviceSpecific {
     pub fn validate_for(&self, kind: DeviceKind) -> Result<(), DeviceStateError> {
         match (kind, self) {
             (
-                DeviceKind::RootBlock | DeviceKind::OverlayBlock | DeviceKind::VolumeBlock,
+                DeviceKind::RootBlock
+                | DeviceKind::OverlayBlock
+                | DeviceKind::VolumeBlock
+                | DeviceKind::ExtraVolume0
+                | DeviceKind::ExtraVolume1
+                | DeviceKind::ExtraVolume2
+                | DeviceKind::ExtraVolume3,
                 Self::Block(block),
             ) => block.validate(),
             (DeviceKind::Net, Self::Net { .. })
@@ -94,13 +100,17 @@ impl DeviceSpecific {
         kind: DeviceKind,
     ) -> Result<Self, DeviceStateError> {
         Ok(match kind {
-            DeviceKind::RootBlock | DeviceKind::OverlayBlock | DeviceKind::VolumeBlock => {
-                Self::Block(BlockState {
-                    capacity_sectors: reader.u64()?,
-                    block_size: reader.u32()?,
-                    image_digest: Digest::from_bytes(reader.array()?),
-                })
-            }
+            DeviceKind::RootBlock
+            | DeviceKind::OverlayBlock
+            | DeviceKind::VolumeBlock
+            | DeviceKind::ExtraVolume0
+            | DeviceKind::ExtraVolume1
+            | DeviceKind::ExtraVolume2
+            | DeviceKind::ExtraVolume3 => Self::Block(BlockState {
+                capacity_sectors: reader.u64()?,
+                block_size: reader.u32()?,
+                image_digest: Digest::from_bytes(reader.array()?),
+            }),
             DeviceKind::Net => Self::Net {
                 mac: reader.array()?,
                 link_up: reader.presence()?,

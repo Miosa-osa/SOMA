@@ -1,4 +1,4 @@
-//! The MMIO bus: checked interval dispatch over the seven fixed transports.
+//! The MMIO bus: checked interval dispatch over the eleven fixed transports.
 //!
 //! The bus owns the transports and routes reads, writes, notifications,
 //! inbound delivery, and snapshot records by slot. It performs no KVM call;
@@ -6,8 +6,10 @@
 //! [`IrqSink`] seams the machine layer implements.
 
 pub mod access;
+mod device_set;
 pub mod slots;
 pub mod table;
+mod views;
 
 use crate::virtio::devices::block::{BlockDevice, BlockRole};
 use crate::virtio::devices::mem::MemDevice;
@@ -18,17 +20,21 @@ use crate::virtio::guest_memory::{GuestAddress, GuestMemory};
 use crate::virtio::transport::MmioTransport;
 use crate::virtio::transport::registers::AccessWidth;
 pub use access::{BusConfigError, BusEvent, BusViolation, IrqSink, NotifySource};
-pub use table::{DeviceSet, FIRST_GSI, MMIO_WINDOW_BASE, SLOT_COUNT, Slot, kernel_command_line};
+pub use table::{
+    DeviceSet, EXTRA_VOLUME_SLOT_COUNT, FIRST_EXTRA_VOLUME_SLOT, FIRST_GSI, MMIO_WINDOW_BASE,
+    SLOT_COUNT, Slot, kernel_command_line,
+};
 
 /// The device models in slot order, before they are bound to transports.
 ///
-/// The three optional slots are `None` when the Generation declared none of the capability they
-/// carry, which is what keeps a read-only, network-free, or fixed-size machine from paying for a
+/// Optional slots are `None` when the Generation declared none of the capability they carry,
+/// which is what keeps a read-only, network-free, or fixed-size machine from paying for a
 /// device it would never use.
 pub struct BusDevices {
     pub root: BlockDevice,
     pub overlay: Option<BlockDevice>,
     pub volume: Option<BlockDevice>,
+    pub extra_volumes: [Option<BlockDevice>; EXTRA_VOLUME_SLOT_COUNT],
     pub net: Option<NetDevice>,
     pub vsock: VsockDevice,
     pub rng: RngDevice,
@@ -39,9 +45,11 @@ impl BusDevices {
     /// The set these models make up.
     #[must_use]
     pub const fn device_set(&self) -> DeviceSet {
+        let extra = contiguous_extra_count(&self.extra_volumes);
         DeviceSet::new(self.overlay.is_some(), self.net.is_some())
             .with_mem(self.mem.is_some())
             .with_volume(self.volume.is_some())
+            .with_extra_volumes(if self.volume.is_some() { extra } else { 0 })
     }
 }
 
@@ -50,6 +58,7 @@ pub struct MmioBus {
     root: MmioTransport<BlockDevice>,
     overlay: Option<MmioTransport<BlockDevice>>,
     volume: Option<MmioTransport<BlockDevice>>,
+    extra_volumes: [Option<MmioTransport<BlockDevice>>; EXTRA_VOLUME_SLOT_COUNT],
     net: Option<MmioTransport<NetDevice>>,
     vsock: MmioTransport<VsockDevice>,
     rng: MmioTransport<RngDevice>,
@@ -80,6 +89,10 @@ macro_rules! with_slot {
             }
             Slot::Mem => $bus.mem.as_mut().map(|$t| $body),
             Slot::Volume => $bus.volume.as_mut().map(|$t| $body),
+            Slot::ExtraVolume0 => $bus.extra_volumes[0].as_mut().map(|$t| $body),
+            Slot::ExtraVolume1 => $bus.extra_volumes[1].as_mut().map(|$t| $body),
+            Slot::ExtraVolume2 => $bus.extra_volumes[2].as_mut().map(|$t| $body),
+            Slot::ExtraVolume3 => $bus.extra_volumes[3].as_mut().map(|$t| $body),
         }
     };
 }
@@ -89,7 +102,8 @@ impl MmioBus {
     /// Binds the present device models to fresh transports.
     ///
     /// # Errors
-    /// Rejects a block device in the wrong slot or a transport misconfiguration.
+    /// Rejects a block device in the wrong slot, non-contiguous extra volumes, or a transport
+    /// misconfiguration.
     pub fn new(devices: BusDevices) -> Result<Self, BusConfigError> {
         check_role(Slot::Root, &devices.root, BlockRole::ImmutableRoot)?;
         if let Some(overlay) = &devices.overlay {
@@ -98,6 +112,25 @@ impl MmioBus {
         if let Some(volume) = &devices.volume {
             check_role(Slot::Volume, volume, BlockRole::DurableVolume)?;
         }
+        let mut saw_none = false;
+        for (index, extra) in devices.extra_volumes.iter().enumerate() {
+            match extra {
+                Some(device) => {
+                    if devices.volume.is_none() || saw_none {
+                        return Err(BusConfigError::ExtraVolumeLayout);
+                    }
+                    check_role(Slot::EXTRA_VOLUMES[index], device, BlockRole::ExtraVolume)?;
+                }
+                None => saw_none = true,
+            }
+        }
+        let [e0, e1, e2, e3] = devices.extra_volumes;
+        let extra_volumes = [
+            e0.map(|d| transport(Slot::ExtraVolume0, d)).transpose()?,
+            e1.map(|d| transport(Slot::ExtraVolume1, d)).transpose()?,
+            e2.map(|d| transport(Slot::ExtraVolume2, d)).transpose()?,
+            e3.map(|d| transport(Slot::ExtraVolume3, d)).transpose()?,
+        ];
         Ok(Self {
             root: transport(Slot::Root, devices.root)?,
             overlay: devices
@@ -108,6 +141,7 @@ impl MmioBus {
                 .volume
                 .map(|device| transport(Slot::Volume, device))
                 .transpose()?,
+            extra_volumes,
             net: devices
                 .net
                 .map(|device| transport(Slot::Net, device))
@@ -124,9 +158,11 @@ impl MmioBus {
     /// Which optional slots this bus actually carries.
     #[must_use]
     pub const fn device_set(&self) -> DeviceSet {
+        let extra = contiguous_extra_count(&self.extra_volumes);
         DeviceSet::new(self.overlay.is_some(), self.net.is_some())
             .with_mem(self.mem.is_some())
             .with_volume(self.volume.is_some())
+            .with_extra_volumes(if self.volume.is_some() { extra } else { 0 })
     }
 
     /// Reads from a transport register or configuration byte range.
@@ -184,6 +220,11 @@ impl MmioBus {
                 .volume
                 .as_ref()
                 .map_or(0, MmioTransport::interrupt_status),
+            Slot::ExtraVolume0 | Slot::ExtraVolume1 | Slot::ExtraVolume2 | Slot::ExtraVolume3 => {
+                slot.extra_volume_index()
+                    .and_then(|i| self.extra_volumes[usize::from(i)].as_ref())
+                    .map_or(0, MmioTransport::interrupt_status)
+            }
         }
     }
 
@@ -207,66 +248,23 @@ impl MmioBus {
         }
         Ok(())
     }
+}
 
-    #[must_use]
-    pub const fn root(&self) -> &MmioTransport<BlockDevice> {
-        &self.root
+/// Counts contiguous present extra-volume slots starting at index 0.
+const fn contiguous_extra_count<T>(slots: &[Option<T>; EXTRA_VOLUME_SLOT_COUNT]) -> u8 {
+    let mut count = 0_usize;
+    while count < EXTRA_VOLUME_SLOT_COUNT {
+        if slots[count].is_none() {
+            break;
+        }
+        count += 1;
     }
-
-    #[must_use]
-    pub const fn overlay(&self) -> Option<&MmioTransport<BlockDevice>> {
-        self.overlay.as_ref()
-    }
-
-    #[must_use]
-    pub const fn net(&self) -> Option<&MmioTransport<NetDevice>> {
-        self.net.as_ref()
-    }
-
-    pub const fn net_mut(&mut self) -> Option<&mut MmioTransport<NetDevice>> {
-        self.net.as_mut()
-    }
-
-    #[must_use]
-    pub const fn vsock(&self) -> &MmioTransport<VsockDevice> {
-        &self.vsock
-    }
-
-    pub const fn vsock_mut(&mut self) -> &mut MmioTransport<VsockDevice> {
-        &mut self.vsock
-    }
-
-    /// The private overlay, so a claimed worker can be given the disk head it was built without.
-    pub const fn overlay_mut(&mut self) -> Option<&mut MmioTransport<BlockDevice>> {
-        self.overlay.as_mut()
-    }
-
-    /// The durable data volume of ADR 0053 Step A, present only on a persistent Generation.
-    #[must_use]
-    pub const fn volume(&self) -> Option<&MmioTransport<BlockDevice>> {
-        self.volume.as_ref()
-    }
-
-    /// The durable data volume, so a launch can bind the real file over the placeholder.
-    pub const fn volume_mut(&mut self) -> Option<&mut MmioTransport<BlockDevice>> {
-        self.volume.as_mut()
-    }
-
-    #[must_use]
-    pub const fn rng(&self) -> &MmioTransport<RngDevice> {
-        &self.rng
-    }
-
-    /// The memory device's transport, when the machine can be resized.
-    #[must_use]
-    pub const fn mem(&self) -> Option<&MmioTransport<MemDevice>> {
-        self.mem.as_ref()
-    }
-
-    /// The memory device's transport, so the host can raise or lower the requested size and
-    /// signal the configuration change.
-    pub const fn mem_mut(&mut self) -> Option<&mut MmioTransport<MemDevice>> {
-        self.mem.as_mut()
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "EXTRA_VOLUME_SLOT_COUNT is 4, which always fits in u8"
+    )]
+    {
+        count as u8
     }
 }
 

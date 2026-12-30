@@ -7,7 +7,7 @@
 
 use super::{
     BLOCK_SERIAL_LEN, BlockBackend, BlockConfigError, BlockCounters, BlockDevice, BlockRole,
-    SECTOR_SIZE, TransferShape,
+    EXTRA_VOLUME_PLACEHOLDER_BYTES, SECTOR_SIZE, TransferShape,
 };
 
 impl BlockDevice {
@@ -22,7 +22,7 @@ impl BlockDevice {
         serial: [u8; BLOCK_SERIAL_LEN],
         transfer: TransferShape,
     ) -> Result<Self, BlockConfigError> {
-        if backend.read_only() != role.read_only() {
+        if role != BlockRole::ExtraVolume && backend.read_only() != role.read_only() {
             return Err(BlockConfigError::RoleMismatch);
         }
         if !blk_size.is_power_of_two() || !(512..=4096).contains(&blk_size) {
@@ -36,10 +36,10 @@ impl BlockDevice {
             role,
             transfer,
             backend,
-            // A durable volume is born on its placeholder: the Generation declares the device
-            // against the capacity its Instance's file will have, and no capture or restore may
-            // read tenant data through it. The Instance's own file arrives only through `attach`.
-            placeholder: matches!(role, BlockRole::DurableVolume),
+            // Durable and extra volumes are born on placeholders so neither capture nor restore
+            // reads tenant data through them; live stores arrive only through `attach` or
+            // `attach_extra_volume`.
+            placeholder: matches!(role, BlockRole::DurableVolume | BlockRole::ExtraVolume),
             blk_size,
             capacity_sectors: capacity_bytes / SECTOR_SIZE,
             serial,
@@ -50,5 +50,32 @@ impl BlockDevice {
             #[cfg(unix)]
             ranges: Vec::new(),
         })
+    }
+
+    /// Builds an unattached extra data-volume device over a 4 KiB read-only zero placeholder.
+    ///
+    /// Reads return zeroes cleanly during guest probing (`virtio_blk` partition scan, `blkid`),
+    /// while writes fail closed with `VIRTIO_BLK_S_IOERR` until [`Self::attach_extra_volume`]
+    /// swaps in a live backing store.
+    ///
+    /// # Errors
+    /// Never fails for valid constants; propagates [`BlockConfigError`] if construction fails.
+    pub fn extra_volume_placeholder(
+        serial: [u8; BLOCK_SERIAL_LEN],
+        transfer: TransferShape,
+    ) -> Result<Self, BlockConfigError> {
+        let sectors =
+            usize::try_from(EXTRA_VOLUME_PLACEHOLDER_BYTES / SECTOR_SIZE).map_err(|_| {
+                BlockConfigError::InvalidCapacity {
+                    capacity_bytes: EXTRA_VOLUME_PLACEHOLDER_BYTES,
+                }
+            })?;
+        Self::new(
+            BlockRole::ExtraVolume,
+            Box::new(super::backend::MemoryBackend::zeroed(sectors, true)),
+            4096,
+            serial,
+            transfer,
+        )
     }
 }

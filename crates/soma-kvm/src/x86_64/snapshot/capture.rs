@@ -165,6 +165,7 @@ pub fn capture(
             let slot = record.slot;
             let image = match slot {
                 Slot::Root => root_digest,
+                slot if slot.is_extra_volume() => device::extra_volume_placeholder_digest(),
                 _ => overlay_digest,
             };
             let specific = device::specific(&bus, slot, image)

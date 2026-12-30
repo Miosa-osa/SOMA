@@ -2,6 +2,7 @@
 
 use soma_generation::CompilerProfile;
 
+use super::args::{extra_volumes_from, with_extra_volumes};
 use super::{Args, BuildInputs, DEFAULT_MEMORY_MIB, DEFAULT_STORAGE_MIB, MIB, admit_storage};
 use super::{persistence_from, volume_class_from, with_volume_class};
 
@@ -22,6 +23,7 @@ fn args(vcpus: u16, memory_mib: u64, storage_mib: u64) -> Args {
         memory_mib,
         storage_mib,
         network: false,
+        extra_volumes: 0,
     }
 }
 
@@ -125,4 +127,27 @@ fn a_persistent_generation_names_its_volume_class() {
     assert_eq!(unstated.persistence.size_class_gib, 10);
     // A class names the volume a Generation declares, so one without a volume cannot take it.
     assert!(with_volume_class(CompilerProfile::v3(), Some(40)).is_err());
+}
+
+#[test]
+fn extra_volume_slots_cli_and_env_parsing_accept_zero_through_four_and_require_persistence() {
+    assert_eq!(extra_volumes_from(None), Ok(0));
+    assert_eq!(extra_volumes_from(Some("")), Ok(0));
+    for count in 0..=4_u8 {
+        assert_eq!(extra_volumes_from(Some(&count.to_string())), Ok(count));
+    }
+    for bad in ["5", "-1", "four", "255"] {
+        assert!(extra_volumes_from(Some(bad)).is_err(), "{bad}");
+    }
+
+    let zero = with_extra_volumes(CompilerProfile::v3(), 0).expect("0 allowed on v3");
+    assert_eq!(zero.extra_volume_slots, 0);
+    assert!(with_extra_volumes(CompilerProfile::v3(), 1).is_err());
+    assert!(with_extra_volumes(CompilerProfile::v9(), 4).is_err());
+
+    let v4 = with_extra_volumes(CompilerProfile::v4(), 4).expect("v4 accepts 4");
+    assert_eq!(v4.extra_volume_slots, 4);
+    let v9 =
+        with_extra_volumes(CompilerProfile::v9().with_persistence(), 4).expect("v9 persistent");
+    assert_eq!(v9.extra_volume_slots, 4);
 }

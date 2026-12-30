@@ -19,8 +19,9 @@ use std::{
 use super::error::{MachineError, MachineErrorKind, Phase};
 use crate::contract::MachineContract;
 use crate::virtio::{
-    BlockDevice, BlockRole, BusDevices, Detached, DeviceSet, LoopbackBackend, MemDevice, MmioBus,
-    NetDevice, OsEntropy, RegionBacking, RngDevice, VsockDevice,
+    BlockDevice, BlockRole, BusDevices, Detached, DeviceSet, EXTRA_VOLUME_SLOT_COUNT,
+    LoopbackBackend, MemDevice, MmioBus, NetDevice, OsEntropy, RegionBacking, RngDevice,
+    VsockDevice,
 };
 
 mod shape;
@@ -32,8 +33,8 @@ pub(crate) type Hotplug = Option<(u64, u64, Box<dyn RegionBacking + Send>)>;
 pub use shape::{BLOCK_SIZE, DeviceIdentity, SandboxDisks};
 pub(crate) use shape::{DetachedCapacities, block_transfer, net_offloads};
 use shape::{
-    OVERLAY_SERIAL, ROOT_SERIAL, VOLUME_SERIAL, block, overlay_disagreement, serial,
-    volume_disagreement,
+    EXTRA_VOLUME_SERIALS, OVERLAY_SERIAL, ROOT_SERIAL, VOLUME_SERIAL, block, overlay_disagreement,
+    serial, volume_disagreement,
 };
 
 /// The bus shared between the vCPU thread, the device thread, and the control channel.
@@ -250,13 +251,27 @@ fn build_around_overlay(
         })
         .transpose()?;
     let OptionalBlocks { overlay, volume } = blocks;
+    let extra_count = usize::from(devices.extra_volumes());
+    if extra_count > 0 && volume.is_none() {
+        return Err(volume_disagreement());
+    }
+    let mut extra_volumes = [const { None }; EXTRA_VOLUME_SLOT_COUNT];
+    let transfer = block_transfer(contract);
+    for (index, slot) in extra_volumes.iter_mut().enumerate().take(extra_count) {
+        *slot = Some(
+            BlockDevice::extra_volume_placeholder(serial(EXTRA_VOLUME_SERIALS[index]), transfer)
+                .map_err(|error| {
+                    MachineError::new(Phase::Devices, MachineErrorKind::Block(error))
+                })?,
+        );
+    }
     let root = block(
         BlockRole::ImmutableRoot,
         root,
         true,
         false,
         ROOT_SERIAL,
-        block_transfer(contract),
+        transfer,
     )?;
     let net = devices.net().then(|| {
         NetDevice::with_offloads(
@@ -274,6 +289,7 @@ fn build_around_overlay(
         root,
         overlay,
         volume,
+        extra_volumes,
         net,
         vsock,
         rng,
@@ -281,5 +297,7 @@ fn build_around_overlay(
     })
 }
 
+#[cfg(test)]
+mod extra_volume_tests;
 #[cfg(test)]
 mod tests;

@@ -11,7 +11,7 @@ fn the_volume_slot_follows_the_memory_device_and_moves_no_earlier_slot() {
     assert_eq!(Slot::Volume.gsi(), 11);
     assert_eq!(Slot::Volume.device_id(), 2);
     assert_eq!(Slot::Volume.queue_count(), 1);
-    assert_eq!(SLOT_COUNT, 7);
+    assert_eq!(SLOT_COUNT, 11);
 
     // Every earlier slot keeps the address and interrupt it always had, so a Generation that
     // never declares a volume is byte for byte the machine it was.

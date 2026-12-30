@@ -35,6 +35,7 @@ fn bus() -> MmioBus {
         root: block(BlockRole::ImmutableRoot, 8),
         overlay: None,
         volume: Some(block(BlockRole::DurableVolume, 8)),
+        extra_volumes: [None, None, None, None],
         net: Some(NetDevice::new(
             Box::new(LoopbackBackend::default()),
             [0x02, 0x53, 0x4f, 0x4d, 0x41, 0x01],
@@ -148,4 +149,64 @@ fn what_a_writing_guest_left_for_its_disk_is_written_and_not_a_reason_to_refuse(
     }
     // The guest has not been told. The device thread that starts next does that.
     assert!(bus.interrupt_pending(crate::virtio::Slot::Volume));
+}
+
+fn bus_with_extra_volumes() -> MmioBus {
+    let region = 4 * BLOCK_SIZE;
+    let extra = [0_u8, 1, 2, 3].map(|index| {
+        let mut serial = [0u8; 20];
+        let label = format!("soma-vol-{index}");
+        serial[..label.len()].copy_from_slice(label.as_bytes());
+        Some(
+            BlockDevice::extra_volume_placeholder(serial, TransferShape::Declared)
+                .expect("placeholder"),
+        )
+    });
+    MmioBus::new(BusDevices {
+        root: block(BlockRole::ImmutableRoot, 8),
+        overlay: None,
+        volume: Some(block(BlockRole::DurableVolume, 8)),
+        extra_volumes: extra,
+        net: Some(NetDevice::new(
+            Box::new(LoopbackBackend::default()),
+            [0x02, 0x53, 0x4f, 0x4d, 0x41, 0x01],
+        )),
+        vsock: VsockDevice::new(3).expect("vsock"),
+        rng: RngDevice::new(Box::new(CounterEntropy::default())),
+        mem: Some(
+            MemDevice::new(1 << 32, region, Box::new(RecordingBacking::default())).expect("mem"),
+        ),
+    })
+    .expect("11-slot bus")
+}
+
+#[test]
+fn attached_extra_volume_blocks_capture_and_suspension_until_released() {
+    let mut bus = bus_with_extra_volumes();
+    assert!(require_placeholder_volume(&bus).is_ok());
+    assert!(admit(&bus).is_ok());
+
+    for slot_index in 0..4_u8 {
+        bus.extra_volume_mut(slot_index)
+            .expect("extra slot")
+            .device_mut()
+            .attach_extra_volume(Box::new(MemoryBackend::zeroed(16, slot_index % 2 == 1)))
+            .expect("attach extra");
+        assert!(matches!(
+            require_placeholder_volume(&bus),
+            Err(SnapshotError::VolumeNotPlaceholder)
+        ));
+        assert!(matches!(
+            admit(&bus),
+            Err(SnapshotError::VolumeNotPlaceholder)
+        ));
+
+        bus.extra_volume_mut(slot_index)
+            .expect("extra slot")
+            .device_mut()
+            .release_extra_volume()
+            .expect("release extra");
+        assert!(require_placeholder_volume(&bus).is_ok());
+        assert!(admit(&bus).is_ok());
+    }
 }

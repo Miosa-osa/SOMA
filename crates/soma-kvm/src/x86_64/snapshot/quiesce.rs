@@ -73,7 +73,15 @@ pub(super) fn drain_blocks<M: GuestMemory + ?Sized>(
 ) -> Result<(), SnapshotError> {
     let pending = bus.pending_work(memory).map_err(|_| UNREADABLE)?;
     // A disk without a request may be one whose driver is not running, which cannot be served.
-    let mut busy = vec![Slot::Root, Slot::Overlay, Slot::Volume];
+    let mut busy = vec![
+        Slot::Root,
+        Slot::Overlay,
+        Slot::Volume,
+        Slot::ExtraVolume0,
+        Slot::ExtraVolume1,
+        Slot::ExtraVolume2,
+        Slot::ExtraVolume3,
+    ];
     busy.retain(|slot| pending[usize::from(slot.index())][0] != 0);
     drain_slots(bus, memory, &busy)
 }
@@ -110,13 +118,17 @@ fn drain_slots<M: GuestMemory + ?Sized>(
 /// The receive and event queues are excluded on purpose: the driver posts empty buffers into
 /// them in advance and the device fills them only when the host has something to deliver, so a
 /// nonzero count there is ordinary posted capacity that restore carries forward unchanged.
-const GUEST_DRIVEN: [(Slot, u16); 6] = [
+const GUEST_DRIVEN: [(Slot, u16); 10] = [
     (Slot::Root, 0),
     (Slot::Overlay, 0),
     (Slot::Net, crate::virtio::NET_TX_QUEUE),
     (Slot::Rng, 0),
     (Slot::Mem, 0),
     (Slot::Volume, 0),
+    (Slot::ExtraVolume0, 0),
+    (Slot::ExtraVolume1, 0),
+    (Slot::ExtraVolume2, 0),
+    (Slot::ExtraVolume3, 0),
 ];
 
 /// Proves that no guest-driven queue holds a head the device has not taken.

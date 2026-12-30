@@ -44,6 +44,15 @@ impl MmioBus {
                 Some(volume) => pop_block_batch(volume, mem, budget),
                 None => Ok(None),
             },
+            Slot::ExtraVolume0 | Slot::ExtraVolume1 | Slot::ExtraVolume2 | Slot::ExtraVolume3 => {
+                match slot
+                    .extra_volume_index()
+                    .and_then(|index| self.extra_volumes[usize::from(index)].as_mut())
+                {
+                    Some(volume) => pop_block_batch(volume, mem, budget),
+                    None => Ok(None),
+                }
+            }
             Slot::Net | Slot::Vsock | Slot::Rng | Slot::Mem => Ok(None),
         }
     }
@@ -68,6 +77,15 @@ impl MmioBus {
                 Some(volume) => complete_block_batch(volume, mem, batch),
                 None => Ok(ServiceReport::default()),
             },
+            Slot::ExtraVolume0 | Slot::ExtraVolume1 | Slot::ExtraVolume2 | Slot::ExtraVolume3 => {
+                match slot
+                    .extra_volume_index()
+                    .and_then(|index| self.extra_volumes[usize::from(index)].as_mut())
+                {
+                    Some(volume) => complete_block_batch(volume, mem, batch),
+                    None => Ok(ServiceReport::default()),
+                }
+            }
             Slot::Net | Slot::Vsock | Slot::Rng | Slot::Mem => Ok(ServiceReport::default()),
         }
     }

@@ -146,6 +146,26 @@ pub(in crate::x86_64) fn expectation(slot: Slot, contract: MachineContract) -> D
             BlockRole::DurableVolume.features(transfer),
             &BLOCK_QUEUE_MAX,
         ),
+        Slot::ExtraVolume0 => (
+            DeviceKind::ExtraVolume0,
+            BlockRole::ExtraVolume.features(transfer),
+            &BLOCK_QUEUE_MAX,
+        ),
+        Slot::ExtraVolume1 => (
+            DeviceKind::ExtraVolume1,
+            BlockRole::ExtraVolume.features(transfer),
+            &BLOCK_QUEUE_MAX,
+        ),
+        Slot::ExtraVolume2 => (
+            DeviceKind::ExtraVolume2,
+            BlockRole::ExtraVolume.features(transfer),
+            &BLOCK_QUEUE_MAX,
+        ),
+        Slot::ExtraVolume3 => (
+            DeviceKind::ExtraVolume3,
+            BlockRole::ExtraVolume.features(transfer),
+            &BLOCK_QUEUE_MAX,
+        ),
     };
     for (limit, value) in queue_limits.iter_mut().zip(limits) {
         *limit = *value;
@@ -235,16 +255,20 @@ pub(in crate::x86_64) fn host_profile(
         .map(|(capability, _)| *capability)
         .collect();
     let (_, cpu_template) = cpu_template(kvm, cpuid::GuestMachine::new(contract, vcpus))?;
-    // One entry per slot this machine has: the six every machine has, plus the durable volume
-    // when the Generation declares one. A machine without a volume therefore carries the same
-    // six-entry profile it carried before the volume slot existed.
+    // Six base slots positionally, plus slot 6 when volume is declared, plus declared extra slots.
     let mut expectations: Vec<Option<DeviceExpectation>> = Slot::ALL
         .iter()
-        .take(Slot::ALL.len() - 1)
+        .take(6)
         .map(|slot| devices.has(*slot).then(|| expectation(*slot, contract)))
         .collect();
     if devices.volume() {
         expectations.push(Some(expectation(Slot::Volume, contract)));
+    }
+    for slot in Slot::EXTRA_VOLUMES
+        .into_iter()
+        .take(usize::from(devices.extra_volumes()))
+    {
+        expectations.push(Some(expectation(slot, contract)));
     }
     Ok(HostProfile {
         schema_version: SCHEMA_VERSION,

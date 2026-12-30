@@ -38,6 +38,12 @@ pub(crate) fn require_machine(
     manifest: &GenerationManifest,
     profile: &CompilerProfile,
 ) -> Result<(), CompileError> {
+    require(
+        manifest.extra_volume_slots <= crate::generation::manifest::MAX_EXTRA_VOLUME_SLOTS
+            && (manifest.extra_volume_slots == 0
+                || (manifest.compiler_policy_version >= 4 && manifest.persistence.enabled)),
+        Incompatibility::ExtraVolumeSlots,
+    )?;
     // The device set is derived from the manifest's own declared Template fields, so a manifest
     // whose command line or device contract belongs to a different machine than the one it
     // declares fails here rather than at the guest's first missing device.

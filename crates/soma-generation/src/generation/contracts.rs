@@ -64,7 +64,7 @@ const DEVICE_CONTRACT_TRAILER: &str =
 const DEVICE_CONTRACT_TRAILER_WITH_MEM: &str =
     "excluded=pci,pcie,msi,msix,iommu,packed-ring,vhost,console,balloon,fs,scsi\n";
 /// One line per slot, in table order; a Generation states only the slots it has.
-const DEVICE_CONTRACT_SLOTS: [&str; 7] = [
+const DEVICE_CONTRACT_SLOTS: [&str; 11] = [
     "slot0 mmio=0xd0000000-0xd0000fff gsi=5 device=block id=2 role=immutable-root \
 queues=request:256\n",
     "slot1 mmio=0xd0001000-0xd0001fff gsi=6 device=block id=2 role=writable-overlay \
@@ -75,6 +75,14 @@ queues=receive:256,transmit:256,event:64\n",
     "slot4 mmio=0xd0004000-0xd0004fff gsi=9 device=entropy id=4 queues=request:64\n",
     "slot5 mmio=0xd0005000-0xd0005fff gsi=10 device=mem id=24 queues=request:16\n",
     "slot6 mmio=0xd0006000-0xd0006fff gsi=11 device=block id=2 role=durable-volume \
+queues=request:256\n",
+    "slot7 mmio=0xd0007000-0xd0007fff gsi=12 device=block id=2 role=extra-volume-0 \
+queues=request:256\n",
+    "slot8 mmio=0xd0008000-0xd0008fff gsi=13 device=block id=2 role=extra-volume-1 \
+queues=request:256\n",
+    "slot9 mmio=0xd0009000-0xd0009fff gsi=14 device=block id=2 role=extra-volume-2 \
+queues=request:256\n",
+    "slot10 mmio=0xd000a000-0xd000afff gsi=15 device=block id=2 role=extra-volume-3 \
 queues=request:256\n",
 ];
 

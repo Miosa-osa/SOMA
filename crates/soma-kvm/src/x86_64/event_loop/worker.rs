@@ -97,7 +97,7 @@ impl Worker {
         }
         self.arm_net_rx();
         self.net_frames();
-        self.memory_config_change();
+        self.config_changes();
     }
 
     fn arm_net_rx(&mut self) {
@@ -127,16 +127,14 @@ impl Worker {
         }
     }
 
-    /// Raises the memory device's interrupt when the host has changed its requested size and the
-    /// guest has not yet acknowledged it.
-    ///
-    /// The interrupt line belongs to this thread, so a host that flags a configuration change
-    /// wakes it rather than signalling the line itself.
-    pub(super) fn memory_config_change(&mut self) {
+    /// Raises the slot's interrupt whenever a virtio configuration change is pending.
+    pub(super) fn config_changes(&mut self) {
         let bus = self.shared.lock();
-        let pending = bus.interrupt_status(Slot::Mem) & INTERRUPT_CONFIG_CHANGE != 0;
-        if pending && self.irq.signal_slot(Slot::Mem) {
-            bump(&mut self.report.slots[usize::from(Slot::Mem.index())].interrupts);
+        for slot in std::iter::once(Slot::Mem).chain(Slot::EXTRA_VOLUMES) {
+            let pending = bus.interrupt_status(slot) & INTERRUPT_CONFIG_CHANGE != 0;
+            if pending && self.irq.signal_slot(slot) {
+                bump(&mut self.report.slots[usize::from(slot.index())].interrupts);
+            }
         }
     }
 
@@ -190,7 +188,7 @@ impl Worker {
         bump(&mut self.report.slots[usize::from(slot.index())].wakeups);
         let mut net_rx_starved = false;
         let mut hit_pass_limit = true;
-        let is_block = matches!(slot, Slot::Root | Slot::Overlay | Slot::Volume);
+        let is_block = slot.is_block();
         for _ in 0..PASS_LIMIT {
             let (exhausted, starved) = if is_block {
                 let popped = {

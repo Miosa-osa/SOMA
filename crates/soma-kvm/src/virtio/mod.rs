@@ -13,8 +13,9 @@ pub mod transport;
 
 pub use bus::slots::{PendingWork, SlotRestoreError, SlotSnapshot};
 pub use bus::{
-    BusConfigError, BusDevices, BusEvent, BusViolation, DeviceSet, FIRST_GSI, IrqSink,
-    MMIO_WINDOW_BASE, MmioBus, NotifySource, SLOT_COUNT, Slot, kernel_command_line,
+    BusConfigError, BusDevices, BusEvent, BusViolation, DeviceSet, EXTRA_VOLUME_SLOT_COUNT,
+    FIRST_EXTRA_VOLUME_SLOT, FIRST_GSI, IrqSink, MMIO_WINDOW_BASE, MmioBus, NotifySource,
+    SLOT_COUNT, Slot, kernel_command_line,
 };
 pub use device::{
     ActivateError, ConfigAccessError, DeviceStateError, MAX_CONFIG_LEN, MAX_QUEUES, SOMA_VENDOR_ID,
@@ -33,9 +34,9 @@ pub use devices::block::request::{
 pub use devices::block::state::{BLOCK_STATE_LEN, BLOCK_STATE_VERSION, BlockState};
 pub use devices::block::{
     BLOCK_CONFIG_LEN, BLOCK_QUEUE_MAX, BLOCK_SERIAL_LEN, BlockConfigError, BlockCounters,
-    BlockDevice, BlockRole, TRANSFER_SEG_MAX, TransferShape, VIRTIO_BLK_DEVICE_ID,
-    VIRTIO_BLK_F_BLK_SIZE, VIRTIO_BLK_F_FLUSH, VIRTIO_BLK_F_RO, VIRTIO_BLK_F_SEG_MAX,
-    VIRTIO_BLK_F_SIZE_MAX,
+    BlockDevice, BlockRole, EXTRA_VOLUME_PLACEHOLDER_BYTES, TRANSFER_SEG_MAX, TransferShape,
+    VIRTIO_BLK_DEVICE_ID, VIRTIO_BLK_F_BLK_SIZE, VIRTIO_BLK_F_FLUSH, VIRTIO_BLK_F_RO,
+    VIRTIO_BLK_F_SEG_MAX, VIRTIO_BLK_F_SIZE_MAX,
 };
 pub use devices::mem::backing::{RecordingBacking, RegionBacking};
 pub use devices::mem::state::{MEM_STATE_LEN, MEM_STATE_VERSION, MemState};

@@ -74,13 +74,14 @@ pub(in crate::x86_64::snapshot) fn admit(bus: &MmioBus) -> Result<SuspendAdmissi
     Ok(SuspendAdmission(()))
 }
 
-/// Generation and suspension artifacts do not contain the durable volume's data.
+/// Generation and suspension artifacts do not contain durable or extra account volume data.
 pub(in crate::x86_64::snapshot) fn require_placeholder_volume(
     bus: &MmioBus,
 ) -> Result<(), SnapshotError> {
     if bus
         .volume()
         .is_some_and(|volume| !volume.device().is_placeholder())
+        || bus.any_extra_volume_attached()
     {
         return Err(SnapshotError::VolumeNotPlaceholder);
     }

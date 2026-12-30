@@ -73,6 +73,8 @@ pub enum Incompatibility {
     Ttl,
     /// The declared artifact sizes cannot be summed without overflow.
     ArtifactSizeOverflow,
+    /// The extra data-volume slot count exceeds 4 or requires persistence on policy 4 or above.
+    ExtraVolumeSlots,
 }
 
 impl fmt::Display for Incompatibility {
@@ -110,6 +112,7 @@ impl fmt::Display for Incompatibility {
             Self::WorkloadProbe => "workload probe",
             Self::Ttl => "Instance time to live",
             Self::ArtifactSizeOverflow => "artifact size total",
+            Self::ExtraVolumeSlots => "extra volume slot count",
         })
     }
 }

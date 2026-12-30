@@ -58,6 +58,7 @@ fn a_persistent_generation_declares_the_volume_slot_and_names_it() {
     assert!(!line.contains("0xd0006000"));
 }
 
+mod extra_volumes;
 mod pinned;
 
 #[test]

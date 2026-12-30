@@ -96,6 +96,7 @@ impl PreparedGeneration {
                 size_class_gib: 1,
                 ..PersistenceBinding::default()
             },
+            extra_volume_slots: 0,
         };
         Self {
             store: PathBuf::new(),

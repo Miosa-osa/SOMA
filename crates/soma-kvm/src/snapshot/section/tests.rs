@@ -111,3 +111,37 @@ fn every_vcpu_role_round_trips_and_keeps_the_sequence_ascending() {
         assert_eq!(SectionRole::from_code(role.code()), Some(role));
     }
 }
+
+#[test]
+fn extra_volume_device_sections_append_after_vcpu15_and_round_trip_full_sequence() {
+    assert_eq!(super::MAX_SECTIONS, 40);
+    assert_eq!(SectionRole::Vcpu15.code(), 0x0028);
+    let expected = [
+        (7_u8, SectionRole::Device7, 0x0029_u16),
+        (8_u8, SectionRole::Device8, 0x002a_u16),
+        (9_u8, SectionRole::Device9, 0x002b_u16),
+        (10_u8, SectionRole::Device10, 0x002c_u16),
+    ];
+    for (slot, role, code) in expected {
+        assert_eq!(role.code(), code);
+        assert_eq!(SectionRole::from_code(code), Some(role));
+        assert_eq!(SectionRole::device(slot), Some(role));
+        assert_eq!(role.device_slot(), Some(slot));
+        assert!(!role.is_required());
+    }
+    assert_eq!(SectionRole::device(11), None);
+
+    let mut writer = Writer::default();
+    for role in SectionRole::ALL {
+        Section::new(role, vec![u8::try_from(role.code() & 0xff).unwrap()])
+            .unwrap()
+            .encode(&mut writer);
+    }
+    let bytes = writer.finish();
+    let mut reader = Reader::new(&bytes);
+    let decoded =
+        Section::decode_sequence(&mut reader, u16::try_from(SectionRole::ALL.len()).unwrap())
+            .expect("full 34-section sequence decodes");
+    assert_eq!(decoded.len(), SectionRole::ALL.len());
+    assert_eq!(reader.finish(), Ok(()));
+}

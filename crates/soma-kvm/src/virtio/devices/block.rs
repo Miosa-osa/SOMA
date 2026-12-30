@@ -15,9 +15,7 @@ pub mod request;
 pub mod state;
 mod transfer;
 
-use crate::virtio::device::{
-    ActivateError, ConfigAccessError, DeviceStateError, VIRTIO_F_VERSION_1, VirtioDevice,
-};
+use crate::virtio::device::{ActivateError, ConfigAccessError, DeviceStateError, VirtioDevice};
 use crate::virtio::devices::segments::write_writable;
 use crate::virtio::devices::service::{ChainHandler, DeviceFault};
 use crate::virtio::guest_memory::GuestMemory;
@@ -58,47 +56,9 @@ const CHAIN_LIMITS: ChainLimits = ChainLimits {
     max_bytes: 2 * MAX_REQUEST_BYTES + REQUEST_HEADER_LEN + 1,
 };
 
-/// Which of the two v1 block devices this model is.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum BlockRole {
-    /// Slot 0: read-only EROFS root.
-    ImmutableRoot,
-    /// Slot 1: private writable ext4 overlay.
-    PrivateOverlay,
-    /// Slot 6: the durable data volume of ADR 0053 Step A, writable but not ephemeral.
-    DurableVolume,
-}
-
-impl BlockRole {
-    /// Exact feature allowlist for the role, under a device of the given transfer shape.
-    #[must_use]
-    pub const fn features(self, transfer: TransferShape) -> u64 {
-        let role = match self {
-            Self::ImmutableRoot => VIRTIO_F_VERSION_1 | VIRTIO_BLK_F_RO | VIRTIO_BLK_F_BLK_SIZE,
-            Self::PrivateOverlay | Self::DurableVolume => {
-                VIRTIO_F_VERSION_1 | VIRTIO_BLK_F_BLK_SIZE | VIRTIO_BLK_F_FLUSH
-            }
-        };
-        role | transfer.features()
-    }
-
-    const fn read_only(self) -> bool {
-        matches!(self, Self::ImmutableRoot)
-    }
-}
-
-pub use self::config::BlockConfigError;
-
-/// Saturating counters; never guest bytes.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct BlockCounters {
-    pub ok: u32,
-    pub io_error: u32,
-    /// The writes and flushes among `io_error`, each of which may have cost the guest data.
-    pub lost_writes: u32,
-    pub unsupported: u32,
-    pub malformed: u32,
-}
+pub use self::config::{
+    BlockConfigError, BlockCounters, BlockRole, EXTRA_VOLUME_PLACEHOLDER_BYTES,
+};
 
 /// One block device model.
 pub struct BlockDevice {
@@ -221,10 +181,16 @@ impl BlockDevice {
         raw
     }
 
+    /// Whether writes and flushes are currently refused for this device or its backing store.
+    #[must_use]
+    pub fn is_read_only(&self) -> bool {
+        self.role.read_only() || self.backend.read_only()
+    }
+
     fn limits(&self) -> RequestLimits {
         RequestLimits {
             capacity_bytes: self.capacity_sectors * SECTOR_SIZE,
-            read_only: self.role.read_only(),
+            read_only: self.is_read_only(),
             flush: self.features() & VIRTIO_BLK_F_FLUSH != 0,
         }
     }
@@ -286,6 +252,8 @@ impl VirtioDevice for BlockDevice {
     }
 }
 
+#[cfg(test)]
+mod extra_volume_tests;
 #[cfg(test)]
 mod hostile_tests;
 #[cfg(test)]

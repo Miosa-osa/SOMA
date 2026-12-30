@@ -14,7 +14,7 @@ use crate::virtio::{
     DeviceSet, FIRST_GSI, GuestAddress, IrqSink, MmioBus, NotifySource, SLOT_COUNT, Slot,
 };
 
-/// One edge-triggered irqfd per present device slot, on GSIs 5 through 11.
+/// One edge-triggered irqfd per present device slot, on GSIs 5 through 15.
 ///
 /// KVM's in-kernel irqchip creates default routing for GSIs 0 through 23 (PIC and IOAPIC
 /// for 0 through 15), so no `KVM_SET_GSI_ROUTING` call is needed for these lines; the
@@ -237,5 +237,20 @@ mod tests {
         assert!(fewer.signal(Slot::Net.gsi()).is_err());
         assert!(!fewer.signal_slot(Slot::Net));
         assert!(fewer.signal_slot(Slot::Rng));
+
+        // Extra volume slots occupy GSIs 12 through 15 inside the 16-line ISA table.
+        let mut with_extra = IrqLines::create(DeviceSet::FULL.with_extra_volumes(4)).unwrap();
+        for slot in Slot::EXTRA_VOLUMES {
+            assert!(with_extra.signal(slot.gsi()).is_ok());
+            assert_eq!(
+                with_extra.lines[usize::from(slot.index())]
+                    .as_ref()
+                    .unwrap()
+                    .read()
+                    .unwrap(),
+                1
+            );
+        }
+        assert!(with_extra.signal(16).is_err());
     }
 }

@@ -21,7 +21,7 @@ use super::{
     wire::{Reader, Writer},
 };
 
-pub const DEVICE_COUNT: u8 = 7;
+pub const DEVICE_COUNT: u8 = 11;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeviceKind {
@@ -32,10 +32,14 @@ pub enum DeviceKind {
     Rng,
     Mem,
     VolumeBlock,
+    ExtraVolume0,
+    ExtraVolume1,
+    ExtraVolume2,
+    ExtraVolume3,
 }
 
 impl DeviceKind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 11] = [
         Self::RootBlock,
         Self::OverlayBlock,
         Self::Net,
@@ -43,6 +47,10 @@ impl DeviceKind {
         Self::Rng,
         Self::Mem,
         Self::VolumeBlock,
+        Self::ExtraVolume0,
+        Self::ExtraVolume1,
+        Self::ExtraVolume2,
+        Self::ExtraVolume3,
     ];
 
     #[must_use]
@@ -55,6 +63,10 @@ impl DeviceKind {
             Self::Rng => 4,
             Self::Mem => 5,
             Self::VolumeBlock => 6,
+            Self::ExtraVolume0 => 7,
+            Self::ExtraVolume1 => 8,
+            Self::ExtraVolume2 => 9,
+            Self::ExtraVolume3 => 10,
         }
     }
 
@@ -68,6 +80,10 @@ impl DeviceKind {
             4 => Some(Self::Rng),
             5 => Some(Self::Mem),
             6 => Some(Self::VolumeBlock),
+            7 => Some(Self::ExtraVolume0),
+            8 => Some(Self::ExtraVolume1),
+            9 => Some(Self::ExtraVolume2),
+            10 => Some(Self::ExtraVolume3),
             _ => None,
         }
     }
@@ -76,7 +92,15 @@ impl DeviceKind {
     #[must_use]
     pub const fn queue_count(self) -> usize {
         match self {
-            Self::RootBlock | Self::OverlayBlock | Self::Rng | Self::Mem | Self::VolumeBlock => 1,
+            Self::RootBlock
+            | Self::OverlayBlock
+            | Self::Rng
+            | Self::Mem
+            | Self::VolumeBlock
+            | Self::ExtraVolume0
+            | Self::ExtraVolume1
+            | Self::ExtraVolume2
+            | Self::ExtraVolume3 => 1,
             Self::Net => 2,
             Self::Vsock => 3,
         }

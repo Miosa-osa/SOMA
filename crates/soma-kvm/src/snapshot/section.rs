@@ -21,7 +21,7 @@ pub const SECTION_VERSION: u16 = 1;
 /// Upper bound on one section payload.
 pub const MAX_SECTION_BYTES: u32 = 1 << 20;
 /// Upper bound on the number of sections in one manifest.
-pub const MAX_SECTIONS: u16 = 32;
+pub const MAX_SECTIONS: u16 = 40;
 /// Encoded size of one section header.
 pub const HEADER_LEN: usize = 2 + 2 + 1 + 4 + Digest::LEN;
 
@@ -60,10 +60,14 @@ pub enum SectionRole {
     Vcpu13,
     Vcpu14,
     Vcpu15,
+    Device7,
+    Device8,
+    Device9,
+    Device10,
 }
 
 impl SectionRole {
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 34] = [
         Self::VmState,
         Self::Vcpu0,
         Self::Irqchip,
@@ -94,6 +98,10 @@ impl SectionRole {
         Self::Vcpu13,
         Self::Vcpu14,
         Self::Vcpu15,
+        Self::Device7,
+        Self::Device8,
+        Self::Device9,
+        Self::Device10,
     ];
 
     /// The role of one vCPU's state section.
@@ -180,6 +188,10 @@ impl SectionRole {
             Self::Vcpu13 => 0x0026,
             Self::Vcpu14 => 0x0027,
             Self::Vcpu15 => 0x0028,
+            Self::Device7 => 0x0029,
+            Self::Device8 => 0x002a,
+            Self::Device9 => 0x002b,
+            Self::Device10 => 0x002c,
         }
     }
 
@@ -206,8 +218,31 @@ impl SectionRole {
                 | Self::Device2
                 | Self::Device5
                 | Self::Device6
+                | Self::Device7
+                | Self::Device8
+                | Self::Device9
+                | Self::Device10
                 | Self::HotplugRegion
         )
+    }
+
+    /// The device section for one table slot (`0..=10`).
+    #[must_use]
+    pub const fn device(slot: u8) -> Option<Self> {
+        match slot {
+            0 => Some(Self::Device0),
+            1 => Some(Self::Device1),
+            2 => Some(Self::Device2),
+            3 => Some(Self::Device3),
+            4 => Some(Self::Device4),
+            5 => Some(Self::Device5),
+            6 => Some(Self::Device6),
+            7 => Some(Self::Device7),
+            8 => Some(Self::Device8),
+            9 => Some(Self::Device9),
+            10 => Some(Self::Device10),
+            _ => None,
+        }
     }
 
     /// The device slot carried by a device section.
@@ -221,6 +256,10 @@ impl SectionRole {
             Self::Device4 => Some(4),
             Self::Device5 => Some(5),
             Self::Device6 => Some(6),
+            Self::Device7 => Some(7),
+            Self::Device8 => Some(8),
+            Self::Device9 => Some(9),
+            Self::Device10 => Some(10),
             _ => None,
         }
     }

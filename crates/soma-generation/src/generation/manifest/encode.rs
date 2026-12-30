@@ -1,7 +1,7 @@
 use super::{
     CANDIDATE_MAGIC, GenerationManifest, MAGIC, MANIFEST_SCHEMA_VERSION, MAX_COMMAND_LINE,
-    MAX_MANIFEST_BYTES, MAX_PERSISTENCE_PATHS, MAX_SHORT_STRING, MAX_TEMPLATES, OverlayBinding,
-    PersistenceBinding, RootBinding, SnapshotBinding, TemplateBinding, is_volume_class,
+    MAX_MANIFEST_BYTES, MAX_SHORT_STRING, MAX_TEMPLATES, OverlayBinding, RootBinding,
+    SnapshotBinding, TemplateBinding,
 };
 use crate::generation::{
     artifacts::{ArtifactDescriptor, ArtifactRole, Sha256Digest},
@@ -9,6 +9,8 @@ use crate::generation::{
     error::{CompileError, CompileErrorKind, CompilePhase},
     template::MAX_WORKLOAD_PROBE_BYTES,
 };
+
+mod persistence;
 
 /// Encodes the canonical `SOMAGEN` v2 bytes whose SHA-256 is the `GenerationId`.
 ///
@@ -125,10 +127,13 @@ fn encode_with(manifest: &GenerationManifest, magic: [u8; 8]) -> Result<Vec<u8>,
     if manifest.compiler_policy_version >= 4 {
         encoder.persistence(&manifest.persistence)?;
     }
+    // Group 18 is written only when extra_volume_slots > 0 so manifests without extra slots
+    // remain bit-identical across all compiler policies.
+    encoder.extra_volume_slots(manifest)?;
     Ok(encoder.bytes)
 }
 
-struct Encoder {
+pub(super) struct Encoder {
     bytes: Vec<u8>,
 }
 
@@ -185,26 +190,6 @@ impl Encoder {
         self.u64(template.ttl_seconds)
     }
 
-    fn persistence(&mut self, binding: &PersistenceBinding) -> Result<(), CompileError> {
-        self.u8(17)?;
-        if !binding.enabled && (!binding.paths.is_empty() || binding.size_class_gib != 0) {
-            return Err(invalid());
-        }
-        if binding.enabled && !is_volume_class(binding.size_class_gib) {
-            return Err(invalid());
-        }
-        if binding.paths.len() > MAX_PERSISTENCE_PATHS {
-            return Err(limit());
-        }
-        self.u8(u8::from(binding.enabled))?;
-        self.u16(u16::try_from(binding.size_class_gib).map_err(|_| limit())?)?;
-        self.u8(u8::try_from(binding.paths.len()).map_err(|_| limit())?)?;
-        for path in &binding.paths {
-            self.short_string(path.as_bytes())?;
-        }
-        Ok(())
-    }
-
     fn contract(&mut self, tag: u8, binding: &ContractBinding) -> Result<(), CompileError> {
         self.u8(tag)?;
         self.u16(binding.version)?;
@@ -235,7 +220,7 @@ impl Encoder {
         }
     }
 
-    fn short_string(&mut self, value: &[u8]) -> Result<(), CompileError> {
+    pub(super) fn short_string(&mut self, value: &[u8]) -> Result<(), CompileError> {
         if value.len() > MAX_SHORT_STRING || value.contains(&0) {
             return Err(limit());
         }
@@ -247,11 +232,11 @@ impl Encoder {
         self.bytes(digest.as_bytes())
     }
 
-    fn u8(&mut self, value: u8) -> Result<(), CompileError> {
+    pub(super) fn u8(&mut self, value: u8) -> Result<(), CompileError> {
         self.bytes(&[value])
     }
 
-    fn u16(&mut self, value: u16) -> Result<(), CompileError> {
+    pub(super) fn u16(&mut self, value: u16) -> Result<(), CompileError> {
         self.bytes(&value.to_be_bytes())
     }
 
@@ -274,11 +259,11 @@ impl Encoder {
     }
 }
 
-const fn invalid() -> CompileError {
+pub(super) const fn invalid() -> CompileError {
     CompileError::new(CompilePhase::EncodeManifest, CompileErrorKind::InvalidInput)
 }
 
-const fn limit() -> CompileError {
+pub(super) const fn limit() -> CompileError {
     CompileError::new(
         CompilePhase::EncodeManifest,
         CompileErrorKind::LimitExceeded,

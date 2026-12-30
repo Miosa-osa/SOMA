@@ -88,6 +88,13 @@ pub(crate) fn check_state(
             return Err(Incompatibility::UnexpectedSection(role));
         }
     }
+    for index in host.devices.len()..crate::virtio::SLOT_COUNT {
+        let slot =
+            u8::try_from(index).map_err(|_| Incompatibility::NoExpectationForSlot(u8::MAX))?;
+        if let Some(role) = device_role(slot).filter(|role| manifest.section(*role).is_some()) {
+            return Err(Incompatibility::UnexpectedSection(role));
+        }
+    }
     Ok(())
 }
 
