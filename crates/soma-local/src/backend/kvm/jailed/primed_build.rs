@@ -27,6 +27,7 @@ use super::NetworkLaunch;
 use super::anchors::Anchors;
 use super::build::{
     MACHINE_FD_BUDGET, MIB, PIDS_MAX, VCPU_FD_BUDGET, WORKER_IDENTITY, cgroup_limits,
+    extra_volume_fd_budget,
 };
 use super::control;
 use crate::backend::kvm::{claim, identity::generation_bytes, prepared::PreparedGeneration};
@@ -90,7 +91,7 @@ pub(super) fn spec_primed(
             nofile: slots
                 + CLAIM_EXTRA_FDS
                 + MACHINE_FD_BUDGET
-                + u32::from(extra_volumes) * 4
+                + extra_volume_fd_budget(extra_volumes, booted_vcpus)
                 + u32::from(booted_vcpus.max(1)) * VCPU_FD_BUDGET,
             nproc: PIDS_MAX,
             fsize_bytes: max_memory

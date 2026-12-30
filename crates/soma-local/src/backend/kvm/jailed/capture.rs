@@ -19,6 +19,7 @@ use soma_vmm::sandbox::{CAPTURE_DEADLINE, SourceDisks, SourceOutputs};
 
 use super::build::{
     MACHINE_FD_BUDGET, MIB, PIDS_MAX, VCPU_FD_BUDGET, WORKER_IDENTITY, cgroup_limits,
+    extra_volume_fd_budget,
 };
 use super::control::Control;
 use super::{ATTESTATION_CEILING, Anchors, RECONCILE_CEILING, fresh16, outcome};
@@ -129,7 +130,7 @@ fn spec(generation: &Generation, label: &str) -> Result<JailSpec, String> {
             nofile: slots
                 + CAPTURE_FDS
                 + MACHINE_FD_BUDGET
-                + u32::from(devices.extra_volumes()) * 4
+                + extra_volume_fd_budget(devices.extra_volumes(), vcpus)
                 + u32::from(vcpus) * VCPU_FD_BUDGET,
             nproc: PIDS_MAX,
             fsize_bytes: memory

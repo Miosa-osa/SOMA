@@ -45,6 +45,16 @@ pub(super) const MACHINE_FD_BUDGET: u32 = 32;
 /// Each vCPU holds a KVM descriptor and a duplicate of each of up to ten queue eventfds.
 pub(super) const VCPU_FD_BUDGET: u32 = 12;
 
+/// Extra descriptor headroom for declared portable data-volume virtio-blk slots.
+///
+/// Each declared extra slot adds an irqfd, a notify eventfd, a live-attached backing file, and
+/// one duplicated notify kick per vCPU in `SandboxMachine::start`. Zero slots add nothing so
+/// existing budgets remain unchanged.
+pub(super) const fn extra_volume_fd_budget(extra_volumes: u8, vcpus: u16) -> u32 {
+    let vcpus = if vcpus > 0 { vcpus as u32 } else { 1 };
+    (extra_volumes as u32) * (4 + vcpus)
+}
+
 /// Threads and processes one machine's jail may hold.
 ///
 /// A machine runs its vCPU, its device loop, and its sandbox thread; the ceiling is generous
@@ -229,7 +239,7 @@ pub(super) fn spec(
         rlimits: Rlimits {
             nofile: slots
                 + MACHINE_FD_BUDGET
-                + u32::from(extra_volumes) * 4
+                + extra_volume_fd_budget(extra_volumes, booted_vcpus)
                 + u32::from(booted_vcpus.max(1)) * VCPU_FD_BUDGET,
             nproc: PIDS_MAX,
             // The broker may also pass a writable checkpoint descriptor for the guest RAM, or

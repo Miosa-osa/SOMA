@@ -108,3 +108,70 @@ fn a_capture_is_confined_as_a_sandbox_of_its_shape_and_gets_no_network() {
         assert!(!roles.contains(&absent));
     }
 }
+
+#[test]
+fn extra_volume_fd_budget_scales_with_vcpus_and_keeps_zero_unchanged() {
+    assert_eq!(extra_volume_fd_budget(0, 8), 0);
+    assert_eq!(extra_volume_fd_budget(0, 0), 0);
+    assert_eq!(extra_volume_fd_budget(4, 0), 20);
+    assert_eq!(extra_volume_fd_budget(4, 8), 48);
+    assert_eq!(extra_volume_fd_budget(4, 16), 80);
+}
+
+#[test]
+fn extra_volumes_nofile_has_headroom_for_8_and_16_vcpu_shapes() {
+    use soma_vmm::{
+        ContractVersion, DeclaredDevices, DiskBytes, GenerationId, MachineSpec, MemoryBytes,
+        VcpuCount,
+    };
+
+    let generation_for = |vcpus: u16, extra_volumes: u8| {
+        let devices = DeclaredDevices::new(true, false)
+            .with_volume_capacity(std::num::NonZeroU64::new(1 << 32).expect("nonzero"))
+            .with_extra_volumes(extra_volumes);
+        Generation::new(
+            GenerationId::new([0x55; 32]).expect("generation"),
+            MachineSpec::new(
+                VcpuCount::new(vcpus).expect("vcpus"),
+                MemoryBytes::new(1 << 30).expect("mem"),
+                DiskBytes::new(4096).expect("disk"),
+            )
+            .with_contract(ContractVersion::new(7).expect("contract")),
+            devices,
+        )
+    };
+
+    let capture_8_zero = spec(&generation_for(8, 0), "soma-capture-8v-0").expect("8v zero");
+    let capture_8_four = spec(&generation_for(8, 4), "soma-capture-8v-4").expect("8v four");
+    let capture_16_four = spec(&generation_for(16, 4), "soma-capture-16v-4").expect("16v four");
+
+    assert_eq!(
+        capture_8_four.rlimits.nofile - capture_8_zero.rlimits.nofile,
+        48
+    );
+    assert!(
+        capture_8_four.rlimits.nofile >= 185,
+        "8-vCPU extra_volumes=4 capture nofile was {}",
+        capture_8_four.rlimits.nofile
+    );
+    assert!(
+        capture_16_four.rlimits.nofile >= 280,
+        "16-vCPU extra_volumes=4 capture nofile was {}",
+        capture_16_four.rlimits.nofile
+    );
+
+    // Verify the launch and primed formulas match the same headroom floor for 8 and 16 vCPUs.
+    let primed_slots = u32::try_from(super::super::primed_build::PRIMED_ROLES.len()).expect("len");
+    let primed_8 = primed_slots
+        + super::super::primed_build::CLAIM_EXTRA_FDS
+        + MACHINE_FD_BUDGET
+        + extra_volume_fd_budget(4, 8)
+        + 8 * VCPU_FD_BUDGET;
+    let primed_16 = primed_slots
+        + super::super::primed_build::CLAIM_EXTRA_FDS
+        + MACHINE_FD_BUDGET
+        + extra_volume_fd_budget(4, 16)
+        + 16 * VCPU_FD_BUDGET;
+    assert!(primed_8 >= 185, "8-vCPU primed nofile was {primed_8}");
+    assert!(primed_16 >= 280, "16-vCPU primed nofile was {primed_16}");
+}
