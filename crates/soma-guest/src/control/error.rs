@@ -15,6 +15,8 @@ pub enum ControlStage {
     Pty,
     /// One authenticated workspace mount transaction.
     Workspace,
+    /// One authenticated extra data-volume mount transaction.
+    ExtraVolume,
     /// Graceful guest-agent shutdown.
     Shutdown,
     /// Retiring the session at the suspension point.

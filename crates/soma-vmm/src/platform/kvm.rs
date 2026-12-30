@@ -225,6 +225,17 @@ impl Platform for KvmPlatform {
             .map_err(|error| PlatformFailure::new(faults::execute_recovery(error)))
     }
 
+    fn change_extra_volume(
+        &mut self,
+        change: crate::sandbox::ExtraVolumeChange,
+    ) -> Result<soma_guest::ExtraVolumeStatus, PlatformFailure> {
+        self.session
+            .as_mut()
+            .ok_or_else(|| PlatformFailure::new(Recovery::RepairHost))?
+            .change_extra_volume(change)
+            .map_err(|error| PlatformFailure::new(faults::execute_recovery(error)))
+    }
+
     fn memory(&mut self, requested: Option<u64>) -> faults::MemoryAnswer {
         faults::memory(self.session.as_mut(), requested)
     }

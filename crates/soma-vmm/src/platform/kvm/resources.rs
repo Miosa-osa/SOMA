@@ -94,7 +94,7 @@ impl MachineResources {
     }
 }
 
-/// What a worker that captures a Generation holds in place of [`MachineResources`]: the kernel and
+/// What a worker that captures a Generation holds in place of `MachineResources`: the kernel and
 /// the disks its source machine boots from.
 pub struct SourceMachine {
     kvm: OwnedFd,

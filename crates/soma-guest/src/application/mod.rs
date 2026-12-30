@@ -42,5 +42,10 @@ pub(crate) const HEADER_SIZE: usize = 28;
 /// will rediscover as a failed message.
 pub const MAX_BODY_SIZE: usize = MAX_RECORD_PAYLOAD - HEADER_SIZE;
 
+mod extra_volume;
 mod workspace;
+pub use extra_volume::{
+    EXTRA_VOLUME_SLOT_COUNT, ExtraVolumeAction, ExtraVolumeOutcome, ExtraVolumeRequest,
+    ExtraVolumeStatus,
+};
 pub use workspace::{WorkspaceAction, WorkspaceOutcome};

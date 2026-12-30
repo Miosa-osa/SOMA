@@ -101,6 +101,20 @@ pub(super) fn expect_slot(
     Ok(())
 }
 
+/// Verifies via `fstat` alone that `slot` is a regular file with positive `block_bytes`-aligned
+/// length, returning the byte size.
+pub(super) fn expect_regular_file_size(
+    slot: u32,
+    block_bytes: u64,
+) -> Result<u64, DescriptorError> {
+    let stat = expect_kind(slot, DescriptorRole::DataVolume.expected_kinds())?;
+    let size = u64::try_from(stat.st_size).ok().filter(|&bytes| bytes > 0);
+    match size {
+        Some(bytes) if block_bytes > 0 && bytes % block_bytes == 0 => Ok(bytes),
+        _ => Err(DescriptorError::InvalidSize { slot }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,6 +195,51 @@ mod tests {
         ));
         assert!(matches!(
             super::super::verify_received_descriptor(left.as_fd(), DescriptorRole::OverlayHead),
+            Err(DescriptorError::Kind { .. })
+        ));
+    }
+
+    #[test]
+    fn received_data_volume_checks_regular_file_and_4k_alignment_for_rw_and_ro() {
+        use std::os::fd::AsFd as _;
+        use std::os::unix::net::UnixStream;
+
+        let path = std::env::temp_dir().join(format!(
+            "soma-jail-data-vol-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let rw = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .expect("temp file");
+        assert!(matches!(
+            super::super::verify_received_data_volume(rw.as_fd()),
+            Err(DescriptorError::InvalidSize { .. })
+        ));
+        rw.set_len(4097).expect("misaligned");
+        assert!(matches!(
+            super::super::verify_received_data_volume(rw.as_fd()),
+            Err(DescriptorError::InvalidSize { .. })
+        ));
+        rw.set_len(8192).expect("aligned");
+        assert_eq!(
+            super::super::verify_received_data_volume(rw.as_fd()),
+            Ok(8192)
+        );
+        let ro = std::fs::File::open(&path).expect("ro open");
+        assert_eq!(
+            super::super::verify_received_data_volume(ro.as_fd()),
+            Ok(8192)
+        );
+        let _ = std::fs::remove_file(&path);
+
+        let (left, _right) = UnixStream::pair().expect("socket pair");
+        assert!(matches!(
+            super::super::verify_received_data_volume(left.as_fd()),
             Err(DescriptorError::Kind { .. })
         ));
     }

@@ -1,4 +1,7 @@
-use crate::{FileRequest, GuestCommand, HoldRequest, OperationId, PtyRequest, WorkspaceAction};
+use crate::{
+    ExtraVolumeRequest, FileRequest, GuestCommand, HoldRequest, OperationId, PtyRequest,
+    WorkspaceAction,
+};
 
 /// One lifecycle-validated request received by the trusted guest agent.
 #[derive(Debug, Eq, PartialEq)]
@@ -42,6 +45,13 @@ pub enum GuestRequest {
         operation: OperationId,
         /// Requested change.
         request: HoldRequest,
+    },
+    /// Change the mount state of one declared extra data-volume slot.
+    ExtraVolume {
+        /// Identity of the accepted mount operation.
+        operation: OperationId,
+        /// Targeted slot and requested change.
+        request: ExtraVolumeRequest,
     },
     /// Stop the trusted guest agent.
     Shutdown {

@@ -18,6 +18,7 @@ mod checkpoint;
 mod commands;
 mod drive;
 mod entry;
+mod extra_volume;
 mod files;
 mod finish;
 mod inputs;

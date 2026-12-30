@@ -15,6 +15,8 @@ pub const UPPER_ARGUMENT: &str = "soma.upper=";
 pub const NET_ARGUMENT: &str = "soma.net=";
 /// The command-line argument naming the durable data volume.
 pub const VOLUME_ARGUMENT: &str = "soma.volume=";
+/// The command-line argument naming the number of extra dynamic data-volume slots (`0..=4`).
+pub const EXTRA_VOLUMES_ARGUMENT: &str = "soma.extra_volumes=";
 
 const CMDLINE: &str = "/proc/cmdline";
 
@@ -27,6 +29,8 @@ pub struct Declared {
     pub net: bool,
     /// Whether the machine has a durable data volume at `/dev/vdc`.
     pub volume: bool,
+    /// Number of extra dynamic data-volume slots (`/dev/vdd` through `/dev/vdg`, `0..=4`).
+    pub extra_volumes: u8,
 }
 
 impl Declared {
@@ -47,6 +51,15 @@ impl Declared {
             declared.overlay |= argument.starts_with(UPPER_ARGUMENT);
             declared.net |= argument.starts_with(NET_ARGUMENT);
             declared.volume |= argument.starts_with(VOLUME_ARGUMENT);
+            if let Some(count) = argument.strip_prefix(EXTRA_VOLUMES_ARGUMENT)
+                && let Ok(parsed) = count.parse::<u8>()
+                && parsed <= soma_guest::EXTRA_VOLUME_SLOT_COUNT
+            {
+                declared.extra_volumes = parsed;
+            }
+        }
+        if !declared.volume {
+            declared.extra_volumes = 0;
         }
         declared
     }
@@ -65,7 +78,7 @@ impl Declared {
         if self.volume {
             count += 1;
         }
-        count
+        count + self.extra_volumes as usize
     }
 }
 
@@ -83,7 +96,8 @@ mod tests {
             Declared {
                 overlay: true,
                 net: true,
-                volume: false
+                volume: false,
+                extra_volumes: 0,
             }
         );
         assert_eq!(declared.block_devices(), 2);
@@ -111,7 +125,8 @@ mod tests {
             Declared {
                 overlay: false,
                 net: false,
-                volume: false
+                volume: false,
+                extra_volumes: 0,
             }
         );
         assert_eq!(declared.block_devices(), 1);
@@ -124,5 +139,29 @@ mod tests {
         let declared = Declared::parse("soma.lower=/dev/vda notsoma.upper=/dev/vdb");
         assert!(!declared.overlay);
         assert!(!declared.net);
+    }
+
+    #[test]
+    fn extra_volumes_count_is_bounded_and_requires_slot_six_volume() {
+        let with_four = Declared::parse(
+            "soma.lower=/dev/vda soma.upper=/dev/vdb soma.volume=/dev/vdc soma.extra_volumes=4",
+        );
+        assert_eq!(with_four.extra_volumes, 4);
+        assert_eq!(with_four.block_devices(), 7);
+
+        let zero = Declared::parse(
+            "soma.lower=/dev/vda soma.upper=/dev/vdb soma.volume=/dev/vdc soma.extra_volumes=0",
+        );
+        assert_eq!(zero.extra_volumes, 0);
+        assert_eq!(zero.block_devices(), 3);
+
+        let out_of_range = Declared::parse(
+            "soma.lower=/dev/vda soma.upper=/dev/vdb soma.volume=/dev/vdc soma.extra_volumes=5",
+        );
+        assert_eq!(out_of_range.extra_volumes, 0);
+
+        let without_vdc = Declared::parse("soma.lower=/dev/vda soma.extra_volumes=2");
+        assert_eq!(without_vdc.extra_volumes, 0);
+        assert_eq!(without_vdc.block_devices(), 1);
     }
 }

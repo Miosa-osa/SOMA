@@ -48,6 +48,7 @@ pub(super) const fn execute_recovery(error: SessionError) -> Recovery {
         | SessionError::File
         | SessionError::Pty
         | SessionError::Workspace
+        | SessionError::ExtraVolume
         | SessionError::Pause
         | SessionError::Resume => Recovery::ReplaceMachine,
         // Refused by a session that stands. The machine refuses every operation of a paused guest
@@ -94,6 +95,7 @@ pub(super) fn readiness(error: SessionError) -> ReadinessFailure {
         | SessionError::File
         | SessionError::Pty
         | SessionError::Workspace
+        | SessionError::ExtraVolume
         | SessionError::Gone
         | SessionError::Poisoned
         | SessionError::Suspend => ReadinessFailure::for_platform(

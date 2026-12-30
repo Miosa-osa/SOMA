@@ -76,6 +76,7 @@ pub(in crate::backend::kvm) const fn failure_kind(error: SessionError) -> Backen
         | SessionError::File
         | SessionError::Pty
         | SessionError::Workspace
+        | SessionError::ExtraVolume
         | SessionError::Pause
         | SessionError::Resume
         | SessionError::Gone

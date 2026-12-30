@@ -129,6 +129,14 @@ pub(crate) trait Platform: Send {
         Ok(soma_guest::WorkspaceOutcome::Unsupported)
     }
 
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn change_extra_volume(
+        &mut self,
+        _change: crate::sandbox::ExtraVolumeChange,
+    ) -> Result<soma_guest::ExtraVolumeStatus, PlatformFailure> {
+        Ok(soma_guest::ExtraVolumeStatus::Unsupported)
+    }
+
     fn pause(&mut self) -> Result<(), PlatformFailure> {
         Err(PlatformFailure::new(crate::Recovery::RepairHost))
     }

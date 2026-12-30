@@ -2,6 +2,7 @@
 //!
 //! They live apart from the type so the type stays inside the source budget.
 
+use super::super::field::hex;
 use super::*;
 use crate::DeclaredDevices;
 use crate::control::OutputStream;
@@ -11,6 +12,7 @@ use crate::{
 };
 
 mod context;
+mod extra_volume;
 mod primed;
 mod tuning;
 

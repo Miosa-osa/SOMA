@@ -14,7 +14,7 @@ use crate::{
 use super::super::PtyRequest;
 use super::super::{
     ControlError,
-    field::{bytes, identifier, number, untagged},
+    field::{bytes, extra_volume_slot, identifier, number, untagged},
     window::{OutputStream, OutputWindow},
 };
 use super::Request;
@@ -190,6 +190,38 @@ pub(super) fn decode_instance<'a>(
         .map_err(|_| ControlError::InvalidValue("instance"))?;
     end(tokens)?;
     Ok(instance)
+}
+
+/// `extra_volume_attach <instance> <slot> <0|1>`.
+pub(super) fn decode_extra_volume_attach<'a>(
+    tokens: &mut impl Iterator<Item = &'a str>,
+) -> Result<Request, ControlError> {
+    let instance = InstanceId::new(identifier(tokens.next(), "instance")?)
+        .map_err(|_| ControlError::InvalidValue("instance"))?;
+    let slot = extra_volume_slot(tokens.next())?;
+    let read_only = match tokens.next() {
+        Some("0") => false,
+        Some("1") => true,
+        Some(_) => return Err(ControlError::InvalidValue("read only")),
+        None => return Err(ControlError::MissingField("read only")),
+    };
+    end(tokens)?;
+    Ok(Request::AttachExtraVolume {
+        instance,
+        slot,
+        read_only,
+    })
+}
+
+/// `extra_volume_detach <instance> <slot>`.
+pub(super) fn decode_extra_volume_detach<'a>(
+    tokens: &mut impl Iterator<Item = &'a str>,
+) -> Result<Request, ControlError> {
+    let instance = InstanceId::new(identifier(tokens.next(), "instance")?)
+        .map_err(|_| ControlError::InvalidValue("instance"))?;
+    let slot = extra_volume_slot(tokens.next())?;
+    end(tokens)?;
+    Ok(Request::DetachExtraVolume { instance, slot })
 }
 
 /// `memory <instance>` reads the device; `memory <instance> <bytes>` asks it to plug that total.

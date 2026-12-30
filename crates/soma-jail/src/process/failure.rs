@@ -93,6 +93,7 @@ fn encode_descriptor(error: DescriptorError) -> (u32, i32, u32) {
         DescriptorError::Unexpected { slot } => (4, 0, slot),
         DescriptorError::Dup { slot, errno } => (5, errno, slot),
         DescriptorError::CloseRange(errno) => (6, errno, 0),
+        DescriptorError::InvalidSize { slot } => (7, 0, slot),
     }
 }
 
@@ -110,6 +111,7 @@ fn decode_descriptor(sub: u32, value: i32, slot: u32) -> Option<DescriptorError>
         4 => DescriptorError::Unexpected { slot },
         5 => DescriptorError::Dup { slot, errno: value },
         6 => DescriptorError::CloseRange(value),
+        7 => DescriptorError::InvalidSize { slot },
         _ => return None,
     })
 }
@@ -217,6 +219,7 @@ mod tests {
             ChildStep::Verify(DescriptorError::Device { slot: 3 }),
             ChildStep::Verify(DescriptorError::NotSeqpacket { slot: 5 }),
             ChildStep::Verify(DescriptorError::Unexpected { slot: 40 }),
+            ChildStep::Verify(DescriptorError::InvalidSize { slot: 9 }),
             ChildStep::Seccomp(SeccompError::NoNewPrivs(1)),
             ChildStep::Seccomp(SeccompError::Install(22)),
             ChildStep::Seccomp(SeccompError::ThreadSyncFailed(77)),

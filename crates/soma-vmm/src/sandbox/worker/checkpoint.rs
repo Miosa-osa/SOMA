@@ -44,14 +44,18 @@ pub(super) fn serve<I: HostControlIo>(
     machine: &SandboxMachine,
     (control, api): (RepairedHostControl<I>, &mut Option<GuestApi>),
     job: &CheckpointJob,
-    refused: bool,
+    (workspace_offline, extra_attached): (bool, bool),
     responses: &Sender<Response>,
 ) -> Result<Option<RepairedHostControl<I>>, SessionError> {
     let answer = |captured| {
         let answer = Response::Checkpointed(captured);
         responses.send(answer).map_err(|_| SessionError::Gone)
     };
-    if refused {
+    if machine.any_extra_volume_attached() || extra_attached {
+        answer(Err(CheckpointJobError::ExtraVolumesAttached))?;
+        return Ok(Some(control));
+    }
+    if workspace_offline {
         answer(Err(CheckpointJobError::CaptureRefused))?;
         return Ok(Some(control));
     }

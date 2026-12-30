@@ -103,10 +103,10 @@ pub fn run() -> ! {
     // capture point, every later one from a suspension point (ADR 0034), which is the same
     // disconnected wait. A resume writes fresh launch material and gets new entropy,
     // transport, network and session as a launch does, but keeps its session state.
-    let mut workspace = boot::Workspace::new(declared.volume);
-    let (mut parked, mut last) = instance(controller, declared, None, &mut workspace);
+    let mut storage = boot::Storage::new(declared);
+    let (mut parked, mut last) = instance(controller, declared, None, &mut storage);
     loop {
-        (parked, last) = instance(parked, declared, Some(&last), &mut workspace);
+        (parked, last) = instance(parked, declared, Some(&last), &mut storage);
     }
 }
 
@@ -121,7 +121,7 @@ fn instance(
     controller: Controller<Captured>,
     declared: boot::Declared,
     resumed: Option<&identity::Known>,
-    workspace: &mut boot::Workspace,
+    storage: &mut boot::Storage,
 ) -> (Controller<Captured>, identity::Known) {
     let (controller, material) =
         advance(controller.accept_material(
@@ -131,9 +131,9 @@ fn instance(
         console::report("fork authority rejected on a cold launch");
         pid1::poweroff();
     }
-    if let Err(failure) = workspace.boot() {
+    if let Err(failure) = storage.boot() {
         console::report(&format!(
-            "workspace mount failed at {:?} errno {}",
+            "storage setup failed at {:?} errno {}",
             failure.step, failure.errno
         ));
         destroy(&controller.poison(Fault::Boot));
@@ -214,7 +214,7 @@ fn instance(
         prepared,
         || reconnect(&mut known, declared.overlay),
         quiesce,
-        workspace,
+        storage,
     ) {
         lifecycle::Served::Poisoned(poisoned) => destroy(&poisoned),
         lifecycle::Served::Suspended(suspending) => {

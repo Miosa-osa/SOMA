@@ -1,7 +1,8 @@
 use crate::Error;
 
 use super::{
-    FileRequest, GuestCommand, HoldRequest, OperationId, PtyRequest, WorkspaceAction, frame,
+    ExtraVolumeRequest, FileRequest, GuestCommand, HoldRequest, OperationId, PtyRequest,
+    WorkspaceAction, frame,
 };
 
 /// A host-to-guest application message carried by one authenticated record.
@@ -47,6 +48,13 @@ pub enum HostMessage {
         /// Requested change.
         request: HoldRequest,
     },
+    /// Changes the mount state of one declared extra data-volume slot (guest API level 8).
+    ExtraVolume {
+        /// Identity of this exact mount operation.
+        operation: OperationId,
+        /// Targeted slot and requested change.
+        request: ExtraVolumeRequest,
+    },
     /// Requests graceful termination of the guest agent.
     Shutdown {
         /// Identity of this exact Stop operation.
@@ -85,6 +93,12 @@ impl HostMessage {
         Self::Pty { operation, request }
     }
 
+    /// Creates one extra data-volume mount request.
+    #[must_use]
+    pub const fn extra_volume(operation: OperationId, request: ExtraVolumeRequest) -> Self {
+        Self::ExtraVolume { operation, request }
+    }
+
     /// Creates a graceful Shutdown message.
     #[must_use]
     pub const fn shutdown(operation: OperationId) -> Self {
@@ -120,6 +134,9 @@ impl HostMessage {
             Self::Hold { operation, request } => {
                 frame::encode(frame::Kind::Hold, *operation, &request.encode_body())
             }
+            Self::ExtraVolume { operation, request } => {
+                frame::encode(frame::Kind::ExtraVolume, *operation, &request.encode_body())
+            }
             Self::Shutdown { operation } => frame::encode(frame::Kind::Shutdown, *operation, &[]),
             Self::Suspend { operation } => frame::encode(frame::Kind::Suspend, *operation, &[]),
         }
@@ -154,6 +171,10 @@ impl HostMessage {
                 operation: decoded.operation,
                 request: HoldRequest::decode(decoded.body)?,
             }),
+            frame::Kind::ExtraVolume => Ok(Self::ExtraVolume {
+                operation: decoded.operation,
+                request: ExtraVolumeRequest::decode(decoded.body)?,
+            }),
             frame::Kind::Shutdown if decoded.body.is_empty() => {
                 Ok(Self::shutdown(decoded.operation))
             }
@@ -170,6 +191,7 @@ impl HostMessage {
             | frame::Kind::ShutdownAck
             | frame::Kind::WorkspaceOutcome
             | frame::Kind::HoldOutcome
+            | frame::Kind::ExtraVolumeOutcome
             | frame::Kind::PtyOutcome => Err(Error::ApplicationMessageRejected),
         }
     }

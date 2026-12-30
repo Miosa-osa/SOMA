@@ -29,7 +29,7 @@ mod superblock;
 mod upper;
 mod volume;
 
-pub use self::{declared::Declared, volume::Workspace};
+pub use self::{declared::Declared, volume::Storage};
 
 /// First virtio-blk device: the immutable EROFS Generation root.
 pub const ROOT_DEVICE: &str = "/dev/vda";
@@ -38,6 +38,10 @@ pub const OVERLAY_DEVICE: &str = "/dev/vdb";
 /// Third virtio-blk device: the per-Instance durable data volume of ADR 0053 Step A, when the
 /// Generation declares persistence.
 pub const VOLUME_DEVICE: &str = "/dev/vdc";
+/// Extra dynamic data-volume block devices (`slots 7..=10`), mapping to `/mnt/volumes/0..=3`.
+pub const EXTRA_VOLUME_DEVICES: [&str; 4] = ["/dev/vdd", "/dev/vde", "/dev/vdf", "/dev/vdg"];
+/// Fixed parent directory where extra data volumes are mounted as `/mnt/volumes/<slot>`.
+pub const EXTRA_VOLUME_MOUNT_ROOT: &str = "/mnt/volumes";
 /// Upper bound for the complete early-init sequence.
 pub const BOOT_BUDGET: Duration = Duration::from_secs(10);
 
@@ -76,6 +80,8 @@ pub enum BootStep {
     VolumeMount,
     /// Bind the persistent paths from the volume into the composed root.
     VolumeBind,
+    /// Acquire exclusive offline leases on declared extra data-volume slots.
+    ExtraVolumeLease,
     /// Move `/dev`, `/proc`, and `/sys` into the root.
     MoveMounts,
     /// Move the root over `/` and enter it.

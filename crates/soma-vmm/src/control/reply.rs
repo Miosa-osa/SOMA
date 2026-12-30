@@ -21,6 +21,9 @@ pub enum Reply<'a> {
     /// A confirmed workspace outcome for the addressed Instance.
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     Workspace(InstanceId, soma_guest::WorkspaceOutcome),
+    /// A confirmed extra data-volume status for the addressed Instance and slot (`0..4`).
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    ExtraVolume(InstanceId, u8, soma_guest::ExtraVolumeStatus),
     /// The digest of a finished capture, and what its guest did.
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     Checkpointed(InstanceId, [u8; 32], &'a soma::CheckpointGuest),
@@ -80,6 +83,12 @@ impl Reply<'_> {
             Self::Workspace(instance, outcome) => {
                 format!("workspace {} {}", hex(instance.as_bytes()), *outcome as u8)
             }
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            Self::ExtraVolume(instance, slot, status) => format!(
+                "extra_volume {} {slot} {}",
+                hex(instance.as_bytes()),
+                *status as u8
+            ),
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
             Self::Checkpointed(instance, digest, guest) => format!(
                 "checkpointed {} {} {}",

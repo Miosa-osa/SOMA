@@ -4,26 +4,28 @@
 //! whether the sandbox exists at all, the other repeats until the owner is done with it. Keeping
 //! them apart is what lets the two launch paths share this half without sharing the other.
 
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
-use soma_guest::{GuestApi, GuestCommand, OperationId, RepairedHostControl};
+use soma_guest::{GuestApi, RepairedHostControl};
 use soma_kvm::head_reads::HeadSpan;
-use soma_kvm::x86_64::{Milestone, SandboxMachine};
+use soma_kvm::x86_64::SandboxMachine;
 
-use super::super::identity::fresh16;
 use super::super::io::HostIo;
 use super::super::memory;
-use super::super::session::{Completed, Request, Response, SessionError, Untaken};
+use super::super::session::{Request, Response, SessionError};
 use super::Ending;
 use super::suspend::{self, Step};
 use super::wait::{self, Next};
 use super::{
-    checkpoint, files, leave,
+    checkpoint, extra_volume, files, leave,
     own_request::{self, OwnRequest},
-    pty,
+    pty, workspace,
 };
+
+mod run;
+
+use run::{admit, run_command, stream_command};
 
 /// Announces Ready and serves bounded commands until the owner shuts the sandbox down.
 ///
@@ -58,6 +60,19 @@ enum Served<'a> {
     Asked(Box<RepairedHostControl<HostIo<'a>>>, Duration),
 }
 
+enum Dispatch<'a> {
+    Continue(Box<RepairedHostControl<HostIo<'a>>>),
+    Ended(Ending),
+}
+
+struct LoopState {
+    guest_api: Option<GuestApi>,
+    workspace: workspace::Workspace,
+    extra_volumes: extra_volume::ExtraVolumes,
+    own: OwnRequest,
+    suspendable: bool,
+}
+
 /// The command loop itself. An error is an operation of a Ready machine that failed.
 fn serve_ready<'a>(
     machine: &SandboxMachine,
@@ -67,19 +82,21 @@ fn serve_ready<'a>(
     head_reads: &[HeadSpan],
     suspendable: bool,
 ) -> Result<Served<'a>, SessionError> {
-    // The guest's API level, probed lazily and kept for the session; a command the guest cannot
-    // decode is answered `ExecuteRefused` with nothing sent.
-    let mut guest_api: Option<GuestApi> = None;
-    let mut workspace = super::workspace::Workspace::default();
-    let mut own = OwnRequest::new();
+    let mut state = LoopState {
+        guest_api: None,
+        workspace: workspace::Workspace::default(),
+        extra_volumes: extra_volume::ExtraVolumes::default(),
+        own: OwnRequest::new(),
+        suspendable,
+    };
 
     let within = loop {
-        let request = match wait::next(|| machine.guest_end(), own.due(), requests) {
+        let request = match wait::next(|| machine.guest_end(), state.own.due(), requests) {
             Next::Request(request) => request,
             Next::TooLate(end) => return Ok(Served::Ended(Ending::GuestLeft(end))),
             Next::GuestEnded(end) => return Ok(Served::Ended(Ending::GuestEnded(end))),
             Next::GuestDue => {
-                let Ok(next) = own.serve(machine, repaired) else {
+                let Ok(next) = state.own.serve(machine, repaired) else {
                     return Ok(Served::Ended(Ending::Silent));
                 };
                 repaired = next;
@@ -87,99 +104,120 @@ fn serve_ready<'a>(
             }
             Next::Shutdown(within) => break within,
         };
-        if wait::refused_while_paused(own.left_paused(machine.is_paused()), &request) {
+        if wait::refused_while_paused(state.own.left_paused(machine.is_paused()), &request) {
             responses
                 .send(Response::GuestPaused)
                 .map_err(|_| SessionError::Gone)?;
             continue;
         }
         if let Request::Execute(command) | Request::ExecuteStreaming(command) = &request {
-            let (next, admitted) = admit(repaired, command, &mut guest_api, responses)?;
+            let (next, admitted) = admit(repaired, command, &mut state.guest_api, responses)?;
             repaired = next;
             if !admitted {
                 continue;
             }
         }
-        let response = match request {
-            // The link is already open by the time commands are served; answering a repeated
-            // request keeps the owner's exchange idempotent rather than deadlocking it.
-            Request::RaiseLink => {
-                machine.set_network_link(true);
-                // The ranges travel with both answers, because a launch whose activation is
-                // deferred sees only this one.
-                Response::Ready {
-                    head_reads: head_reads.to_vec(),
-                }
-            }
-            Request::Execute(command) => {
-                repaired = run_command(machine, repaired, command, responses)?;
-                continue;
-            }
-            Request::ExecuteStreaming(command) => {
-                repaired = stream_command(machine, repaired, command, responses)?;
-                continue;
-            }
-            Request::SetRequestedMemory(bytes) => {
-                Response::Memory(memory::apply(&memory::device_of(machine), bytes))
-            }
-            Request::GetMemory => Response::Memory(Ok(memory::level(&memory::device_of(machine)))),
-            Request::File(operation) => {
-                let (next, answer) =
-                    files::perform(repaired, &operation, soma::MAX_FILE_BYTES, &mut guest_api)?;
-                repaired = next;
-                Response::FileAnswered(Box::new(answer))
-            }
-            Request::Pty(operation) => {
-                let (next, answer) = pty::perform(repaired, &operation)?;
-                repaired = next;
-                Response::PtyAnswered(Box::new(answer))
-            }
-            // A machine that is already serving an Instance cannot be assigned another. The
-            // pool only ever sends this to a parked sterile worker, so reaching it here means
-            // the session is being addressed by something that does not own it. A shutdown is
-            // `Next::Shutdown` and never a request.
-            Request::Assign(_) | Request::Shutdown(_) => return Err(SessionError::Execute),
-            Request::Pause => own.answer_pause(own_request::pause(machine)?),
-            Request::Resume => {
-                own_request::resume(machine)?;
-                own.settled_by_owner();
-                Response::Resumed
-            }
-            Request::Workspace(change) => {
-                let (next, outcome) =
-                    workspace.change(machine, repaired, change, &mut guest_api)?;
-                repaired = next;
-                Response::Workspace(outcome)
-            }
-            Request::Checkpoint(job) => {
-                let refused = workspace.is_offline();
-                let session = (repaired, &mut guest_api);
-                match checkpoint::serve(machine, session, &job, refused, responses)? {
-                    Some(next) => repaired = next,
-                    None => return Ok(Served::Ended(Ending::Silent)),
-                }
-                continue;
-            }
-            Request::Suspend(target) => {
-                let may = suspendable && !workspace.is_offline();
-                let admission = suspend::admit(may, machine, &target);
-                match suspend::ask(repaired, admission, &mut guest_api, responses)? {
-                    Step::Refused(untouched) => {
-                        repaired = *untouched;
-                        continue;
-                    }
-                    Step::Acknowledged(admission) => {
-                        return Ok(Served::Ended(Ending::Suspended(target, admission)));
-                    }
-                }
-            }
-            // The guest is not told. The session is abandoned with the machine, which the
-            // caller finishes without waiting for a guest that was never asked to leave.
-            Request::Abort => return Ok(Served::Ended(Ending::Aborted)),
-        };
-        responses.send(response).map_err(|_| SessionError::Gone)?;
+        match dispatch(
+            machine, repaired, request, &mut state, head_reads, responses,
+        )? {
+            Dispatch::Continue(next) => repaired = *next,
+            Dispatch::Ended(ending) => return Ok(Served::Ended(ending)),
+        }
     };
     Ok(Served::Asked(Box::new(repaired), within))
+}
+
+fn dispatch<'a>(
+    machine: &SandboxMachine,
+    mut repaired: RepairedHostControl<HostIo<'a>>,
+    request: Request,
+    state: &mut LoopState,
+    head_reads: &[HeadSpan],
+    responses: &Sender<Response>,
+) -> Result<Dispatch<'a>, SessionError> {
+    let response = match request {
+        Request::RaiseLink => {
+            machine.set_network_link(true);
+            Response::Ready {
+                head_reads: head_reads.to_vec(),
+            }
+        }
+        Request::Execute(command) => {
+            let next = run_command(machine, repaired, command, responses)?;
+            return Ok(Dispatch::Continue(Box::new(next)));
+        }
+        Request::ExecuteStreaming(command) => {
+            let next = stream_command(machine, repaired, command, responses)?;
+            return Ok(Dispatch::Continue(Box::new(next)));
+        }
+        Request::SetRequestedMemory(bytes) => {
+            Response::Memory(memory::apply(&memory::device_of(machine), bytes))
+        }
+        Request::GetMemory => Response::Memory(Ok(memory::level(&memory::device_of(machine)))),
+        Request::File(operation) => {
+            let answer;
+            (repaired, answer) = files::perform(
+                repaired,
+                &operation,
+                soma::MAX_FILE_BYTES,
+                &mut state.guest_api,
+            )?;
+            Response::FileAnswered(Box::new(answer))
+        }
+        Request::Pty(operation) => {
+            let answer;
+            (repaired, answer) = pty::perform(repaired, &operation)?;
+            Response::PtyAnswered(Box::new(answer))
+        }
+        Request::Assign(_) | Request::Shutdown(_) => return Err(SessionError::Execute),
+        Request::Pause => state.own.answer_pause(own_request::pause(machine)?),
+        Request::Resume => {
+            own_request::resume(machine)?;
+            state.own.settled_by_owner();
+            Response::Resumed
+        }
+        Request::Workspace(change) => {
+            let outcome;
+            (repaired, outcome) =
+                state
+                    .workspace
+                    .change(machine, repaired, change, &mut state.guest_api)?;
+            Response::Workspace(outcome)
+        }
+        Request::ExtraVolume(change) => {
+            let status;
+            (repaired, status) =
+                state
+                    .extra_volumes
+                    .change(machine, repaired, change, &mut state.guest_api)?;
+            Response::ExtraVolume(status)
+        }
+        Request::Checkpoint(job) => {
+            let guards = (
+                state.workspace.is_offline(),
+                state.extra_volumes.any_attached(),
+            );
+            let session = (repaired, &mut state.guest_api);
+            return match checkpoint::serve(machine, session, &job, guards, responses)? {
+                Some(next) => Ok(Dispatch::Continue(Box::new(next))),
+                None => Ok(Dispatch::Ended(Ending::Silent)),
+            };
+        }
+        Request::Suspend(target) => {
+            let may = state.suspendable && !state.workspace.is_offline();
+            let extra = state.extra_volumes.any_attached();
+            let session = (repaired, &mut state.guest_api);
+            return match suspend::serve(may, extra, machine, &target, session, responses)? {
+                Step::Refused(untouched) => Ok(Dispatch::Continue(untouched)),
+                Step::Acknowledged(admission) => {
+                    Ok(Dispatch::Ended(Ending::Suspended(target, admission)))
+                }
+            };
+        }
+        Request::Abort => return Ok(Dispatch::Ended(Ending::Aborted)),
+    };
+    responses.send(response).map_err(|_| SessionError::Gone)?;
+    Ok(Dispatch::Continue(Box::new(repaired)))
 }
 
 fn send_ready(responses: &Sender<Response>, head_reads: &[HeadSpan]) -> Result<(), SessionError> {
@@ -188,86 +226,4 @@ fn send_ready(responses: &Sender<Response>, head_reads: &[HeadSpan]) -> Result<(
             head_reads: head_reads.to_vec(),
         })
         .map_err(|_| SessionError::Gone)
-}
-
-/// Whether this session may send `command`, answering the owner `ExecuteRefused` when it may not.
-///
-/// A command whose arguments every guest decodes is admitted without a word. One with an argument
-/// longer than a guest below API level 3 decodes is admitted only once the guest answered level 3
-/// (ADR 0051, amended); otherwise it is refused with nothing sent and the session is untouched.
-fn admit<'a>(
-    repaired: RepairedHostControl<HostIo<'a>>,
-    command: &GuestCommand,
-    guest_api: &mut Option<GuestApi>,
-    responses: &Sender<Response>,
-) -> Result<(RepairedHostControl<HostIo<'a>>, bool), SessionError> {
-    let (repaired, admitted) = repaired
-        .admits(command, guest_api, || {
-            files::nonce_text(&fresh16()).into_bytes()
-        })
-        .map_err(|_| SessionError::Execute)?;
-    if !admitted {
-        responses
-            .send(Response::ExecuteRefused)
-            .map_err(|_| SessionError::Gone)?;
-    }
-    Ok((repaired, admitted))
-}
-
-fn run_command<'a>(
-    machine: &SandboxMachine,
-    repaired: RepairedHostControl<HostIo<'a>>,
-    command: GuestCommand,
-    responses: &Sender<Response>,
-) -> Result<RepairedHostControl<HostIo<'a>>, SessionError> {
-    let operation = OperationId::new(fresh16()).map_err(|_| SessionError::Execute)?;
-    let (next, outcome) = repaired
-        .execute(operation, command)
-        .map_err(|_| SessionError::Execute)?;
-    machine.mark(Milestone::Execute);
-    responses
-        .send(Response::Executed(Box::new(Completed {
-            status: outcome.status(),
-            stdout: outcome.stdout().to_vec(),
-            stderr: outcome.stderr().to_vec(),
-        })))
-        .map_err(|_| SessionError::Gone)?;
-    Ok(next)
-}
-
-/// Runs one command and leaves its output for the owner as it arrives, then sends the result.
-fn stream_command<'a>(
-    machine: &SandboxMachine,
-    repaired: RepairedHostControl<HostIo<'a>>,
-    command: GuestCommand,
-    responses: &Sender<Response>,
-) -> Result<RepairedHostControl<HostIo<'a>>, SessionError> {
-    let operation = OperationId::new(fresh16()).map_err(|_| SessionError::Execute)?;
-    // A closed response channel cannot abort the guest exchange half way, so the loss is
-    // remembered and reported once the exchange has ended cleanly.
-    let mut owner_gone = false;
-    let untaken = Arc::new(Untaken::default());
-    let (repaired, outcome) = repaired
-        .execute_streaming(operation, command, |source, bytes| {
-            if untaken.push(source, bytes)
-                && responses
-                    .send(Response::Output(Arc::clone(&untaken)))
-                    .is_err()
-            {
-                owner_gone = true;
-            }
-        })
-        .map_err(|_| SessionError::Execute)?;
-    machine.mark(Milestone::Execute);
-    if owner_gone {
-        return Err(SessionError::Gone);
-    }
-    responses
-        .send(Response::Executed(Box::new(Completed {
-            status: outcome.status(),
-            stdout: outcome.stdout().to_vec(),
-            stderr: outcome.stderr().to_vec(),
-        })))
-        .map_err(|_| SessionError::Gone)?;
-    Ok(repaired)
 }

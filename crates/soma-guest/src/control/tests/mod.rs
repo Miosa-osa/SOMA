@@ -1,4 +1,5 @@
 mod host_api_gating;
+mod host_extra_volume;
 mod host_file;
 mod host_hold;
 mod host_long_arguments;

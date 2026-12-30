@@ -51,6 +51,8 @@ pub enum Request {
     Checkpoint(Box<CheckpointJob>),
     /// Change the backing of the one declared workspace.
     Workspace(super::super::WorkspaceChange),
+    /// Change the backing of one declared extra data-volume slot (`0..4`).
+    ExtraVolume(super::super::ExtraVolumeChange),
     /// Finish the machine and report its evidence, asking the guest to shut down. A paused
     /// one is resumed for it, because only a running guest can write what it holds. It has this
     /// long to do that.
@@ -108,6 +110,8 @@ pub enum Response {
     Resumed,
     /// Outcome of the live workspace handoff.
     Workspace(soma_guest::WorkspaceOutcome),
+    /// Outcome of one live extra data-volume handoff.
+    ExtraVolume(soma_guest::ExtraVolumeStatus),
     /// Result of writing and verifying one unpublished checkpoint, and what its guest did.
     Checkpointed(Result<Box<(CheckpointManifest, soma::CheckpointGuest)>, CheckpointJobError>),
     /// The request was refused because the guest is paused.
@@ -124,6 +128,8 @@ pub enum Response {
     SuspendRefused,
     /// Suspend was refused the same way, because its members may not fit on the disk.
     SuspendNoRoom,
+    /// Suspend was refused because one or more extra data volumes are still attached.
+    SuspendExtraVolumesAttached,
     /// The session failed and the thread is ending.
     Failed(SessionError),
 }
@@ -197,6 +203,8 @@ pub enum SessionError {
     Pty,
     /// The guest workspace transition or its rollback could not be confirmed.
     Workspace,
+    /// An extra data-volume transition or its rollback could not be confirmed.
+    ExtraVolume,
     /// The sandbox thread ended without answering.
     Gone,
     /// An earlier operation ended without a certain answer, so this session was ended.

@@ -43,6 +43,43 @@ fn workspace_outcomes_reject_uncertain_or_unknown_receipts() {
     );
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn extra_volume_outcomes_round_trip_and_reject_inconsistent_or_bad_slot() {
+    use soma_guest::ExtraVolumeStatus;
+    for status in [
+        ExtraVolumeStatus::Done,
+        ExtraVolumeStatus::Unsupported,
+        ExtraVolumeStatus::InvalidSlot,
+        ExtraVolumeStatus::Busy,
+        ExtraVolumeStatus::MissingDevice,
+        ExtraVolumeStatus::InvalidFilesystem,
+        ExtraVolumeStatus::MountFailed,
+        ExtraVolumeStatus::UnmountFailed,
+        ExtraVolumeStatus::AlreadyMounted,
+        ExtraVolumeStatus::NotMounted,
+    ] {
+        for slot in 0..crate::MAX_EXTRA_VOLUMES {
+            let reply = Reply::ExtraVolume(instance(), slot, status).encode();
+            assert_eq!(
+                Outcome::decode(&reply),
+                Ok(Outcome::ExtraVolume(instance(), slot, status))
+            );
+            assert!(Outcome::decode(&(reply + " extra")).is_err());
+        }
+    }
+    assert!(
+        Outcome::decode(
+            &Reply::ExtraVolume(instance(), 0, ExtraVolumeStatus::Inconsistent).encode()
+        )
+        .is_err()
+    );
+    assert!(
+        Outcome::decode(&Reply::ExtraVolume(instance(), 4, ExtraVolumeStatus::Done).encode())
+            .is_err()
+    );
+}
+
 fn launch() -> Launch {
     let machine = MachineSpec::new(
         VcpuCount::new(1).expect("vcpus"),

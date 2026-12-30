@@ -33,6 +33,7 @@ pub(super) fn accept<I: ControlIo>(
         HostMessage::Execute { operation, .. } => (ControlStage::Execute, *operation),
         HostMessage::File { operation, .. } => (ControlStage::File, *operation),
         HostMessage::Workspace { operation, .. } => (ControlStage::Workspace, *operation),
+        HostMessage::ExtraVolume { operation, .. } => (ControlStage::ExtraVolume, *operation),
         HostMessage::Pty { operation, .. } => (ControlStage::Pty, *operation),
         HostMessage::Hold { operation, .. } => (ControlStage::Hold, *operation),
         HostMessage::Shutdown { operation } => (ControlStage::Shutdown, *operation),
@@ -64,6 +65,10 @@ pub(super) fn accept<I: ControlIo>(
         HostMessage::Workspace { operation, action } => (
             GuestState::WorkspacePending(operation),
             GuestRequest::Workspace { operation, action },
+        ),
+        HostMessage::ExtraVolume { operation, request } => (
+            GuestState::ExtraVolumePending(operation),
+            GuestRequest::ExtraVolume { operation, request },
         ),
         HostMessage::Pty { operation, request } => (
             GuestState::PtyPending(operation),

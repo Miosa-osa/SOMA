@@ -41,6 +41,9 @@ impl KvmPlatform {
         let declared = generation.devices();
         let machine = generation.machine();
         let volume_capacity_bytes = declared.volume_capacity().map(std::num::NonZeroU64::get);
+        if declared.extra_volumes() > 0 && volume_capacity_bytes.is_none() {
+            return Err(RestoreFailure::at_restore(Recovery::DoNotRetry));
+        }
         let overlay_capacity_bytes = declared
             .writable_disk()
             .then_some(machine.writable_disk().get());
@@ -80,7 +83,8 @@ impl KvmPlatform {
             contract,
             devices: DeviceSet::new(declared.writable_disk(), declared.network())
                 .with_mem(hotplug.is_some())
-                .with_volume(volume_capacity_bytes.is_some()),
+                .with_volume(volume_capacity_bytes.is_some())
+                .with_extra_volumes(declared.extra_volumes()),
             hotplug,
             volume_capacity_bytes,
             // Prewarmed memory is privately mapped without transparent hugepages.

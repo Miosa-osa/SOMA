@@ -23,6 +23,7 @@ use crate::{channel::Channel, exit};
 
 mod checkpoint;
 mod claim;
+mod extra_volume;
 mod file;
 mod recovery;
 #[cfg(test)]
@@ -68,27 +69,45 @@ pub fn serve(control: &Channel, manifest: &DescriptorManifest) -> i32 {
                 continue;
             }
         };
-        if let Request::Claim {
+        if let Some(request) =
+            dispatch_descriptors(&mut machine, control, &mut attested, request, descriptors)
+            && let Some(status) = perform(&mut machine, control, manifest, request)
+        {
+            return status;
+        }
+    }
+}
+
+/// Handles requests that carry `SCM_RIGHTS` descriptors or broker attestations, returning
+/// `Some(request)` when the request carries none and should go to [`perform`].
+fn dispatch_descriptors(
+    machine: &mut Machine,
+    control: &Channel,
+    attested: &mut soma_kvm::snapshot::RestoreAttestations,
+    request: Request,
+    descriptors: Vec<std::os::fd::OwnedFd>,
+) -> Option<Request> {
+    match request {
+        Request::Claim {
             launch,
             has_network,
-        } = request
-        {
-            claim::reply(&mut machine, control, launch, has_network, descriptors);
-            continue;
+        } => claim::reply(machine, control, launch, has_network, descriptors),
+        Request::File(instance) => file::reply(machine, control, instance, descriptors),
+        Request::Workspace { instance, attach } => {
+            workspace::reply(machine, control, instance, attach, descriptors);
         }
-        if let Request::File(instance) = request {
-            file::reply(&mut machine, control, instance, descriptors);
-            continue;
+        Request::AttachExtraVolume {
+            instance,
+            slot,
+            read_only,
+        } => extra_volume::reply_attach(machine, control, instance, slot, read_only, descriptors),
+        Request::DetachExtraVolume { instance, slot } => {
+            extra_volume::reply_detach(machine, control, instance, slot, &descriptors);
         }
-        if let Request::Workspace { instance, attach } = request {
-            workspace::reply(&mut machine, control, instance, attach, descriptors);
-            continue;
+        Request::Checkpoint(source, flush_millis) => {
+            checkpoint::reply(machine, control, (source, flush_millis), descriptors);
         }
-        if let Request::Checkpoint(source, flush_millis) = request {
-            checkpoint::reply(&mut machine, control, (source, flush_millis), descriptors);
-            continue;
-        }
-        if let Request::AttestArtifact((kind, record)) = request {
+        Request::AttestArtifact((kind, record)) => {
             let reply = if descriptors.is_empty() {
                 attested.set(kind, record);
                 Reply::ArtifactAttested
@@ -96,33 +115,30 @@ pub fn serve(control: &Channel, manifest: &DescriptorManifest) -> i32 {
                 Reply::Rejected("unexpected control descriptors")
             };
             control.send(&reply.encode());
-            continue;
         }
-        if let Request::Recover(launch, digest) = request {
-            let memory = std::mem::take(&mut attested);
+        Request::Recover(launch, digest) => {
+            let memory = std::mem::take(attested);
             recovery::reply(
-                &mut machine,
+                machine,
                 control,
                 (launch, digest, memory),
                 descriptors,
                 None,
             );
-            continue;
         }
-        if let Request::Fork(launch, digest, source) = request {
-            let memory = std::mem::take(&mut attested);
+        Request::Fork(launch, digest, source) => {
+            let memory = std::mem::take(attested);
             let checkpoint = (launch, digest, memory);
-            recovery::reply(&mut machine, control, checkpoint, descriptors, Some(source));
-            continue;
+            recovery::reply(machine, control, checkpoint, descriptors, Some(source));
         }
-        if !descriptors.is_empty() {
+        other => {
+            if descriptors.is_empty() {
+                return Some(other);
+            }
             control.send(&Reply::Rejected("unexpected control descriptors").encode());
-            continue;
-        }
-        if let Some(status) = perform(&mut machine, control, manifest, request) {
-            return status;
         }
     }
+    None
 }
 
 /// The exit status of a worker whose machine an operation ended: the guest's own end, when that is
@@ -196,7 +212,11 @@ fn perform(
             Ok(answer) => control.send(&Reply::Pty(&answer).encode()),
             Err(failure) => control.send(&Reply::Failure(&failure).encode()),
         },
-        Request::Workspace { .. } => unreachable!("descriptor requests are handled at receive"),
+        Request::Workspace { .. }
+        | Request::AttachExtraVolume { .. }
+        | Request::DetachExtraVolume { .. } => {
+            unreachable!("descriptor requests are handled at receive")
+        }
         Request::Claim { .. }
         | Request::File(_)
         | Request::Checkpoint(..)

@@ -34,6 +34,7 @@ impl KvmPlatform {
         let spec = launch.generation().machine();
         let declared = launch.generation().devices();
         if !resources.volume_matches_capacity(declared.volume_capacity())
+            || (declared.extra_volumes() > 0 && declared.volume_capacity().is_none())
             || (resources.network.is_some() && !declared.network())
         {
             return Err(invalid());
@@ -51,6 +52,7 @@ impl KvmPlatform {
             .transpose()?;
         let devices = DeviceSet::new(declared.writable_disk(), declared.network())
             .with_volume(declared.volume_capacity().is_some())
+            .with_extra_volumes(declared.extra_volumes())
             .with_mem(hotplug.is_some());
         let generation = *launch.generation().id().as_bytes();
         let instance = *launch.instance_id().as_bytes();
