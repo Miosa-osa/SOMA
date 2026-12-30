@@ -51,7 +51,7 @@ pub(in crate::control::request) fn decode_launch<'a>(
     .with_huge_pages(huge_pages))
 }
 
-pub(in crate::control::request) fn decode_prepare<'a>(
+pub(in crate::control::request) fn decode_generation<'a>(
     tokens: &mut impl Iterator<Item = &'a str>,
     volume_capacity: Option<NonZeroU64>,
 ) -> Result<Generation, ControlError> {

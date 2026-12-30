@@ -60,4 +60,8 @@ impl HostControlIo for HostIo<'_> {
             .retire_launch_page()
             .map_err(|_| ChannelError::Closed)
     }
+
+    fn await_input(&mut self, deadline: Instant) -> Result<bool, ChannelError> {
+        self.channel.await_input(deadline)
+    }
 }

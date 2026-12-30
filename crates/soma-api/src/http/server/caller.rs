@@ -1,4 +1,4 @@
-//! Whether the client of a file call still holds its connection.
+//! Whether the client of a file call or a command still holds its connection.
 
 use std::{io::ErrorKind, net::TcpStream};
 

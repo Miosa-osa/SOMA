@@ -18,6 +18,7 @@ use soma_guest::GuestCommand;
 use soma_vmm::sandbox::{Completed, Session, SuspendTarget, Suspension};
 
 use super::jailed::Jailed;
+use super::lifecycle::Force;
 use super::start::failure_kind;
 
 mod release;
@@ -139,12 +140,15 @@ impl Held {
     pub(super) fn checkpoint(
         &mut self,
         job: soma_vmm::sandbox::CheckpointJob,
-    ) -> Result<soma_kvm::snapshot::Digest, crate::CheckpointFailure> {
+    ) -> Result<(soma_kvm::snapshot::Digest, soma::CheckpointGuest), crate::CheckpointFailure> {
         use soma_vmm::sandbox::CheckpointJobError;
         match self {
             Self::Resident(session) => session
                 .checkpoint(job, super::checkpoint::CHECKPOINT_CEILING)
-                .map(|manifest| soma_kvm::snapshot::Digest::of(&manifest.encode()))
+                .map(|(manifest, guest)| {
+                    let digest = soma_kvm::snapshot::Digest::of(&manifest.encode());
+                    (digest, guest)
+                })
                 .map_err(|error| match error {
                     CheckpointJobError::CaptureRefused => crate::CheckpointFailure::CaptureRefused,
                     CheckpointJobError::SourceUnconfirmed => crate::CheckpointFailure::Unconfirmed,
@@ -177,16 +181,24 @@ impl Held {
     /// refuses, exactly as it refuses a filesystem request.
     pub(super) fn suspend(
         &mut self,
-        staging: std::path::PathBuf,
+        staging: &std::path::Path,
     ) -> Result<bool, BackendFailureKind> {
         match self {
             Self::Resident(session) => {
                 let target = SuspendTarget {
-                    available_bytes: free_at(&staging),
-                    directory: staging,
+                    available_bytes: free_at(staging),
+                    directory: staging.to_path_buf(),
                 };
                 match session.suspend(target) {
-                    Ok(Suspension::Captured(_)) => Ok(true),
+                    Ok(Suspension::Captured(captured)) => {
+                        // Written before the answer, which carries nothing else, so that the
+                        // caller finds it beside the members.
+                        let lost = captured.lost_writes;
+                        if let Err(error) = crate::suspension::note_lost_writes(staging, lost) {
+                            eprintln!("soma: {lost} lost writes were not noted: {error}");
+                        }
+                        Ok(true)
+                    }
                     Ok(Suspension::Refused) => Ok(false),
                     Ok(Suspension::NoRoom) => Err(BackendFailureKind::CapacityExhausted),
                     Err(error) => Err(failure_kind(error)),
@@ -198,8 +210,8 @@ impl Held {
 
     /// Releases everything the machine owns and reports how it ended.
     ///
-    /// A forced release ends the machine immediately. A graceful release reports whether the
-    /// guest acknowledged shutdown.
+    /// A forced release ends the machine immediately. One that asks the guest first reports
+    /// whether it acknowledged the shutdown.
     ///
     /// # Errors
     ///
@@ -208,12 +220,12 @@ impl Held {
     pub(super) fn release(
         self,
         instance: &InstanceId,
-        forced: bool,
+        force: Force,
         anchors: Option<&super::jailed::Anchors>,
     ) -> Result<CleanupMethod, Self> {
         match self {
-            Self::Resident(session) => Ok(release_resident(session, instance, forced)),
-            Self::Jailed(mut jailed) => match jailed.release(forced, anchors) {
+            Self::Resident(session) => Ok(release_resident(session, instance, force)),
+            Self::Jailed(mut jailed) => match jailed.release(force, anchors) {
                 Ok(method) => Ok(method),
                 Err(_) => Err(Self::Jailed(jailed)),
             },

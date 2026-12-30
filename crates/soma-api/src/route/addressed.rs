@@ -41,6 +41,7 @@ impl Route {
             | Self::ListPrepared
             | Self::PublishPrepared
             | Self::CheckpointTransfer(_)
+            | Self::KeptCheckpoints
             | Self::Version => None,
         }
     }

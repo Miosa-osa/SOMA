@@ -70,6 +70,7 @@ impl<I: HostControlIo> RepairedHostControl<I> {
             | GuestMessage::SuspendAck { .. }
             | GuestMessage::ShutdownAck { .. }
             | GuestMessage::FileOutcome { .. }
+            | GuestMessage::HoldOutcome { .. }
             | GuestMessage::PtyOutcome { .. } => Err(self
                 .channel
                 .fail(ControlStage::Workspace, ControlFailureClass::Lifecycle)),

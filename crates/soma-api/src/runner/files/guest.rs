@@ -14,6 +14,8 @@ mod staged;
 mod transfer;
 mod unchanged;
 
+use std::time::Duration;
+
 use soma::{
     FileAnswer, FileCaller, FileEntry, FileKind, FileMachineRequest, FileOperation, FileRefusal,
     InstanceId, ManagedFailure,
@@ -64,6 +66,9 @@ pub(crate) struct OnFacade<'a> {
     /// Whoever the call is for. Once it is gone no further operation is sent, so a save its
     /// client gave up on does not land on a newer one.
     pub(crate) caller: Option<FileCaller>,
+    /// How long the first operation waits for the sandbox. Once one has been served the call goes
+    /// on, so that it is refused as busy only when nothing was done.
+    pub(crate) patience: Option<Duration>,
     /// What the call's answer takes of its tenant's unread ones, for a call that reads a whole
     /// file into it.
     pub(crate) room: Option<&'a mut Room>,
@@ -80,16 +85,19 @@ impl GuestFiles for OnFacade<'_> {
         // would not have reached the guest, which is what an unavailable backend means.
         let operation_id = crate::wire::operation_id(None)
             .map_err(|_| ManagedFailure::Backend(soma::BackendFailureKind::Unavailable))?;
-        self.facade
-            .file(
-                FileMachineRequest::new(operation_id, self.instance_id.clone(), operation)
-                    .asked_by(self.caller.clone()),
-            )
-            .map(|outcome| outcome.answer)
+        let caller = match self.patience {
+            Some(wait) => Some(FileCaller::waiting_at_most(self.caller.clone(), wait)),
+            None => self.caller.clone(),
+        };
+        let request = FileMachineRequest::new(operation_id, self.instance_id.clone(), operation);
+        let outcome = self.facade.file(request.asked_by(caller))?;
+        self.patience = None;
+        Ok(outcome.answer)
     }
 
     fn to_the_end(&mut self) {
         self.caller = None;
+        self.patience = None;
     }
 
     fn room(&mut self, bytes: usize) -> bool {

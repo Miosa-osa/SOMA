@@ -199,6 +199,10 @@ It does not independently certify the host, Candidate, cleanup, jail, networking
 
 The preparation command first publishes a non-launchable Candidate.
 On Linux x86_64, `capture_snapshot` installs the captured objects, runs certification, promotes the exact Candidate into a ready Generation, and publishes `generation.id` last.
+It boots the image in the same jail as a sandbox, by `SOMA_JAIL_CGROUP_ROOT`, `SOMA_JAIL_ROOT_PARENT` and `SOMA_VMM_BINARY`, and refuses when one of them is missing or that jail cannot be built.
+`soma-api` hands these settings to the tool.
+Export them yourself, as the service has them, before you run the tool, `scripts/publish-template-generation.sh`, `scripts/desktop-generation.sh` or `scripts/capture-sized-generation.sh` by hand.
+Set `SOMA_CAPTURE_JAIL` to `0`, `off` or `false` to capture without the jail, which a host that does not jail its sandboxes needs for a capture by hand.
 The public KVM resolver refuses Candidate-only entries and independently re-verifies the ready Generation and every bound artifact before machine creation.
 There is no environment-variable bypass for Candidate launch.
 
@@ -224,8 +228,13 @@ The file has to belong to root or to the user the service runs as, and its group
 Suspensions sealed under the key in either of the former places can still be resumed, and so can those sealed under a key whose file has other permissions.
 Set `SOMA_SUSPENSION_ENCRYPTED_MOUNT` to the name of a device mapping, such as `data` for `/dev/mapper/data`, to refuse suspensions and resumes while the store is not on it.
 Without it nothing checks the disk, and a suspension on a plain disk writes the guest's memory there in the clear before it is sealed.
+The store has to be on a permanent disk: in a state root in memory a reboot destroys every suspended sandbox, and the service writes a warning to its log at each suspension there.
 Start the service only after the host's clock is synchronised, because a clock that is far ahead expires Suspensions early.
-No Suspension is destroyed by the clock in the first ten minutes after a boot; after that the clock is believed, right or wrong.
+No Suspension is destroyed by the clock in the first ten minutes after a boot.
+After that an expired Suspension is kept for one more hour and is destroyed only when the clock still says then that it expired, so a clock that is set right within the hour costs nothing.
+In that hour it cannot be resumed while the clock says that it expired, it still takes its room on the disk, and it still keeps its Generation from being pruned.
+The hour begins at the first sweep that finds it expired, which runs every ten minutes, and begins again after a reboot of the host.
+Set `SOMA_SUSPENSION_EXPIRY_GRACE` to `0`, `off` or `false` for the service to have expired Suspensions destroyed at the next sweep instead.
 The deadlines of running sandboxes do not depend on that: a restart of the service on the same boot counts the time that has passed, whatever the wall clock was set to.
 The exception is a sandbox whose lifetime entry an earlier build wrote: its deadlines follow the wall clock until its timeout is next set, which writes the entry again.
 A restart does not write it again, so do not set the clock, whether the service runs or not, until every such sandbox has ended or had its timeout set under the new build.
@@ -235,6 +244,17 @@ A kernel or microcode update can change that line, and so can a boot parameter t
 Resume or discard the Suspensions that matter before such an update, or compare the line before and after it.
 One that is refused is kept until it expires, and resumes again when the host is started with the earlier kernel and microcode.
 [ADR 0034](../../engineering/adr/0034-per-sandbox-state-and-suspension.md) says what is checked and what a rollback does.
+
+## Paused sandboxes and a reboot
+
+A sandbox that is paused by a checkpoint and a stop is resumed from its checkpoint and its record.
+The checkpoint is in `SOMA_CHECKPOINT_DIR`, and the record is in the state root, which may be in memory.
+`soma-api` therefore keeps a copy of the record of each such sandbox in `.discarded-records` in the checkpoint directory, and puts it back after a reboot.
+Leave that directory alone; without it these sandboxes cannot be resumed after a reboot.
+The copy is bound to the host's `/etc/machine-id` and to the path of the state root, so keep both over a reboot.
+Set `SOMA_KEEP_PAUSED_RECORDS=0` to turn this off, for the service and for every `soma` command on that state root.
+Before a rollback to a build that does not have it, start this build once with that setting: an older build refuses the record of a sandbox that is kept this way.
+[ADR 0120](../../engineering/adr/0120-paused-sandboxes-outlive-a-reboot-and-capture-runs-in-the-jail.md) states the rules.
 
 ## Generations that must be rebuilt to take a volume
 

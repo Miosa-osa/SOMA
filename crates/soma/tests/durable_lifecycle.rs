@@ -26,6 +26,8 @@ mod kept;
 mod launch_turn;
 #[path = "durable_lifecycle/launching.rs"]
 mod launching;
+#[path = "durable_lifecycle/left_command.rs"]
+mod left_command;
 #[path = "durable_lifecycle/listing.rs"]
 mod listing;
 #[path = "durable_lifecycle/persistence.rs"]

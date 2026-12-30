@@ -132,6 +132,31 @@ impl ControlChannel {
         })
     }
 
+    /// Waits until the guest has sent something that was not read, and takes none of it.
+    ///
+    /// `false` is a guest that was silent until the deadline.
+    ///
+    /// # Errors
+    ///
+    /// Returns the typed failure of a connection that is over.
+    pub fn await_input(&self, deadline: Instant) -> Result<bool, ChannelError> {
+        let begun = self.until(deadline, |endpoint| {
+            let endpoint = endpoint.ok_or(ChannelError::Closed)?;
+            if endpoint.pending_read() > 0 {
+                return Ok(Some(()));
+            }
+            if endpoint.at_eof() {
+                return Err(ChannelError::Closed);
+            }
+            Ok(None)
+        });
+        match begun {
+            Ok(()) => Ok(true),
+            Err(ChannelError::Deadline) => Ok(false),
+            Err(failure) => Err(failure),
+        }
+    }
+
     /// Queues all of `bytes` for the guest, waking the device thread for delivery.
     ///
     /// # Errors

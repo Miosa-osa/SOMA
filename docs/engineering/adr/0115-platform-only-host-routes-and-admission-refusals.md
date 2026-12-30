@@ -59,7 +59,8 @@ The service refuses work it cannot admit instead of letting it hold the pool:
   An append in place that has begun runs to its end, because part of one is worse than the whole.
   A call that was sent is not taken back, and one whose caller leaves in the moment it is sent is carried out.
   A call through the command line ends with its process while it waits, and one through the MCP server is not given up when its client cancels it.
-  Commands and terminal calls are not given up this way: the client of a command may leave on purpose, and the runner keeps the result of one for the journal.
+  Terminal calls are not given up this way.
+  Commands were not either, as first written; [ADR 0118](0118-waiting-requests-that-end-and-answers-that-say-what-happened.md) replaces that: one that still waits is given up, and one that has started runs to its end.
 - A stop, a suspension or a destroy waits at most 30 seconds for another operation to let go of its sandbox, and then receives `429 turn_busy` when its request states API 1.18 or later.
   A request that states an earlier version, or none, receives the retryable `500 state_store_failure` that the same conflict answered before.
   A stop that gave up changed nothing.

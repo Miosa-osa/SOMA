@@ -1,4 +1,5 @@
 mod boot;
+mod capture;
 mod checkpoint;
 mod claim;
 mod dispatch;
@@ -7,6 +8,7 @@ mod evidence;
 mod file;
 mod fit;
 mod held;
+mod held_disk;
 mod host;
 mod hotplug;
 mod identity;
@@ -37,20 +39,22 @@ use soma_hostd::{ExhaustedBehavior, Limits};
 use crate::{LocalFailure, LocalFailureKind};
 
 use super::clock::OperationClocks;
+pub use capture::{CapturedIn, capture_place, capture_source};
 pub(crate) use checkpoint::retention::{has_published, published_receipts};
 pub use checkpoint::{CheckpointArtifact, CheckpointExport, ImportRefusal, ImportStage};
 pub(crate) use checkpoint::{
-    discard_checkpoint, finish_discards, import_cold_workspace, open_export, record_tenants,
-    sweep_captures, tenant_of, verify_import,
+    admit_requested, discard_checkpoint, finish_discards, guest_of, import_cold_workspace,
+    kept_checkpoints, kept_records, open_export, record_tenants, settle_requested, sweep_captures,
+    take_back, tenant_of, verify_import,
 };
+pub(crate) use held_disk::held_disk;
 pub(super) use host::LaunchHandoff;
 use host::Role;
-pub(crate) use host::open_tunnel;
 pub(crate) use host::resize as resize_machine;
 pub(crate) use host::set_egress as set_egress_machine;
 pub(crate) use host::workspace as change_workspace;
 pub(crate) use host::{
-    checkpoint as checkpoint_machine, pause as pause_machine, resume as resume_machine,
+    checkpoint as checkpoint_machine, open_tunnel, pause as pause_machine, resume as resume_machine,
 };
 pub(super) use jailed_volume::{
     check as check_checkpoint, reconcile as reconcile_checkpoint_launch,

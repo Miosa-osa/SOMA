@@ -130,6 +130,7 @@ impl Sandboxes {
             };
             let mut record = Record::new(owner, clock, Phase::Ready);
             record.uncapped = saved.cap_pending;
+            record.journaled = saved.journaled;
             record
         } else {
             let clock = Clock::start(lifetime, owner.created);
@@ -210,12 +211,10 @@ impl Sandboxes {
             ledger.settle(id, || {
                 let records = self.lock();
                 let record = records.get(id).filter(|record| record.phase.live())?;
-                Some(Saved::of(
-                    &record.owner,
-                    &record.clock,
-                    record.uncapped,
-                    Moment::now(),
-                ))
+                let (owner, clock) = (&record.owner, &record.clock);
+                let mut saved = Saved::of(owner, clock, record.uncapped, Moment::now());
+                saved.journaled = record.journaled;
+                Some(saved)
             });
         }
     }

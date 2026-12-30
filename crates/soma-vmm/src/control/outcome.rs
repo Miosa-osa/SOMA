@@ -36,7 +36,8 @@ pub enum Outcome {
     /// The authenticated workspace result for the matching Instance.
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     Workspace(InstanceId, soma_guest::WorkspaceOutcome),
-    Checkpointed(InstanceId, [u8; 32]),
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    Checkpointed(InstanceId, [u8; 32], soma::CheckpointGuest),
     CheckpointUnconfirmed,
     FileComplete(InstanceId),
     /// The machine stopped and proved its cleanup.
@@ -58,6 +59,8 @@ pub enum Outcome {
     Pty(soma::PtyAnswer),
     /// The identity-free Generation was restored and parked awaiting claim.
     Prepared,
+    /// The worker says it wrote the snapshot; its owner measures the files itself.
+    Captured,
     /// The filter reached its steady-state phase.
     Sealed,
     /// The worker holds the broker's artifact attestation for the next recovery.
@@ -77,6 +80,7 @@ impl Outcome {
         let (head, rest) = text.split_once(' ').unwrap_or((text, ""));
         match head {
             "prepared" => field::end(rest.split_whitespace()).map(|()| Self::Prepared),
+            "captured" => field::end(rest.split_whitespace()).map(|()| Self::Captured),
             "sealed" => Ok(Self::Sealed),
             "artifact_attested" => Ok(Self::ArtifactAttested),
             "rejected" => Ok(Self::Rejected(rest.to_owned())),
@@ -100,6 +104,7 @@ impl Outcome {
             "file_complete" => resident_instance(rest).map(Self::FileComplete),
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
             "workspace" => workspace(rest),
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
             "checkpointed" => checkpointed(rest),
             "checkpoint_unconfirmed" => {
                 field::end(rest.split_whitespace()).map(|()| Self::CheckpointUnconfirmed)
@@ -185,13 +190,17 @@ fn workspace(text: &str) -> Result<Outcome, ControlError> {
     Ok(Outcome::Workspace(instance, outcome))
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn checkpointed(text: &str) -> Result<Outcome, ControlError> {
     let mut tokens = text.split_whitespace();
     let instance = InstanceId::new(field::identifier(tokens.next(), "instance")?)
         .map_err(|_| ControlError::InvalidValue("instance"))?;
     let digest = field::identifier(tokens.next(), "checkpoint digest")?;
+    let guest = field::bytes(tokens.next(), "checkpoint guest")?;
+    let guest = serde_json::from_slice(&guest)
+        .map_err(|_| ControlError::InvalidValue("checkpoint guest"))?;
     field::end(tokens)?;
-    Ok(Outcome::Checkpointed(instance, digest))
+    Ok(Outcome::Checkpointed(instance, digest, guest))
 }
 
 fn stopped(text: &str) -> Result<Outcome, ControlError> {

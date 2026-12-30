@@ -67,7 +67,8 @@ impl Engine {
         instance_id: &soma::InstanceId,
         pausing: bool,
     ) -> Result<(), soma_local::PauseFailure> {
-        if !self.pause_enabled.load(Ordering::SeqCst) {
+        let given_up = self.given_up.lock().expect("given up");
+        if !self.pause_enabled.load(Ordering::SeqCst) || given_up.contains(instance_id.as_str()) {
             return Err(soma_local::PauseFailure::Unavailable);
         }
         let mut paused = self.paused_instances.lock().expect("paused");

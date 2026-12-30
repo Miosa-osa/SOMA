@@ -15,6 +15,7 @@ pub(super) enum Kind {
     Pty = 5,
     Suspend = 6,
     Workspace = 7,
+    Hold = 8,
     RepairComplete = 129,
     Stdout = 130,
     Stderr = 131,
@@ -24,6 +25,7 @@ pub(super) enum Kind {
     PtyOutcome = 135,
     SuspendAck = 136,
     WorkspaceOutcome = 137,
+    HoldOutcome = 138,
 }
 
 impl Kind {
@@ -36,6 +38,7 @@ impl Kind {
             5 => Ok(Self::Pty),
             6 => Ok(Self::Suspend),
             7 => Ok(Self::Workspace),
+            8 => Ok(Self::Hold),
             129 => Ok(Self::RepairComplete),
             130 => Ok(Self::Stdout),
             131 => Ok(Self::Stderr),
@@ -45,6 +48,7 @@ impl Kind {
             135 => Ok(Self::PtyOutcome),
             136 => Ok(Self::SuspendAck),
             137 => Ok(Self::WorkspaceOutcome),
+            138 => Ok(Self::HoldOutcome),
             _ => Err(Error::ApplicationMessageRejected),
         }
     }

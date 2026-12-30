@@ -94,6 +94,6 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         if matches!(mode, TerminationMode::Forced) {
             return Ok(stored);
         }
-        self.settle_interrupted(stored)
+        self.settle_interrupted(stored, None)
     }
 }

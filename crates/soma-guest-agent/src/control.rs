@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 
 use soma_guest::ControlIo;
 
-use crate::pid1;
 use crate::timings::{self, Step};
+use crate::{hold, pid1};
 
 pub use soma_guest::CONTROL_VSOCK_PORT;
 
@@ -236,6 +236,7 @@ pub fn connect_vsock(
     // that exits between commands is collected (SOMA#214).
     Ok(StreamIo::new(stream).while_idle(|| {
         pid1::reap_due();
+        hold::release_overdue();
     }))
 }
 

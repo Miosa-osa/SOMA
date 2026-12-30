@@ -6,6 +6,7 @@
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 use soma_hostd::{suspension::store::Store, volume::placement::root_is_encrypted};
 
@@ -23,6 +24,8 @@ const ENCRYPTED_MOUNT_ENV: &str = "SOMA_SUSPENSION_ENCRYPTED_MOUNT";
 /// What the operator of this host states about its suspension store.
 #[derive(Clone, Default)]
 pub(super) struct Stated {
+    /// How long an expired Suspension is kept before a sweep destroys it.
+    pub(super) expiry_grace: Duration,
     pub(super) key_file: Option<PathBuf>,
     pub(super) encrypted_mount: Option<String>,
 }
@@ -31,6 +34,7 @@ impl Stated {
     fn from_env() -> Self {
         let set = |name| std::env::var_os(name).filter(|value| !value.is_empty());
         Self {
+            expiry_grace: super::grace::stated(),
             key_file: set(KEY_FILE_ENV).map(PathBuf::from),
             encrypted_mount: set(ENCRYPTED_MOUNT_ENV)
                 .map(|name| name.to_string_lossy().into_owned()),

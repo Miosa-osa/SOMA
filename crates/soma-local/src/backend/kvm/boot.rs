@@ -26,7 +26,7 @@ pub(super) fn boot_for(
     memory_mib: u64,
     identity: LaunchIdentity,
     (network, secrets): (Network, Vec<SecretFile>),
-    volume: Option<soma::VolumeAttachment>,
+    volume: Option<std::fs::File>,
     (resume, tuning): (Option<&std::path::Path>, LaunchTuning),
 ) -> Result<Boot, BackendFailureKind> {
     let manifest = &prepared.manifest;
@@ -100,7 +100,7 @@ pub(super) fn boot_for(
                 initramfs,
                 root,
                 overlay,
-                volume: open_volume(volume.as_ref())?,
+                volume,
                 ram_bytes: memory_mib * MIB,
                 guest_cid,
                 devices,
@@ -121,25 +121,6 @@ pub(super) fn boot_for(
         network,
         secrets,
     })
-}
-
-/// Opens the volume file a cold boot writes, from the path the store certified.
-///
-/// A cold boot writes its volume from the first instruction, so it is given the file itself
-/// rather than a placeholder to swap later. A file that cannot be opened is a refusal: a
-/// machine that declares a volume must not run with an empty disk.
-fn open_volume(
-    volume: Option<&soma::VolumeAttachment>,
-) -> Result<Option<std::fs::File>, BackendFailureKind> {
-    match volume {
-        Some(attachment) => std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&attachment.path)
-            .map(Some)
-            .map_err(|_| BackendFailureKind::Unavailable),
-        None => Ok(None),
-    }
 }
 
 /// Bytes in one mebibyte.

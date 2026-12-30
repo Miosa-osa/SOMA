@@ -122,6 +122,7 @@ impl Workload for Capture<'_> {
                     volume: None,
                 },
             },
+            || {},
         )
         .map_err(|error| format!("save resident Instance: {error}"))?;
         let digest = Digest::of(&manifest.encode());

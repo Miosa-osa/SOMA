@@ -191,6 +191,18 @@ impl HostControlIo for MemoryIo {
         self.observed.repair.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
+
+    fn await_input(&mut self, deadline: Instant) -> Result<bool, Self::Error> {
+        if self.buffered.is_empty() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match self.incoming.recv_timeout(remaining) {
+                Ok(Packet::Bytes(bytes)) => self.buffered.extend(bytes),
+                Err(mpsc::RecvTimeoutError::Timeout) => return Ok(false),
+                Ok(Packet::Poisoned) | Err(_) => return Err(()),
+            }
+        }
+        Ok(true)
+    }
 }
 
 impl RawGuest {

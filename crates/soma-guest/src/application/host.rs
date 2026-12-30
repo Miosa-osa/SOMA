@@ -1,6 +1,8 @@
 use crate::Error;
 
-use super::{FileRequest, GuestCommand, OperationId, PtyRequest, WorkspaceAction, frame};
+use super::{
+    FileRequest, GuestCommand, HoldRequest, OperationId, PtyRequest, WorkspaceAction, frame,
+};
 
 /// A host-to-guest application message carried by one authenticated record.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -37,6 +39,13 @@ pub enum HostMessage {
         operation: OperationId,
         /// Requested change.
         action: WorkspaceAction,
+    },
+    /// Holds the workload still for a capture, or lets it go again (guest API level 7).
+    Hold {
+        /// Identity of this exact operation.
+        operation: OperationId,
+        /// Requested change.
+        request: HoldRequest,
     },
     /// Requests graceful termination of the guest agent.
     Shutdown {
@@ -108,6 +117,9 @@ impl HostMessage {
             Self::Workspace { operation, action } => {
                 frame::encode(frame::Kind::Workspace, *operation, &[*action as u8])
             }
+            Self::Hold { operation, request } => {
+                frame::encode(frame::Kind::Hold, *operation, &request.encode_body())
+            }
             Self::Shutdown { operation } => frame::encode(frame::Kind::Shutdown, *operation, &[]),
             Self::Suspend { operation } => frame::encode(frame::Kind::Suspend, *operation, &[]),
         }
@@ -138,6 +150,10 @@ impl HostMessage {
                 operation: decoded.operation,
                 action: WorkspaceAction::decode(decoded.body)?,
             }),
+            frame::Kind::Hold => Ok(Self::Hold {
+                operation: decoded.operation,
+                request: HoldRequest::decode(decoded.body)?,
+            }),
             frame::Kind::Shutdown if decoded.body.is_empty() => {
                 Ok(Self::shutdown(decoded.operation))
             }
@@ -153,6 +169,7 @@ impl HostMessage {
             | frame::Kind::Terminal
             | frame::Kind::ShutdownAck
             | frame::Kind::WorkspaceOutcome
+            | frame::Kind::HoldOutcome
             | frame::Kind::PtyOutcome => Err(Error::ApplicationMessageRejected),
         }
     }

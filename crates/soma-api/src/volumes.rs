@@ -17,13 +17,15 @@ use soma_hostd::{
 };
 
 pub use binding::{OwnedVolume, VolumeBinding};
-use refusal::state_name;
+pub use report::VolumeReport;
+pub(crate) use report::report_for;
 pub use store::VolumeStoreReport;
 #[cfg(test)]
 use store::store_report_for;
 
 mod binding;
 mod refusal;
+mod report;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -93,17 +95,6 @@ pub struct FsckReport {
     pub exit_code: i32,
     pub tool: &'static str,
     pub receipt_id: Option<String>,
-}
-
-/// What one volume operation answered.
-#[derive(Clone, Debug, Serialize)]
-pub struct VolumeReport {
-    pub volume_id: String,
-    pub operation: &'static str,
-    pub device: &'static str,
-    pub state: &'static str,
-    pub ready: bool,
-    pub fsck: Option<FsckReport>,
 }
 
 /// Why a volume operation could not be answered.
@@ -258,39 +249,4 @@ fn exchange(
     _limit: Option<Duration>,
 ) -> Result<Reply, VolumeFailure> {
     Err(VolumeFailure::Unconfigured)
-}
-
-/// Renders one daemon reply as the report the control plane reads.
-pub(crate) fn report_for(
-    operation: VolumeOperation,
-    body: &VolumeBody,
-    reply: &Reply,
-) -> Result<VolumeReport, VolumeFailure> {
-    match reply {
-        Reply::VolumeAttached {
-            state,
-            repair,
-            exit_code,
-            ..
-        } => Ok(VolumeReport {
-            volume_id: body.volume_id.clone(),
-            operation: operation.name(),
-            device: VOLUME_DEVICE,
-            state: state_name(*state),
-            ready: *state == 1,
-            fsck: (*repair != 0).then(|| FsckReport::from_codes(*repair, *exit_code)),
-        }),
-        Reply::VolumeDetached { state, .. }
-        | Reply::VolumeDestroyed { state, .. }
-        | Reply::VolumeInspected { state, .. } => Ok(VolumeReport {
-            volume_id: body.volume_id.clone(),
-            operation: operation.name(),
-            device: VOLUME_DEVICE,
-            state: state_name(*state),
-            ready: *state == 1,
-            fsck: None,
-        }),
-        Reply::Failed(code) => Err(VolumeFailure::Refused(*code)),
-        _ => Err(VolumeFailure::Transport),
-    }
 }

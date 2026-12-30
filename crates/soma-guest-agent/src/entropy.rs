@@ -34,6 +34,11 @@ mod tests;
 
 /// Bytes in one entropy contribution: one hardware read, and one launch seed.
 pub(crate) const CONTRIBUTION_BYTES: usize = 64;
+/// Contributions the hardware device may still hold from before a capture.
+///
+/// The device's driver and the kernel's own reader each keep at most one that was read ahead, and
+/// a capture carries both, so every copy of it would read the same two first.
+const READ_AHEAD: usize = 2;
 /// Bits credited for the fresh hardware read.
 const CREDITED_BITS: libc::c_int = 512;
 /// Bits credited for the launch seed, which is mixed but never counted.
@@ -95,6 +100,26 @@ fn credit(
 ) -> Result<(), EntropyError> {
     pool.add(CREDITED_BITS, hardware)?;
     pool.add(UNCREDITED_BITS, seed)?;
+    pool.reseed()
+}
+
+/// Reseeds the kernel from the hardware device alone, for a machine that was given no seed.
+///
+/// # Errors
+///
+/// Returns the first failed step with its errno.
+pub fn refresh(deadline: Instant) -> Result<(), EntropyError> {
+    let mut device = kernel::hardware_device()?;
+    renew(&mut device, &kernel::KernelPool::open()?, deadline)
+}
+
+/// Mixes what may be older than a capture without counting it, and then one contribution that
+/// cannot be.
+fn renew(device: &mut impl Read, pool: &impl Pool, deadline: Instant) -> Result<(), EntropyError> {
+    for _ in 0..READ_AHEAD {
+        pool.add(UNCREDITED_BITS, &*read_hardware(device, deadline)?)?;
+    }
+    pool.add(CREDITED_BITS, &*read_hardware(device, deadline)?)?;
     pool.reseed()
 }
 

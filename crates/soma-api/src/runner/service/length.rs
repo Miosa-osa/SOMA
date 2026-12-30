@@ -76,7 +76,9 @@ impl Route<'_> {
             | Self::EgressClose(..)
             | Self::Network(_) => Length::Fields,
             Self::Restore(_) | Self::Fork(_) => Length::Echo,
-            Self::Exec(_) | Self::ExecStream(_) | Self::List => Length::Open,
+            Self::Exec(_) | Self::ExecStream(_) | Self::List | Self::ListCheckpoints => {
+                Length::Open
+            }
             Self::Files(_, call) => match call {
                 FileCall::Write
                 | FileCall::Upload

@@ -12,7 +12,7 @@ use crate::{
     envelope::{ApiError, failure_body_with_result},
     facade::SandboxFacade,
     failure::managed_error,
-    http::response::Response,
+    http::{request::Request, response::Response},
     report::{CommandReport, OutputBytes, command_status},
     wire::RunCommandBody,
 };
@@ -21,9 +21,11 @@ pub(super) fn run<F: SandboxFacade + ?Sized>(
     facade: &mut F,
     operation: &'static str,
     instance_id: soma::InstanceId,
-    body: &[u8],
+    request: &Request,
 ) -> Result<Response, ApiError> {
-    let request = parse::<RunCommandBody>(body)?.into_facade(instance_id)?;
+    let request = parse::<RunCommandBody>(&request.body)?
+        .into_facade(instance_id)?
+        .asked_by(request.caller.clone());
     let outcome = match facade.execute(request) {
         Ok(outcome) => outcome,
         Err(failure) => {

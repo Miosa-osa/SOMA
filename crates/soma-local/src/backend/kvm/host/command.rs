@@ -2,12 +2,12 @@
 
 use std::{io::BufReader, path::Path, time::Duration};
 
-use soma::{BackendFailureKind, InstanceId};
+use soma::{BackendFailureKind, FileCaller, InstanceId};
 use soma_vmm::sandbox::ceiling;
 
 use crate::backend::kvm::evidence::CommandParts;
 
-use super::transport::{ask, open};
+use super::transport::{ask_for, open_for};
 use super::{
     Executed, HostFailure, TURN_CEILING, channel,
     wire::{Answer, Call},
@@ -28,10 +28,13 @@ pub(in crate::backend::kvm) fn answer_ceiling(timeout_ms: u32) -> Duration {
 }
 
 /// Asks the host holding this Instance to run one bounded command, and waits for its end.
+///
+/// It is not sent when `caller` goes away before the host's turn comes, and so is a streamed one.
 pub(in crate::backend::kvm) fn execute(
     directory: &Path,
     instance: &InstanceId,
     parts: CommandParts,
+    caller: Option<&FileCaller>,
 ) -> Result<Executed, HostFailure> {
     let CommandParts {
         program,
@@ -59,7 +62,7 @@ pub(in crate::backend::kvm) fn execute(
         }
     };
     let within = answer_ceiling(timeout_ms);
-    match ask(directory, instance, &call, TURN_CEILING, within)? {
+    match ask_for(caller, directory, instance, &call, TURN_CEILING, within)? {
         Answer::Executed {
             status,
             stdout,
@@ -85,6 +88,7 @@ pub(in crate::backend::kvm) fn execute_streaming(
     directory: &Path,
     instance: &InstanceId,
     parts: CommandParts,
+    caller: Option<&FileCaller>,
     sink: soma::OutputSink<'_>,
 ) -> Result<Executed, HostFailure> {
     let CommandParts {
@@ -104,7 +108,14 @@ pub(in crate::backend::kvm) fn execute_streaming(
     };
     let unavailable = || HostFailure::Refused(BackendFailureKind::Unavailable);
     let within = answer_ceiling(timeout_ms);
-    let mut reader = BufReader::new(open(directory, instance, &call, TURN_CEILING, within)?);
+    let mut reader = BufReader::new(open_for(
+        caller,
+        directory,
+        instance,
+        &call,
+        TURN_CEILING,
+        within,
+    )?);
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     loop {
         match channel::read_line::<Answer>(&mut reader).ok_or_else(unavailable)? {

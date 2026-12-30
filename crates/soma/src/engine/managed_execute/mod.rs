@@ -61,7 +61,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         sink: crate::OutputSink<'_>,
     ) -> Result<MachineExecution, ManagedFailure> {
         let _turn = self
-            .operation_turn(&request.instance_id, None, None)?
+            .operation_turn(&request.instance_id, None, request.caller.as_ref())?
             .ok_or(ManagedFailure::StateStore(
                 crate::StateStoreFailureKind::Conflict,
             ))?;
@@ -73,7 +73,8 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 &request.instance_id,
                 &request.command,
                 &request.limits,
-            ),
+            )
+            .asked_by(request.caller.as_ref()),
             sink,
         );
         let validated = match observation {

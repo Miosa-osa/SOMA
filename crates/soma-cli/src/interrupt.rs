@@ -11,10 +11,10 @@ static SIGNAL: AtomicI32 = AtomicI32::new(0);
 #[cfg(unix)]
 static FIRST_AT_MS: AtomicU64 = AtomicU64::new(0);
 
-/// How long after the first signal another one is still the same request. `timeout` signals its
-/// child and then its whole process group, which is one request that arrives twice.
+/// How long after the first signal the cleanup is left alone, whatever else arrives. It is a call
+/// under way and the removal after it, each of which the backend gives up on within a minute.
 #[cfg(unix)]
-const SAME_REQUEST_MS: u64 = 500;
+const CLEANUP_MS: u64 = 120_000;
 
 /// How the run ends when a signal asked it to, or `None` when none did.
 pub fn exit() -> Option<ProcessExit> {
@@ -28,8 +28,9 @@ pub fn exit() -> Option<ProcessExit> {
 
 /// Turns the first interrupt or termination request into an early end of the run.
 ///
-/// A second request ends the process at once, as it would have without this, for a caller who does
-/// not want to wait for the cleanup. A signal within [`SAME_REQUEST_MS`] of the first is not one.
+/// Another one changes nothing while the cleanup may still run, so that an impatient caller or a
+/// wrapper that signals twice leaves no container behind. After [`CLEANUP_MS`] it ends the process
+/// at once, for a run that hangs.
 /// A signal the caller had this process ignore, as a shell does for a command its script leaves in
 /// the background, stays ignored.
 #[cfg(unix)]
@@ -76,7 +77,7 @@ extern "C" fn on_signal(signal: libc::c_int) {
             SIGNAL.store(signal, Ordering::Release);
             soma_local::interrupt::raise();
         }
-        Err(first_ms) if now_ms.saturating_sub(first_ms) < SAME_REQUEST_MS => {}
+        Err(first_ms) if now_ms.saturating_sub(first_ms) < CLEANUP_MS => {}
         // SAFETY: `_exit` is async-signal-safe, takes any status, and does not return.
         Err(_) => unsafe { libc::_exit(128 + signal) },
     }

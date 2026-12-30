@@ -12,7 +12,6 @@
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use soma_guest::FLUSH_BUDGET;
 use soma_kvm::x86_64::GuestEnd;
 
 use super::super::session::Request;
@@ -60,7 +59,7 @@ pub(super) fn next(
         }
         match requests.recv_timeout(GUEST_END_POLL) {
             // Ending a machine that already ended is still the owner's to have answered.
-            Ok(Request::Shutdown) => return Next::Shutdown(FLUSH_BUDGET),
+            Ok(Request::Shutdown(within)) => return Next::Shutdown(within),
             Ok(request @ Request::Abort) => return Next::Request(request),
             Ok(request) => return guest_end().map_or(Next::Request(request), Next::TooLate),
             Err(RecvTimeoutError::Timeout) => {
@@ -75,9 +74,14 @@ pub(super) fn next(
     }
 }
 
-/// Whether a paused machine refuses `request`: only pause, resume and the ends reach it.
+/// Whether a paused machine refuses `request`: only pause, resume, the ends and a read of the
+/// memory device, which the guest has no part in, reach it.
 pub(super) fn refused_while_paused(paused: bool, request: &Request) -> bool {
-    paused && !matches!(request, Request::Pause | Request::Resume | Request::Abort)
+    paused
+        && !matches!(
+            request,
+            Request::Pause | Request::Resume | Request::Abort | Request::GetMemory
+        )
 }
 
 #[cfg(test)]
@@ -97,9 +101,19 @@ mod tests {
     }
 
     #[test]
+    fn a_paused_machine_tells_its_memory_and_does_not_change_it() {
+        assert!(!refused_while_paused(true, &Request::GetMemory));
+        assert!(refused_while_paused(true, &Request::SetRequestedMemory(0)));
+    }
+
+    #[test]
     fn a_request_to_a_guest_that_ended_is_not_sent_to_it() {
         let (sender, requests) = std::sync::mpsc::channel();
-        for request in [Request::GetMemory, Request::Shutdown, Request::GetMemory] {
+        for request in [
+            Request::GetMemory,
+            Request::Shutdown(ABANDONED_SHUTDOWN),
+            Request::GetMemory,
+        ] {
             sender.send(request).expect("queued");
         }
         let ended = || Some(GuestEnd::Reboot);
@@ -128,9 +142,13 @@ mod tests {
     /// A stop gave its guest five seconds, and one that was slow to flush lost what it held.
     #[test]
     fn a_stop_waits_for_the_flush_and_a_dropped_session_does_not() {
+        use soma_guest::FLUSH_BUDGET;
+
         let (sender, requests) = std::sync::mpsc::channel();
         let later = Instant::now() + GUEST_REQUEST_INTERVAL;
-        sender.send(Request::Shutdown).expect("queued");
+        sender
+            .send(Request::Shutdown(FLUSH_BUDGET))
+            .expect("queued");
         assert!(matches!(
             next(|| None, later, &requests),
             Next::Shutdown(FLUSH_BUDGET)

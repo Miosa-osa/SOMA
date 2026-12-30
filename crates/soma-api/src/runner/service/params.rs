@@ -101,6 +101,8 @@ impl CreateParams {
         for (field, configured) in [
             ("cpu_count", u64::from(shape.vcpu_count())),
             ("memory_mb", shape.memory_mib()),
+            ("disk_mb", shape.storage_mib()),
+            ("disk_size_mb", shape.storage_mib()),
         ] {
             if let Some(requested) = params.get(field).filter(|value| !value.is_null())
                 && requested.as_u64() != Some(configured)

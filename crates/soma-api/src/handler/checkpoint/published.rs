@@ -2,16 +2,18 @@
 
 use serde::Serialize;
 use soma::InstanceId;
-use soma_local::CheckpointReceipt;
 
 use crate::{
     envelope::ApiError,
     facade::SandboxFacade,
+    handler::scope,
     http::response::Response,
     owners::{Access, Resource},
     route::Route,
     tenant::TenantId,
 };
+
+use super::guest::Taken;
 
 /// Keeps the recorded owner of each sandbox beside its checkpoints, which outlive the record.
 pub(in crate::handler) fn keep_owners<F: SandboxFacade + ?Sized>(facade: &F) {
@@ -43,7 +45,7 @@ pub(in crate::handler) fn kept_for<F: SandboxFacade + ?Sized>(
     };
     let access = owners
         .access(Resource::Sandbox, sandbox.as_str(), tenant.as_str())
-        .map_err(|_| crate::handler::scope::unavailable())?;
+        .map_err(|_| scope::unavailable())?;
     if access != Access::Unclaimed || tenant.is_platform() {
         return Ok(false);
     }
@@ -53,10 +55,37 @@ pub(in crate::handler) fn kept_for<F: SandboxFacade + ?Sized>(
     Ok(kept.as_deref() == Some(tenant.as_str()))
 }
 
+/// Records `tenant` as the owner of a sandbox on this host that has none, when the tenant kept
+/// beside all of its checkpoints is that one.
+///
+/// A reboot can clear the owner while the record of a paused sandbox is taken back, and its
+/// tenant could otherwise neither resume it nor attach its volume (ADR 0120).
+///
+/// # Errors
+///
+/// Returns a refusal when that cannot be read: answered as absent, a caller would give up a
+/// sandbox that is still there.
+pub(in crate::handler) fn own_again<F: SandboxFacade + ?Sized>(
+    facade: &mut F,
+    sandbox: &InstanceId,
+    tenant: &TenantId,
+) -> Result<(), ApiError> {
+    if !scope::unowned_here(facade, sandbox, tenant)? {
+        return Ok(());
+    }
+    let kept = facade
+        .checkpoint_tenant(sandbox)
+        .map_err(super::refusal::listing)?;
+    if kept.as_deref() == Some(tenant.as_str()) {
+        scope::claim(facade, Resource::Sandbox, sandbox.as_str(), tenant)?;
+    }
+    Ok(())
+}
+
 #[derive(Serialize)]
 struct Published<'a> {
     instance_id: &'a InstanceId,
-    checkpoints: Vec<CheckpointReceipt>,
+    checkpoints: Vec<Taken>,
 }
 
 /// Answers the receipt of every checkpoint the sandbox has published on this host.
@@ -71,7 +100,10 @@ pub(in crate::handler) fn list<F: SandboxFacade + ?Sized>(
 ) -> Result<Response, ApiError> {
     let checkpoints = facade
         .checkpoints(instance)
-        .map_err(super::refusal::listing)?;
+        .map_err(super::refusal::listing)?
+        .into_iter()
+        .map(|receipt| Taken::of(facade, receipt, false))
+        .collect();
     Ok(super::super::success(
         200,
         "sandbox.checkpoint.list",

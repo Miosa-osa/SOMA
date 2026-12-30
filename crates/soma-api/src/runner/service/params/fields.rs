@@ -11,9 +11,9 @@
 /// on that path these requests fell through to the standard pipeline, and the runner has none.
 /// `cwd` is an addition to that list: contract C2 names a create carrying it among the
 /// requests the runner does not serve, and only this list can refuse it with that answer.
-/// The last five ask for a program, a port or a kind of storage no create here sets up, and were
-/// once answered `201` with none of it done.
-pub(super) const UNSUPPORTED_CREATE_PARAMS: [&str; 20] = [
+/// The last nine ask for a program, a port, a kind of storage, a place, a working folder or labels
+/// no create here sets up, and were once answered `201` with none of it done.
+pub(super) const UNSUPPORTED_CREATE_PARAMS: [&str; 24] = [
     "snapshot_id",
     "source_snapshot_id",
     "snapshot",
@@ -34,6 +34,10 @@ pub(super) const UNSUPPORTED_CREATE_PARAMS: [&str; 20] = [
     "start_command",
     "port",
     "storage_profile",
+    "region",
+    "workdir",
+    "tags",
+    "metadata",
 ];
 
 /// Every top-level create field the platform defines.

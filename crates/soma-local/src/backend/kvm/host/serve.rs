@@ -277,8 +277,9 @@ fn answer_until_released(
         idle::stamp_use(used, &activity, started);
     }
     // Nothing more is coming, so this host releases what it still holds rather than keeping a
-    // machine alive that no process can reach.
-    let _ignored = jail_record::release(backend, instance, Force::Immediately, socket);
+    // machine alive that no process can reach. Nobody chose this moment, so the guest is asked to
+    // write what it holds to its disks first.
+    let _ignored = jail_record::release(backend, instance, idle::LAST_WRITES, socket);
     owed::leave(listener, socket, (backend, instance), watch, None)
 }
 
@@ -288,5 +289,7 @@ pub(super) fn refuse(kind: BackendFailureKind) -> i32 {
     REFUSED
 }
 
+#[cfg(test)]
+mod last_writes_tests;
 #[cfg(test)]
 mod worker_tests;

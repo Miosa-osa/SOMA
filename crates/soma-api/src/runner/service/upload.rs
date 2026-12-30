@@ -20,6 +20,7 @@ use std::time::Duration;
 use soma::{BackendFailureKind, InstanceId, ManagedFailure};
 use tokio::sync::mpsc::Receiver;
 
+use crate::filesystem::FILE_TURN_WAIT;
 use crate::runner::{
     backend::Backend,
     body::{BodyChunk, BodyFault, StreamedBody},
@@ -265,6 +266,7 @@ pub(super) async fn on_guest_with<R: Send + 'static>(
                 facade,
                 instance_id: &instance_id,
                 caller,
+                patience: Some(FILE_TURN_WAIT),
                 room: None,
             })
         })

@@ -145,7 +145,7 @@ impl KvmBackend {
             .and_then(|command| parts.context.apply(command))
             .map_err(|_| BackendFailureKind::WorkloadRejected)
             .and_then(|command| self.execute_resident(&instance, command)),
-            Some(directory) => host::execute(&directory, &instance, parts)
+            Some(directory) => host::execute(&directory, &instance, parts, request.caller())
                 .map(|executed| (executed.status, executed.stdout, executed.stderr))
                 .map_err(Self::host_kind),
         };
@@ -185,9 +185,11 @@ impl KvmBackend {
             .and_then(|command| parts.context.apply(command))
             .map_err(|_| BackendFailureKind::WorkloadRejected)
             .and_then(|command| self.execute_resident_streaming(&instance, command, sink)),
-            Some(directory) => host::execute_streaming(&directory, &instance, parts, sink)
-                .map(|executed| (executed.status, executed.stdout, executed.stderr))
-                .map_err(Self::host_kind),
+            Some(directory) => {
+                host::execute_streaming(&directory, &instance, parts, request.caller(), sink)
+                    .map(|executed| (executed.status, executed.stdout, executed.stderr))
+                    .map_err(Self::host_kind)
+            }
         };
         let (status, stdout, stderr) = outcome.map_err(|kind| self.fail(operation, kind))?;
         let finished = self.clocks.elapsed_ns(operation);

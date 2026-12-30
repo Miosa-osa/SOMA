@@ -11,6 +11,8 @@
 //! Neither changes what happens here, so the per-Instance identity, the sterile assignment, and
 //! the Noise session are established exactly once either way.
 
+use std::time::Duration;
+
 use soma::{
     BackendFailure, BackendFailureKind, CommandStatus, EffectiveNetwork, InstanceId, MachineShape,
     OperationId,
@@ -31,6 +33,9 @@ pub(super) enum Force {
     ToStartAgain,
     /// Ask the guest to shut down, and end the machine when it will not.
     OnlyIfTheGuestWillNotLeave,
+    /// The same with a limit on how long the guest is asked, for a machine that ends without its
+    /// caller having asked for it.
+    AfterLastWrites(Duration),
 }
 
 /// One command that ran, as the portable lifecycle reports it.
@@ -227,14 +232,7 @@ impl KvmBackend {
             resume,
             tuning,
         };
-        let started = if self.jail.is_some() {
-            self.launch_in_a_jail(operation, launching, &mut egress)?
-        } else {
-            match claimed {
-                Some(claimed) => self.assign_claimed(operation, launching, &mut egress, claimed)?,
-                None => self.restore_on_demand(operation, launching, &mut egress)?,
-            }
-        };
+        let started = self.start(operation, launching, &mut egress, claimed)?;
         let cpu_limit = self
             .jail
             .as_ref()

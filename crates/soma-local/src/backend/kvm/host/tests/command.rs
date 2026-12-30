@@ -25,6 +25,16 @@ use crate::backend::kvm::{
     jailed::supervised_ceiling,
 };
 
+fn parts() -> CommandParts {
+    CommandParts {
+        program: b"/bin/true".to_vec(),
+        arguments: Vec::new(),
+        timeout_ms: 1_000,
+        max_output_bytes: ExecutionLimits::MAX_OUTPUT_BYTES,
+        context: WireContext::default(),
+    }
+}
+
 /// The caller gave up after five and a half minutes whatever the command's timeout was, and the
 /// sandbox of a command that was still running was released for it.
 #[test]
@@ -156,6 +166,33 @@ fn a_file_change_whose_caller_goes_away_before_its_turn_is_never_sent() {
     assert!(heard.is_none(), "nothing is left for the host to serve");
 }
 
+/// A command that was reported unanswered ran all the same once the one before it had ended, so a
+/// caller that sent it again had it run twice.
+#[test]
+fn a_command_whose_caller_goes_away_before_its_turn_is_never_sent() {
+    let directory = tempfile::tempdir().expect("directory");
+    let id = instance(ONE);
+    let listener = UnixListener::bind(channel::socket_path(directory.path(), &id)).expect("bind");
+    for streamed in [false, true] {
+        let left = Instant::now() + Duration::from_millis(300);
+        let caller = soma::FileCaller::new(move || Instant::now() >= left);
+        let caller = Some(&caller);
+        // The host is busy: it holds its socket and accepts nobody.
+        let asked = if streamed {
+            host::execute_streaming(directory.path(), &id, parts(), caller, &mut |_, _| {})
+        } else {
+            host::execute(directory.path(), &id, parts(), caller)
+        };
+        assert!(matches!(
+            asked,
+            Err(HostFailure::Refused(BackendFailureKind::MachineBusy))
+        ));
+        let (stream, _) = listener.accept().expect("the command that was given up");
+        let heard = channel::hear::<Call>(&stream, Duration::from_secs(10), MAX_LINE_BYTES);
+        assert!(heard.is_none(), "nothing is left for the host to serve");
+    }
+}
+
 /// What the host does first must not be taken from the time the answer has.
 #[test]
 fn the_wait_for_an_answer_starts_when_the_host_listens() {
@@ -197,14 +234,7 @@ fn the_largest_admitted_output_is_read_whole() {
         };
         channel::write_line(&mut stream, &answer)
     });
-    let parts = CommandParts {
-        program: b"/bin/true".to_vec(),
-        arguments: Vec::new(),
-        timeout_ms: 1_000,
-        max_output_bytes: ExecutionLimits::MAX_OUTPUT_BYTES,
-        context: WireContext::default(),
-    };
-    let executed = host::execute(directory.path(), &id, parts).expect("the answer is read");
+    let executed = host::execute(directory.path(), &id, parts(), None).expect("the answer is read");
     assert!(executed.stdout.len() == size && executed.stdout.iter().all(|byte| *byte == 0xff));
     host.join().expect("host").expect("written");
 }

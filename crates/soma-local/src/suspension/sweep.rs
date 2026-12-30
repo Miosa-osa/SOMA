@@ -16,6 +16,8 @@ use soma_hostd::{SuspensionId, suspension::store::StoreError};
 
 use super::{
     custody::{Claim, Mark, entries, remove_abandoned, remove_tree, report},
+    grace::Moment,
+    spent::{KEPT_FOR, MAX_KEPT},
     store::{Suspensions, now_unix, parse_id},
 };
 
@@ -26,7 +28,7 @@ const INTERVAL: Duration = Duration::from_mins(10);
 pub(crate) fn begin(state_root: &Path) {
     static SWEPT: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
-    Suspensions::at(state_root).sweep_on_open(uptime());
+    Suspensions::at(state_root).sweep_on_open(Moment::now().as_ref());
     let first = SWEPT
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -40,7 +42,7 @@ pub(crate) fn begin(state_root: &Path) {
         .spawn(move || {
             loop {
                 thread::sleep(INTERVAL);
-                Suspensions::at(&root).sweep();
+                Suspensions::at(&root).sweep(Moment::now().as_ref());
             }
         });
     if let Err(error) = started {
@@ -48,35 +50,36 @@ pub(crate) fn begin(state_root: &Path) {
     }
 }
 
-/// How long the host has been up. One that does not say counts as up for long, so that what
-/// expired still goes.
-fn uptime() -> Duration {
-    std::fs::read_to_string("/proc/uptime")
-        .ok()
-        .and_then(|text| text.split_whitespace().next()?.parse().ok())
-        .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
-        .unwrap_or(Duration::MAX)
+/// What a sweep makes of one Suspension.
+enum Judged {
+    /// It can be resumed, or what became of it cannot be told now.
+    Stays,
+    /// The clock says that it expired, at this time.
+    Expired(u64),
+    /// Nothing may be resumed from it any more, whatever the clock says.
+    Ended,
 }
 
 impl Suspensions {
-    /// Sweeps as a runtime opens on a host that has been up for `uptime`.
+    /// Sweeps as a runtime opens, at the moment `now` of the host.
     ///
     /// A host that has just started may not have set its clock yet, and what a wrong clock
     /// destroys never comes back. The clock is believed once the host was up for one interval,
     /// right or not, so a host that never sets it still destroys what expired.
-    pub(super) fn sweep_on_open(&self, uptime: Duration) {
-        self.sweep_judging(uptime >= INTERVAL);
+    pub(super) fn sweep_on_open(&self, now: Option<&Moment>) {
+        self.sweep_judging(now, now.is_none_or(|now| now.uptime >= INTERVAL));
     }
 
-    /// Removes abandoned plaintext, interrupted seals, spent and expired Suspensions.
+    /// Removes abandoned plaintext, interrupted seals, spent Suspensions, and expired ones that
+    /// were kept for their hour.
     ///
     /// One that cannot be removed is named on the log and tried again next time, and keeps nothing
     /// after it from going.
-    pub(crate) fn sweep(&self) {
-        self.sweep_judging(true);
+    pub(super) fn sweep(&self, now: Option<&Moment>) {
+        self.sweep_judging(now, true);
     }
 
-    fn sweep_judging(&self, clock_is_set: bool) {
+    fn sweep_judging(&self, now: Option<&Moment>, clock_is_set: bool) {
         if !self.root.exists() {
             return;
         }
@@ -84,7 +87,11 @@ impl Suspensions {
             ("staged plaintext", self.sweep_plaintext("staging")),
             ("opened plaintext", self.sweep_plaintext("open")),
             ("interrupted seals", self.sweep_partials()),
-            ("ended suspensions", self.sweep_ended(clock_is_set)),
+            ("ended suspensions", self.sweep_ended(now, clock_is_set)),
+            (
+                "spent suspensions",
+                self.forget_spent(MAX_KEPT, clock_is_set.then_some(KEPT_FOR)),
+            ),
         ] {
             if let Err(error) = swept {
                 eprintln!("soma: suspension sweep of {what}: {error}");
@@ -128,8 +135,9 @@ impl Suspensions {
         Ok(())
     }
 
-    /// Destroys the Suspensions that expired or were resumed, and the claims on ones gone.
-    fn sweep_ended(&self, clock_is_set: bool) -> std::io::Result<()> {
+    /// Destroys the Suspensions that were resumed or had their hour after they expired, and the
+    /// claims on ones gone.
+    fn sweep_ended(&self, now: Option<&Moment>, clock_is_set: bool) -> std::io::Result<()> {
         let claimed = entries(&self.root.join("claims"))?;
         let ids = entries(&self.root)?
             .into_iter()
@@ -139,7 +147,8 @@ impl Suspensions {
         for id in ids {
             // Looked at before it is claimed, so a sweep never stands in the way of a resume.
             let marked = self.claim_path(id).metadata().is_ok_and(|it| it.len() > 0);
-            if !marked && !self.has_ended(id, None, clock_is_set) {
+            let noted = self.expired_path(id).exists();
+            if !marked && !noted && matches!(self.judge(id, None, clock_is_set), Judged::Stays) {
                 continue;
             }
             // One in use is judged again once its holder is done with it.
@@ -148,11 +157,18 @@ impl Suspensions {
             };
             let ended = claim.mark().map_err(|error| error.to_string());
             let removed = ended.and_then(|mark| {
-                if self.has_ended(id, mark.as_ref(), clock_is_set) {
-                    self.destroy_claimed(claim)
-                } else {
-                    Ok(())
+                if let Some(mark) = mark.as_ref().filter(|mark| mark.ran) {
+                    return self.destroy_resumed(claim, mark);
                 }
+                match self.judge(id, mark.as_ref(), clock_is_set) {
+                    Judged::Ended => return self.destroy_claimed(claim),
+                    Judged::Expired(at) if self.kept_its_hour(id, at, now) => {
+                        return self.destroy_claimed(claim);
+                    }
+                    Judged::Expired(at) => self.note_expired(id, at, now),
+                    Judged::Stays => self.forget_expired(id),
+                }
+                .map_err(|error| error.to_string())
             });
             if let Err(error) = removed {
                 report(&self.root.join(id.hex()), &error);
@@ -161,23 +177,25 @@ impl Suspensions {
         Ok(())
     }
 
-    /// Whether nothing may be resumed from `id` any more. A damaged header is left for the
-    /// platform to discard, and what cannot be looked up now is judged at the next sweep.
+    /// What became of `id`. A damaged header is left for the platform to discard, and what cannot
+    /// be looked up now is judged at the next sweep.
     ///
     /// A Suspension gets its name with its header in it and its key recorded, so one that is here
     /// without either is what an interrupted destruction left.
-    fn has_ended(&self, id: SuspensionId, mark: Option<&Mark>, clock_is_set: bool) -> bool {
+    fn judge(&self, id: SuspensionId, mark: Option<&Mark>, clock_is_set: bool) -> Judged {
         if mark.is_some_and(|mark| mark.ran) || matches!(self.holds(id), Ok(false)) {
-            return true;
+            return Judged::Ended;
         }
         let store = self.store();
         if matches!(store.has_key(id), Ok(false)) {
-            return true;
+            return Judged::Ended;
         }
         match store.header(id) {
-            Ok(header) => clock_is_set && header.expired_at(now_unix()),
-            Err(StoreError::Missing) => true,
-            Err(_) => false,
+            Ok(header) if clock_is_set && header.expired_at(now_unix()) => {
+                Judged::Expired(header.expires_unix)
+            }
+            Err(StoreError::Missing) => Judged::Ended,
+            Ok(_) | Err(_) => Judged::Stays,
         }
     }
 

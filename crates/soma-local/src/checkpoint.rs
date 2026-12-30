@@ -1,7 +1,11 @@
 //! Public result of asking the owning host to capture one running Instance.
 
+mod kept;
+
 use serde::{Deserialize, Serialize};
 use soma::{GenerationId, InstanceId, OperationId};
+
+pub use kept::{CheckpointLimits, CheckpointsOf, KeptCheckpoint, TenantCheckpointFailure};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

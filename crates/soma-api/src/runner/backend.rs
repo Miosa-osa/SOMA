@@ -55,7 +55,7 @@ pub struct Backend {
     create: Option<Arc<Mutex<Option<OwnedSemaphorePermit>>>>,
     /// The hold on its sandbox every call on this backend keeps as long.
     held: Option<Arc<Held>>,
-    /// The request the file changes made on this backend are for.
+    /// The request the file calls and commands made on this backend are for.
     caller: Option<FileCaller>,
 }
 
@@ -154,10 +154,11 @@ impl Backend {
         }
     }
 
-    /// This backend making file changes for a request that is there while `request` is.
+    /// This backend making file calls and commands for a request that is there while `request` is.
     ///
     /// The transport drops a request's future when its client goes away, and what it was having
-    /// done runs on. The future keeps `request`, so what is left of a file change can be given up.
+    /// done runs on. The future keeps `request`, so what is left of a file change, or a command that has
+    /// not started, can be given up.
     #[must_use]
     pub fn asked_by(self, request: &Arc<()>) -> Self {
         let request = Arc::downgrade(request);

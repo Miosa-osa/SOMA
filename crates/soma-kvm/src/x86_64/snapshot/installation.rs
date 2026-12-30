@@ -67,7 +67,12 @@ fn open(artifact: Artifact, path: &Path) -> Result<File, SnapshotError> {
     File::open(path).map_err(|error| SnapshotError::io(artifact, "open for inspection", &error))
 }
 
-fn evidence(artifact: Artifact, file: &mut File) -> Result<ArtifactEvidence, SnapshotError> {
+/// Measures one artifact through the handle that will be installed.
+///
+/// # Errors
+///
+/// Returns the stat, seek, or read failure.
+pub fn evidence(artifact: Artifact, file: &mut File) -> Result<ArtifactEvidence, SnapshotError> {
     let size = file
         .metadata()
         .map_err(|error| SnapshotError::io(artifact, "stat", &error))?

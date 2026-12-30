@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Compile a locally supplied, digest-pinned OCI template and install its certified Generation.
 # The caller supplies the verified host release bundle and operator-owned build inputs.
+#
+# The image is booted once in the jail of the host's sandboxes, so export SOMA_JAIL_CGROUP_ROOT,
+# SOMA_JAIL_ROOT_PARENT and SOMA_VMM_BINARY as the soma-api service of this host has them. Without
+# them nothing is published, unless SOMA_CAPTURE_JAIL=0 says that this host has no jail.
 set -euo pipefail
 umask 077
 
@@ -30,6 +34,10 @@ e2fsprogs=$(realpath -e -- "${10}")
 root=$(realpath -e -- "$root")
 root_mode=$(stat -c %a -- "$root")
 (( (8#$root_mode & 022) == 0 )) || fail "the prepared root must not be writable by group or others"
+
+# Asked before the image is compiled, which takes minutes.
+"$release/capture_snapshot" --check-jail >&2 ||
+    fail "the image would not be booted in this host's jail"
 
 incoming="$root/.incoming"
 if [[ ! -e "$incoming" ]]; then

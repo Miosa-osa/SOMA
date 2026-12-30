@@ -20,8 +20,8 @@ use std::time::Instant;
 
 use soma_guest::{GuestApi, HostControlIo, OperationId, RepairedHostControl};
 use soma_kvm::x86_64::{
-    CaptureOutcome, CapturePoint, CaptureRequest, SandboxMachine, SnapshotError, SnapshotPaths,
-    SuspendAdmission, capture,
+    CaptureOutcome, CapturePoint, CaptureRequest, CaptureTargets, SandboxMachine, SnapshotError,
+    SnapshotPaths, SuspendAdmission, capture,
 };
 
 use super::super::ceiling::{LAST_PAUSE_GRACE, SUSPEND_CAPTURE};
@@ -48,11 +48,15 @@ pub(super) enum Step<I: HostControlIo> {
 }
 
 /// Whether a capture of `machine` into `target` could succeed, or the answer of its refusal, whose
-/// reason goes to the log.
+/// reason goes to the log. One that `may` not be suspended at all is refused without looking.
 pub(super) fn admit(
+    may: bool,
     machine: &SandboxMachine,
     target: &SuspendTarget,
 ) -> Result<SuspendAdmission, Response> {
+    if !may {
+        return Err(Response::SuspendRefused);
+    }
     machine
         .admit_suspension(&target.directory, target.available_bytes)
         .map_err(|error| {
@@ -111,7 +115,7 @@ pub fn read(
     contract: soma_kvm::contract::MachineContract,
 ) -> Result<CaptureOutcome, SessionError> {
     let request = CaptureRequest {
-        paths: SnapshotPaths::new(target.directory.clone()),
+        targets: CaptureTargets::Directory(SnapshotPaths::new(target.directory.clone())),
         candidate_id: generation,
         root: &mut disks.root,
         overlay: disks.overlay.as_mut(),

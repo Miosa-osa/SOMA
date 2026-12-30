@@ -49,7 +49,8 @@ The captured kernel's random generator is part of the memory every copy starts f
 The agent refreshes it first thing after it notices the lost control connection, and it can only do that once the vCPUs run, so the captured processes run beside it until then.
 Two copies of one checkpoint can draw the same values in that time, which was not measured.
 Nothing in the guest can close this alone, because the captured processes are already runnable when the machine starts.
-The choices are in [the pending decisions](README-pending-decisions.md).
+[ADR 0121](0121-hold-the-workload-around-a-checkpoint-and-write-its-files-on-request.md) closes it for a guest agent of API level 7: the processes are held before the capture and let go after the refresh.
+It stays for a checkpoint of an older agent.
 
 ## Same-Instance restore
 
@@ -95,6 +96,7 @@ A published checkpoint keeps its stopped Instance record and its exact prepared 
 The terminal record sweep consults the checkpoint directory before releasing a stopped record, and prepared-Generation pruning includes each published checkpoint as a holder.
 Both checks operate on atomically published directories and fail closed when checkpoint metadata cannot be read.
 Files still being staged do not hold a terminal record or a Generation.
+The stopped record of an Instance with a published checkpoint is also kept beside the checkpoints, so that a reboot that clears the state root leaves it restorable ([ADR 0120](0120-paused-sandboxes-outlive-a-reboot-and-capture-runs-in-the-jail.md)).
 
 A capture is written into `.staging-` and 32 hexadecimal digits under the checkpoint root, and holds the sandbox's memory in the clear.
 The capture holds an exclusive advisory lock on that directory until it ends, which the kernel releases when its process dies.

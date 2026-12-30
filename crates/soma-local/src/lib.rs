@@ -16,10 +16,16 @@ mod prewarm;
 mod prune;
 mod resize;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[doc(hidden)]
+pub use backend::{CapturedIn, capture_place, capture_source};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use backend::{CheckpointArtifact, CheckpointExport, ImportRefusal, ImportStage};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use checkpoint::ColdWorkspaceTarget;
-pub use checkpoint::{CheckpointFailure, CheckpointReceipt, CheckpointVolumeReceipt};
+pub use checkpoint::{
+    CheckpointFailure, CheckpointLimits, CheckpointReceipt, CheckpointVolumeReceipt, CheckpointsOf,
+    KeptCheckpoint, TenantCheckpointFailure,
+};
 pub use pause::{PauseFailure, ResumeFailure};
 mod runtime;
 mod suspension;
@@ -258,7 +264,8 @@ pub use error::{LocalFailure, LocalFailureKind};
 pub use file_store::{FileStateStore, SERVICE_DIRECTORY};
 pub use runtime::LocalRuntime;
 pub use suspension::{
-    RESUME_GENERATION_FILE, ResumeRequest, SuspendRequest, Suspended, SuspensionFailure,
+    EarlierResume, RESUME_GENERATION_FILE, ResumeRequest, SuspendRequest, Suspended,
+    SuspensionFailure,
 };
 
 mod protocols;

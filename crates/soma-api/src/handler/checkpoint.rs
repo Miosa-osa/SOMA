@@ -5,28 +5,42 @@ use crate::{
 };
 
 pub(super) mod cloned;
+pub(crate) mod guest;
+pub(super) mod kept;
+#[cfg(test)]
+pub(crate) use kept::TenantRequestBody;
 mod launched;
 mod published;
 pub(crate) mod refusal;
-pub(super) use published::{keep_owners, kept_for, list};
+pub(super) use published::{keep_owners, kept_for, list, own_again};
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CheckpointBody {
     operation_id: OperationId,
+    #[serde(default)]
+    flush_timeout_ms: Option<guest::FlushTimeout>,
+    tenant_request: Option<kept::TenantRequestBody>,
 }
 
 pub(super) fn serve<F: SandboxFacade + ?Sized>(
     facade: &mut F,
     instance: &InstanceId,
     body: &[u8],
+    tenant: &crate::tenant::TenantId,
 ) -> Result<Response, ApiError> {
     let body: CheckpointBody = super::parse(body)?;
-    let receipt = facade
-        .checkpoint(instance, &body.operation_id)
-        .map_err(refusal::capture)?;
+    let operation = &body.operation_id;
+    let flush_millis = body.flush_timeout_ms.map(guest::FlushTimeout::millis);
+    let receipt = match &body.tenant_request {
+        Some(request) => kept::capture(facade, instance, operation, request, tenant, flush_millis)?,
+        None => facade
+            .checkpoint(instance, operation, flush_millis)
+            .map_err(refusal::capture)?,
+    };
     keep_owners(facade);
-    Ok(super::success(200, "sandbox.checkpoint", &receipt, None))
+    let taken = guest::Taken::of(facade, receipt, body.flush_timeout_ms.is_some());
+    Ok(super::success(200, "sandbox.checkpoint", &taken, None))
 }
 
 #[derive(serde::Deserialize)]

@@ -27,7 +27,7 @@ impl Route<'_> {
         Some(match self {
             Self::Health | Self::NotFound => return None,
             Self::Create => CREATE_SCOPE,
-            Self::Get(_) | Self::List | Self::Network(_) => READ_SCOPE,
+            Self::Get(_) | Self::List | Self::ListCheckpoints | Self::Network(_) => READ_SCOPE,
             Self::Pause(_)
             | Self::Resume(_)
             | Self::Checkpoint(_)

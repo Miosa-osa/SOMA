@@ -8,6 +8,10 @@
 # <work-dir> holds: fs-tools/ (or set FS_TOOLS), in/{prepare_generation,capture_snapshot,vmlinux-soma-v1,config-x86_64-soma-v1,soma-guest-agent.pinned}
 # and oci/ (the image as an OCI layout). The entry is written to <work-dir>/store/ref-<sha256 of the reference>.
 #
+# The capture boots the image in the jail of the host's sandboxes: export SOMA_JAIL_CGROUP_ROOT,
+# SOMA_JAIL_ROOT_PARENT and SOMA_VMM_BINARY as soma-api has them, or SOMA_CAPTURE_JAIL=0 on a host
+# without a jail.
+#
 # The flags below are what the customer-facing sized Generations carry. Leaving SOMA_PREPARE_NETWORK or
 # SOMA_PREPARE_VCPUS out builds an entry with no network device or the wrong vCPU count, which soma-api answers
 # with workload_rejected and no detail (found the hard way on 2026-10-12), so they are set here and checked by
@@ -28,6 +32,7 @@ esac
 
 REF="soma-default:${NAME}-${SUFFIX}"
 ENTRY="${W}/store/ref-$(printf '%s' "${REF}" | sha256sum | cut -d' ' -f1)"
+"${W}/in/capture_snapshot" --check-jail
 mkdir -p "${W}/store"
 rm -r --one-file-system "${ENTRY}" 2>/dev/null || true
 

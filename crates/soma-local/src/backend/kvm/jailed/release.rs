@@ -7,18 +7,21 @@
 //! handle does. A machine host also writes the leaf's name beside its socket, and whoever is asked
 //! to release the Instance once the host is gone reclaims the jail from that name.
 
-use std::{path::PathBuf, time::Instant};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use soma::{BackendFailureKind, CleanupMethod};
 use soma_jail::{CgroupError, CgroupLeaf, JailLedger, LeafName, LedgerRecord};
 use soma_vmm::control::Request;
 use soma_vmm::{OperationId, Stop};
 
-use super::super::identity::fresh16;
+use super::super::{identity::fresh16, lifecycle::Force};
 use super::{Anchors, Jailed, RECONCILE_CEILING, STOP_CEILING, outcome};
 
 /// How long the kernel is given to let go of an empty leaf that is being removed.
-const VACATE: std::time::Duration = std::time::Duration::from_millis(250);
+const VACATE: Duration = Duration::from_millis(250);
 
 /// A jail whose teardown was attempted and not proven.
 pub(super) struct Unproven {
@@ -171,7 +174,8 @@ impl Jailed {
 
     /// Releases the machine, and proves the jail is gone.
     ///
-    /// A graceful stop asks the worker to stop its machine and waits for the receipt. Either
+    /// A graceful stop asks the worker to stop its machine and waits for the receipt, for as long
+    /// as `force` gives it; the jail of a worker that has not answered by then is killed. Either
     /// way the jail is reconciled afterwards, so the process, its cgroup leaf, and its empty
     /// root are removed rather than left for something else to find.
     ///
@@ -181,7 +185,7 @@ impl Jailed {
     /// handle then answers no other request, and releasing it again tries the teardown again.
     pub(in super::super) fn release(
         &mut self,
-        forced: bool,
+        force: Force,
         anchors: Option<&Anchors>,
     ) -> Result<CleanupMethod, BackendFailureKind> {
         if let Some(unproven) = self.unproven.take() {
@@ -191,11 +195,14 @@ impl Jailed {
             self.unproven = Some(unproven);
             return Err(BackendFailureKind::CleanupFailure);
         }
-        let asked = if forced || self.poisoned {
-            None
-        } else {
-            self.ask_the_guest_to_leave()
+        let within = match force {
+            Force::Immediately | Force::ToStartAgain => None,
+            Force::OnlyIfTheGuestWillNotLeave => Some(STOP_CEILING),
+            Force::AfterLastWrites(within) => Some(within),
         };
+        let asked = within
+            .filter(|_| !self.poisoned)
+            .and_then(|within| self.ask_the_guest_to_leave(within));
         let Some(handle) = self.handle.take() else {
             return Ok(asked.unwrap_or(CleanupMethod::Forced));
         };
@@ -229,10 +236,10 @@ impl Jailed {
         });
     }
 
-    fn ask_the_guest_to_leave(&mut self) -> Option<CleanupMethod> {
+    fn ask_the_guest_to_leave(&mut self, within: Duration) -> Option<CleanupMethod> {
         let operation = OperationId::new(fresh16()).ok()?;
         let request = Request::Stop(Stop::new(operation, self.instance));
-        let reply = self.control.ask(&request, STOP_CEILING).ok()?;
+        let reply = self.control.ask(&request, within).ok()?;
         let acknowledged = outcome::stopped(&reply)?;
         // The worker leaves once its Machine proved cleanup, so nothing is left to shut down.
         let _ignored = self.control.tell(&Request::Shutdown(0));

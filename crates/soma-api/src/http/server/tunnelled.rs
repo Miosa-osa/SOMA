@@ -62,7 +62,7 @@ pub(super) fn serve_tunnel<M, F>(
     // refusal reaches the caller as an HTTP status, and the facade goes back before the tunnel
     // starts.
     let opened = open_facade().and_then(|mut facade| {
-        scope::admit(&facade, &route, &tenant)?;
+        scope::admit(&mut facade, &route, &tenant)?;
         let share = (!tenant.is_platform()).then(|| tenant.as_str());
         let slot = tunnels
             .admit(share, instance_id.as_str(), port)

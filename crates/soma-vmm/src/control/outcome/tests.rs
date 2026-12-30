@@ -14,6 +14,13 @@ fn instance() -> InstanceId {
     InstanceId::new([2; 16]).expect("instance")
 }
 
+#[test]
+fn a_capture_is_done_only_when_the_whole_reply_says_so() {
+    let reply = Reply::Captured.encode();
+    assert_eq!(Outcome::decode(&reply), Ok(Outcome::Captured));
+    assert!(Outcome::decode(&(reply + " extra")).is_err());
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn workspace_outcomes_reject_uncertain_or_unknown_receipts() {

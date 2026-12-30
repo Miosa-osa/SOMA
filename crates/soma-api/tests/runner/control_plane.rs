@@ -47,6 +47,9 @@ pub(crate) struct ControlPlaneState {
     /// While set, a journal post is answered `200 {"acked":0}` and none of it is stored, as a
     /// control plane that drops every line of a runner it does not expect answers.
     pub(crate) dropping: AtomicBool,
+    /// While set, a feed response states the runner protocol that knows the lines of a pause, a
+    /// resume and a resize.
+    pub(crate) knows_transitions: AtomicBool,
 }
 
 impl ControlPlaneState {
@@ -96,7 +99,12 @@ pub(crate) async fn control_plane_answer(
         let (sender, receiver) = mpsc::unbounded_channel();
         state.feed.lock().expect("feed lock").push(sender);
         state.afters.lock().expect("afters lock").push(after);
-        return http::Response::new(http_body_util::Either::Left(ChannelBody(receiver)));
+        let mut answer = http::Response::new(http_body_util::Either::Left(ChannelBody(receiver)));
+        if state.knows_transitions.load(Ordering::SeqCst) {
+            let three = http::HeaderValue::from_static("3");
+            answer.headers_mut().insert("soma-runner-protocol", three);
+        }
+        return answer;
     }
     assert_eq!(path, "/internal/soma-runner/journal");
     assert_eq!(

@@ -1,6 +1,8 @@
 mod concurrency;
 mod durability;
 mod enumeration;
+#[cfg(unix)]
+mod kept;
 mod recovery;
 mod release;
 #[cfg(unix)]

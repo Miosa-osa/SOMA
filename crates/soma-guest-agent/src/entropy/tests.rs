@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use super::{
     CONTRIBUTION_BYTES, CREDITED_BITS, EntropyError, FIRST_POLL, POLL, Pool, UNCREDITED_BITS,
-    credit, kernel, polls, read_hardware,
+    credit, kernel, polls, read_hardware, renew,
 };
 
 /// Every contribution the policy handed to the kernel, in order.
@@ -248,4 +248,25 @@ fn first_poll_is_the_shortest_and_the_sequence_saturates_at_the_ceiling() {
         Some(&POLL),
         "a device that stays empty must settle on the ceiling rather than grow past it"
     );
+}
+
+#[test]
+fn a_machine_without_a_seed_counts_only_what_the_device_cannot_have_read_ahead() {
+    let answers = [3_u8, 2, 1].map(|byte| Ok(vec![byte; CONTRIBUTION_BYTES]));
+    let pool = Recorder::default();
+    let deadline = Instant::now() + Duration::from_secs(5);
+
+    renew(&mut Scripted(answers.into()), &pool, deadline).expect("three answers");
+    let expected = [
+        (UNCREDITED_BITS, [1; CONTRIBUTION_BYTES]),
+        (UNCREDITED_BITS, [2; CONTRIBUTION_BYTES]),
+        (CREDITED_BITS, [3; CONTRIBUTION_BYTES]),
+    ];
+    assert_eq!(*pool.contributions.borrow(), expected);
+    assert_eq!(*pool.reseeds.borrow(), 1);
+
+    let pool = Recorder::default();
+    let short = Scripted(vec![Ok(vec![1; CONTRIBUTION_BYTES])]);
+    renew(&mut { short }, &pool, deadline).expect_err("only what was read ahead");
+    assert_eq!(*pool.reseeds.borrow(), 0);
 }

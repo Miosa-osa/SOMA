@@ -8,7 +8,7 @@ use super::{
     MemoryStateStore, Suspensions, happy, image, instance, launch, operation, resume, resuming,
     suspend, suspend_request, suspension_id,
 };
-use crate::suspension::{engine_request, note_vcpus};
+use crate::suspension::{engine_request, note_lost_writes, note_vcpus};
 
 /// One failure of the store threw the staged members away, and the sandbox with them. The last
 /// attempt then began three seconds after the first, two before the time was up.
@@ -119,5 +119,34 @@ fn a_resume_has_the_cpu_the_machine_was_resized_to() {
             resume(&mut engine, &suspensions, &resuming(&sealed, resumed)).expect("resumed");
         let shape = launched.receipt().requested_shape();
         assert_eq!((shape.vcpu_count(), shape.memory_mib()), (expected, 16));
+    }
+}
+
+/// The disk refused the last writes of a machine, and only the host's log said so.
+#[test]
+fn a_suspension_says_that_the_sandbox_lost_writes_also_when_it_is_answered_again() {
+    let root = tempfile::tempdir().expect("root");
+    let suspensions = Suspensions::at(root.path());
+    let mut engine = happy(&MemoryStateStore::new());
+    for (digit, refused) in [('a', 3), ('c', 0)] {
+        launch(&mut engine, digit);
+        let request = suspend_request(digit, 'b');
+        let id = suspension_id(&request);
+        let staging = suspensions.stage(id).expect("staged");
+        let profile = suspensions.ready().expect("ready");
+        let ended = engine
+            .suspend_machine(&engine_request(&request, staging.path()))
+            .expect("read");
+        note_lost_writes(staging.path(), refused).expect("noted");
+        let sealed = suspensions
+            .seal(id, &staging, &request, (ended.receipt(), profile))
+            .expect("sealed");
+        drop(staging);
+        assert_eq!(sealed.writes_lost, refused > 0);
+        let again = suspend(&mut engine, &suspensions, &request).expect("answered again");
+        assert_eq!(again.writes_lost, refused > 0);
+        // What it is kept with is read back by the resume too.
+        let next = if digit == 'a' { 'd' } else { 'e' };
+        resume(&mut engine, &suspensions, &resuming(&sealed, next)).expect("resumed");
     }
 }

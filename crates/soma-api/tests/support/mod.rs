@@ -140,8 +140,8 @@ pub struct FakeFacade {
     pub command_failure: Option<ManagedFailure>,
     /// The failure the next stop answers with, as an engine reported it.
     pub stop_failure: Option<ManagedFailure>,
-    /// What the next command waits for before it answers, as a command that takes its time.
-    pub command_running: Option<Box<dyn FnOnce() + Send>>,
+    /// What the next command or file call waits for before it answers, given who asked for it.
+    pub command_running: Option<impls::Waits>,
     /// How the sandbox behind the terminal routes is occupied.
     pub terminal: TerminalMode,
     /// Optional host capacity reported by `GET /v1/capacity`.

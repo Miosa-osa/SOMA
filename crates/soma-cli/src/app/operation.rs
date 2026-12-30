@@ -66,9 +66,12 @@ fn dispatch(
             instance_id,
             request,
         } => {
-            // The machine of another backend is held by this process and ends with it, but a
-            // container belongs to its daemon and stays until it is removed.
-            if runtime.backend_kind() == soma::BackendKind::DockerContainer {
+            // A KVM machine is held by this process and ends with it, but a container belongs to
+            // its daemon or runtime and stays until it is removed.
+            if matches!(
+                runtime.backend_kind(),
+                soma::BackendKind::DockerContainer | soma::BackendKind::MacosVirtualization
+            ) {
                 interrupt::watch();
             }
             match runtime.run(request) {

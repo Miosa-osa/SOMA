@@ -12,15 +12,27 @@
 //! path this service can express is a UTF-8 one. The CLI passes the operating system's own bytes
 //! and is not narrowed this way.
 
+use std::time::Duration;
+
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use soma::{FileMachineRequest, FileOperation, InstanceId, OperationId};
 
-use crate::{envelope::ApiError, route::FilesystemOperation};
+use crate::{envelope::ApiError, route::FilesystemOperation, version::ApiVersion};
 
 mod report;
 
 pub use report::{EntryReport, FilesystemReport};
+
+/// The first API version whose file calls are answered as busy after [`FILE_TURN_WAIT`]. A request
+/// that states an earlier one, or none, waits for its sandbox as it always has.
+pub const FILE_BUSY_SINCE: ApiVersion = ApiVersion::new(1, 19);
+
+/// How long a file call waits for its sandbox behind another operation, most often a command.
+///
+/// It is short of the 30 seconds that HTTP clients commonly wait, so that the caller learns that
+/// nothing was done instead of having to guess.
+pub const FILE_TURN_WAIT: Duration = Duration::from_secs(25);
 
 /// The body every filesystem route accepts.
 #[derive(Debug, Deserialize)]

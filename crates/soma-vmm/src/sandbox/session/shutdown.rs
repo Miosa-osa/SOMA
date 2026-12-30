@@ -6,7 +6,9 @@
 //! only two ways an owned session stops being usable.
 
 use std::thread::JoinHandle;
+use std::time::Duration;
 
+use soma_guest::FLUSH_BUDGET;
 use soma_kvm::x86_64::SandboxEvidence;
 
 use super::super::ceiling;
@@ -20,7 +22,16 @@ impl Session {
     ///
     /// Returns [`SessionError::Poisoned`] for a session already ended, or the failure that
     /// stopped the shutdown exchange.
-    pub fn shutdown(mut self) -> Result<SandboxEvidence, SessionError> {
+    pub fn shutdown(self) -> Result<SandboxEvidence, SessionError> {
+        self.shutdown_within(FLUSH_BUDGET)
+    }
+
+    /// The same, giving the guest no longer than `flush` to write what it holds and answer.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::shutdown`].
+    pub fn shutdown_within(mut self, flush: Duration) -> Result<SandboxEvidence, SessionError> {
         if self.poisoned {
             // The thread is already stopped and the machine released; there is no evidence to
             // collect and no guest left to ask.
@@ -30,9 +41,9 @@ impl Session {
         // the thread is in its command loop and can answer.
         self.settle()?;
         self.requests
-            .send(Request::Shutdown)
+            .send(Request::Shutdown(flush))
             .map_err(|_| SessionError::Gone)?;
-        let evidence = match self.await_response(ceiling::STOP) {
+        let evidence = match self.await_response(ceiling::stop(flush)) {
             Ok(Response::Finished(evidence)) => Ok(*evidence),
             Ok(Response::Failed(error)) | Err(error) => Err(error),
             Ok(_) => Err(SessionError::Gone),

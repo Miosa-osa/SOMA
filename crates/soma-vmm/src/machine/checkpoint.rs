@@ -73,14 +73,14 @@ impl Machine {
         &mut self,
         job: CheckpointJob,
         deadline: Duration,
-    ) -> Result<(InstanceId, Digest), CheckpointJobError> {
+    ) -> Result<(InstanceId, Digest, soma::CheckpointGuest), CheckpointJobError> {
         let instance = InstanceId::new(job.source.instance_id)
             .map_err(|_| CheckpointJobError::CaptureRefused)?;
         if self.state != State::Ready || self.instance_id != Some(instance) {
             return Err(CheckpointJobError::CaptureRefused);
         }
         match self.platform.checkpoint(job, deadline) {
-            Ok(digest) => Ok((instance, digest)),
+            Ok((digest, guest)) => Ok((instance, digest, guest)),
             Err(CheckpointJobError::SourceUnconfirmed) => {
                 self.lose();
                 Err(CheckpointJobError::SourceUnconfirmed)

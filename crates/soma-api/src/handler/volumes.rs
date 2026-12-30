@@ -13,9 +13,11 @@ use soma_hostd::FailureCode;
 use crate::{
     envelope::ApiError,
     facade::SandboxFacade,
+    failure::stated_since,
     http::response::Response,
     owners::{self, Access, Owners, Resource},
     tenant::TenantId,
+    version::ApiVersion,
     volumes::{VolumeBody, VolumeFailure, VolumeOperation},
 };
 
@@ -24,6 +26,8 @@ use super::{scope, success};
 /// The longest a change of a volume waits for another one of the same volume, as long as the host
 /// daemon lets a request wait for a check of its volume.
 const PATIENCE: Duration = Duration::from_secs(60);
+/// The version from which an attach and a read say how large the volume is.
+const VOLUME_SIZE_SINCE: ApiVersion = ApiVersion::new(1, 19);
 
 /// Serves one volume operation.
 ///
@@ -96,7 +100,7 @@ pub(super) fn serve<F: SandboxFacade + ?Sized>(
             })
             .map(|report| (report, alone))
     });
-    let (report, _alone) = served.inspect_err(|_| {
+    let (mut report, _alone) = served.inspect_err(|_| {
         if let Some(identity) = &reserved {
             drop(held.take());
             super::ended::give_back(facade, identity);
@@ -107,6 +111,12 @@ pub(super) fn serve<F: SandboxFacade + ?Sized>(
         // could not be written is answered as a failure, and repeating it records the owner.
         VolumeOperation::Attach => {
             scope::claim(facade, Resource::Volume, volume, tenant)?;
+            // The daemon's answer to an attach has no room for the size, so it is read, still
+            // before another change of the volume. The volume is attached whatever that answers.
+            if stated_since(VOLUME_SIZE_SINCE) {
+                let read = facade.volume(VolumeOperation::Read, &request);
+                report.size_class_gib = read.ok().and_then(|read| read.size_class_gib);
+            }
         }
         VolumeOperation::Destroy => {
             scope::release(facade, Resource::Volume, volume);
@@ -115,6 +125,9 @@ pub(super) fn serve<F: SandboxFacade + ?Sized>(
             }
         }
         VolumeOperation::Detach | VolumeOperation::Read => {}
+    }
+    if !stated_since(VOLUME_SIZE_SINCE) {
+        report.size_class_gib = None;
     }
     Ok(success(200, operation.name(), &report, None))
 }

@@ -48,6 +48,28 @@ impl LocalRuntime {
         }
     }
 
+    /// What the resume `operation` of a Suspension came to, so that it can be sent again.
+    ///
+    /// It is remembered for a day after it spent the Suspension, for the last thousand or so. The
+    /// caller compares the tenant before it tells anyone anything of it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the failure to read the suspension store or the Instance's record.
+    pub fn earlier_resume(
+        &mut self,
+        suspension_id: &str,
+        operation: &soma::OperationId,
+    ) -> Result<Option<crate::EarlierResume>, SuspensionFailure> {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        return self.earlier_resume_here(suspension_id, operation);
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        {
+            let _ = (suspension_id, operation);
+            Ok(None)
+        }
+    }
+
     /// The tenant a Suspension was sealed for.
     ///
     /// # Errors
@@ -109,5 +131,7 @@ impl LocalRuntime {
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod here;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod repeated;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(super) use here::recover;

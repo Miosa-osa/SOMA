@@ -45,6 +45,14 @@ pub(super) fn checkpoints(
     }
 }
 
+/// Resolves what follows `/v1/checkpoints`: the listing, and moving captures off the host.
+pub(super) fn host_checkpoints(request: &Request, rest: &[&str]) -> Result<Route, ApiError> {
+    match rest {
+        [] => get_only(request, Route::KeptCheckpoints),
+        _ => super::transfer::resolve(request.method, rest).map(Route::CheckpointTransfer),
+    }
+}
+
 pub(super) fn prepared(request: &Request, rest: &[&str]) -> Result<Route, ApiError> {
     match rest {
         [] => get_only(request, Route::ListPrepared),

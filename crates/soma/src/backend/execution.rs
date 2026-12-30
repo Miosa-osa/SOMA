@@ -1,5 +1,6 @@
 use crate::{
-    CommandStatus, DirectCommand, ExecutionLimits, InstanceId, ObservedOutput, OperationId,
+    CommandStatus, DirectCommand, ExecutionLimits, FileCaller, InstanceId, ObservedOutput,
+    OperationId,
 };
 
 #[derive(Clone, Copy)]
@@ -8,6 +9,7 @@ pub struct ExecutionRequest<'a> {
     instance_id: &'a InstanceId,
     command: &'a DirectCommand,
     limits: &'a ExecutionLimits,
+    caller: Option<&'a FileCaller>,
 }
 
 impl<'a> ExecutionRequest<'a> {
@@ -22,7 +24,12 @@ impl<'a> ExecutionRequest<'a> {
             instance_id,
             command,
             limits,
+            caller: None,
         }
+    }
+
+    pub(crate) const fn asked_by(self, caller: Option<&'a FileCaller>) -> Self {
+        Self { caller, ..self }
     }
 
     #[must_use]
@@ -43,6 +50,13 @@ impl<'a> ExecutionRequest<'a> {
     #[must_use]
     pub const fn limits(&self) -> &ExecutionLimits {
         self.limits
+    }
+
+    /// Who the command is given up for when it still has to wait here. A backend that does not
+    /// wait need not ask.
+    #[must_use]
+    pub const fn caller(&self) -> Option<&FileCaller> {
+        self.caller
     }
 }
 

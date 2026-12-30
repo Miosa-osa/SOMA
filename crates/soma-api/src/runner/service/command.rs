@@ -71,10 +71,15 @@ impl Runner {
             Ok(prepared) => prepared,
             Err(response) => return *response,
         };
+        // Kept to the end of this future, which ends early when the client goes away: a command
+        // that still waits for its sandbox then never runs.
+        let request_is_here = Arc::new(());
+        let backend = backend.asked_by(&request_is_here);
+        let request = request.asked_by(backend.caller().cloned());
         let started = Instant::now();
         let (sandboxes, slot) = (Arc::clone(&self.sandboxes), id.clone());
-        // The command and the release of its slot run to their end even if this request is
-        // dropped while the command runs (see [`detached`]).
+        // A command that has started and the release of its slot run to their end even if this
+        // request is dropped (see [`detached`]).
         let work = async move {
             let outcome = backend.call(move |facade| facade.execute(request)).await;
             sandboxes.release(&slot);

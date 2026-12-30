@@ -159,3 +159,28 @@ async fn a_capture_whose_client_went_away_is_indexed_all_the_same() {
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
 }
+
+/// The receipt stays as it was, because a caller here cannot say which members it knows.
+#[tokio::test]
+async fn what_the_guest_did_stands_beside_the_receipt() {
+    let engine = Arc::new(Engine::default());
+    engine.checkpoint_enabled.store(true, Ordering::SeqCst);
+    let runner = runner(&engine, r#""*""#, "null");
+    let created = call(&runner, http::Method::POST, "/api/v1/sandboxes", "{}").await;
+    let path = format!("/api/v1/sandboxes/{}/checkpoints", created_id(&created));
+    let body = |millis: u32| {
+        format!(
+            r#"{{"operation_id":"{}","flush_timeout_ms":{millis}}}"#,
+            "c".repeat(32)
+        )
+    };
+
+    let taken = call(&runner, http::Method::POST, &path, &body(300_000)).await;
+    assert_eq!(taken.status, 200);
+    let answer = body_of(&taken);
+    assert_eq!(answer["guest"]["flush"], "written");
+    assert_eq!(answer["guest"]["programs"], "frozen");
+    assert!(answer["result"].get("guest").is_none());
+    let refused = call(&runner, http::Method::POST, &path, &body(300_001)).await;
+    assert_eq!(refused.status, 400);
+}

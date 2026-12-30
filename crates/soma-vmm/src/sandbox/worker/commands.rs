@@ -20,7 +20,7 @@ use super::Ending;
 use super::suspend::{self, Step};
 use super::wait::{self, Next};
 use super::{
-    files, leave,
+    checkpoint, files, leave,
     own_request::{self, OwnRequest},
     pty,
 };
@@ -120,8 +120,7 @@ fn serve_ready<'a>(
                 continue;
             }
             Request::SetRequestedMemory(bytes) => {
-                let outcome = memory::apply(&memory::device_of(machine), bytes);
-                Response::Memory(outcome)
+                Response::Memory(memory::apply(&memory::device_of(machine), bytes))
             }
             Request::GetMemory => Response::Memory(Ok(memory::level(&memory::device_of(machine)))),
             Request::File(operation) => {
@@ -139,11 +138,8 @@ fn serve_ready<'a>(
             // pool only ever sends this to a parked sterile worker, so reaching it here means
             // the session is being addressed by something that does not own it. A shutdown is
             // `Next::Shutdown` and never a request.
-            Request::Assign(_) | Request::Shutdown => return Err(SessionError::Execute),
-            Request::Pause => {
-                let stopped = own_request::pause(machine)?;
-                own.answer_pause(stopped)
-            }
+            Request::Assign(_) | Request::Shutdown(_) => return Err(SessionError::Execute),
+            Request::Pause => own.answer_pause(own_request::pause(machine)?),
             Request::Resume => {
                 own_request::resume(machine)?;
                 own.settled_by_owner();
@@ -155,13 +151,18 @@ fn serve_ready<'a>(
                 repaired = next;
                 Response::Workspace(outcome)
             }
-            Request::Checkpoint(job) => workspace.checkpoint(&job, machine),
+            Request::Checkpoint(job) => {
+                let refused = workspace.is_offline();
+                let session = (repaired, &mut guest_api);
+                match checkpoint::serve(machine, session, &job, refused, responses)? {
+                    Some(next) => repaired = next,
+                    None => return Ok(Served::Ended(Ending::Silent)),
+                }
+                continue;
+            }
             Request::Suspend(target) => {
-                let admission = if suspendable && !workspace.is_offline() {
-                    suspend::admit(machine, &target)
-                } else {
-                    Err(Response::SuspendRefused)
-                };
+                let may = suspendable && !workspace.is_offline();
+                let admission = suspend::admit(may, machine, &target);
                 match suspend::ask(repaired, admission, &mut guest_api, responses)? {
                     Step::Refused(untouched) => {
                         repaired = *untouched;

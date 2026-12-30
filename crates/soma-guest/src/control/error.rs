@@ -19,6 +19,8 @@ pub enum ControlStage {
     Shutdown,
     /// Retiring the session at the suspension point.
     Suspend,
+    /// Holding the workload still for a capture, or releasing it.
+    Hold,
 }
 
 /// Redacted class of authenticated control failure.

@@ -19,14 +19,14 @@ use create::{create, lifecycle};
 use support::{control_body, optional_body, parse, refuse, success};
 use volume::binding as volume_binding;
 
-use soma::ExecutionReceipt;
+use soma::{ExecutionReceipt, FileCaller};
 
 use crate::{
     capability::MissingCapability,
     envelope::{ApiError, Envelope, failure_body_with_result, render},
     facade::SandboxFacade,
-    failure::managed_error,
-    filesystem::{FilesystemBody, FilesystemReport},
+    failure::{TURN_BUSY, managed_error, stated_since},
+    filesystem::{FILE_BUSY_SINCE, FILE_TURN_WAIT, FilesystemBody, FilesystemReport},
     http::{request::Request, response::Response},
     report::{InspectionReport, SandboxReport, VolumeReady},
     resources::{ResourcesBody, ResourcesReport, nothing_applied, once, resize_refusal},
@@ -98,7 +98,8 @@ fn dispatch<F: SandboxFacade + ?Sized>(
         Route::ResumeSandbox(instance_id) => {
             pause::serve(facade, instance_id, body, pause::Transition::Resume)
         }
-        Route::CheckpointSandbox(instance_id) => checkpoint::serve(facade, &instance_id, body),
+        Route::CheckpointSandbox(id) => checkpoint::serve(facade, &id, body, tenant),
+        Route::KeptCheckpoints => checkpoint::kept::list(facade, operation, tenant),
         Route::ListCheckpoints(instance_id) => checkpoint::list(facade, &instance_id),
         Route::DiscardCheckpoint(instance_id) => checkpoint::discard(facade, &instance_id, body),
         Route::RestoreSandbox(instance_id) => checkpoint::restore(facade, instance_id, body),
@@ -147,7 +148,7 @@ fn dispatch<F: SandboxFacade + ?Sized>(
         Route::PublishPrepared => prepared::publish(operation, body, tenant),
         Route::Capacity => capacity::report(facade, operation, tenant),
         Route::Autosize(id, change) => crate::autosize::serve(facade, &id, change, body),
-        Route::RunCommand(instance_id) => command::run(facade, operation, instance_id, body),
+        Route::RunCommand(instance_id) => command::run(facade, operation, instance_id, request),
         Route::Volume(volume_operation, path_volume) => {
             volumes::serve(facade, volume_operation, path_volume, body, tenant)
         }
@@ -232,22 +233,28 @@ fn filesystem<F: SandboxFacade + ?Sized>(
     file_operation: FilesystemOperation,
     request: &Request,
 ) -> Result<Response, ApiError> {
+    let bounded = request.bounds_file_wait || stated_since(FILE_BUSY_SINCE);
+    let caller = if bounded {
+        let caller = FileCaller::waiting_at_most(request.caller.clone(), FILE_TURN_WAIT);
+        Some(caller)
+    } else {
+        request.caller.clone()
+    };
     let request = parse::<FilesystemBody>(&request.body)?
         .into_facade(instance_id, file_operation)?
-        .asked_by(request.caller.clone());
+        .asked_by(caller);
     let listed_from = match request.operation() {
         soma::FileOperation::ReadDirectoryFrom { offset, .. } => *offset,
         _ => 0,
     };
-    let outcome = facade.file(request).map_err(|failure| {
-        if matches!(
-            failure,
-            soma::ManagedFailure::Backend(soma::BackendFailureKind::Unsupported)
-        ) {
+    let outcome = facade.file(request).map_err(|failure| match failure {
+        soma::ManagedFailure::Backend(soma::BackendFailureKind::Unsupported) => {
             MissingCapability::GuestFilesystemTransfer.error()
-        } else {
-            managed_error(&failure)
         }
+        soma::ManagedFailure::Backend(soma::BackendFailureKind::MachineBusy) if bounded => {
+            TURN_BUSY
+        }
+        failure => managed_error(&failure),
     })?;
     let report = FilesystemReport::new(outcome.instance_id, outcome.operation, &outcome.answer)
         .continued_from(listed_from);

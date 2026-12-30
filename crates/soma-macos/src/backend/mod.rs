@@ -12,9 +12,9 @@ use std::path::PathBuf;
 #[cfg(test)]
 use std::sync::Arc;
 
-use crate::BackendError;
 #[cfg(test)]
 use crate::process::ProcessRunner;
+use crate::{BackendError, process::Interrupt};
 
 use self::command::CommandExecutor;
 
@@ -38,8 +38,19 @@ impl MacOsBackend {
     #[must_use]
     pub fn with_executable(executable: impl Into<PathBuf>) -> Self {
         Self {
-            commands: CommandExecutor::system(executable.into()),
+            commands: CommandExecutor::system(executable.into(), Interrupt::default()),
             host_supported: cfg!(all(target_os = "macos", target_arch = "aarch64")),
+        }
+    }
+
+    /// Ends the pull or the guest command this adapter waits for once `interrupt` is raised.
+    ///
+    /// Every other call still finishes, so what was created can be deleted.
+    #[must_use]
+    pub fn with_interrupt(self, interrupt: Interrupt) -> Self {
+        Self {
+            commands: self.commands.with_interrupt(interrupt),
+            ..self
         }
     }
 

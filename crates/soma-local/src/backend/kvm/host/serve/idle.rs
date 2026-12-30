@@ -20,7 +20,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::super::{channel, wire::Call};
+use super::super::{CONTROL_TURN, channel, wire::Call};
+use crate::backend::kvm::lifecycle::Force;
 
 /// How long a host whose machine nobody is addressing stays alive.
 ///
@@ -30,6 +31,14 @@ use super::super::{channel, wire::Call};
 /// request can last longer than this, so one is stamped again when it ends, before the loop reads
 /// a shutdown that was asked for meanwhile.
 const CEILING: Duration = Duration::from_mins(30);
+/// How long the guest of a machine that ends here has to write what it holds and leave.
+///
+/// It is not trusted to be quick, or to answer at all. A destroy that arrives meanwhile waits for
+/// its turn, which comes before it gives up.
+const LAST_WRITES_WITHIN: Duration = Duration::from_secs(90);
+const _: () = assert!(LAST_WRITES_WITHIN.as_secs() + 20 < CONTROL_TURN.as_secs());
+/// The release of a machine whose host leaves without having been asked for it.
+pub(super) const LAST_WRITES: Force = Force::AfterLastWrites(LAST_WRITES_WITHIN);
 /// How often the idle check runs.
 const TICK: Duration = Duration::from_secs(15);
 

@@ -2,30 +2,38 @@
 
 mod discard;
 mod export;
+mod guest_note;
 mod import;
 mod import_stage;
 mod workspace_import;
 pub(crate) use export::open_export;
 pub use export::{CheckpointArtifact, CheckpointExport};
+pub(crate) use guest_note::guest_of;
 pub(crate) use import::verify_import;
 pub use import_stage::{ImportRefusal, ImportStage};
 pub(crate) use workspace_import::import_cold_workspace;
 mod attestation;
 mod read;
+mod records;
+mod requested;
 mod restore;
 pub(super) mod retention;
 mod room;
 mod seal;
 mod stage;
 mod tenant;
+mod usage;
 pub(super) use attestation::{stamps_hold, vouch_head};
 pub(crate) use discard::{discard_checkpoint, finish_discards};
 use read::{read_bounded, read_published, read_staged};
+pub(crate) use records::kept_records;
+pub(crate) use requested::{admit_requested, settle_requested, take_back};
 pub(super) use restore::{RestoreArtifacts, refused, restore_artifacts};
 pub(super) use room::require_room;
 use stage::Stage;
 pub(crate) use stage::sweep_captures;
 pub(crate) use tenant::{record_tenants, tenant_of};
+pub(crate) use usage::kept_checkpoints;
 
 use std::{
     fs::{self, File, OpenOptions},
@@ -78,7 +86,7 @@ pub(super) fn perform(
     instance: &InstanceId,
     generation: &GenerationId,
     operation: &OperationId,
-    source: CheckpointSource,
+    (source, flush_millis): (CheckpointSource, Option<u32>),
     paused: bool,
 ) -> Result<CheckpointReceipt, CheckpointFailure> {
     let root = configured_root()?;
@@ -117,8 +125,9 @@ pub(super) fn perform(
             .then(|| stage.open(OVERLAY))
             .transpose()?,
         volume: source.has_volume.then(|| stage.open(VOLUME)).transpose()?,
+        flush_millis,
     };
-    let reported = held.checkpoint(job)?;
+    let (reported, guest) = held.checkpoint(job)?;
     let receipt = read_staged(
         &stage.path,
         instance,
@@ -128,6 +137,7 @@ pub(super) fn perform(
         volume_id,
     )?
     .receipt;
+    guest_note::keep(&stage.path, guest);
     stage.publish(&root, &published, &receipt)?;
     // Each sealed artifact is recorded with the digest capture already verified; none is read.
     let sealed = |digest: &String| {

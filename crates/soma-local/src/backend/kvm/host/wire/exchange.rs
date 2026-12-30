@@ -79,6 +79,11 @@ pub(in crate::backend::kvm::host) enum Call {
     Checkpoint {
         instance_id: InstanceId,
         operation_id: soma::OperationId,
+        /// How long the guest may take to write its files first. A host built before this field
+        /// ignores it and leaves no note beside the checkpoint, which is how the caller learns
+        /// that nothing was written.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        flush_millis: Option<u32>,
     },
     Inspect {
         instance_id: InstanceId,

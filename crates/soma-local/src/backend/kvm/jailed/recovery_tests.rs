@@ -12,8 +12,11 @@ use crate::backend::kvm::{
     prepared,
 };
 
-use super::{Anchors, Jailed, Launching};
+use super::{super::lifecycle::Force, Anchors, Jailed, Launching};
 
+const STOP: Force = Force::OnlyIfTheGuestWillNotLeave;
+
+const CHANGE_LATER: &[u8] = b"require('node:fs').writeFileSync('/root/restore-rehearsal', 'later')";
 const START: &[u8] = br"
 const fs = require('node:fs');
 const script = `
@@ -103,35 +106,29 @@ fn a_sealed_worker_recovers_a_published_checkpoint_after_reaping_the_source() {
     execute(&mut original, node, &[b"-e", START]);
     let before = execute(&mut original, node, &[b"-e", SAMPLE]);
     let mut held = Held::Jailed(Box::new(original));
+    let source = CheckpointSource {
+        instance_id: launching.instance_bytes,
+        candidate_id: launching.generation_bytes,
+        root_digest: Digest::from_bytes(*prepared.manifest.root.descriptor.digest.as_bytes()),
+        contract: MachineContract::require(prepared.manifest.machine_contract.version).unwrap(),
+        has_overlay: true,
+        has_volume: false,
+    };
     let receipt = checkpoint::perform(
         &mut held,
         &instance,
         &prepared.id,
         &checkpoint_id,
-        CheckpointSource {
-            instance_id: launching.instance_bytes,
-            candidate_id: launching.generation_bytes,
-            root_digest: Digest::from_bytes(*prepared.manifest.root.descriptor.digest.as_bytes()),
-            contract: MachineContract::require(prepared.manifest.machine_contract.version).unwrap(),
-            has_overlay: true,
-            has_volume: false,
-        },
+        (source, None),
         false,
     )
     .expect("publish checkpoint from the sealed worker");
     let Held::Jailed(mut original) = held else {
         unreachable!("the original is jailed")
     };
-    execute(
-        &mut original,
-        node,
-        &[
-            b"-e",
-            b"require('node:fs').writeFileSync('/root/restore-rehearsal', 'later')",
-        ],
-    );
+    execute(&mut original, node, &[b"-e", CHANGE_LATER]);
     let cleanup = original
-        .release(false, Some(&anchors))
+        .release(STOP, Some(&anchors))
         .expect("clean shutdown");
     assert_eq!(cleanup, soma::CleanupMethod::Graceful);
     assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
@@ -163,7 +160,7 @@ fn a_sealed_worker_recovers_a_published_checkpoint_after_reaping_the_source() {
     );
     assert_eq!(
         recovered
-            .release(false, Some(&anchors))
+            .release(STOP, Some(&anchors))
             .expect("reap recovered guest"),
         soma::CleanupMethod::Graceful
     );

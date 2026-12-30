@@ -167,6 +167,7 @@ impl Workload for CheckpointResidentProcess {
                         volume: None,
                     },
                 },
+                || {},
             )
             .map_err(|error| format!("checkpoint: {error}"))?;
             let mut encoded = Vec::new();

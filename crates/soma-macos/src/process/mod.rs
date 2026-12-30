@@ -12,6 +12,7 @@ pub(crate) struct ProcessInvocation {
     arguments: Vec<OsString>,
     timeout: Duration,
     output_limit: usize,
+    interruptible: bool,
 }
 
 impl ProcessInvocation {
@@ -26,7 +27,18 @@ impl ProcessInvocation {
             arguments,
             timeout,
             output_limit,
+            interruptible: false,
         }
+    }
+
+    /// An interrupt of the caller ends it as well, where every other one finishes.
+    pub(crate) const fn interruptible(mut self, interruptible: bool) -> Self {
+        self.interruptible = interruptible;
+        self
+    }
+
+    pub(crate) const fn is_interruptible(&self) -> bool {
+        self.interruptible
     }
 
     pub(crate) fn program(&self) -> &PathBuf {
@@ -43,6 +55,27 @@ impl ProcessInvocation {
 
     pub(crate) const fn output_limit(&self) -> usize {
         self.output_limit
+    }
+}
+
+/// How a caller that ends early on Ctrl-C tells the tools it runs, asked anew for each of them.
+///
+/// The default is a caller that does not: its tools share its fate at the terminal.
+#[derive(Clone, Copy, Debug)]
+pub struct Interrupt {
+    /// Whether tools are kept out of the terminal's own Ctrl-C, which would cut a creation or a
+    /// removal in half.
+    pub watched: fn() -> bool,
+    /// Whether the caller was asked to end.
+    pub raised: fn() -> bool,
+}
+
+impl Default for Interrupt {
+    fn default() -> Self {
+        Self {
+            watched: || false,
+            raised: || false,
+        }
     }
 }
 

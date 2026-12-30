@@ -177,7 +177,8 @@ if [[ "${SKIP_RECAPTURE}" == 0 ]]; then
     # The next command captures the entry, so it is accepted without a snapshot until then.
     on_build "cd ${BUILD_TREE}/step-a-src && SOMA_ALLOW_COLD_BOOT_ENTRY=1 SOMA_PREPARE_PERSISTENCE=1 SOMA_PREPARE_VCPUS=${SHAPE_VCPUS} SOMA_IMAGE_SOURCE=${IMAGE_SOURCE} scripts/prepare-generation.sh ${REFERENCE} /srv/soma/stepa-prepared ${FS_TOOLS} ${SHAPE_MIB} ${SHAPE_DISK}" \
         || die "the recapture failed; the tool's output above is the reason"
-    on_build "cd ${BUILD_TREE}/step-a-src && ./target/release/examples/capture_snapshot /srv/soma/stepa-prepared/ref-\$(printf %s '${REFERENCE}' | sha256sum | cut -d' ' -f1) ${SHAPE_MIB}" \
+    # The build host runs no sandboxes and has no jail for the capture.
+    on_build "cd ${BUILD_TREE}/step-a-src && SOMA_CAPTURE_JAIL=0 ./target/release/examples/capture_snapshot /srv/soma/stepa-prepared/ref-\$(printf %s '${REFERENCE}' | sha256sum | cut -d' ' -f1) ${SHAPE_MIB}" \
         || die "the capture failed; a Generation with no snapshot refuses to launch"
     say "recaptured and captured"
 fi

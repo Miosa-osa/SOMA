@@ -262,7 +262,7 @@ fn a_volume_launch_carries_the_certified_capacity_and_ordinary_launch_stays_unch
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
-fn checkpoint_disk_flags_preserve_legacy_requests_and_round_trip_a_volume() {
+fn a_checkpoint_states_its_disks_and_the_time_to_write_files() {
     const WIRE_OVERLAY: u8 = 1;
     const WIRE_OVERLAY_AND_VOLUME: u8 = 3;
     let source = crate::sandbox::CheckpointSource {
@@ -283,12 +283,14 @@ fn checkpoint_disk_flags_preserve_legacy_requests_and_round_trip_a_volume() {
             WIRE_OVERLAY_AND_VOLUME,
         ),
     ] {
-        let request = Request::Checkpoint(source);
-        let encoded = request.encode();
-        assert_eq!(
-            encoded.split_whitespace().last(),
-            Some(flags.to_string().as_str())
-        );
-        assert_eq!(Request::decode(&encoded), Ok(request));
+        for (flush_millis, stated) in [(None, "-"), (Some(30_000), "30000")] {
+            let request = Request::Checkpoint(source, flush_millis);
+            let encoded = request.encode();
+            assert!(
+                encoded.ends_with(&format!(" {flags} {stated}")),
+                "{encoded}"
+            );
+            assert_eq!(Request::decode(&encoded), Ok(request));
+        }
     }
 }

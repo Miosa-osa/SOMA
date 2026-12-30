@@ -11,7 +11,7 @@ use std::{
 
 use crate::{ExecutionStatus, ProcessFailureKind};
 
-use super::{ProcessInvocation, ProcessOutput, ProcessRunner};
+use super::{Interrupt, ProcessInvocation, ProcessOutput, ProcessRunner};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(2);
 
@@ -19,18 +19,24 @@ const POLL_INTERVAL: Duration = Duration::from_millis(2);
 const DRAIN: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct SystemProcessRunner;
+pub(crate) struct SystemProcessRunner {
+    pub(crate) interrupt: Interrupt,
+}
 
 impl ProcessRunner for SystemProcessRunner {
     fn run(&self, invocation: &ProcessInvocation) -> Result<ProcessOutput, ProcessFailureKind> {
         let started = Instant::now();
-        let mut child = Command::new(invocation.program())
+        let mut command = Command::new(invocation.program());
+        command
             .args(invocation.arguments())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|error| map_spawn_error(&error))?;
+            .stderr(Stdio::piped());
+        #[cfg(unix)]
+        if (self.interrupt.watched)() {
+            std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        }
+        let mut child = command.spawn().map_err(|error| map_spawn_error(&error))?;
 
         let stdout = take_stdout(&mut child)?;
         let stderr = take_stderr(&mut child)?;
@@ -46,6 +52,10 @@ impl ProcessRunner for SystemProcessRunner {
             if budget.exceeded.load(Ordering::Acquire) {
                 terminate(&mut child)?;
                 break ExecutionStatus::OutputLimitExceeded;
+            }
+            if invocation.is_interruptible() && (self.interrupt.raised)() {
+                terminate(&mut child)?;
+                break ExecutionStatus::Signaled;
             }
             if started.elapsed() >= invocation.timeout() {
                 terminate(&mut child)?;

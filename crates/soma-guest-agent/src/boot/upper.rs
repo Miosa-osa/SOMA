@@ -48,6 +48,8 @@ pub(super) fn compose() -> Result<(), BootFailure> {
         step: BootStep::UpperMount,
         errno: errno.0,
     })?;
+    // Before the composed root hides this path.
+    crate::hold::HEAD.mounted(UPPER_MOUNT);
     prepare_upper_directories()?;
     fs::create_dir_all(ROOT_MOUNT).map_err(|error| failure(BootStep::Overlay, &error))?;
     mounts::mount(

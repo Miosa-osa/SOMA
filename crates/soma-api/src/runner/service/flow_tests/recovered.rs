@@ -9,7 +9,7 @@ use super::{Engine, TENANT, body_of, call, created_id, runner};
 use crate::runner::ids::SandboxId;
 
 /// Lists `id` on the host as a sandbox `TENANT` created, as the state store does after a restart.
-fn list_on_host(engine: &Engine, id: &SandboxId) {
+pub(in crate::runner::service) fn list_on_host(engine: &Engine, id: &SandboxId) {
     engine
         .listed
         .lock()

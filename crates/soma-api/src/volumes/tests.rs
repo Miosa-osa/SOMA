@@ -134,6 +134,14 @@ fn a_reply_renders_the_report_the_control_plane_reads() {
     assert!(fsck.repaired);
     assert_eq!(fsck.tool, "e2fsck");
 
+    let read = Reply::VolumeInspected {
+        volume: HostVolume::from_hex(&body.volume_id).expect("hex"),
+        state: 1,
+        size_class_gib: 40,
+    };
+    let read = report_for(VolumeOperation::Read, &body, &read).expect("renders");
+    assert_eq!(read.size_class_gib, Some(40), "the volume's own size");
+
     let refused = Reply::Failed(failure_code_of(FailureCode::VolumeBusy));
     assert_eq!(
         report_for(VolumeOperation::Detach, &body, &refused).unwrap_err(),
