@@ -156,8 +156,8 @@ impl ChildFailure {
         let tag = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
         let errno = i32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
         let detail = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
-        // Descriptor sub-tags 1 to 4 and the thread-sync tag carry no errno in that word.
-        let carries_errno = !matches!(tag, 31..=34 | 41..=44 | 52);
+        // Descriptor sub-tags 1 to 4, 7, and the thread-sync tag carry no errno in that word.
+        let carries_errno = !matches!(tag, 31..=34 | 37 | 41..=44 | 47 | 52);
         let step = match tag {
             0 => ChildStep::DeathSignal,
             1 => ChildStep::LauncherGone,
@@ -166,8 +166,8 @@ impl ChildFailure {
             4 => ChildStep::Dumpable,
             10..=14 => ChildStep::Rlimit(RLIMITS[usize::try_from(tag - 10).ok()?]),
             20..=26 => ChildStep::Root(ROOT_STEPS[usize::try_from(tag - 20).ok()?]),
-            30..=36 => ChildStep::Seal(decode_descriptor(tag - 30, errno, detail)?),
-            40..=46 => ChildStep::Verify(decode_descriptor(tag - 40, errno, detail)?),
+            30..=37 => ChildStep::Seal(decode_descriptor(tag - 30, errno, detail)?),
+            40..=47 => ChildStep::Verify(decode_descriptor(tag - 40, errno, detail)?),
             50 => ChildStep::Seccomp(SeccompError::NoNewPrivs(errno)),
             51 => ChildStep::Seccomp(SeccompError::Install(errno)),
             52 => ChildStep::Seccomp(SeccompError::ThreadSyncFailed(i64::from(detail))),
@@ -207,6 +207,7 @@ mod tests {
             ChildStep::Root(RootStep::PivotRoot),
             ChildStep::Seal(DescriptorError::Dup { slot: 7, errno: 9 }),
             ChildStep::Seal(DescriptorError::CloseRange(22)),
+            ChildStep::Seal(DescriptorError::InvalidSize { slot: 9 }),
             ChildStep::Verify(DescriptorError::Missing { slot: 3, errno: 9 }),
             ChildStep::Verify(DescriptorError::Kind {
                 slot: 4,
