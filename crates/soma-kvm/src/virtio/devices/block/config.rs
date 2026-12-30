@@ -5,6 +5,54 @@
 
 use std::fmt;
 
+use super::{TransferShape, VIRTIO_BLK_F_BLK_SIZE, VIRTIO_BLK_F_FLUSH, VIRTIO_BLK_F_RO};
+use crate::virtio::device::VIRTIO_F_VERSION_1;
+
+/// Placeholder capacity (in bytes) of an unattached extra data-volume slot (`4 KiB`, 8 sectors).
+pub const EXTRA_VOLUME_PLACEHOLDER_BYTES: u64 = 4096;
+
+/// Which block device role this model plays.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BlockRole {
+    /// Slot 0: read-only EROFS root.
+    ImmutableRoot,
+    /// Slot 1: private writable ext4 overlay.
+    PrivateOverlay,
+    /// Slot 6: the durable data volume of ADR 0053 Step A, writable but not ephemeral.
+    DurableVolume,
+    /// Slots 7 through 10: dynamic account data volumes with live capacity refresh.
+    ExtraVolume,
+}
+
+impl BlockRole {
+    /// Exact feature allowlist for the role, under a device of the given transfer shape.
+    #[must_use]
+    pub const fn features(self, transfer: TransferShape) -> u64 {
+        let role = match self {
+            Self::ImmutableRoot => VIRTIO_F_VERSION_1 | VIRTIO_BLK_F_RO | VIRTIO_BLK_F_BLK_SIZE,
+            Self::PrivateOverlay | Self::DurableVolume | Self::ExtraVolume => {
+                VIRTIO_F_VERSION_1 | VIRTIO_BLK_F_BLK_SIZE | VIRTIO_BLK_F_FLUSH
+            }
+        };
+        role | transfer.features()
+    }
+
+    pub(super) const fn read_only(self) -> bool {
+        matches!(self, Self::ImmutableRoot)
+    }
+}
+
+/// Saturating counters; never guest bytes.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct BlockCounters {
+    pub ok: u32,
+    pub io_error: u32,
+    /// The writes and flushes among `io_error`, each of which may have cost the guest data.
+    pub lost_writes: u32,
+    pub unsupported: u32,
+    pub malformed: u32,
+}
+
 /// Why a block device could not be constructed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BlockConfigError {

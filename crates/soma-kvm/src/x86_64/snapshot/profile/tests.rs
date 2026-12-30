@@ -75,3 +75,41 @@ fn version_seven_enables_net_offloads_without_changing_legacy_contracts() {
         machine_contract(MachineContract::V7, DeviceSet::FULL)
     );
 }
+
+#[test]
+fn extra_volumes_preserve_six_and_seven_slot_contracts_and_add_slot_expectations() {
+    let seven = DeviceSet::FULL_WITH_MEM.with_volume(true);
+    assert_eq!(
+        device_contract(seven, MachineContract::V3),
+        device_contract(seven.with_extra_volumes(0), MachineContract::V3)
+    );
+    assert_eq!(
+        machine_contract(MachineContract::V3, seven),
+        machine_contract(MachineContract::V3, seven.with_extra_volumes(0))
+    );
+
+    let eleven = seven.with_extra_volumes(4);
+    assert_ne!(
+        device_contract(seven, MachineContract::V3),
+        device_contract(eleven, MachineContract::V3)
+    );
+    assert_ne!(
+        machine_contract(MachineContract::V3, seven),
+        machine_contract(MachineContract::V3, eleven)
+    );
+
+    for (slot, kind) in [
+        (Slot::ExtraVolume0, DeviceKind::ExtraVolume0),
+        (Slot::ExtraVolume1, DeviceKind::ExtraVolume1),
+        (Slot::ExtraVolume2, DeviceKind::ExtraVolume2),
+        (Slot::ExtraVolume3, DeviceKind::ExtraVolume3),
+    ] {
+        let exp = expectation(slot, MachineContract::V3);
+        assert_eq!(exp.kind, kind);
+        assert_eq!(
+            exp.negotiated_features,
+            BlockRole::ExtraVolume.features(TransferShape::Declared)
+        );
+        assert_eq!(exp.queue_limits[0], BLOCK_QUEUE_MAX[0]);
+    }
+}

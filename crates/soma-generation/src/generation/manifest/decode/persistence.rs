@@ -3,7 +3,9 @@
 //! It lives here rather than in the decoder proper so that file stays inside the source budget;
 //! the group is an ordinary part of the manifest and the reader is the same reader.
 
-use super::super::{MAX_PERSISTENCE_PATHS, PersistenceBinding, is_volume_class};
+use super::super::{
+    MAX_EXTRA_VOLUME_SLOTS, MAX_PERSISTENCE_PATHS, PersistenceBinding, is_volume_class,
+};
 use super::{Decoder, invalid};
 use crate::generation::error::CompileError;
 
@@ -35,5 +37,17 @@ impl Decoder<'_> {
             paths,
             size_class_gib,
         })
+    }
+
+    pub(super) fn extra_volume_slots(
+        &mut self,
+        persistence_enabled: bool,
+    ) -> Result<u8, CompileError> {
+        self.tag(18)?;
+        let slots = self.u8()?;
+        if !persistence_enabled || slots == 0 || slots > MAX_EXTRA_VOLUME_SLOTS {
+            return Err(invalid());
+        }
+        Ok(slots)
     }
 }

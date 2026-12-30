@@ -148,6 +148,9 @@ fn capture_paused(
     let has_mounted_volume = bus
         .volume()
         .is_some_and(|volume| !volume.device().is_placeholder());
+    if bus.any_extra_volume_attached() {
+        return Err(SnapshotError::VolumeNotPlaceholder);
+    }
     if bus.volume().is_some() != has_mounted_volume
         || has_mounted_volume != request.targets.volume.is_some()
         || bus.overlay().is_some() != request.targets.overlay.is_some()
@@ -244,6 +247,7 @@ fn capture_devices(
             let digest = match slot {
                 Slot::Root => request.root_digest,
                 Slot::Volume => volume,
+                slot if slot.is_extra_volume() => device::extra_volume_placeholder_digest(),
                 _ => overlay,
             };
             let specific = device::specific(bus, slot, digest)

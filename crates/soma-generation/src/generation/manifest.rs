@@ -19,8 +19,8 @@ pub use decode::{decode_candidate, decode_manifest};
 pub use encode::{encode_candidate, encode_manifest};
 pub(crate) use persistence::MAX_PERSISTENCE_PATHS;
 pub use persistence::{
-    DEFAULT_VOLUME_CLASS_GIB, PersistenceBinding, STEP_A_PERSISTENCE_PATHS, VOLUME_CLASSES_GIB,
-    is_volume_class,
+    DEFAULT_VOLUME_CLASS_GIB, MAX_EXTRA_VOLUME_SLOTS, PersistenceBinding, STEP_A_PERSISTENCE_PATHS,
+    VOLUME_CLASSES_GIB, is_volume_class,
 };
 
 /// The `SOMAGEN` manifest schema version produced and accepted by this module.
@@ -233,18 +233,20 @@ pub struct GenerationManifest {
     pub template: TemplateBinding,
     /// Group 17: the durable data volume, written from compiler policy 4.
     pub persistence: PersistenceBinding,
+    /// Group 18: optional count of extra dynamic data-volume slots (`0..=4`), written only when
+    /// non-zero so manifests without extra slots keep identical bytes and digests.
+    pub extra_volume_slots: u8,
 }
 
 impl GenerationManifest {
     /// The optional devices this Generation's machine has.
-    ///
-    /// Both come from what the Template declared rather than from a separate field: writable
-    /// storage of zero bytes is a machine with no overlay, and the fail-closed isolated network
-    /// policy is a machine with no network device rather than one whose link is held down. The
-    /// same derivation runs at compile, capture, and launch, so a Generation cannot be built as
-    /// one machine and launched as another.
     #[must_use]
     pub fn device_set(&self) -> DeviceSet {
+        let extra = if self.persistence.enabled {
+            self.extra_volume_slots.min(MAX_EXTRA_VOLUME_SLOTS)
+        } else {
+            0
+        };
         DeviceSet::new(
             self.template.writable_storage_bytes > 0,
             self.template.network_policy_class != NetworkPolicyClass::Isolated,
@@ -253,15 +255,11 @@ impl GenerationManifest {
             soma_kvm::MachineContract::from_version(self.machine_contract.version)
                 .is_some_and(soma_kvm::MachineContract::has_memory_device),
         )
-        // The volume follows the persistence binding, which only policy 4 can set, so this is
-        // false for every Generation compiled before Step A and its device set does not move.
         .with_volume(self.persistence.enabled)
+        .with_extra_volumes(extra)
     }
 
     /// The persistent path set this Generation declares, or an empty slice when it declares none.
-    ///
-    /// The `vdc` device the volume is bound to is declared when this slice is non-empty, so the
-    /// control plane scopes `filesystem.persist` to exactly these paths rather than to the disk.
     #[must_use]
     pub fn persistence_paths(&self) -> &[String] {
         if self.persistence.enabled {

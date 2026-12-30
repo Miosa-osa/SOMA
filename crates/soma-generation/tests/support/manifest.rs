@@ -104,5 +104,6 @@ pub fn sample() -> GenerationManifest {
             ttl_seconds: 600,
         },
         persistence: PersistenceBinding::default(),
+        extra_volume_slots: 0,
     }
 }

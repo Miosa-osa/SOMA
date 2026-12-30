@@ -230,6 +230,7 @@ fn base_manifest(
             ttl_seconds: 3600,
         },
         persistence: PersistenceBinding::default(),
+        extra_volume_slots: 0,
     };
     let devices = manifest.device_set();
     manifest.device_contract = contracts::device_contract_v1(devices);

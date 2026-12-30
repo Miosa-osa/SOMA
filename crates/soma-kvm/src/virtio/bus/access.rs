@@ -23,6 +23,8 @@ pub enum BusConfigError {
         slot: Slot,
         error: TransportConfigError,
     },
+    /// Extra volume slots require the durable volume slot and must be populated contiguously.
+    ExtraVolumeLayout,
 }
 
 impl fmt::Display for BusConfigError {

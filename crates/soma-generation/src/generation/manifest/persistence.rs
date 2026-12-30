@@ -6,6 +6,10 @@
 /// The largest number of persistent paths one manifest may declare.
 pub(crate) const MAX_PERSISTENCE_PATHS: usize = 4;
 
+/// Maximum number of extra dynamic data-volume slots (`7..=10`, `/dev/vdd..vdg`) a manifest may
+/// declare in Group 18.
+pub const MAX_EXTRA_VOLUME_SLOTS: u8 = 4;
+
 /// The disk classes a Step A durable volume may be created at, in GiB.
 ///
 /// The class is the volume device's capacity, so it is fixed by the Generation that declares the

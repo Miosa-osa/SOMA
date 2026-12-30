@@ -22,6 +22,11 @@ use crate::virtio::{
 
 use super::{error::SnapshotError, profile};
 
+/// Deterministic non-zero image digest bound to every unattached 4 KiB extra-volume placeholder.
+pub(super) fn extra_volume_placeholder_digest() -> Digest {
+    Digest::of(b"SOMA-extra-volume-placeholder-v1\0")
+}
+
 /// The manifest section a device slot occupies.
 ///
 /// The mapping is by slot rather than by position in the captured list, so a manifest that
@@ -53,6 +58,14 @@ pub(super) fn specific(bus: &MmioBus, slot: Slot, image: Digest) -> Option<Devic
             block_size: bus.volume()?.device().blk_size(),
             image_digest: image,
         }),
+        Slot::ExtraVolume0 | Slot::ExtraVolume1 | Slot::ExtraVolume2 | Slot::ExtraVolume3 => {
+            let device = bus.extra_volume(slot.extra_volume_index()?)?.device();
+            DeviceSpecific::Block(CanonicalBlock {
+                capacity_sectors: device.capacity_sectors(),
+                block_size: device.blk_size(),
+                image_digest: image,
+            })
+        }
         Slot::Net => DeviceSpecific::Net {
             mac: bus.net()?.device().mac(),
             link_up: bus.net()?.device().link_up(),
@@ -193,6 +206,23 @@ pub(super) fn fresh_record(
         }
         (DeviceKind::VolumeBlock, DeviceSpecific::Block(block)) => {
             let device = devices.volume.as_ref().ok_or_else(mismatch)?;
+            if !device.is_placeholder()
+                || device.capacity_sectors() != block.capacity_sectors
+                || device.blk_size() != block.block_size
+            {
+                return Err(mismatch());
+            }
+            device.snapshot_state()
+        }
+        (
+            DeviceKind::ExtraVolume0
+            | DeviceKind::ExtraVolume1
+            | DeviceKind::ExtraVolume2
+            | DeviceKind::ExtraVolume3,
+            DeviceSpecific::Block(block),
+        ) => {
+            let index = usize::from(slot.extra_volume_index().ok_or_else(mismatch)?);
+            let device = devices.extra_volumes[index].as_ref().ok_or_else(mismatch)?;
             if !device.is_placeholder()
                 || device.capacity_sectors() != block.capacity_sectors
                 || device.blk_size() != block.block_size

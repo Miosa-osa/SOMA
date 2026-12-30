@@ -26,6 +26,8 @@ pub(crate) const GENERATION_UPPER: &str = "soma.upper=/dev/vdb";
 pub(crate) const GENERATION_NET: &str = "soma.net=eth0";
 /// The declaration naming the durable data volume, for a Generation that carries one.
 pub(crate) const GENERATION_VOLUME: &str = "soma.volume=/dev/vdc";
+/// The kernel argument prefix naming the number of extra dynamic data-volume slots (`1..=4`).
+pub(crate) const GENERATION_EXTRA_VOLUMES: &str = "soma.extra_volumes";
 /// The kernel argument that carries the challenge nonce to the guest.
 ///
 /// Gated with the machine tree that composes diagnostic boots: on client
@@ -101,6 +103,12 @@ pub fn compose_generation_for(devices: DeviceSet, contract: MachineContract) -> 
     if devices.volume() {
         arguments.push(GENERATION_VOLUME.to_owned());
     }
+    if devices.extra_volumes() > 0 {
+        arguments.push(format!(
+            "{GENERATION_EXTRA_VOLUMES}={}",
+            devices.extra_volumes()
+        ));
+    }
     arguments.join(" ")
 }
 
@@ -170,6 +178,43 @@ mod tests {
         assert!(line.contains(" virtio_mmio.device=4K@0xd0000000:5:0 "));
         assert!(line.contains(" virtio_mmio.device=4K@0xd0003000:8:3 "));
         assert!(line.ends_with(" rdinit=/init soma.lower=/dev/vda"));
+    }
+
+    #[test]
+    fn extra_volumes_zero_keeps_six_and_seven_slot_lines_unchanged() {
+        for devices in [
+            DeviceSet::FULL,
+            DeviceSet::FULL_WITH_MEM,
+            DeviceSet::FULL_WITH_MEM.with_volume(true),
+        ] {
+            let base = compose_generation_for(devices, MachineContract::V3);
+            let explicit_zero =
+                compose_generation_for(devices.with_extra_volumes(0), MachineContract::V3);
+            assert_eq!(base, explicit_zero);
+            assert!(!base.contains("soma.extra_volumes="));
+            assert!(!base.contains("0xd0007000"));
+        }
+    }
+
+    #[test]
+    fn extra_volumes_emit_mmio_slots_and_kernel_count_only_when_nonzero() {
+        let with_four = DeviceSet::FULL_WITH_MEM.with_extra_volumes(4);
+        let line = compose_generation_for(with_four, MachineContract::V3);
+        assert!(line.contains("virtio_mmio.device=4K@0xd0006000:11:6"));
+        assert!(line.contains("virtio_mmio.device=4K@0xd0007000:12:7"));
+        assert!(line.contains("virtio_mmio.device=4K@0xd0008000:13:8"));
+        assert!(line.contains("virtio_mmio.device=4K@0xd0009000:14:9"));
+        assert!(line.contains("virtio_mmio.device=4K@0xd000a000:15:10"));
+        assert!(line.ends_with(
+            " rdinit=/init soma.lower=/dev/vda soma.upper=/dev/vdb soma.net=eth0 soma.volume=/dev/vdc soma.extra_volumes=4"
+        ));
+
+        let with_two = DeviceSet::FULL.with_extra_volumes(2);
+        let two_line = compose_generation_for(with_two, MachineContract::V3);
+        assert!(two_line.contains("4K@0xd0007000:12:7"));
+        assert!(two_line.contains("4K@0xd0008000:13:8"));
+        assert!(!two_line.contains("0xd0009000"));
+        assert!(two_line.ends_with("soma.volume=/dev/vdc soma.extra_volumes=2"));
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

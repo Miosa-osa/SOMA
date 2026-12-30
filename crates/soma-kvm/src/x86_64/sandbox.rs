@@ -9,6 +9,7 @@
 mod access;
 mod config;
 pub(in crate::x86_64) mod evidence;
+mod extra_volume;
 mod launch;
 mod memory;
 mod network;

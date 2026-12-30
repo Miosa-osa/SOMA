@@ -43,6 +43,54 @@ fn rejected(reason: Incompatibility, mutate: impl FnOnce(&mut GenerationManifest
 }
 
 #[test]
+fn extra_volume_slots_verify_against_matching_profile_and_reject_invalid_combinations() {
+    let mut v4_profile = CompilerProfile::v4().with_extra_volume_slots(4);
+    v4_profile.overlay_capacities = vec![256 * MIB, 1024 * MIB];
+
+    let mut manifest = fixture::profile_v4();
+    manifest.extra_volume_slots = 4;
+    let devices = manifest.device_set();
+    manifest.command_line = contracts::kernel_command_line_for(devices, 3).expect("v3 line");
+    manifest.device_contract = contracts::device_contract_v1(devices);
+    assert_eq!(
+        require_profile(&manifest, &v4_profile).map_err(|error| error.incompatibility()),
+        Ok(())
+    );
+
+    // Out-of-range extra_volume_slots is rejected with ExtraVolumeSlots.
+    let mut too_many = manifest.clone();
+    too_many.extra_volume_slots = 5;
+    assert_eq!(
+        require_profile(&too_many, &v4_profile)
+            .expect_err("must reject > 4")
+            .incompatibility(),
+        Some(Incompatibility::ExtraVolumeSlots)
+    );
+
+    // Extra slots without persistence enabled is rejected with ExtraVolumeSlots.
+    let mut no_volume = manifest.clone();
+    no_volume.persistence = crate::generation::manifest::PersistenceBinding::default();
+    assert_eq!(
+        require_profile(&no_volume, &v4_profile)
+            .expect_err("must reject without persistence")
+            .incompatibility(),
+        Some(Incompatibility::ExtraVolumeSlots)
+    );
+
+    // Extra slots on a pre-v4 profile is rejected with ExtraVolumeSlots.
+    let mut v3_profile = CompilerProfile::v3();
+    v3_profile.overlay_capacities = vec![256 * MIB, 1024 * MIB];
+    let mut v3_manifest = fixture::profile_v3();
+    v3_manifest.extra_volume_slots = 1;
+    assert_eq!(
+        require_profile(&v3_manifest, &v3_profile)
+            .expect_err("must reject policy < 4")
+            .incompatibility(),
+        Some(Incompatibility::ExtraVolumeSlots)
+    );
+}
+
+#[test]
 fn the_profile_v1_fixture_is_accepted_unchanged() {
     accepted(&fixture::profile_v1());
 }

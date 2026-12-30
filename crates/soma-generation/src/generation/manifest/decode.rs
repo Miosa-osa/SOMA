@@ -60,13 +60,7 @@ fn decode_with(bytes: &[u8], magic: [u8; 8]) -> Result<GenerationManifest, Compi
     };
     let root = decoder.root()?;
     let overlay = decoder.overlay()?;
-    decoder.tag(6)?;
-    let kernel = KernelBinding {
-        descriptor: decoder.descriptor(ArtifactRole::Kernel)?,
-        elf_pvh_contract_version: decoder.u16()?,
-        config_digest: decoder.digest()?,
-        cpu_architecture: decoder.short_string()?,
-    };
+    let kernel = decoder.kernel()?;
     decoder.tag(7)?;
     let initramfs = InitramfsBinding {
         descriptor: decoder.descriptor(ArtifactRole::Initramfs)?,
@@ -84,18 +78,7 @@ fn decode_with(bytes: &[u8], magic: [u8; 8]) -> Result<GenerationManifest, Compi
     let machine_contract = decoder.contract(10)?;
     let device_contract = decoder.contract(11)?;
     let cpu_template = decoder.contract(12)?;
-    decoder.tag(13)?;
-    let shape = MachineShapeBinding {
-        memory_bytes: decoder.u64()?,
-        vcpu_count: decoder.u16()?,
-        memory_slot_layout_version: decoder.u16()?,
-        launch_page_layout_version: decoder.u16()?,
-        hotplug_bytes: if compiler_policy_version >= 3 {
-            decoder.u64()?
-        } else {
-            0
-        },
-    };
+    let shape = decoder.shape(compiler_policy_version)?;
     let snapshot = decoder.snapshot()?;
     decoder.tag(15)?;
     let repair = RepairBinding {
@@ -109,6 +92,12 @@ fn decode_with(bytes: &[u8], magic: [u8; 8]) -> Result<GenerationManifest, Compi
         decoder.persistence()?
     } else {
         PersistenceBinding::default()
+    };
+    // Group 18 is an optional trailing group (policy >= 4, persistence enabled, count 1..=4).
+    let extra_volume_slots = if compiler_policy_version >= 4 && decoder.offset < bytes.len() {
+        decoder.extra_volume_slots(persistence.enabled)?
+    } else {
+        0
     };
     if decoder.offset != bytes.len() {
         return Err(invalid());
@@ -131,6 +120,7 @@ fn decode_with(bytes: &[u8], magic: [u8; 8]) -> Result<GenerationManifest, Compi
         repair,
         template,
         persistence,
+        extra_volume_slots,
     })
 }
 
@@ -203,6 +193,27 @@ impl Decoder<'_> {
             minimum_capacity,
             maximum_capacity,
             templates,
+        })
+    }
+
+    fn kernel(&mut self) -> Result<KernelBinding, CompileError> {
+        self.tag(6)?;
+        Ok(KernelBinding {
+            descriptor: self.descriptor(ArtifactRole::Kernel)?,
+            elf_pvh_contract_version: self.u16()?,
+            config_digest: self.digest()?,
+            cpu_architecture: self.short_string()?,
+        })
+    }
+
+    fn shape(&mut self, policy_version: u16) -> Result<MachineShapeBinding, CompileError> {
+        self.tag(13)?;
+        Ok(MachineShapeBinding {
+            memory_bytes: self.u64()?,
+            vcpu_count: self.u16()?,
+            memory_slot_layout_version: self.u16()?,
+            launch_page_layout_version: self.u16()?,
+            hotplug_bytes: if policy_version >= 3 { self.u64()? } else { 0 },
         })
     }
 

@@ -67,6 +67,11 @@ pub struct CompilerProfile {
     /// Only the policy that writes manifest group 17 sets it; every earlier profile leaves it
     /// disabled, so every Generation those profiles build is byte for byte the one it was.
     pub persistence: PersistenceBinding,
+    /// Number of extra dynamic data-volume slots (`0..=4`) declared in manifest group 18.
+    ///
+    /// Zero by default so existing profiles build bit-identical Generations. Non-zero counts
+    /// require compiler policy 4 or above with `persistence.enabled == true`.
+    pub extra_volume_slots: u8,
 }
 
 /// Directories holding the pinned external tools.

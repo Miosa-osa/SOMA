@@ -185,3 +185,43 @@ fn version_3_admits_the_forty_gigabyte_class_and_older_profiles_do_not() {
     );
     assert!(CompilerProfile::v3().validate().is_ok());
 }
+
+#[test]
+fn extra_volume_slots_on_compiler_profile_require_persistence_and_stay_within_four() {
+    for slots in 0..=4_u8 {
+        assert!(
+            CompilerProfile::v4()
+                .with_extra_volume_slots(slots)
+                .validate()
+                .is_ok(),
+            "v4 with {slots} extra slots"
+        );
+        assert!(
+            CompilerProfile::v9()
+                .with_persistence()
+                .with_extra_volume_slots(slots)
+                .validate()
+                .is_ok(),
+            "v9 persistent with {slots} extra slots"
+        );
+    }
+    assert!(
+        CompilerProfile::v4()
+            .with_extra_volume_slots(5)
+            .validate()
+            .is_err()
+    );
+    assert!(
+        CompilerProfile::v3()
+            .with_extra_volume_slots(1)
+            .validate()
+            .is_err()
+    );
+    assert!(
+        CompilerProfile::v9()
+            .with_extra_volume_slots(1)
+            .validate()
+            .is_err(),
+        "non-persistent policy 9 cannot declare extra volume slots"
+    );
+}

@@ -78,8 +78,8 @@ struct Args {
     vcpus: u16,
     memory_mib: u64,
     storage_mib: u64,
-    /// Whether this Generation declares a network device for a leased egress bundle.
     network: bool,
+    extra_volumes: u8,
 }
 
 /// The shape and compiler profile this invocation builds.
@@ -137,6 +137,7 @@ fn shape(args: &Args) -> Result<(MachineShape, CompilerProfile), Box<dyn Error>>
         profile
     };
     let profile = with_volume_class(profile, volume_class_requested()?)?;
+    let profile = args::with_extra_volumes(profile, args.extra_volumes)?;
     Ok((shape, profile))
 }
 

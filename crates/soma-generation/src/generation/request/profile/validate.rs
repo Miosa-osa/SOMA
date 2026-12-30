@@ -63,11 +63,16 @@ impl CompilerProfile {
                 .iter()
                 .all(|capacity| *capacity >= 64 * MIB && capacity.is_multiple_of(4 * MIB));
         let limits_declared = ProfileLimits::for_version(self.policy_version).is_some();
+        let extra_volumes_valid = self.extra_volume_slots
+            <= crate::generation::manifest::MAX_EXTRA_VOLUME_SLOTS
+            && (self.extra_volume_slots == 0
+                || (self.policy_version >= PERSISTENCE_POLICY_VERSION && self.persistence.enabled));
         if zero
             || !limits_declared
             || !self.machine_is_policy()
             || !self.hotplug_valid()
             || !capacities_valid
+            || !extra_volumes_valid
             || self.guest_agent_provenance.len() > 256
         {
             return Err(CompileError::new(

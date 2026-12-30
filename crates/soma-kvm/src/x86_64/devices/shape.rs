@@ -9,14 +9,17 @@ use std::fs::File;
 use super::super::error::{MachineError, MachineErrorKind, Phase};
 use crate::contract::MachineContract;
 use crate::virtio::{
-    BLOCK_SERIAL_LEN, BlockDevice, BlockRole, FileBackend, NetOffloads, TransferShape,
+    BLOCK_SERIAL_LEN, BlockDevice, BlockRole, EXTRA_VOLUME_SLOT_COUNT, FileBackend, NetOffloads,
+    TransferShape,
 };
 
-/// Logical block size reported by both block devices; equal to the EROFS and ext4 block size.
+/// Logical block size reported by block devices; equal to the EROFS and ext4 block size.
 pub const BLOCK_SIZE: u32 = 4096;
 pub(super) const ROOT_SERIAL: &[u8] = b"soma-root";
 pub(super) const OVERLAY_SERIAL: &[u8] = b"soma-overlay";
 pub(super) const VOLUME_SERIAL: &[u8] = b"soma-volume";
+pub(super) const EXTRA_VOLUME_SERIALS: [&[u8]; EXTRA_VOLUME_SLOT_COUNT] =
+    [b"soma-vol-0", b"soma-vol-1", b"soma-vol-2", b"soma-vol-3"];
 
 /// The transfer shape the block devices of a machine contract advertise.
 ///

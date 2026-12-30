@@ -92,6 +92,7 @@ impl CompilerProfile {
             // Every profile before the persistence policy builds a Generation with no durable
             // volume, which is what makes those Generations byte for byte the ones they were.
             persistence: PersistenceBinding::default(),
+            extra_volume_slots: 0,
         }
     }
 
@@ -228,6 +229,16 @@ impl CompilerProfile {
     #[must_use]
     pub const fn with_hotplug_bytes(mut self, hotplug_bytes: u64) -> Self {
         self.hotplug_bytes = hotplug_bytes;
+        self
+    }
+
+    /// This profile with `count` (`0..=4`) extra dynamic data-volume slots declared.
+    ///
+    /// Only a profile with compiler policy 4 or above and `persistence.enabled == true` admits a
+    /// non-zero count; `validate` refuses the rest.
+    #[must_use]
+    pub const fn with_extra_volume_slots(mut self, count: u8) -> Self {
+        self.extra_volume_slots = count;
         self
     }
 

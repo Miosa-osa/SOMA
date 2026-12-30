@@ -211,12 +211,16 @@ impl SandboxMachine {
     }
 }
 
-/// What the host's disk refused to take from the guest, for the private head and the volume.
+/// What the host's disk refused to take from the guest, for the private head and the volumes.
 pub(in crate::x86_64) fn lost_writes(bus: &MmioBus) -> (u32, u32) {
     let lost = |disk: Option<&MmioTransport<BlockDevice>>| {
         disk.map_or(0, |disk| disk.device().counters().lost_writes)
     };
-    (lost(bus.overlay()), lost(bus.volume()))
+    let mut volume_lost = lost(bus.volume());
+    for index in 0..u8::try_from(crate::virtio::EXTRA_VOLUME_SLOT_COUNT).unwrap_or(0) {
+        volume_lost = volume_lost.saturating_add(lost(bus.extra_volume(index)));
+    }
+    (lost(bus.overlay()), volume_lost)
 }
 
 /// The machine's outcome: the first failure any vCPU reported, or the first exit.
