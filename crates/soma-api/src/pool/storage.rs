@@ -178,4 +178,34 @@ impl<F: SandboxFacade> SandboxStorage for FacadeLease<F> {
     ) -> Result<crate::volumes::VolumeBinding, crate::volumes::VolumeFailure> {
         self.deref_mut().volume_binding(instance)
     }
+
+    fn attach_data_volume(
+        &mut self,
+        instance: &soma::InstanceId,
+        request: &soma_hostd::DataVolumeStageRequest,
+    ) -> Result<soma_local::ExtraVolumeSuccess, soma_local::ExtraVolumeFailure> {
+        self.deref_mut().attach_data_volume(instance, request)
+    }
+
+    fn detach_data_volume(
+        &mut self,
+        instance: &soma::InstanceId,
+        request: &soma_hostd::DataVolumeSlotRequest,
+    ) -> Result<soma_local::ExtraVolumeSuccess, soma_local::ExtraVolumeFailure> {
+        self.deref_mut().detach_data_volume(instance, request)
+    }
+
+    fn destroy_data_volume(
+        &mut self,
+        request: &soma_hostd::DataVolumeDestroyRequest,
+    ) -> Result<crate::volumes::VolumeReport, crate::volumes::VolumeFailure> {
+        self.deref_mut().destroy_data_volume(request)
+    }
+
+    fn data_volumes_for_instance(
+        &mut self,
+        instance: &str,
+    ) -> Result<Vec<soma_hostd::DataVolumeEntry>, crate::volumes::VolumeFailure> {
+        self.deref_mut().data_volumes_for_instance(instance)
+    }
 }
