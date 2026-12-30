@@ -91,7 +91,8 @@ fn declared_generation(
     if declared.mem() {
         machine = machine.with_hotplug(HotplugBytes::new(hotplug_bytes)?);
     }
-    let mut devices = DeclaredDevices::new(declared.overlay(), declared.net());
+    let mut devices = DeclaredDevices::new(declared.overlay(), declared.net())
+        .with_extra_volumes(declared.extra_volumes());
     if let Some(capacity) = NonZeroU64::new(volume_bytes(manifest)) {
         devices = devices.with_volume_capacity(capacity);
     }

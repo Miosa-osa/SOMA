@@ -52,6 +52,10 @@ pub(super) struct Live {
     pub(super) held: Held,
     /// The volume a live detach made the guest let go of, until one is attached again.
     pub(super) workspace_offline: Option<soma_hostd::VolumeId>,
+    /// Number of declared extra data-volume slots (`0..=4`) on this Generation.
+    pub(super) extra_volume_slots: u8,
+    /// Portable extra data volumes currently mounted on slots `0..4`.
+    pub(super) extra_volumes: [Option<soma_hostd::VolumeId>; 4],
     pub(super) paused: bool,
     pub(super) generation: soma::GenerationId,
     pub(super) checkpoint_source: soma_vmm::sandbox::CheckpointSource,
@@ -241,6 +245,8 @@ impl KvmBackend {
             instance: instance.clone(),
             held: started.held,
             workspace_offline: None,
+            extra_volume_slots: prepared.manifest.device_set().extra_volumes(),
+            extra_volumes: [None; 4],
             paused: false,
             generation: prepared.id.clone(),
             checkpoint_source,
@@ -295,6 +301,7 @@ fn launch_answer(
     }
 }
 
+pub(super) mod extra_volume;
 #[cfg(test)]
 mod live_for_test;
 #[path = "lifecycle/lookup.rs"]

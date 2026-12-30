@@ -97,7 +97,7 @@ fn verified_cold_import_is_detached_durable_and_cannot_overwrite_later_data() {
         .unwrap();
     let sidecar = store.inspect(target).unwrap();
     assert_eq!(sidecar.state, VolumeState::Detached);
-    assert_eq!(sidecar.generation, request.destination.generation);
+    assert_eq!(sidecar.generation, Some(request.destination.generation));
     assert_eq!(sidecar.tenant, request.destination.tenant);
     let mut volume = fs::OpenOptions::new()
         .read(true)

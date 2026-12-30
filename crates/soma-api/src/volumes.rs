@@ -17,6 +17,7 @@ use soma_hostd::{
 };
 
 pub use binding::{OwnedVolume, VolumeBinding};
+pub(crate) use data::extra_volume_refusal;
 pub use report::VolumeReport;
 pub(crate) use report::report_for;
 pub use store::VolumeStoreReport;
@@ -24,6 +25,7 @@ pub use store::VolumeStoreReport;
 use store::store_report_for;
 
 mod binding;
+mod data;
 mod refusal;
 mod report;
 mod store;
@@ -70,11 +72,15 @@ impl VolumeOperation {
 }
 
 /// The request body of one volume operation, as the control plane sends it.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 pub struct VolumeBody {
+    #[serde(default)]
     pub operation_id: String,
+    #[serde(default)]
     pub instance_id: String,
+    #[serde(default)]
     pub volume_id: String,
+    #[serde(default)]
     pub request_fingerprint: String,
     #[serde(default)]
     pub size_class_gib: u32,
@@ -82,6 +88,18 @@ pub struct VolumeBody {
     pub generation_id: Option<String>,
     #[serde(default)]
     pub tenant: Option<String>,
+    /// `"workspace"` (default) or `"data"` (portable extra data volume, slots `0..=3`).
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// Target extra data-volume slot (`0..=3`), required when `kind == "data"` on attach/detach.
+    #[serde(default)]
+    pub slot: Option<u8>,
+    /// Mount both the host block device and guest ext4 filesystem read-only (`kind == "data"`).
+    #[serde(default)]
+    pub read_only: bool,
+    /// Exact provisioned size in bytes for `kind == "data"` (`0` preserves existing volume size).
+    #[serde(default)]
+    pub size_bytes: Option<u64>,
 }
 
 /// The repair receipt one attach or one start carries.

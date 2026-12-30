@@ -1,6 +1,6 @@
 use super::{DirectoryVolumes, IO_FAILURE, ORIGIN, SIDECAR_FILE, open_archive};
 use crate::{
-    Request, RequestFingerprint, VolumeError, VolumeId, VolumeSidecar, VolumeState,
+    Request, RequestFingerprint, VolumeError, VolumeId, VolumeKind, VolumeSidecar, VolumeState,
     volume::{CheckpointVolumeBinding, MAX_TENANT_BYTES, WorkspaceImportRequest},
 };
 use sha2::{Digest as _, Sha256};
@@ -60,17 +60,17 @@ impl DirectoryVolumes {
             .record(target.volume, &key)
             .map_err(|_| IO_FAILURE)?;
         let now = super::super::now_nanos();
-        let sidecar = VolumeSidecar {
-            volume: target.volume,
-            instance: target.instance,
-            generation: target.generation,
-            tenant: target.tenant.clone(),
-            size_class_gib: target.size_class_gib,
-            state: VolumeState::Detached,
-            dek_id: key.dek_id,
-            created_at_nanos: now,
-            last_transition_nanos: now,
-        };
+        let sidecar = VolumeSidecar::workspace(
+            target.volume,
+            target.instance,
+            target.generation,
+            target.tenant.clone(),
+            target.size_class_gib,
+            VolumeState::Detached,
+            key.dek_id,
+            now,
+            now,
+        );
         pending.write(SIDECAR_FILE, &sidecar.encode().map_err(|_| IO_FAILURE)?)?;
         pending.publish(&self.directory(target.volume))?;
         let binding = self.recovery_binding(&sidecar);
@@ -90,10 +90,9 @@ impl DirectoryVolumes {
         if let Some(existing) = state.get(&target.volume) {
             return self.confirm_workspace(request, intent, existing).map(Some);
         }
-        if state
-            .values()
-            .any(|record| record.instance == target.instance)
-            || self.directory(target.volume).exists()
+        if state.values().any(|record| {
+            record.kind == VolumeKind::Workspace && record.instance == Some(target.instance)
+        }) || self.directory(target.volume).exists()
         {
             return Err(VolumeError::Busy(
                 "the destination already owns a workspace",
@@ -109,10 +108,11 @@ impl DirectoryVolumes {
         existing: &VolumeSidecar,
     ) -> Result<CheckpointVolumeBinding, VolumeError> {
         let target = &request.destination;
-        if existing.state == VolumeState::Deleting
-            || existing.instance != target.instance
+        if existing.kind != VolumeKind::Workspace
+            || existing.state == VolumeState::Deleting
+            || existing.instance != Some(target.instance)
             || existing.tenant != target.tenant
-            || existing.generation != target.generation
+            || existing.generation != Some(target.generation)
             || existing.size_class_gib != target.size_class_gib
             || fs::read(self.directory(target.volume).join(ORIGIN))
                 .as_deref()

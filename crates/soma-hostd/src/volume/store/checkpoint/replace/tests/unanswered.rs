@@ -65,17 +65,17 @@ impl Host {
     }
 
     fn sidecar(&self) -> crate::VolumeSidecar {
-        crate::VolumeSidecar {
-            volume: self.request.volume,
-            instance: self.request.checkpoint.source,
-            generation: self.request.checkpoint.generation,
-            tenant: String::from("fixture"),
-            size_class_gib: 1,
-            state: VolumeState::Detached,
-            dek_id: [1; 16],
-            created_at_nanos: 1,
-            last_transition_nanos: TRANSITION,
-        }
+        crate::VolumeSidecar::workspace(
+            self.request.volume,
+            self.request.checkpoint.source,
+            self.request.checkpoint.generation,
+            String::from("fixture"),
+            1,
+            VolumeState::Detached,
+            [1; 16],
+            1,
+            TRANSITION,
+        )
     }
 
     /// Stages the restore, and answers its replacement as the worker would hold it.

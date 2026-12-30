@@ -178,6 +178,7 @@ pub(super) fn summary_from(found: &PreparedGeneration) -> crate::PreparedSummary
         ceiling_mib: Some(shape.memory_bytes.saturating_add(shape.hotplug_bytes) / MIB),
         disk_mib: Some(manifest.template.writable_storage_bytes / MIB),
         volume_class_gib: persistence.enabled.then_some(persistence.size_class_gib),
+        extra_volume_slots: Some(manifest.device_set().extra_volumes()),
         compiler_policy: Some(manifest.compiler_policy_version),
         oci_manifest_digest: Some(
             manifest

@@ -2,6 +2,7 @@ mod capacity;
 pub(crate) mod checkpoint;
 mod command;
 mod create;
+mod data_volumes;
 pub(crate) mod destroy;
 pub(crate) mod ended;
 pub(crate) mod network;
@@ -115,11 +116,14 @@ fn dispatch<F: SandboxFacade + ?Sized>(
             // The stop released the volume the sandbox was running with, and its answer says so:
             // the state a stopped sandbox's data is in is part of what a stop reports.
             let volume = volume::detach_for_stop(facade, &instance_id, &stop, tenant)?;
+            let extra_volumes =
+                volume::detach_data_volumes_for_stop(facade, &instance_id, &stop, tenant)?;
             Ok(success(
                 200,
                 operation,
                 &SandboxReport {
                     volume,
+                    extra_volumes,
                     ..SandboxReport::new(outcome.instance_id, "stopped")
                 },
                 Some(&outcome.receipt),

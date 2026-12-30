@@ -73,6 +73,7 @@ fn every_route() -> Vec<Route> {
         Route::Resources(instance(), false),
         Route::Tunnel(instance(), 8080),
         Route::Volume(VolumeOperation::Read, Some(VOLUME.to_owned())),
+        Route::Volume(VolumeOperation::Destroy, Some(VOLUME.to_owned())),
     ];
     routes.extend(paths::network_routes(&instance()));
     routes.extend(
@@ -201,6 +202,7 @@ fn surface() -> String {
             "DiscardBody",
             "checkpoint_id(required) state_digest(required)".to_owned(),
         ),
+        ("ExtraVolumeSpec", fields::<crate::wire::ExtraVolumeSpec>()),
         ("FilesystemBody", fields::<FilesystemBody>()),
         ("NetworkBody", fields::<crate::wire::NetworkBody>()),
         ("OpenEgressBody", fields::<OpenEgressBody>()),

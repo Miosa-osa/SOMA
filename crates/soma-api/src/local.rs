@@ -62,6 +62,7 @@ impl LocalFacade {
     }
 }
 
+mod extra_volume;
 mod storage;
 mod workspace;
 

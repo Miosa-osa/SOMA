@@ -23,7 +23,8 @@ impl DirectoryVolumes {
         let fingerprint = self.restore_fingerprint(request)?;
         let state = self.turn(&[request.volume], &[request.checkpoint.source])?;
         let owner = owned_volume(state.values(), request.checkpoint.source)?;
-        if owner.generation != request.checkpoint.generation || owner.volume != request.volume {
+        if owner.generation != Some(request.checkpoint.generation) || owner.volume != request.volume
+        {
             return Err(VolumeError::ChangedIntent);
         }
         let directory = self.directory(owner.volume);
@@ -74,7 +75,8 @@ impl DirectoryVolumes {
         let fingerprint = self.restore_fingerprint(request)?;
         let state = self.turn(&[request.volume], &[request.checkpoint.source])?;
         let owner = owned_volume(state.values(), request.checkpoint.source)?;
-        if owner.generation != request.checkpoint.generation || owner.volume != request.volume {
+        if owner.generation != Some(request.checkpoint.generation) || owner.volume != request.volume
+        {
             return Err(VolumeError::ChangedIntent);
         }
         if owner.state != VolumeState::Detached {

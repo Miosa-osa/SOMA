@@ -70,6 +70,16 @@ pub(in crate::backend::kvm::host) enum Call {
         instance_id: InstanceId,
         request: Vec<u8>,
     },
+    /// Live-attach one portable extra data volume (`VolumeKind::Data`, slots `0..4`).
+    ExtraVolumeAttach {
+        instance_id: InstanceId,
+        request: Vec<u8>,
+    },
+    /// Live-detach one portable extra data volume (`VolumeKind::Data`, slots `0..4`).
+    ExtraVolumeDetach {
+        instance_id: InstanceId,
+        request: Vec<u8>,
+    },
     Pause {
         instance_id: InstanceId,
     },
@@ -198,6 +208,8 @@ pub(in crate::backend::kvm::host) enum Answer {
         answer: PtyAnswer,
     },
     WorkspaceVolume(Vec<u8>),
+    ExtraVolume(crate::ExtraVolumeSuccess),
+    ExtraVolumeRefused(crate::ExtraVolumeFailure),
     Paused,
     PauseRefused(crate::PauseFailure),
     Resumed,

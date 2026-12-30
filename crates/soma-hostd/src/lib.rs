@@ -41,9 +41,9 @@ pub use instance::{
     InstanceError, InstanceView, Launched, MAX_LISTED, Page, Runtime, TerminalReceipt,
 };
 pub use protocol::{
-    AttachFrame, DetachFrame, FailureCode, LaunchFrame, MAX_FRAME, ProtocolError, Reply, Request,
-    claim_failure_code, failure_code, instance_failure_code, lifecycle_failure_code,
-    transfer_failure_code, volume_failure_code,
+    AttachFrame, DataVolumeEntry, DetachFrame, FailureCode, LaunchFrame, MAX_FRAME, ProtocolError,
+    Reply, Request, claim_failure_code, failure_code, instance_failure_code,
+    lifecycle_failure_code, transfer_failure_code, volume_failure_code,
 };
 
 pub use admission::{
@@ -89,8 +89,11 @@ pub use pool::{
     },
 };
 pub use volume::{
-    AttachOutcome, AttachRequest, CleanRepair, DetachOutcome, DetachRequest, DirectoryVolumes,
-    RebuildReport, RepairOutcome, RepairReceipt, SidecarError, StoppedVolume, StoreReadiness,
-    VolumeBinding, VolumeError, VolumeRecord, VolumeRecordKind, VolumeRepair, VolumeSidecar,
-    VolumeState, VolumeStore, rebuild,
+    AttachOutcome, AttachRequest, CleanRepair, DATA_VOLUME_ALIGN_BYTES, DATA_VOLUME_DEVICES,
+    DataVolumeAttachment, DataVolumeBinding, DataVolumeDestroyRequest, DataVolumeSlotRequest,
+    DataVolumeStageRequest, DetachOutcome, DetachRequest, DirectoryVolumes, EXTRA_VOLUME_SLOTS,
+    MAX_DATA_VOLUME_BYTES, MIN_DATA_VOLUME_BYTES, RebuildReport, RepairOutcome, RepairReceipt,
+    SidecarError, StoppedVolume, StoreReadiness, VolumeBinding, VolumeError, VolumeKind,
+    VolumeRecord, VolumeRecordKind, VolumeRepair, VolumeSidecar, VolumeState, VolumeStore,
+    data_volume_device, rebuild,
 };

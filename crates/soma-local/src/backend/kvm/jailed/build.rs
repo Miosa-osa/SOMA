@@ -212,7 +212,9 @@ pub(super) fn spec(
     let (instance, memory_mib, disk_mib) =
         (launching.instance, launching.memory_mib, launching.disk_mib);
     let booted_vcpus = prepared.shape.vcpu_count;
-    let overlay = prepared.device_set().overlay();
+    let devices = prepared.device_set();
+    let overlay = devices.overlay();
+    let extra_volumes = devices.extra_volumes();
     let roles = roles(overlay, volume_bytes.is_some(), network);
     let manifest =
         DescriptorManifest::new(roles).map_err(|_| BackendFailureKind::WorkloadRejected)?;
@@ -225,15 +227,23 @@ pub(super) fn spec(
             .map_err(|_| BackendFailureKind::WorkloadRejected)?,
         limits: cgroup_limits(memory_mib, share),
         rlimits: Rlimits {
-            nofile: slots + MACHINE_FD_BUDGET + u32::from(booted_vcpus.max(1)) * VCPU_FD_BUDGET,
+            nofile: slots
+                + MACHINE_FD_BUDGET
+                + u32::from(extra_volumes) * 4
+                + u32::from(booted_vcpus.max(1)) * VCPU_FD_BUDGET,
             nproc: PIDS_MAX,
-            // The broker may also pass a writable checkpoint descriptor for the guest RAM.
-            // The head, volume, and captured guest RAM can each be a different size.
+            // The broker may also pass a writable checkpoint descriptor for the guest RAM, or
+            // live-attach portable data volumes up to MAX_DATA_VOLUME_BYTES.
             fsize_bytes: memory_mib
                 .max(disk_mib)
                 .max(1)
                 .saturating_mul(MIB)
-                .max(volume_bytes.map_or(0, std::num::NonZeroU64::get)),
+                .max(volume_bytes.map_or(0, std::num::NonZeroU64::get))
+                .max(if extra_volumes > 0 {
+                    soma_hostd::MAX_DATA_VOLUME_BYTES
+                } else {
+                    0
+                }),
             address_space_bytes: None,
         },
         manifest,

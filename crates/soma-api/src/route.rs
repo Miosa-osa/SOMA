@@ -124,7 +124,7 @@ pub enum Route {
     ListPrepared,
     /// `POST` verifies and publishes (or compiles and publishes) a prepared Generation, platform only.
     PublishPrepared,
-    /// One durable data volume operation (ADR 0053 Step A).
+    /// One durable volume operation (ADR 0053 Step A and portable data volumes).
     Volume(VolumeOperation, Option<String>),
     /// `GET` reads the API version, build identity, and protocols spoken (no facade).
     Version,
@@ -268,21 +268,7 @@ pub fn resolve(request: &Request) -> Result<Route, ApiError> {
                 Route::Terminal(path_instance_id(instance)?, terminal_operation(operation)?);
             post_only(request, route)
         }
-        // The named volume operations come before the bare id, so `attach` is an operation and
-        // never read as a volume identity.
-        ["v1", "volumes", "attach"] => {
-            post_only(request, Route::Volume(VolumeOperation::Attach, None))
-        }
-        ["v1", "volumes", "detach"] => {
-            post_only(request, Route::Volume(VolumeOperation::Detach, None))
-        }
-        ["v1", "volumes", "destroy"] => {
-            post_only(request, Route::Volume(VolumeOperation::Destroy, None))
-        }
-        ["v1", "volumes", id] => match request.method {
-            Method::Get => Ok(Route::Volume(VolumeOperation::Read, Some((*id).to_owned()))),
-            _ => Err(ApiError::method_not_allowed()),
-        },
+        ["v1", "volumes", rest @ ..] => volumes(request, rest),
         _ => Err(ApiError::not_found()),
     }
 }
@@ -292,7 +278,9 @@ mod methods;
 pub mod network;
 mod operations;
 pub mod transfer;
-use methods::{autosize, checkpoints, get_only, host_checkpoints, post_only, prepared, tunnel};
+use methods::{
+    autosize, checkpoints, get_only, host_checkpoints, post_only, prepared, tunnel, volumes,
+};
 pub use network::NetworkRoute;
 use operations::{filesystem_operation, terminal_operation};
 pub use transfer::{TransferArtifact, TransferRoute};

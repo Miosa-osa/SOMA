@@ -191,4 +191,34 @@ impl SandboxStorage for LocalFacade {
         }
         self.volumes.call(operation, body)
     }
+
+    fn attach_data_volume(
+        &mut self,
+        instance: &soma::InstanceId,
+        request: &soma_hostd::DataVolumeStageRequest,
+    ) -> Result<soma_local::ExtraVolumeSuccess, soma_local::ExtraVolumeFailure> {
+        self.live_attach_data_volume(instance, request)
+    }
+
+    fn detach_data_volume(
+        &mut self,
+        instance: &soma::InstanceId,
+        request: &soma_hostd::DataVolumeSlotRequest,
+    ) -> Result<soma_local::ExtraVolumeSuccess, soma_local::ExtraVolumeFailure> {
+        self.live_or_offline_detach_data_volume(instance, request)
+    }
+
+    fn destroy_data_volume(
+        &mut self,
+        request: &soma_hostd::DataVolumeDestroyRequest,
+    ) -> Result<VolumeReport, VolumeFailure> {
+        self.volumes.destroy_data_volume(request)
+    }
+
+    fn data_volumes_for_instance(
+        &mut self,
+        instance: &str,
+    ) -> Result<Vec<soma_hostd::DataVolumeEntry>, VolumeFailure> {
+        self.volumes.data_volumes_for_instance(instance)
+    }
 }

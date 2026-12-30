@@ -126,6 +126,8 @@ fn jailed_backend_with_pid(
             supervisor, worker_pid,
         ))),
         workspace_offline: None,
+        extra_volume_slots: 0,
+        extra_volumes: [None; 4],
         paused: false,
         generation: GenerationId::new(format!("sha256:{}", "3".repeat(64))).expect("gen"),
         checkpoint_source: CheckpointSource {

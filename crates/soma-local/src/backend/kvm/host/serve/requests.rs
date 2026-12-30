@@ -62,15 +62,15 @@ pub(super) fn perform(backend: &mut KvmBackend, call: Call) -> Answer {
         Call::Workspace {
             instance_id,
             request,
-        } => {
-            let result = soma_hostd::Request::decode(&request)
-                .map_err(|_| BackendFailureKind::WorkloadRejected)
-                .and_then(|request| backend.change_resident_workspace(&instance_id, request));
-            match result {
-                Ok(reply) => Answer::WorkspaceVolume(reply.encode()),
-                Err(kind) => Answer::Refused(kind.into()),
-            }
-        }
+        } => workspace_change(backend, &instance_id, &request),
+        Call::ExtraVolumeAttach {
+            instance_id,
+            request,
+        } => extra_volume_attach(backend, &instance_id, &request),
+        Call::ExtraVolumeDetach {
+            instance_id,
+            request,
+        } => extra_volume_detach(backend, &instance_id, &request),
         Call::Pause { instance_id } => match backend.pause_resident(&instance_id) {
             Ok(()) => Answer::Paused,
             Err(failure) => Answer::PauseRefused(failure),
@@ -116,6 +116,40 @@ pub(super) fn perform(backend: &mut KvmBackend, call: Call) -> Answer {
         | Call::WorkerEnded
         | Call::Tunnel { .. }
         | Call::ExecuteStreaming { .. } => Answer::Refused(BackendFailureKind::Unsupported.into()),
+    }
+}
+
+fn workspace_change(backend: &mut KvmBackend, instance: &InstanceId, bytes: &[u8]) -> Answer {
+    let result = soma_hostd::Request::decode(bytes)
+        .map_err(|_| BackendFailureKind::WorkloadRejected)
+        .and_then(|request| backend.change_resident_workspace(instance, request));
+    match result {
+        Ok(reply) => Answer::WorkspaceVolume(reply.encode()),
+        Err(kind) => Answer::Refused(kind.into()),
+    }
+}
+
+fn extra_volume_attach(backend: &mut KvmBackend, instance: &InstanceId, bytes: &[u8]) -> Answer {
+    match soma_hostd::Request::decode(bytes) {
+        Ok(soma_hostd::Request::DataVolumeStage(frame)) => {
+            match backend.attach_resident_extra_volume(instance, &frame) {
+                Ok(outcome) => Answer::ExtraVolume(outcome),
+                Err(failure) => Answer::ExtraVolumeRefused(failure),
+            }
+        }
+        _ => Answer::ExtraVolumeRefused(crate::ExtraVolumeFailure::InvalidRequest),
+    }
+}
+
+fn extra_volume_detach(backend: &mut KvmBackend, instance: &InstanceId, bytes: &[u8]) -> Answer {
+    match soma_hostd::Request::decode(bytes) {
+        Ok(soma_hostd::Request::DataVolumeDetach(frame)) => {
+            match backend.detach_resident_extra_volume(instance, &frame) {
+                Ok(outcome) => Answer::ExtraVolume(outcome),
+                Err(failure) => Answer::ExtraVolumeRefused(failure),
+            }
+        }
+        _ => Answer::ExtraVolumeRefused(crate::ExtraVolumeFailure::InvalidRequest),
     }
 }
 

@@ -274,6 +274,11 @@ impl SandboxStorage for FakeFacade {
             ready: true,
             fsck: None,
             size_class_gib: (operation == VolumeOperation::Read).then_some(40),
+            kind: None,
+            slot: None,
+            mount_point: None,
+            read_only: None,
+            size_bytes: None,
         })
     }
 }

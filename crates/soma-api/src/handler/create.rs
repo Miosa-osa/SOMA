@@ -1,5 +1,7 @@
 //! Create a sandbox and answer a lifecycle change.
 
+mod extra_volumes;
+
 use crate::owners::Resource;
 
 use super::{
@@ -15,6 +17,7 @@ pub(super) fn create<F: SandboxFacade + ?Sized>(
 ) -> Result<Response, ApiError> {
     let body = parse::<CreateSandboxBody>(body)?;
     let named_volume = body.volume_id.clone();
+    let extra_specs = body.extra_volumes.clone();
     // The tier a create named is stated back on success, so a caller can tell a service that
     // read the field from one that never did. It is the word of the request, not a weight read
     // from the machine: the engine refuses a replay that adds or removes `eco` (ADR 0101), and
@@ -22,6 +25,7 @@ pub(super) fn create<F: SandboxFacade + ?Sized>(
     let named_tier = body.cpu_tier.is_some();
     let network = body.network;
     let (instance_id, request) = body.into_facade()?;
+    extra_volumes::validate_specs(facade, &extra_specs, tenant)?;
     let cpu_tier = named_tier.then(|| request.cpu_tier().as_str());
     // The identity is the caller's before anything is built on it, and a create that fails
     // gives a newly taken identity back.
@@ -32,6 +36,7 @@ pub(super) fn create<F: SandboxFacade + ?Sized>(
         &instance_id,
         request,
         named_volume.as_deref(),
+        &extra_specs,
         tenant,
         (cpu_tier, network),
     );
@@ -42,11 +47,13 @@ pub(super) fn create<F: SandboxFacade + ?Sized>(
     created
 }
 
+#[allow(clippy::too_many_arguments)]
 fn launch<F: SandboxFacade + ?Sized>(
     facade: &mut F,
     instance_id: &soma::InstanceId,
     request: soma::LaunchMachineRequest,
     named_volume: Option<&str>,
+    extra_specs: &[crate::wire::ExtraVolumeSpec],
     tenant: &crate::tenant::TenantId,
     (cpu_tier, network): (Option<&'static str>, Option<crate::wire::NetworkBody>),
 ) -> Result<Response, ApiError> {
@@ -88,6 +95,13 @@ fn launch<F: SandboxFacade + ?Sized>(
         outcome.receipt.operation_id(),
         network.map(|named| (named.egress.word(), named.windowed)),
     );
+    let attached_extras = extra_volumes::attach_all_or_rollback(
+        facade,
+        &outcome.instance_id,
+        outcome.receipt.operation_id(),
+        extra_specs,
+        tenant,
+    )?;
     // A created sandbox answers 201, matching what a provider contract expects of a create call
     // that produced a new addressable resource.
     Ok(Response::new(
@@ -99,6 +113,7 @@ fn launch<F: SandboxFacade + ?Sized>(
                 fsck,
                 cpu_tier,
                 network: network.map(crate::wire::NetworkBody::echo),
+                extra_volumes: attached_extras,
                 ..SandboxReport::new(outcome.instance_id, "ready")
             },
             Some(&outcome.receipt),

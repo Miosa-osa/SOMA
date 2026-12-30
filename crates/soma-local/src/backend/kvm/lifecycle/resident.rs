@@ -100,6 +100,9 @@ impl KvmBackend {
         if live.windowed {
             return Err(crate::CheckpointFailure::Unsupported);
         }
+        if live.extra_volumes.iter().any(Option::is_some) {
+            return Err(crate::CheckpointFailure::ExtraVolumesAttached);
+        }
         super::super::checkpoint::require_room(instance, operation, live.memory_mib)?;
         self.capture_at_boot_memory(instance, |backend| {
             let live = backend.addressed(instance, NotFound, Unconfirmed)?;
@@ -164,17 +167,14 @@ impl KvmBackend {
         let method = match released {
             Ok(method) => method,
             Err(unproven) => {
-                // Only a jail that could not be proven killed, reaped and removed ends here, so
-                // the worker, its memory and its volume lock may still exist. This Backend keeps
-                // the Instance, as a machine that answers nothing, and the Host keeps its record:
-                // the next cleanup finds it here and tries the teardown again, where finding
-                // nothing would release the pool slot and the capacity to another launch and
-                // erase the one durable trace of a teardown nobody proved (SOMA#218).
+                // Jail teardown unproven: keep live handle so the next cleanup retries (SOMA#218).
                 live.held = unproven;
                 self.live = Some(live);
                 return Err(BackendFailureKind::CleanupFailure);
             }
         };
+        // Release every portable data volume attached to this Instance without deleting it.
+        super::extra_volume::detach_all_for_instance(instance);
         // The machine is gone, so the Host must stop owning the Instance that named it. A
         // record left behind is a leak only reconciliation could find, and an ownership the
         // Host could not prove ended must not be reported as a complete cleanup.
@@ -266,9 +266,8 @@ impl KvmBackend {
         if !host::gone(directory, instance, forced, self.jail.as_ref()) {
             return Err(BackendFailureKind::CleanupFailure);
         }
-        // A host removes its machine's scratch disk when it releases the machine, and one that
-        // was killed never did.
         super::super::scratch_volume::remove(instance);
+        super::extra_volume::detach_all_for_instance(instance);
         self.release_unowned(instance)
     }
 

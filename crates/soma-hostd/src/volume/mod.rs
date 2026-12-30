@@ -40,12 +40,15 @@ pub use repair::{
     CreateError, FORMAT_TOOL, REPAIR_TOOL, RepairOutcome, RepairReceipt, VolumeRepair,
 };
 pub use service::{
-    AttachOutcome, AttachRequest, CheckpointVolumeBinding, CheckpointVolumeRequest, DetachOutcome,
-    DetachRequest, VOLUME_DEVICE, VolumeBinding, VolumeStore, WorkspaceImportRequest,
-    WorkspaceRestoreRequest,
+    AttachOutcome, AttachRequest, CheckpointVolumeBinding, CheckpointVolumeRequest,
+    DataVolumeAttachment, DataVolumeBinding, DataVolumeDestroyRequest, DataVolumeSlotRequest,
+    DataVolumeStageRequest, DetachOutcome, DetachRequest, VOLUME_DEVICE, VolumeBinding,
+    VolumeStore, WorkspaceImportRequest, WorkspaceRestoreRequest,
 };
 pub use sidecar::{
-    MAX_TENANT_BYTES, PERSISTENCE_PATHS, SIDECAR_LEN, SIDECAR_MAGIC, SIDECAR_VERSION, SidecarError,
-    VolumeSidecar, VolumeState,
+    DATA_VOLUME_ALIGN_BYTES, DATA_VOLUME_DEVICES, EXTRA_VOLUME_SLOTS, MAX_DATA_VOLUME_BYTES,
+    MAX_TENANT_BYTES, MIN_DATA_VOLUME_BYTES, PERSISTENCE_PATHS, SIDECAR_LEN, SIDECAR_MAGIC,
+    SIDECAR_V2_LEN, SIDECAR_VERSION, SIDECAR_VERSION_DATA, SidecarError, UNASSIGNED_SLOT,
+    VolumeKind, VolumeSidecar, VolumeState, data_volume_device, valid_data_size,
 };
 pub use store::{CleanRepair, DirectoryVolumes, SIDECAR_FILE, VOLUME_FILE};

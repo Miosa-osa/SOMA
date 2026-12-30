@@ -53,16 +53,22 @@ pub fn rebuild(
     for sidecar in sidecars {
         match sidecar.state {
             VolumeState::Deleting => report.deleting.push(sidecar.volume),
-            VolumeState::Detached => report.stopped.push(StoppedVolume {
-                volume: sidecar.volume,
-                instance: sidecar.instance,
-            }),
-            VolumeState::Attached => {
-                if !live.contains(&sidecar.instance) {
+            VolumeState::Detached => {
+                if let Some(instance) = sidecar.instance {
+                    report.stopped.push(StoppedVolume {
+                        volume: sidecar.volume,
+                        instance,
+                    });
+                }
+            }
+            VolumeState::Attached | VolumeState::Staging => {
+                if let Some(instance) = sidecar.instance
+                    && !live.contains(&instance)
+                {
                     report.recovered.push(sidecar.volume);
                     report.stopped.push(StoppedVolume {
                         volume: sidecar.volume,
-                        instance: sidecar.instance,
+                        instance,
                     });
                 }
             }
@@ -109,17 +115,17 @@ mod tests {
     }
 
     fn sidecar(volume_byte: u8, instance_byte: u8, state: VolumeState) -> VolumeSidecar {
-        VolumeSidecar {
-            volume: volume(volume_byte),
-            instance: instance(instance_byte),
-            generation: GenerationId::new([1; 32]).expect("nonzero"),
-            tenant: "tenant-alpha".to_owned(),
-            size_class_gib: 10,
+        VolumeSidecar::workspace(
+            volume(volume_byte),
+            instance(instance_byte),
+            GenerationId::new([1; 32]).expect("nonzero"),
+            "tenant-alpha".to_owned(),
+            10,
             state,
-            dek_id: [0; 16],
-            created_at_nanos: 1,
-            last_transition_nanos: 2,
-        }
+            [0; 16],
+            1,
+            2,
+        )
     }
 
     #[test]

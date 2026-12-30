@@ -16,15 +16,11 @@ use super::{
 /// the defaults, which report the missing capability rather than an invented answer.
 pub trait SandboxStorage {
     /// The tenant owner records this facade's sandboxes and volumes are answered by.
-    ///
-    /// The default keeps none, and every tenant is then answered alike.
     fn owners(&self) -> Option<&crate::owners::Owners> {
         None
     }
 
     /// Whether the end of a sandbox was begun and nobody is finishing it.
-    ///
-    /// The default cannot tell, and so leaves the sandbox to whoever may be.
     ///
     /// # Errors
     ///
@@ -33,10 +29,7 @@ pub trait SandboxStorage {
         Ok(false)
     }
 
-    /// The recorded label under which a sandbox's checkpoints may be discarded, also of one that
-    /// ended and that nothing can be restored over.
-    ///
-    /// The default knows none, and so lets nobody discard one it is asked about.
+    /// The recorded label under which a sandbox's checkpoints may be discarded.
     ///
     /// # Errors
     ///
@@ -46,8 +39,6 @@ pub trait SandboxStorage {
     }
 
     /// Reads one running sandbox into a sealed Suspension and ends it (ADR 0034).
-    ///
-    /// The default refuses as unsupported, which leaves the sandbox running.
     ///
     /// # Errors
     ///
@@ -60,9 +51,7 @@ pub trait SandboxStorage {
     }
 
     /// Resumes a Suspension as a new sandbox, then destroys the Suspension.
-    ///
     /// # Errors
-    ///
     /// Returns the typed suspension failure; the Suspension is kept when nothing resumed.
     fn resume_suspension(
         &mut self,
@@ -72,9 +61,7 @@ pub trait SandboxStorage {
     }
 
     /// What the resume `operation` of a Suspension came to, if the host remembers one.
-    ///
     /// # Errors
-    ///
     /// Returns the typed suspension failure when it cannot be read.
     fn earlier_resume(
         &mut self,
@@ -85,30 +72,21 @@ pub trait SandboxStorage {
     }
 
     /// The tenant a Suspension was sealed for.
-    ///
     /// # Errors
-    ///
     /// Returns the typed suspension failure; `Unknown` when none of that identity is held.
     fn suspension_tenant(&mut self, _suspension_id: &str) -> Result<String, SuspensionFailure> {
         Err(unsupported_suspension())
     }
 
     /// What the Suspensions of this facade still need of the prepared store, for a prune.
-    ///
-    /// The default holds no Suspension, as its [`Self::suspend`] makes none. A facade that
-    /// suspends must answer here, or a prune removes what its resumes launch from.
-    ///
     /// # Errors
-    ///
     /// Returns the typed suspension failure when they cannot be read.
     fn suspension_holds(&mut self) -> Result<soma_local::InstanceHolds, SuspensionFailure> {
         Ok(soma_local::InstanceHolds::default())
     }
 
     /// Discards a Suspension without resuming it.
-    ///
     /// # Errors
-    ///
     /// Returns the typed suspension failure.
     fn discard_suspension(&mut self, _suspension_id: &str) -> Result<(), SuspensionFailure> {
         Err(unsupported_suspension())
@@ -131,15 +109,9 @@ pub trait SandboxStorage {
 
     /// The receipt of every checkpoint a sandbox has published on this host.
     ///
-    /// An empty list is a statement that the host holds none for this sandbox: the runner drops
-    /// its record of every checkpoint a list lacks. A facade that captures checkpoints must
-    /// therefore list them here. The default cannot list, and says so with `Unsupported`, which
-    /// is never read as a sandbox with no checkpoints, by the runner or by a destroy.
-    ///
     /// # Errors
     ///
-    /// Returns `Unsupported` when this facade cannot list checkpoints, and the storage failure
-    /// when the store cannot be read.
+    /// Returns `Unsupported` when this facade cannot list checkpoints, or the storage failure.
     fn checkpoints(
         &mut self,
         _instance: &InstanceId,
@@ -170,9 +142,7 @@ pub trait SandboxStorage {
     }
 
     /// Discards an exact published checkpoint after its consumer is finished.
-    ///
     /// # Errors
-    ///
     /// Returns a refusal if the durable publication cannot be safely removed.
     fn discard_checkpoint(
         &mut self,
@@ -184,11 +154,7 @@ pub trait SandboxStorage {
     }
 
     /// Finishes every discard of a sandbox's checkpoints that stopped before its files were gone.
-    ///
-    /// The default has no checkpoint store, so it has nothing to finish.
-    ///
     /// # Errors
-    ///
     /// Returns a refusal while a discarded checkpoint's files are still on the host.
     fn finish_checkpoint_discards(
         &mut self,
@@ -242,13 +208,9 @@ pub trait SandboxStorage {
 
     /// Reads which volume one Instance owns, for a stop that must detach it.
     ///
-    /// The default answers that this host serves no volumes, which is what a service with no
-    /// host control socket has to say rather than a refusal.
-    /// A caller that can do without the answer sets a `limit` on the wait for the daemon.
-    ///
     /// # Errors
     ///
-    /// Returns the host daemon's refusal, or the transport failure a wait that ran out is.
+    /// Returns the host daemon's refusal or transport failure.
     fn volume_owned(
         &mut self,
         _instance: &str,
@@ -259,21 +221,14 @@ pub trait SandboxStorage {
 
     /// Whether the host is sure that `volume` is not there and that it is not making it.
     ///
-    /// The default is not sure, so a caller keeps what it knows of the volume. `limit` is how long
-    /// the host may take to say what it knows of the volume.
-    ///
     /// # Errors
     ///
-    /// Returns the typed volume failure when the host cannot say: it is copying or deleting the
-    /// volume, its volume root is not mounted, or it did not answer.
+    /// Returns the typed volume failure when the host cannot say.
     fn volume_gone(&mut self, _volume: &str, _limit: Duration) -> Result<bool, VolumeFailure> {
         Ok(false)
     }
 
-    /// Whether an unfinished restore of `instance` may have replaced the disk of `volume`, asked
-    /// before the volume is opened: opening it makes that restore impossible to undo.
-    ///
-    /// The default knows of none, as a facade that restores nothing does.
+    /// Whether an unfinished restore of `instance` may have replaced the disk of `volume`.
     ///
     /// # Errors
     ///
@@ -288,13 +243,52 @@ pub trait SandboxStorage {
 
     /// Opens the volume attached to one Instance, for the launch that binds a machine to it.
     ///
-    /// The default reports the missing capability, because a service with no host control socket
-    /// serves no volume and a launch that needs one must be refused rather than served without.
-    ///
     /// # Errors
     ///
     /// Returns the typed volume failure the host daemon refused with.
     fn volume_binding(&mut self, _instance: &str) -> Result<VolumeBinding, VolumeFailure> {
         Err(VolumeFailure::Unconfigured)
+    }
+
+    /// Live-attaches one portable data volume (`VolumeKind::Data`, slots `0..4`).
+    /// # Errors
+    /// Returns [`soma_local::ExtraVolumeFailure`].
+    fn attach_data_volume(
+        &mut self,
+        _instance: &InstanceId,
+        _request: &soma_hostd::DataVolumeStageRequest,
+    ) -> Result<soma_local::ExtraVolumeSuccess, soma_local::ExtraVolumeFailure> {
+        Err(soma_local::ExtraVolumeFailure::Unconfigured)
+    }
+
+    /// Detaches one portable data volume (`VolumeKind::Data`), live or offline.
+    /// # Errors
+    /// Returns [`soma_local::ExtraVolumeFailure`].
+    fn detach_data_volume(
+        &mut self,
+        _instance: &InstanceId,
+        _request: &soma_hostd::DataVolumeSlotRequest,
+    ) -> Result<soma_local::ExtraVolumeSuccess, soma_local::ExtraVolumeFailure> {
+        Err(soma_local::ExtraVolumeFailure::Unconfigured)
+    }
+
+    /// Destroys one detached portable data volume owned by `tenant`.
+    /// # Errors
+    /// Returns [`VolumeFailure`].
+    fn destroy_data_volume(
+        &mut self,
+        _request: &soma_hostd::DataVolumeDestroyRequest,
+    ) -> Result<VolumeReport, VolumeFailure> {
+        Err(VolumeFailure::Unconfigured)
+    }
+
+    /// Lists portable data volumes attached or staged on `instance`.
+    /// # Errors
+    /// Returns [`VolumeFailure`].
+    fn data_volumes_for_instance(
+        &mut self,
+        _instance: &str,
+    ) -> Result<Vec<soma_hostd::DataVolumeEntry>, VolumeFailure> {
+        Ok(Vec::new())
     }
 }

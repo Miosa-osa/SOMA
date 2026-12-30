@@ -50,11 +50,10 @@ pub(crate) use checkpoint::{
 pub(crate) use held_disk::held_disk;
 pub(super) use host::LaunchHandoff;
 use host::Role;
-pub(crate) use host::resize as resize_machine;
-pub(crate) use host::set_egress as set_egress_machine;
-pub(crate) use host::workspace as change_workspace;
 pub(crate) use host::{
-    checkpoint as checkpoint_machine, open_tunnel, pause as pause_machine, resume as resume_machine,
+    attach_extra_volume, checkpoint as checkpoint_machine, detach_extra_volume, open_tunnel,
+    pause as pause_machine, resize as resize_machine, resume as resume_machine,
+    set_egress as set_egress_machine, workspace as change_workspace,
 };
 pub(super) use jailed_volume::{
     check as check_checkpoint, reconcile as reconcile_checkpoint_launch,

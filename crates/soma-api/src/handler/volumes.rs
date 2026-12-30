@@ -42,6 +42,7 @@ pub(super) fn serve<F: SandboxFacade + ?Sized>(
     body: &[u8],
     tenant: &TenantId,
 ) -> Result<Response, ApiError> {
+    let is_path_destroy = operation == VolumeOperation::Destroy && path_volume.is_some();
     let request = parse(operation, path_volume, body)?;
     // The volume is recorded under the tenant the request is identified as, so a body that names
     // another one is a confused caller, refused before anything is recorded or changed.
@@ -51,6 +52,20 @@ pub(super) fn serve<F: SandboxFacade + ?Sized>(
         .is_some_and(|named| named != tenant.as_str())
     {
         return Err(malformed());
+    }
+    match request.kind.as_deref() {
+        Some("data") if operation != VolumeOperation::Read => {
+            return super::data_volumes::serve(facade, operation, &request, tenant);
+        }
+        None if is_path_destroy && request.instance_id.is_empty() => {
+            return super::data_volumes::serve(facade, operation, &request, tenant);
+        }
+        None | Some("workspace") => {
+            if request.slot.is_some() || request.size_bytes.is_some() || request.read_only {
+                return Err(malformed());
+            }
+        }
+        Some(_) => return Err(malformed()),
     }
     let instance = request.instance_id.as_str();
     // An attach comes before the create of the sandbox it names, so it takes that identity too.
@@ -197,24 +212,33 @@ fn is_the_callers<F: SandboxFacade + ?Sized>(
     ) && facade.volume(VolumeOperation::Read, request).is_ok()
 }
 
-/// Parses one volume request; a read takes its identity from the path and carries no body.
+/// Parses one volume request; a read or `DELETE /v1/volumes/{volume}` takes its identity from the path.
 fn parse(
     operation: VolumeOperation,
     path_volume: Option<String>,
     body: &[u8],
 ) -> Result<VolumeBody, ApiError> {
-    if operation.has_body() {
-        return serde_json::from_slice(body).map_err(|_| malformed());
+    if operation == VolumeOperation::Read {
+        return Ok(VolumeBody {
+            volume_id: path_volume.ok_or_else(ApiError::not_found)?,
+            ..VolumeBody::default()
+        });
     }
-    Ok(VolumeBody {
-        operation_id: String::new(),
-        instance_id: String::new(),
-        volume_id: path_volume.ok_or_else(ApiError::not_found)?,
-        request_fingerprint: String::new(),
-        size_class_gib: 0,
-        generation_id: None,
-        tenant: None,
-    })
+    if operation == VolumeOperation::Destroy
+        && let Some(path_id) = path_volume
+    {
+        let mut parsed = if body.iter().all(u8::is_ascii_whitespace) {
+            VolumeBody::default()
+        } else {
+            serde_json::from_slice::<VolumeBody>(body).map_err(|_| malformed())?
+        };
+        if !parsed.volume_id.is_empty() && !parsed.volume_id.eq_ignore_ascii_case(&path_id) {
+            return Err(malformed());
+        }
+        parsed.volume_id = path_id;
+        return Ok(parsed);
+    }
+    serde_json::from_slice(body).map_err(|_| malformed())
 }
 
 fn malformed() -> ApiError {

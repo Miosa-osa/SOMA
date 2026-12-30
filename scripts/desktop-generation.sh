@@ -74,6 +74,10 @@ esac
 # contract a desktop is built under (8 vCPUs and 16384 MiB with the memory device).
 BOOT_VCPUS="${SOMA_PREPARE_VCPUS:-$VCPUS}"
 CEILING_MIB="${SOMA_PREPARE_CEILING_MIB:-}"
+EXTRA_VOLUMES="${SOMA_PREPARE_EXTRA_VOLUMES:-0}"
+if [[ ! "$EXTRA_VOLUMES" =~ ^[0-4]$ ]]; then
+    die "SOMA_PREPARE_EXTRA_VOLUMES must be between 0 and 4, got '$EXTRA_VOLUMES'"
+fi
 if ! [[ "$BOOT_VCPUS" =~ ^[0-9]+$ ]] || (( BOOT_VCPUS < VCPUS || BOOT_VCPUS > 8 )); then
     die "SOMA_PREPARE_VCPUS must be between $VCPUS (the $SHAPE shape) and 8, got '$BOOT_VCPUS'"
 fi
@@ -117,6 +121,7 @@ SOMA_PREPARE_VCPUS="$BOOT_VCPUS" \
 SOMA_PREPARE_CEILING_MIB="$CEILING_MIB" \
 SOMA_PREPARE_NETWORK=public_internet \
 SOMA_PREPARE_PERSISTENCE=1 \
+SOMA_PREPARE_EXTRA_VOLUMES="$EXTRA_VOLUMES" \
 SOMA_ALLOW_COLD_BOOT_ENTRY=1 \
 SOMA_CAPTURE_WARM="${SOMA_CAPTURE_WARM-/bin/sh /usr/local/libexec/soma-desktop/warm-pages.sh}" \
     ./scripts/prepare-generation.sh "$REFERENCE" "$STORE" "$FS_TOOLS" "$MEMORY_MIB" "$STORAGE_MIB"
@@ -129,6 +134,10 @@ log "capturing the snapshot at $MEMORY_MIB MiB"
     die "the capture did not certify $ENTRY; it would cold boot"
 grep -q 'soma.net=eth0' <(tr -c '[:print:]' '\n' <"$ENTRY/candidate.somacan") ||
     die "$ENTRY has no network device, so no guest port could ever be tunnelled to"
+if (( EXTRA_VOLUMES > 0 )); then
+    grep -q "soma.extra_volumes=${EXTRA_VOLUMES}" <(tr -c '[:print:]' '\n' <"$ENTRY/candidate.somacan") ||
+        die "$ENTRY is missing soma.extra_volumes=${EXTRA_VOLUMES} on its kernel command line"
+fi
 
 log "done"
 printf '  reference:  %s\n  entry:      %s\n  generation: %s\n  shape:      %s vCPUs, %s MiB, %s MiB writable\n' \

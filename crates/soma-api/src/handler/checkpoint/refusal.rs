@@ -44,6 +44,12 @@ pub(super) fn capture(failure: CheckpointFailure) -> ApiError {
         CheckpointFailure::Paused => named("sandbox_paused", PAUSED),
         CheckpointFailure::MemoryPlugged => named("memory_plugged", MEMORY_PLUGGED),
         CheckpointFailure::VolumeNotAttached => named("volume_not_attached", VOLUME_NOT_ATTACHED),
+        CheckpointFailure::ExtraVolumesAttached => ApiError::new(
+            409,
+            "extra_volumes_attached",
+            "one or more extra data volumes are attached; detach them before capturing a checkpoint",
+            false,
+        ),
         CheckpointFailure::Storage => ApiError::new(
             503,
             "checkpoint_storage_unavailable",

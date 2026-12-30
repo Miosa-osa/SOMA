@@ -32,6 +32,42 @@ pub(crate) fn workspace(
     }
 }
 
+/// Sends a live portable extra data-volume attach to the owning machine host.
+pub(crate) fn attach_extra_volume(
+    directory: &Path,
+    instance: &InstanceId,
+    request: &soma_hostd::DataVolumeStageRequest,
+) -> Result<crate::ExtraVolumeSuccess, crate::ExtraVolumeFailure> {
+    let call = Call::ExtraVolumeAttach {
+        instance_id: instance.clone(),
+        request: soma_hostd::Request::DataVolumeStage(request.clone()).encode(),
+    };
+    match ask(directory, instance, &call, CONTROL_TURN, WORKSPACE_CEILING) {
+        Ok(Answer::ExtraVolume(outcome)) => Ok(outcome),
+        Ok(Answer::ExtraVolumeRefused(failure)) => Err(failure),
+        Err(HostFailure::Absent) => Err(crate::ExtraVolumeFailure::NotFound),
+        _ => Err(crate::ExtraVolumeFailure::Unavailable),
+    }
+}
+
+/// Sends a live portable extra data-volume detach to the owning machine host.
+pub(crate) fn detach_extra_volume(
+    directory: &Path,
+    instance: &InstanceId,
+    request: &soma_hostd::DataVolumeSlotRequest,
+) -> Result<crate::ExtraVolumeSuccess, crate::ExtraVolumeFailure> {
+    let call = Call::ExtraVolumeDetach {
+        instance_id: instance.clone(),
+        request: soma_hostd::Request::DataVolumeDetach(request.clone()).encode(),
+    };
+    match ask(directory, instance, &call, CONTROL_TURN, WORKSPACE_CEILING) {
+        Ok(Answer::ExtraVolume(outcome)) => Ok(outcome),
+        Ok(Answer::ExtraVolumeRefused(failure)) => Err(failure),
+        Err(HostFailure::Absent) => Err(crate::ExtraVolumeFailure::NotFound),
+        _ => Err(crate::ExtraVolumeFailure::Unavailable),
+    }
+}
+
 /// Asks the owning host to confirm that guest execution is paused.
 pub(crate) fn pause(directory: &Path, instance: &InstanceId) -> Result<(), crate::PauseFailure> {
     let call = Call::Pause {

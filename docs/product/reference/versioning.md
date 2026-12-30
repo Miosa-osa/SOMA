@@ -63,6 +63,7 @@ Hostd protocol 3 adds fixed workspace restore stage, publish, and abort requests
 Hostd protocol 5 adds verified import into a detached workspace for a cold recovery.
 Hostd protocol 4 adds reconciliation of an exact unfinished workspace restore after worker teardown.
 Hostd protocol 6 adds the reversal of an unanswered workspace restore whose checkpoint has been discarded, named by its instance and operation, and the notice that a restore was answered, after which the disk it replaced may be removed ([ADR 0063](../../engineering/adr/0063-portable-resident-recovery.md)).
+Hostd protocol 7 adds portable extra data-volume stage, commit, abort, detach, destroy, inspect, and per-instance listing frames (`VolumeKind::Data`, Sidecar v2, slots `0..=3`) along with failure codes `VolumeWrongTenant`, `VolumeAlreadyAttached`, `VolumeWrongKind`, and `VolumeInvalidSlot`.
 The broker and host daemon must both support those requests for same-instance recovery of a mounted workspace.
 Worker control protocol 3 carries the certified volume capacity on the same-instance recovery request.
 Worker control protocol 4 adds three file requests: a directory listing from a cursor, a directory made with a mode, and a whole-file replacement whose bytes travel raw after the request header.
@@ -82,6 +83,7 @@ Each level is defined once, here, and `soma_guest::GUEST_API_LEVEL` is the highe
 | 1 | The original protocol: commands, terminals, and whole-file reads, writes, listings without metadata, existence checks, removals, and directory creation. A guest that does not echo the probe nonce is level 1. | The protocol before ADR 0051 |
 | 2 | Everything in level 1, plus stat, rename, ranged reads and writes, permission changes, and listings with size, mode, and modification time. | ADR 0051 |
 | 7 | Everything in the levels below, plus holding and releasing the workload around a capture, with an optional limit for writing its files first. | [ADR 0121](../../engineering/adr/0121-hold-the-workload-around-a-checkpoint-and-write-its-files-on-request.md) |
+| 8 | Everything in the levels below, plus dynamic host-driven mount and unmount of up to four extra data-volume slots (`/dev/vdd..vdg` at `/mnt/volumes/0..3`) with read-only enforcement and `EBUSY` reporting. | Native multi-volume persistent storage |
 
 A new level adds one row with what it allows, raises `soma_guest::GUEST_API_LEVEL`, and keeps every lower level working: a host sends a request of a level only to a guest that answered at least that level, and refuses it before the wire otherwise.
 

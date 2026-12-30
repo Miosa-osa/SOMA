@@ -54,6 +54,10 @@ pub(super) fn checkpoint_error(failure: CheckpointFailure) -> RunnerResponse {
             "volume_not_attached",
             "the sandbox's durable volume is not attached",
         ))),
+        CheckpointFailure::ExtraVolumesAttached => capture_refused(Some((
+            "extra_volumes_attached",
+            "one or more extra data volumes are attached; detach them before capturing a checkpoint",
+        ))),
         CheckpointFailure::Storage => PlatformError::new(
             503,
             "checkpoint_storage_unavailable",

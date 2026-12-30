@@ -25,6 +25,9 @@ pub struct PreparedSummary {
     pub disk_mib: Option<u64>,
     /// The durable volume class the Generation declares, when it declares one.
     pub volume_class_gib: Option<u32>,
+    /// The number of dynamic extra data-volume slots (`0..=4`) declared by the Generation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_volume_slots: Option<u8>,
     /// The compiler policy the Generation was built under.
     pub compiler_policy: Option<u16>,
     /// The digest of the OCI manifest the Generation was certified from, which is the only
@@ -46,6 +49,7 @@ impl PreparedSummary {
             ceiling_mib: None,
             disk_mib: None,
             volume_class_gib: None,
+            extra_volume_slots: None,
             compiler_policy: None,
             oci_manifest_digest: None,
             refusal: Some(refusal),

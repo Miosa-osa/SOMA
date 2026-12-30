@@ -8,12 +8,12 @@ mod request;
 
 use std::fmt;
 
-pub use reply::Reply;
+pub use reply::{DataVolumeEntry, Reply};
 pub use request::{AttachFrame, DetachFrame, LaunchFrame, Request};
 
 use soma_netd::MAX_ENCODED_INTENT;
 
-use crate::volume::MAX_TENANT_BYTES;
+use crate::volume::{EXTRA_VOLUME_SLOTS, MAX_TENANT_BYTES};
 use crate::{ClaimError, InstanceError, LifecycleError, TransferFailure, VolumeError};
 
 /// The largest launch frame: discriminant, operation, instance, CID, deadline, launch material,
@@ -24,12 +24,20 @@ const LAUNCH_FRAME_MAX: usize = 1 + 16 + 16 + 4 + 8 + 32 + MAX_ENCODED_INTENT;
 /// generation, a bounded tenant label, and the source checkpoint identity and digest.
 pub const MAX_VOLUME_FRAME: usize = 1 + 16 + 16 + 16 + 32 + 4 + 32 + 2 + MAX_TENANT_BYTES + 64;
 
+/// The largest data-volume listing reply: discriminant, count, and up to [`EXTRA_VOLUME_SLOTS`]
+/// attached entries carrying volume, slot, read-only flag, byte size, state, and tenant label.
+const DATA_LIST_FRAME_MAX: usize =
+    1 + 1 + (EXTRA_VOLUME_SLOTS as usize) * (16 + 1 + 1 + 8 + 1 + 2 + MAX_TENANT_BYTES);
+
+const fn max_usize(a: usize, b: usize) -> usize {
+    if a > b { a } else { b }
+}
+
 /// The largest request or reply frame.
-pub const MAX_FRAME: usize = if MAX_VOLUME_FRAME > LAUNCH_FRAME_MAX {
-    MAX_VOLUME_FRAME
-} else {
-    LAUNCH_FRAME_MAX
-};
+pub const MAX_FRAME: usize = max_usize(
+    max_usize(MAX_VOLUME_FRAME, LAUNCH_FRAME_MAX),
+    DATA_LIST_FRAME_MAX,
+);
 
 /// The version of this frame protocol.
 ///
@@ -37,7 +45,7 @@ pub const MAX_FRAME: usize = if MAX_VOLUME_FRAME > LAUNCH_FRAME_MAX {
 /// frame this build does not know is answered with [`FailureCode::Protocol`] rather than guessed
 /// at, so a mixed pair fails closed. The number names the frame layout in `--version` and in the
 /// compatibility table of `docs/product/reference/versioning.md`, and it changes whenever a frame's layout does.
-pub const PROTOCOL_VERSION: u16 = 6;
+pub const PROTOCOL_VERSION: u16 = 7;
 
 const CLAIM_HEADER: usize = 1 + 16 + 16 + 4 + 8 + 32;
 
@@ -99,6 +107,14 @@ pub enum FailureCode {
     VolumeGeometry = 19,
     /// A destroy named an Instance the volume is not bound to; the volume is unchanged.
     VolumeInstanceMismatch = 20,
+    /// The caller's tenant does not own this volume.
+    VolumeWrongTenant = 21,
+    /// The data volume or target extra-volume slot is already attached.
+    VolumeAlreadyAttached = 22,
+    /// A workspace operation addressed a portable data volume, or vice versa.
+    VolumeWrongKind = 23,
+    /// The requested extra data-volume slot is outside `0..4`.
+    VolumeInvalidSlot = 24,
 }
 
 impl FailureCode {
@@ -130,6 +146,10 @@ impl FailureCode {
             18 => Some(Self::VolumeEncryption),
             19 => Some(Self::VolumeGeometry),
             20 => Some(Self::VolumeInstanceMismatch),
+            21 => Some(Self::VolumeWrongTenant),
+            22 => Some(Self::VolumeAlreadyAttached),
+            23 => Some(Self::VolumeWrongKind),
+            24 => Some(Self::VolumeInvalidSlot),
             _ => None,
         }
     }
@@ -149,6 +169,10 @@ pub const fn volume_failure_code(error: &VolumeError) -> FailureCode {
         VolumeError::Ledger(_) => FailureCode::Ledger,
         VolumeError::Capacity(_) => FailureCode::Capacity,
         VolumeError::InstanceMismatch(_) => FailureCode::VolumeInstanceMismatch,
+        VolumeError::WrongTenant(_) => FailureCode::VolumeWrongTenant,
+        VolumeError::AlreadyAttached(_) => FailureCode::VolumeAlreadyAttached,
+        VolumeError::WrongKind(_) => FailureCode::VolumeWrongKind,
+        VolumeError::InvalidSlot(_) => FailureCode::VolumeInvalidSlot,
     }
 }
 

@@ -21,8 +21,6 @@ use selection::resolve_selection;
 
 pub(crate) use docker::resize_container;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub(crate) use kvm::change_workspace;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use kvm::open_tunnel;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use kvm::{CapturedIn, capture_place, capture_source};
@@ -34,6 +32,8 @@ pub(crate) use kvm::{
     import_cold_workspace, kept_checkpoints, kept_records, open_export, published_receipts,
     record_tenants, settle_requested, sweep_captures, take_back, tenant_of, verify_import,
 };
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) use kvm::{attach_extra_volume, change_workspace, detach_extra_volume};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use kvm::{await_host_runtime, host_machine};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

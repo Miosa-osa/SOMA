@@ -1,6 +1,6 @@
 //! Which volume an Instance owns, and the refusal an unusable repair becomes.
 
-use super::super::{VolumeError, VolumeSidecar, VolumeState};
+use super::super::{VolumeError, VolumeKind, VolumeSidecar, VolumeState};
 use crate::InstanceId;
 use crate::volume::repair::RepairOutcome;
 
@@ -18,8 +18,11 @@ pub(in crate::volume::store) fn owned_volume<'a>(
     volumes: impl Iterator<Item = &'a VolumeSidecar>,
     instance: InstanceId,
 ) -> Result<&'a VolumeSidecar, VolumeError> {
-    let mut volumes = volumes
-        .filter(|sidecar| sidecar.instance == instance && sidecar.state != VolumeState::Deleting);
+    let mut volumes = volumes.filter(|sidecar| {
+        sidecar.kind == VolumeKind::Workspace
+            && sidecar.instance == Some(instance)
+            && sidecar.state != VolumeState::Deleting
+    });
     let volume = volumes
         .next()
         .ok_or(VolumeError::Missing("no volume belongs to this Instance"))?;

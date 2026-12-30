@@ -148,7 +148,8 @@ const fn checkpoint_failure(error: soma_local::CheckpointFailure) -> ProcessExit
         CheckpointFailure::CaptureRefused
         | CheckpointFailure::Paused
         | CheckpointFailure::MemoryPlugged
-        | CheckpointFailure::VolumeNotAttached => ProcessExit::Conflict,
+        | CheckpointFailure::VolumeNotAttached
+        | CheckpointFailure::ExtraVolumesAttached => ProcessExit::Conflict,
         CheckpointFailure::Unsupported => ProcessExit::CapabilityUnavailable,
         CheckpointFailure::Unconfirmed => ProcessExit::CleanupUncertain,
         CheckpointFailure::Storage => ProcessExit::BackendFailure,

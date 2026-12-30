@@ -61,4 +61,6 @@ pub enum CheckpointFailure {
     MemoryPlugged,
     /// The machine declares a durable volume that is not attached to it.
     VolumeNotAttached,
+    /// One or more extra data volumes are currently attached; detach them before checkpointing.
+    ExtraVolumesAttached,
 }

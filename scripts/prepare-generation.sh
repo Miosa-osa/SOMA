@@ -52,6 +52,7 @@ FS_TOOLS=""
 MEM_MIB=""
 DISK_MIB=""
 CEILING_MIB=""
+EXTRA_VOLUMES="0"
 
 readonly MUSL_TARGET="x86_64-unknown-linux-musl"
 readonly AGENT_BIN="$REPO_ROOT/target/${MUSL_TARGET}/release/soma-guest-agent"
@@ -72,6 +73,10 @@ parse_args() {
     MEM_MIB="${4:-1024}"
     DISK_MIB="${5:-4096}"
     CEILING_MIB="${6:-${SOMA_PREPARE_CEILING_MIB:-}}"
+    EXTRA_VOLUMES="${SOMA_PREPARE_EXTRA_VOLUMES:-0}"
+    if [[ ! "$EXTRA_VOLUMES" =~ ^[0-4]$ ]]; then
+        die "SOMA_PREPARE_EXTRA_VOLUMES must be an integer between 0 and 4, got '$EXTRA_VOLUMES'"
+    fi
     if [[ -n "$CEILING_MIB" ]]; then
         [[ "$CEILING_MIB" =~ ^[0-9]+$ && "$MEM_MIB" =~ ^[0-9]+$ ]] || \
             die "ceiling_mib and mem_mib must be positive integers, got ceiling '$CEILING_MIB' memory '$MEM_MIB'"
@@ -122,7 +127,12 @@ resolve_inputs() {
 # Asks the prepare tool whether this shape's profile admits the writable size, before the image is
 # exported: the build would otherwise compile it and certification refuse it at the very end.
 check_shape() {
-    SOMA_PREPARE_CHECK=1 SOMA_PREPARE_CEILING_MIB="$CEILING_MIB" "$PREPARE_BIN" "$IMAGE" \
+    local extra_args=()
+    if (( EXTRA_VOLUMES > 0 )); then
+        extra_args=(--extra-volumes "$EXTRA_VOLUMES")
+    fi
+    SOMA_PREPARE_CHECK=1 SOMA_PREPARE_CEILING_MIB="$CEILING_MIB" \
+        SOMA_PREPARE_EXTRA_VOLUMES="$EXTRA_VOLUMES" "$PREPARE_BIN" "${extra_args[@]}" "$IMAGE" \
         "$STORE_DIR" "$KERNEL" "$KERNEL_CONFIG" "$AGENT_BIN" "$FS_TOOLS/erofs" \
         "$FS_TOOLS/e2fsprogs" "$STORE_DIR" "$MEM_MIB" "$DISK_MIB" || \
         die "the shape ${MEM_MIB} MiB / ${DISK_MIB} MiB cannot be built; nothing was exported"
@@ -146,8 +156,14 @@ prepare() {
     if [[ -n "$CEILING_MIB" ]]; then
         log "live-resize machine: boot ${MEM_MIB} MiB, ceiling ${CEILING_MIB} MiB (hotplug region $((CEILING_MIB - MEM_MIB)) MiB)"
     fi
+    local extra_args=()
+    if (( EXTRA_VOLUMES > 0 )); then
+        log "extra data volumes: ${EXTRA_VOLUMES} dynamic slots (soma.extra_volumes=${EXTRA_VOLUMES})"
+        extra_args=(--extra-volumes "$EXTRA_VOLUMES")
+    fi
     # Passed explicitly, set or empty, so an inherited value never reaches the tool unseen.
-    SOMA_PREPARE_CEILING_MIB="$CEILING_MIB" "$PREPARE_BIN" "$IMAGE" "$LAYOUT" "$KERNEL" \
+    SOMA_PREPARE_CEILING_MIB="$CEILING_MIB" SOMA_PREPARE_EXTRA_VOLUMES="$EXTRA_VOLUMES" \
+        "$PREPARE_BIN" "${extra_args[@]}" "$IMAGE" "$LAYOUT" "$KERNEL" \
         "$KERNEL_CONFIG" "$AGENT_BIN" "$FS_TOOLS/erofs" "$FS_TOOLS/e2fsprogs" "$entry" \
         "$MEM_MIB" "$DISK_MIB"
     rm -rf -- "$LAYOUT"

@@ -34,6 +34,9 @@ pub struct SandboxReport {
     /// The network a create named in its `network` field, stated back once the launch proved it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub network: Option<crate::wire::NetworkEcho>,
+    /// Portable extra data volumes (`VolumeKind::Data`) attached on create or detached on stop.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub extra_volumes: Vec<ExtraVolumeReady>,
 }
 
 impl SandboxReport {
@@ -48,8 +51,22 @@ impl SandboxReport {
             fsck: None,
             cpu_tier: None,
             network: None,
+            extra_volumes: Vec::new(),
         }
     }
+}
+
+/// One portable extra data volume reported on sandbox create or stop.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct ExtraVolumeReady {
+    pub volume_id: String,
+    pub slot: u8,
+    pub device: String,
+    pub mount_point: String,
+    pub read_only: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+    pub state: String,
 }
 
 /// The volume a sandbox is running with, in the shape a start reports it.

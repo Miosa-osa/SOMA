@@ -3,6 +3,8 @@
 //! Worker requests reach the pool the Runtime allocates from; Instance requests reach the
 //! Runtime itself, which is the only thing in the process that owns a Machine.
 
+mod data_volumes;
+
 use std::{sync::Arc, time::Duration};
 
 use soma_guest::LaunchNetwork;
@@ -148,14 +150,15 @@ pub fn handle<L: WorkerLauncher, R: ResourceBroker, V: VolumeStore>(
                 reserve_bytes: readiness.reserve_bytes,
             }
         }
-        Request::VolumeRead { volume } => match volumes.inspect(volume) {
-            Ok(read) => Reply::VolumeInspected {
-                volume: read.volume,
-                state: read.state.code(),
-                size_class_gib: read.size_class_gib,
-            },
-            Err(error) => Reply::Failed(failure_code(volume_failure_code(&error))),
-        },
+        Request::VolumeRead { volume } => data_volumes::read_volume(volumes, volume),
+        Request::DataVolumeStage(request) => data_volumes::stage(volumes, &request),
+        Request::DataVolumeCommit(request) => data_volumes::commit(volumes, &request),
+        Request::DataVolumeAbort(request) => data_volumes::abort(volumes, &request),
+        Request::DataVolumeDetach(request) => data_volumes::detach(volumes, &request),
+        Request::DataVolumeDestroy(request) => data_volumes::destroy(volumes, &request),
+        Request::DataVolumeListForInstance { instance } => {
+            data_volumes::list_for_instance(volumes, instance)
+        }
     }
 }
 

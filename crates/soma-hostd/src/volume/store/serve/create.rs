@@ -3,7 +3,8 @@
 use std::path::Path;
 
 use super::super::{
-    DirectoryVolumes, VolumeError, VolumeRecordKind, VolumeSidecar, VolumeState, reclaim, scan,
+    DirectoryVolumes, VolumeError, VolumeKind, VolumeRecordKind, VolumeSidecar, VolumeState,
+    reclaim, scan,
 };
 use crate::VolumeId;
 use crate::volume::repair::CreateError;
@@ -17,7 +18,7 @@ impl DirectoryVolumes {
     /// One create at a time, from measuring the root's room until the new filesystem has taken its
     /// part of it: creates side by side would all be admitted on the same free bytes. The index
     /// stays free meanwhile, so only another create, or a copy that asks for room, waits.
-    pub(super) fn create_volume(
+    pub(in crate::volume::store) fn create_volume(
         &self,
         volume: VolumeId,
         sidecar: &mut VolumeSidecar,
@@ -80,23 +81,36 @@ impl DirectoryVolumes {
             .record(volume, &sealed)
             .map_err(|_| VolumeError::Encryption("the volume's data key could not be recorded"))?;
         sidecar.dek_id = sealed.dek_id;
-        self.write_sidecar(&VolumeSidecar {
-            state: VolumeState::Detached,
-            ..sidecar.clone()
-        })?;
+        let detached = match sidecar.kind {
+            VolumeKind::Workspace => VolumeSidecar {
+                state: VolumeState::Detached,
+                ..sidecar.clone()
+            },
+            VolumeKind::Data => VolumeSidecar {
+                state: VolumeState::Detached,
+                instance: None,
+                slot: None,
+                read_only: false,
+                ..sidecar.clone()
+            },
+        };
+        self.write_sidecar(&detached)?;
         // The file and its filesystem are created here, so the repair below runs on a real
         // ext4 filesystem rather than on a path that does not exist yet.
-        self.make(volume, file, sidecar.size_class_gib)?;
+        let bytes = match sidecar.kind {
+            VolumeKind::Workspace => u64::from(sidecar.size_class_gib) * GIB,
+            VolumeKind::Data => sidecar.size_bytes,
+        };
+        self.make_bytes(volume, file, bytes)?;
         self.transition(VolumeRecordKind::CreateEnd, volume)?;
         Ok(())
     }
 
-    /// Creates the volume's file and filesystem at the class it was admitted with.
+    /// Creates the volume's file and filesystem at `bytes`.
     ///
     /// A refusal here is a volume that does not exist: the create is taken back whole, so a later
     /// attach retries rather than inheriting a half-created volume.
-    fn make(&self, volume: VolumeId, file: &Path, class_gib: u32) -> Result<(), VolumeError> {
-        let bytes = u64::from(class_gib) * GIB;
+    fn make_bytes(&self, volume: VolumeId, file: &Path, bytes: u64) -> Result<(), VolumeError> {
         self.repairs
             .create(volume, file, bytes)
             .map_err(|error| match error {
