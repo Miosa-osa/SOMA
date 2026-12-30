@@ -113,6 +113,7 @@ fn expired(
         reason: Some(reason),
         launch: None,
         refusal: None,
+        held_disk_bytes: None,
         size: None,
     }
 }

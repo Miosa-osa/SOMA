@@ -84,8 +84,8 @@ pub fn serve(control: &Channel, manifest: &DescriptorManifest) -> i32 {
             workspace::reply(&mut machine, control, instance, attach, descriptors);
             continue;
         }
-        if let Request::Checkpoint(source) = request {
-            checkpoint::reply(&mut machine, control, source, descriptors);
+        if let Request::Checkpoint(source, flush_millis) = request {
+            checkpoint::reply(&mut machine, control, (source, flush_millis), descriptors);
             continue;
         }
         if let Request::AttestArtifact((kind, record)) = request {
@@ -199,12 +199,13 @@ fn perform(
         Request::Workspace { .. } => unreachable!("descriptor requests are handled at receive"),
         Request::Claim { .. }
         | Request::File(_)
-        | Request::Checkpoint(_)
+        | Request::Checkpoint(..)
         | Request::AttestArtifact(..)
         | Request::Recover(..)
         | Request::Fork(..) => {
             unreachable!("descriptor requests are handled at receive")
         }
+        Request::Capture(_) => control.send(&Reply::Rejected("no kernel to boot").encode()),
         Request::Seal => control.send(&seal().encode()),
         Request::Shutdown(status) => return Some(status),
     }

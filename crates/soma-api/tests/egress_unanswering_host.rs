@@ -177,7 +177,7 @@ fn a_window_that_runs_out_during_a_command_is_asked_for_and_stays_on_record_unti
         thread::spawn(move || {
             let mut facade = pool.acquire_timeout(PATIENT).expect("a facade");
             let serving = facade.egress.facade;
-            facade.command_running = Some(Box::new(move || {
+            facade.command_running = Some(Box::new(move |_| {
                 host.lock().silent.insert(id.clone());
                 started
                     .send(serving)

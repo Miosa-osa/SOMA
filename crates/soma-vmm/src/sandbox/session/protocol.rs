@@ -6,6 +6,7 @@
 //! failure a caller may render.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use soma_guest::{ActivationReceipt, GuestCommand, TerminalStatus};
 use soma_kvm::head_reads::HeadSpan;
@@ -51,8 +52,9 @@ pub enum Request {
     /// Change the backing of the one declared workspace.
     Workspace(super::super::WorkspaceChange),
     /// Finish the machine and report its evidence, asking the guest to shut down. A paused
-    /// one is resumed for it, because only a running guest can write what it holds.
-    Shutdown,
+    /// one is resumed for it, because only a running guest can write what it holds. It has this
+    /// long to do that.
+    Shutdown(Duration),
     /// Ask the guest to retire its session and park, read the machine into the target's staging
     /// directory, and release it (ADR 0034). Refused with nothing sent below guest API level 4.
     Suspend(Box<SuspendTarget>),
@@ -106,8 +108,8 @@ pub enum Response {
     Resumed,
     /// Outcome of the live workspace handoff.
     Workspace(soma_guest::WorkspaceOutcome),
-    /// Result of writing and verifying one unpublished checkpoint.
-    Checkpointed(Result<Box<CheckpointManifest>, CheckpointJobError>),
+    /// Result of writing and verifying one unpublished checkpoint, and what its guest did.
+    Checkpointed(Result<Box<(CheckpointManifest, soma::CheckpointGuest)>, CheckpointJobError>),
     /// The request was refused because the guest is paused.
     GuestPaused,
     /// The machine stopped and released everything it owned.

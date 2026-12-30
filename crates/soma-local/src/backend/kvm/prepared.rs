@@ -16,6 +16,8 @@ use soma_generation::{ArtifactDescriptor, GenerationManifest, generation_manifes
 
 mod cache;
 mod entry;
+#[cfg(test)]
+mod for_test;
 mod preload;
 mod prune;
 mod publish;

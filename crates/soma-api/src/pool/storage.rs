@@ -38,6 +38,14 @@ impl<F: SandboxFacade> SandboxStorage for FacadeLease<F> {
         self.deref_mut().resume_suspension(request)
     }
 
+    fn earlier_resume(
+        &mut self,
+        suspension_id: &str,
+        operation: &soma::OperationId,
+    ) -> Result<Option<soma_local::EarlierResume>, soma_local::SuspensionFailure> {
+        self.deref_mut().earlier_resume(suspension_id, operation)
+    }
+
     fn suspension_tenant(
         &mut self,
         suspension_id: &str,
@@ -62,8 +70,10 @@ impl<F: SandboxFacade> SandboxStorage for FacadeLease<F> {
         &mut self,
         instance: &soma::InstanceId,
         operation: &soma::OperationId,
+        flush_millis: Option<u32>,
     ) -> Result<soma_local::CheckpointReceipt, soma_local::CheckpointFailure> {
-        self.deref_mut().checkpoint(instance, operation)
+        self.deref_mut()
+            .checkpoint(instance, operation, flush_millis)
     }
 
     fn checkpoints(
@@ -71,6 +81,10 @@ impl<F: SandboxFacade> SandboxStorage for FacadeLease<F> {
         instance: &soma::InstanceId,
     ) -> Result<Vec<soma_local::CheckpointReceipt>, soma_local::CheckpointFailure> {
         self.deref_mut().checkpoints(instance)
+    }
+
+    fn checkpoint_guest(&self, taken: &soma_local::CheckpointReceipt) -> soma::CheckpointGuest {
+        (**self).checkpoint_guest(taken)
     }
 
     fn record_checkpoint_tenants(&self, owner: &dyn Fn(&soma::InstanceId) -> Option<String>) {
@@ -82,6 +96,10 @@ impl<F: SandboxFacade> SandboxStorage for FacadeLease<F> {
         instance: &soma::InstanceId,
     ) -> Result<Option<String>, soma_local::CheckpointFailure> {
         (**self).checkpoint_tenant(instance)
+    }
+
+    fn tenant_storage(&self) -> Option<&dyn crate::TenantStorage> {
+        (**self).tenant_storage()
     }
 
     fn discard_checkpoint(

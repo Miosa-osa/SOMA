@@ -11,13 +11,17 @@ use crate::channel::Channel;
 pub(super) fn reply(
     machine: &mut Machine,
     control: &Channel,
-    source: CheckpointSource,
+    (source, flush_millis): (CheckpointSource, Option<u32>),
     descriptors: Vec<OwnedFd>,
 ) {
-    let answer = match job(source, descriptors) {
+    let answer = match job(source, flush_millis, descriptors) {
         None => Reply::Rejected("invalid checkpoint descriptor count"),
         Some(job) => match machine.checkpoint(job, Duration::from_mins(15)) {
-            Ok((instance, digest)) => Reply::Checkpointed(instance, *digest.as_bytes()),
+            Ok((instance, digest, guest)) => {
+                let reply = Reply::Checkpointed(instance, *digest.as_bytes(), &guest);
+                control.send(&reply.encode());
+                return;
+            }
             Err(CheckpointJobError::CaptureRefused) => {
                 Reply::Rejected("checkpoint capture refused")
             }
@@ -27,7 +31,11 @@ pub(super) fn reply(
     control.send(&answer.encode());
 }
 
-fn job(source: CheckpointSource, descriptors: Vec<OwnedFd>) -> Option<CheckpointJob> {
+fn job(
+    source: CheckpointSource,
+    flush_millis: Option<u32>,
+    descriptors: Vec<OwnedFd>,
+) -> Option<CheckpointJob> {
     if descriptors.len() != 2 + usize::from(source.has_overlay) + usize::from(source.has_volume) {
         return None;
     }
@@ -38,5 +46,6 @@ fn job(source: CheckpointSource, descriptors: Vec<OwnedFd>) -> Option<Checkpoint
         memory: descriptors.next()?,
         overlay: source.has_overlay.then(|| descriptors.next()).flatten(),
         volume: descriptors.next(),
+        flush_millis,
     })
 }

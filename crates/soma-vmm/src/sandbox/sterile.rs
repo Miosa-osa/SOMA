@@ -54,20 +54,13 @@ pub struct SterileSpec {
     pub huge_pages: bool,
 }
 
-/// How the assignment obtained its durable volume.
-pub enum AssignmentVolume {
-    /// The volume store certified the path for the unsealed runtime.
-    CertifiedPath(soma::VolumeAttachment),
-    /// The sealed worker received the certified file from the machine host.
-    Descriptor(File),
-}
-
 /// The fresh per-Instance authority a claim transfers into one prepared worker, exactly once.
 pub struct Assignment {
     /// This Instance's private writable head, absent on a machine built with no overlay device.
     pub overlay: Option<File>,
-    /// This Instance's durable volume, absent on a machine whose Generation declares none.
-    pub volume: Option<AssignmentVolume>,
+    /// This Instance's durable volume, opened and locked by the machine's owner, absent on a
+    /// machine whose Generation declares none.
+    pub volume: Option<File>,
     /// The Generation the launch material is bound to.
     pub generation: [u8; 32],
     /// The Instance identity.
@@ -175,17 +168,6 @@ fn assign(
     // rather than returning a half-assigned one to anybody. The leased frame path is installed
     // in the same step, because it is this Instance's authority and not the pool's: a prepared
     // machine that already held a TAP would be holding one tenant's network.
-    let data = match volume.map(|volume| match volume {
-        AssignmentVolume::CertifiedPath(attachment) => super::volume::open(&attachment.path),
-        AssignmentVolume::Descriptor(file) => Ok(file),
-    }) {
-        Some(Ok(file)) => Some(file),
-        Some(Err(_)) => {
-            let _ignored = responses.send(Response::Failed(SessionError::Create));
-            return;
-        }
-        None => None,
-    };
     // A head is a fresh inode: its pages are shared with the Generation's template but not
     // resident in it, so the guest's first read faults every page it touches in. Recording which
     // ranges those were is what lets the next head for this Generation be warmed while it is
@@ -193,7 +175,7 @@ fn assign(
     let reads = soma_kvm::head_reads::recording();
     let Ok(mut restored) = sterile.assign_with_writeback(
         overlay,
-        data,
+        volume,
         guest_cid,
         attachment,
         Some(std::sync::Arc::clone(&reads)),

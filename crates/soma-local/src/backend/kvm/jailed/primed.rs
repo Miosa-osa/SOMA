@@ -290,4 +290,4 @@ pub(in crate::backend::kvm) const fn needs_cpu_share_update(
 
 mod parked;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

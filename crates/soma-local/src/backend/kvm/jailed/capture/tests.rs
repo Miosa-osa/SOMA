@@ -1,0 +1,110 @@
+//! The broker's half of a jailed capture, with a test at the worker's end of the socket.
+
+use std::io::{Read as _, Seek as _, Write as _};
+use std::thread;
+
+use soma_jail::ProbeReport;
+use soma_vmm::control::Reply;
+
+use super::super::primed::tests::{first_packet, recv_packet, test_generation, valid_report};
+use super::*;
+
+fn outputs() -> SourceOutputs {
+    let file = || tempfile::tempfile().expect("file");
+    SourceOutputs {
+        state: file(),
+        memory: file(),
+        console: file(),
+        overlay: Some(file()),
+    }
+}
+
+/// Runs the exchange against a worker that attests `report` and answers with `answer`, and returns
+/// its result with whether the worker was asked.
+fn against(
+    report: &ProbeReport,
+    outputs: &SourceOutputs,
+    answer: impl FnOnce(SourceOutputs) -> String + Send + 'static,
+) -> (Result<(), String>, bool) {
+    let (supervisor, far) = ControlSocket::pair().expect("pair");
+    let first = first_packet(report);
+    let worker = thread::spawn(move || {
+        let socket = ControlSocket::adopt(far);
+        socket.send(&first).expect("attest");
+        // The supervisor's end is closed without a request when it does not admit this worker.
+        let mut waiting = [rustix::event::PollFd::new(
+            &socket,
+            rustix::event::PollFlags::IN,
+        )];
+        rustix::event::poll(&mut waiting, None).expect("wait");
+        if waiting[0].revents().contains(rustix::event::PollFlags::HUP) {
+            return false;
+        }
+        let (request, files) = recv_packet(&socket);
+        let generation = test_generation(None);
+        assert_eq!(request, Request::Capture(generation.clone()));
+        let files = SourceOutputs::from_descriptors(&generation, files).expect("four files");
+        socket.send(&answer(files)).expect("answer");
+        true
+    });
+    let control = Control::adopt(supervisor);
+    let captured = exchange(&control, &test_generation(None), outputs, |_| ());
+    drop(control);
+    (captured, worker.join().expect("worker"))
+}
+
+#[test]
+fn a_worker_in_a_jail_writes_the_files_it_was_sent() {
+    let mut mine = outputs();
+    let (captured, asked) = against(&valid_report(), &mine, |mut files| {
+        files.state.write_all(b"state").expect("state");
+        files.console.write_all(b"console").expect("console");
+        Reply::Captured.encode()
+    });
+    assert_eq!((captured, asked), (Ok(()), true));
+    for (file, expected) in [(&mut mine.state, "state"), (&mut mine.console, "console")] {
+        let mut text = String::new();
+        file.rewind().expect("rewind");
+        file.read_to_string(&mut text).expect("read");
+        assert_eq!(text, expected);
+    }
+}
+
+#[test]
+fn a_worker_outside_a_jail_is_asked_for_nothing() {
+    let outside = ProbeReport {
+        pid: 4_242,
+        ..valid_report()
+    };
+    let (captured, asked) = against(&outside, &outputs(), |_| Reply::Captured.encode());
+    assert!(captured.is_err_and(|why| why.contains("not inside the jail")));
+    assert!(!asked);
+}
+
+#[test]
+fn only_the_capture_receipt_is_a_capture_and_a_reason_is_plain_text() {
+    let answered = |answer: &'static str| {
+        let (captured, _) = against(&valid_report(), &outputs(), move |_| answer.to_owned());
+        captured.expect_err("not captured")
+    };
+    assert_eq!(
+        answered("rejected create: \u{1b}[2Jno KVM"),
+        "create: [2Jno KVM"
+    );
+    assert!(answered("prepared").contains("something else"));
+}
+
+#[test]
+fn a_capture_is_confined_as_a_sandbox_of_its_shape_and_gets_no_network() {
+    let spec = spec(&test_generation(Some(1 << 33)), "soma-capture-test").expect("a jail");
+    let share = crate::backend::kvm::resize::burst::plan(2, 2, soma::CpuTier::Shared);
+    assert_eq!(spec.limits, cgroup_limits(1024, share));
+    assert_eq!(spec.identity, WORKER_IDENTITY);
+    assert_eq!(spec.phase, Phase::Startup);
+    assert_eq!(spec.rlimits.fsize_bytes, 1 << 33, "the largest file");
+    let roles = spec.manifest.roles();
+    assert_eq!(roles.last(), Some(&DescriptorRole::Control));
+    for absent in [DescriptorRole::Tap, DescriptorRole::NetworkActivation] {
+        assert!(!roles.contains(&absent));
+    }
+}

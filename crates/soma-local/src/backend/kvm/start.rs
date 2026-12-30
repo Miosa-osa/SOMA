@@ -6,12 +6,15 @@
 //! same withdrawal when the machine never reaches Ready. The arms differ only in where the
 //! machine came from, which is exactly what the reported preparation class names.
 
+use std::fs::File;
+
 use soma::{BackendFailure, BackendFailureKind, InstanceId, OperationId, PreparationClass};
 use soma_guest::SecretFile;
 use soma_vmm::sandbox::{Network, Session, SessionError};
 
 use super::held::Held;
 use super::jailed::{Anchors, Jailed, Launching as JailedLaunching, NetworkLaunch};
+use super::jailed_volume::open_resident;
 
 use super::{
     KvmBackend,
@@ -90,16 +93,40 @@ pub(in crate::backend::kvm) const fn failure_kind(error: SessionError) -> Backen
 }
 
 impl KvmBackend {
-    /// Serves this Launch from a machine the pool prepared before the request arrived.
-    ///
-    /// The claimed machine is either assigned here or destroyed: `assign` consumes the claim,
-    /// and a transfer that did not certainly complete never returns the machine to the pool.
-    pub(super) fn assign_claimed(
+    /// Serves this Launch in a jail, from `claimed`, or from a machine built for it.
+    pub(super) fn start(
         &mut self,
         operation: &OperationId,
         launching: Launching<'_>,
         egress: &mut Egress,
-        claimed: claim::ClaimedMachine,
+        claimed: Option<claim::ClaimedMachine>,
+    ) -> Result<Started, BackendFailure> {
+        if self.jail.is_some() {
+            return self.launch_in_a_jail(operation, launching, egress);
+        }
+        // Before the machine, in a jail or not: only a volume that is locked stays the Instance's.
+        let volume = open_resident(
+            launching.instance,
+            launching.volume.as_ref(),
+            &launching.prepared.manifest.persistence,
+        )
+        .map_err(|kind| self.fail(operation, kind))?;
+        match claimed {
+            Some(claimed) => self.assign_claimed(operation, launching, egress, (claimed, volume)),
+            None => self.restore_on_demand(operation, launching, egress, volume),
+        }
+    }
+
+    /// Serves this Launch from a machine the pool prepared before the request arrived.
+    ///
+    /// The claimed machine is either assigned here or destroyed: `assign` consumes the claim,
+    /// and a transfer that did not certainly complete never returns the machine to the pool.
+    fn assign_claimed(
+        &mut self,
+        operation: &OperationId,
+        launching: Launching<'_>,
+        egress: &mut Egress,
+        (claimed, volume): (claim::ClaimedMachine, Option<File>),
     ) -> Result<Started, BackendFailure> {
         let Launching {
             instance,
@@ -110,7 +137,7 @@ impl KvmBackend {
             storage_mib: _,
             network,
             secrets,
-            volume,
+            volume: _,
             checkpoint: _,
             // Never set here: a resume claims nothing and is refused in a jail.
             resume: _,
@@ -152,7 +179,7 @@ impl KvmBackend {
     /// The Instance identity, the network claim, and the Host Runtime registration stay here,
     /// because they are the broker's work and none of them is something a jailed process can
     /// do. What crosses into the jail is a sealed descriptor table and nothing else.
-    pub(super) fn launch_in_a_jail(
+    fn launch_in_a_jail(
         &mut self,
         operation: &OperationId,
         launching: Launching<'_>,
@@ -167,11 +194,12 @@ impl KvmBackend {
     }
 
     /// Serves this Launch by building its own machine, because none was prepared for it.
-    pub(super) fn restore_on_demand(
+    fn restore_on_demand(
         &mut self,
         operation: &OperationId,
         launching: Launching<'_>,
         egress: &mut Egress,
+        volume: Option<File>,
     ) -> Result<Started, BackendFailure> {
         let Launching {
             instance,
@@ -182,7 +210,7 @@ impl KvmBackend {
             storage_mib: _,
             network,
             secrets,
-            volume,
+            volume: _,
             checkpoint: _,
             resume,
             tuning,
@@ -230,3 +258,6 @@ impl KvmBackend {
         BackendFailure::new(failure_kind(error), self.clocks.elapsed_ns(operation))
     }
 }
+
+#[cfg(test)]
+mod tests;

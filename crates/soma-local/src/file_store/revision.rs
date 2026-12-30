@@ -7,10 +7,11 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use soma::{MAX_STATE_RECORD_BYTES, StateRecord, StateRevision, StateStoreFailure};
+use soma::{StateRevision, StateStoreFailure};
 
 use super::{
     barrier::Write,
+    document::{Document, MAX_DOCUMENT_BYTES},
     failure::{capacity_exceeded, conflict, corrupt, unavailable},
     filesystem::{
         ONE_SYNC_COVERS_EVERY_WRITER, reject_unsafe_existing_file, require_single_link,
@@ -83,24 +84,23 @@ pub(super) fn scan_revisions(
     Ok(revisions)
 }
 
-pub(super) fn read_record(path: &Path) -> Result<StateRecord, StateStoreFailure> {
+pub(super) fn read_document(path: &Path) -> Result<Document, StateStoreFailure> {
     reject_unsafe_existing_file(path)?;
     let file = File::open(path).map_err(|_| unavailable())?;
     let metadata = file.metadata().map_err(|_| unavailable())?;
     require_single_link_metadata(&metadata)?;
-    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_STATE_RECORD_BYTES as u64
-    {
+    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_DOCUMENT_BYTES as u64 {
         return Err(corrupt());
     }
     let expected_len = usize::try_from(metadata.len()).map_err(|_| corrupt())?;
     let mut bytes = Vec::with_capacity(expected_len);
-    file.take(MAX_STATE_RECORD_BYTES as u64 + 1)
+    file.take(MAX_DOCUMENT_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| unavailable())?;
-    if bytes.len() != expected_len || bytes.len() > MAX_STATE_RECORD_BYTES {
+    if bytes.len() != expected_len || bytes.len() > MAX_DOCUMENT_BYTES {
         return Err(corrupt());
     }
-    StateRecord::from_bytes(bytes).map_err(|_| corrupt())
+    Document::decode(bytes)
 }
 
 /// Returns once `sync` has made this writer's own write durable, sharing it with the writers that
@@ -116,17 +116,17 @@ fn settle(
     }
 }
 
-/// Writes `record` as `revision` and returns once it is durable.
+/// Writes `document` as `revision` and returns once it is durable.
 ///
 /// `write` was begun before anything of this record was put on the filesystem.
 pub(super) fn commit_revision(
     directory: &Path,
     revision: StateRevision,
-    record: &StateRecord,
+    document: &[u8],
     write: &Write<'_>,
 ) -> Result<(), StateStoreFailure> {
     let target = revision_path_from_directory(directory, revision);
-    let temp = create_temp(directory, record)?;
+    let temp = create_temp(directory, document)?;
     // The record's bytes must be durable before anything can publish them, so a
     // crash cannot leave a link pointing at a record that was never written.
     // Group commit puts one sync behind every writer that arrived with this one.
@@ -159,7 +159,7 @@ pub(super) fn commit_revision(
     Ok(())
 }
 
-fn create_temp(directory: &Path, record: &StateRecord) -> Result<PathBuf, StateStoreFailure> {
+fn create_temp(directory: &Path, document: &[u8]) -> Result<PathBuf, StateStoreFailure> {
     for _ in 0..32 {
         let nonce = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
         let name = format!(".tmp-{:010}-{nonce:020}", std::process::id());
@@ -170,7 +170,7 @@ fn create_temp(directory: &Path, record: &StateRecord) -> Result<PathBuf, StateS
         match options.open(&path) {
             Ok(mut file) => {
                 let written = file
-                    .write_all(record.as_bytes())
+                    .write_all(document)
                     .map_err(|_| unavailable())
                     .and_then(|()| set_file_permissions(&file));
                 // A full filesystem fails the write after the name already exists, so the name

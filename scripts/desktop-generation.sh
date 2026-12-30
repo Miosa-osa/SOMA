@@ -16,6 +16,10 @@
 # and `cargo build --release -p soma-generation --example prepare_generation -p soma-local
 # --example capture_snapshot`.
 #
+# The capture boots the image in the jail of the host's sandboxes: export SOMA_JAIL_CGROUP_ROOT,
+# SOMA_JAIL_ROOT_PARENT and SOMA_VMM_BINARY as soma-api has them, or SOMA_CAPTURE_JAIL=0 on a host
+# without a jail.
+#
 # Usage:
 #   scripts/desktop-generation.sh <local-image> <reference> <store-dir> <fs-tools-dir> [shape]
 #
@@ -81,6 +85,7 @@ fi
 
 readonly CAPTURE_BIN="$REPO_ROOT/target/release/examples/capture_snapshot"
 [[ -x "$CAPTURE_BIN" ]] || die "no capture tool; build it: cargo build --release -p soma-local --example capture_snapshot"
+"$CAPTURE_BIN" --check-jail || die "the image would not be booted in this host's jail"
 command -v docker >/dev/null || die "docker is required to read the local image"
 # The desktop binds the desktop kernel variant (input and uinput, for the viewer), not version 1.
 KERNEL="${SOMA_KERNEL:-$(python3 kernel/check-build.py --image --variant desktop)}"

@@ -21,6 +21,7 @@ pub mod retention;
 pub mod route;
 pub mod runner;
 pub mod tenant;
+mod tenant_storage;
 pub mod terminal;
 pub mod transfer;
 pub mod tunnel;
@@ -46,6 +47,7 @@ pub use local::LocalFacade;
 pub use pool::{FacadeLease, FacadePool};
 pub use route::{FilesystemOperation, Route, TerminalOperation};
 pub use tenant::{TENANT_HEADER, TenantId};
+pub use tenant_storage::TenantStorage;
 pub use terminal::{TerminalBody, TerminalReport};
 pub use version::{API_VERSION, API_VERSION_HEADER, ApiVersion};
 pub use volumes::{

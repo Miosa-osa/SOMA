@@ -2,7 +2,7 @@
 
 use std::fs::File;
 
-use super::super::artifacts::{SnapshotPaths, Staging};
+use super::super::artifacts::{CaptureTargets, Staging};
 use super::super::error::{Artifact, SnapshotError};
 use crate::x86_64::memory::SharedRam;
 
@@ -14,17 +14,20 @@ const CHUNK: usize = 1 << 20;
 /// A Suspension's members are authenticated by the store, so they are not hashed, and its head
 /// is cloned rather than copied.
 pub(super) fn write(
-    paths: &SnapshotPaths,
+    targets: &mut CaptureTargets,
     (memory, ram_bytes): (&SharedRam, u64),
     overlay: Option<&mut File>,
     suspension: bool,
 ) -> Result<(Staging, Option<Staging>), SnapshotError> {
-    let staging = if suspension {
-        Staging::create_unhashed
-    } else {
-        Staging::create
+    let mut staging = |artifact| {
+        let object = targets.create(artifact)?;
+        Ok::<_, SnapshotError>(if suspension {
+            object.unhashed()
+        } else {
+            object
+        })
     };
-    let mut object = staging(paths, Artifact::Memory, paths.memory())?;
+    let mut object = staging(Artifact::Memory)?;
     let mut buffer = vec![0_u8; CHUNK];
     let mut offset = 0_u64;
     while offset < ram_bytes {
@@ -42,7 +45,7 @@ pub(super) fn write(
     }
     let overlay = overlay
         .map(|head| {
-            let mut object = staging(paths, Artifact::Overlay, paths.overlay())?;
+            let mut object = staging(Artifact::Overlay)?;
             if suspension {
                 object.clone_file(head)?;
             } else {

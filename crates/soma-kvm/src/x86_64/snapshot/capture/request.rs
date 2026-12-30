@@ -3,7 +3,7 @@
 use std::fs::File;
 use std::time::Instant;
 
-use super::super::artifacts::SnapshotPaths;
+use super::super::artifacts::CaptureTargets;
 use super::SuspendAdmission;
 use crate::snapshot::Digest;
 
@@ -22,8 +22,8 @@ pub enum CapturePoint {
 
 /// Everything a capture needs beyond the running machine itself.
 pub struct CaptureRequest<'a> {
-    /// Where the three objects are published.
-    pub paths: SnapshotPaths,
+    /// Where the three objects are written.
+    pub targets: CaptureTargets,
     /// The identity of the Generation this machine was built from.
     pub candidate_id: [u8; 32],
     /// The immutable EROFS root, for its installation-time identity only.
@@ -43,10 +43,9 @@ pub struct CaptureRequest<'a> {
     pub contract: crate::contract::MachineContract,
 }
 
-/// What one published snapshot is.
+/// What one captured snapshot is.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CaptureOutcome {
-    pub paths: SnapshotPaths,
     pub memory_digest: Digest,
     pub memory_bytes: u64,
     pub overlay_digest: Digest,
@@ -59,4 +58,7 @@ pub struct CaptureOutcome {
     pub repair_point_at: Instant,
     /// Receive buffers the driver had posted at the capture point: network, vsock, events.
     pub posted_buffers: [u32; 3],
+    /// Writes and flushes of the machine's own disks that the host refused since it started, whose
+    /// bytes the captured disk therefore does not have.
+    pub lost_writes: u32,
 }

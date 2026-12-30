@@ -94,6 +94,8 @@ pub enum Route {
     /// `GET` lists the checkpoints a sandbox has published on this host (ADR 0093).
     ListCheckpoints(InstanceId),
     DiscardCheckpoint(InstanceId),
+    /// `GET` lists the checkpoints the caller keeps on this host, with their sizes (ADR 0119).
+    KeptCheckpoints,
     RestoreSandbox(InstanceId),
     ForkSandbox(InstanceId),
     /// Suspend, resume and discard a Suspension (ADR 0034).
@@ -146,6 +148,7 @@ impl Route {
             Self::CheckpointSandbox(_) => "sandbox.checkpoint",
             Self::ListCheckpoints(_) => "sandbox.checkpoint.list",
             Self::DiscardCheckpoint(_) => "sandbox.checkpoint.discard",
+            Self::KeptCheckpoints => "checkpoint.list",
             Self::RestoreSandbox(_) => "sandbox.restore",
             Self::ForkSandbox(_) => "sandbox.fork",
             Self::SuspendSandbox(_) => "sandbox.suspend",
@@ -186,7 +189,7 @@ pub fn resolve(request: &Request) -> Result<Route, ApiError> {
     let segments = request.segments();
     match segments.as_slice() {
         ["v1", "version"] => get_only(request, Route::Version),
-        ["v1", "checkpoints", rest @ ..] => resolve_transfer(request.method, rest),
+        ["v1", "checkpoints", rest @ ..] => host_checkpoints(request, rest),
         ["v1", "prewarm"] => match request.method {
             Method::Get => Ok(Route::Prewarm(false)),
             Method::Put => Ok(Route::Prewarm(true)),
@@ -284,16 +287,12 @@ pub fn resolve(request: &Request) -> Result<Route, ApiError> {
     }
 }
 
-fn resolve_transfer(method: Method, rest: &[&str]) -> Result<Route, ApiError> {
-    transfer::resolve(method, rest).map(Route::CheckpointTransfer)
-}
-
 mod addressed;
 mod methods;
 pub mod network;
 mod operations;
 pub mod transfer;
-use methods::{autosize, checkpoints, get_only, post_only, prepared, tunnel};
+use methods::{autosize, checkpoints, get_only, host_checkpoints, post_only, prepared, tunnel};
 pub use network::NetworkRoute;
 use operations::{filesystem_operation, terminal_operation};
 pub use transfer::{TransferArtifact, TransferRoute};

@@ -1,7 +1,8 @@
 use crate::Error;
 
 use super::{
-    FileOutcome, OperationId, OutputChunk, PtyOutcome, TerminalReport, WorkspaceOutcome, frame,
+    FileOutcome, HoldOutcome, OperationId, OutputChunk, PtyOutcome, TerminalReport,
+    WorkspaceOutcome, frame,
 };
 
 /// A guest-to-host application message carried by one authenticated record.
@@ -53,6 +54,13 @@ pub enum GuestMessage {
         operation: OperationId,
         /// Result of the mount transaction.
         outcome: WorkspaceOutcome,
+    },
+    /// Reports what became of a hold of the workload.
+    HoldOutcome {
+        /// Identity of the operation being answered.
+        operation: OperationId,
+        /// What the guest did.
+        outcome: HoldOutcome,
     },
     /// Acknowledges a graceful Shutdown request.
     ShutdownAck {
@@ -143,6 +151,9 @@ impl GuestMessage {
             Self::WorkspaceOutcome { operation, outcome } => {
                 frame::encode(frame::Kind::WorkspaceOutcome, *operation, &[*outcome as u8])
             }
+            Self::HoldOutcome { operation, outcome } => {
+                frame::encode(frame::Kind::HoldOutcome, *operation, &outcome.encode_body())
+            }
             Self::ShutdownAck { operation } => {
                 frame::encode(frame::Kind::ShutdownAck, *operation, &[])
             }
@@ -187,6 +198,10 @@ impl GuestMessage {
                 operation: decoded.operation,
                 outcome: WorkspaceOutcome::decode(decoded.body)?,
             }),
+            frame::Kind::HoldOutcome => Ok(Self::HoldOutcome {
+                operation: decoded.operation,
+                outcome: HoldOutcome::decode(decoded.body)?,
+            }),
             frame::Kind::ShutdownAck if decoded.body.is_empty() => {
                 Ok(Self::shutdown_ack(decoded.operation))
             }
@@ -195,6 +210,7 @@ impl GuestMessage {
             }
             frame::Kind::File
             | frame::Kind::Workspace
+            | frame::Kind::Hold
             | frame::Kind::Suspend
             | frame::Kind::SuspendAck
             | frame::Kind::Pty

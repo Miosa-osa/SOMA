@@ -120,3 +120,21 @@ fn only_a_host_that_requires_an_encrypted_disk_refuses_another() {
     asking_nothing.ready().expect("ready");
     opens(&asking_nothing, id).expect("the refusal kept it");
 }
+
+#[test]
+fn a_store_that_a_reboot_would_empty_is_named_to_the_operator() {
+    let root = tempfile::tempdir().expect("root");
+    sealed(root.path(), 1, now_unix() + 600);
+    let suspensions = Suspensions::at(root.path());
+    let state_root = root.path().canonicalize().expect("state root");
+    let mounted = |filesystem: &str| {
+        let mounts = format!(
+            "/dev/sda1 / ext4 rw 0 0\nstate {} {filesystem} rw 0 0\n",
+            state_root.display()
+        );
+        suspensions.lost_at_a_reboot(&mounts)
+    };
+    assert!(mounted("tmpfs").is_some_and(|warning| warning.contains("reboot")));
+    assert!(mounted("ramfs").is_some());
+    assert_eq!(mounted("ext4"), None);
+}

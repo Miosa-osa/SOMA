@@ -1,4 +1,4 @@
-use crate::{FileRequest, GuestCommand, OperationId, PtyRequest, WorkspaceAction};
+use crate::{FileRequest, GuestCommand, HoldRequest, OperationId, PtyRequest, WorkspaceAction};
 
 /// One lifecycle-validated request received by the trusted guest agent.
 #[derive(Debug, Eq, PartialEq)]
@@ -35,6 +35,13 @@ pub enum GuestRequest {
         operation: OperationId,
         /// Requested change.
         action: WorkspaceAction,
+    },
+    /// Hold the workload still for a capture, or release it.
+    Hold {
+        /// Identity of the accepted operation.
+        operation: OperationId,
+        /// Requested change.
+        request: HoldRequest,
     },
     /// Stop the trusted guest agent.
     Shutdown {

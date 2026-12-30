@@ -40,6 +40,7 @@ use super::{
 };
 
 pub(crate) use resources::MachineResources;
+pub use resources::SourceMachine;
 
 /// One machine, from the descriptors it was given to the evidence it leaves.
 pub(crate) struct KvmPlatform {
@@ -189,7 +190,10 @@ impl Platform for KvmPlatform {
         &mut self,
         job: crate::sandbox::CheckpointJob,
         deadline: Duration,
-    ) -> Result<soma_kvm::snapshot::Digest, crate::sandbox::CheckpointJobError> {
+    ) -> Result<
+        (soma_kvm::snapshot::Digest, soma::CheckpointGuest),
+        crate::sandbox::CheckpointJobError,
+    > {
         if self.checkpoint_geometry
             != Some((
                 job.source.candidate_id,
@@ -204,7 +208,10 @@ impl Platform for KvmPlatform {
             .as_mut()
             .ok_or(crate::sandbox::CheckpointJobError::SourceUnconfirmed)?
             .checkpoint(job, deadline)
-            .map(|manifest| soma_kvm::snapshot::Digest::of(&manifest.encode()))
+            .map(|(manifest, guest)| {
+                let digest = soma_kvm::snapshot::Digest::of(&manifest.encode());
+                (digest, guest)
+            })
     }
 
     fn change_workspace(

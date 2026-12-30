@@ -24,7 +24,7 @@ pub(super) use super::super::field::end;
 pub(in crate::control) mod attestation;
 mod launch;
 
-pub(super) use launch::{decode_launch, decode_prepare};
+pub(super) use launch::{decode_generation, decode_launch};
 
 pub(super) fn volume_capacity(token: Option<&str>) -> Result<NonZeroU64, ControlError> {
     NonZeroU64::new(number(token, "volume capacity")?)
@@ -213,7 +213,7 @@ pub(super) fn decode_memory<'a>(
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(super) fn decode_checkpoint<'a>(
     tokens: &mut impl Iterator<Item = &'a str>,
-) -> Result<crate::sandbox::CheckpointSource, ControlError> {
+) -> Result<super::Request, ControlError> {
     let instance_id = identifier(tokens.next(), "instance")?;
     InstanceId::new(instance_id).map_err(|_| ControlError::InvalidValue("instance"))?;
     let candidate_id = identifier(tokens.next(), "candidate")?;
@@ -229,13 +229,18 @@ pub(super) fn decode_checkpoint<'a>(
         Some("3") => (true, true),
         _ => return Err(ControlError::InvalidValue("checkpoint disks")),
     };
+    let flush_millis = match tokens.next() {
+        Some("-") => None,
+        millis => Some(number(millis, "flush milliseconds")?),
+    };
     end(tokens)?;
-    Ok(crate::sandbox::CheckpointSource {
+    let source = crate::sandbox::CheckpointSource {
         instance_id,
         candidate_id,
         root_digest,
         contract,
         has_overlay,
         has_volume,
-    })
+    };
+    Ok(super::Request::Checkpoint(source, flush_millis))
 }

@@ -50,7 +50,7 @@ fn record_in(root: &Path, owner: &dyn Fn(&InstanceId) -> Option<String>) {
     }
 }
 
-fn record(path: &Path, owner: impl FnOnce() -> Option<String>) -> std::io::Result<()> {
+pub(super) fn record(path: &Path, owner: impl FnOnce() -> Option<String>) -> std::io::Result<()> {
     let Some(directory) = open(path)? else {
         return Ok(());
     };
@@ -98,7 +98,7 @@ fn tenant_in(root: &Path, instance: &InstanceId) -> Result<Option<String>, Check
 }
 
 /// Every checkpoint in `root`, published or retired, with the Instance its name gives it.
-fn kept(root: &Path) -> std::io::Result<Vec<(InstanceId, PathBuf)>> {
+pub(super) fn kept(root: &Path) -> std::io::Result<Vec<(InstanceId, PathBuf)>> {
     let mut kept = Vec::new();
     for entry in fs::read_dir(root)? {
         let entry = entry?;
@@ -114,7 +114,7 @@ fn kept(root: &Path) -> std::io::Result<Vec<(InstanceId, PathBuf)>> {
 }
 
 /// Opens a checkpoint, or answers `None` for one whose discard finished meanwhile.
-fn open(path: &Path) -> std::io::Result<Option<File>> {
+pub(super) fn open(path: &Path) -> std::io::Result<Option<File>> {
     let opened = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
@@ -125,7 +125,7 @@ fn open(path: &Path) -> std::io::Result<Option<File>> {
     }
 }
 
-fn read(directory: &File) -> std::io::Result<Option<String>> {
+pub(super) fn read(directory: &File) -> std::io::Result<Option<String>> {
     let mut value = [0_u8; MAX_BYTES];
     match fgetxattr(directory, ATTRIBUTE, &mut value) {
         Ok(length) => String::from_utf8(value[..length].to_vec())

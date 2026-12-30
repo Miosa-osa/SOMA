@@ -1,6 +1,7 @@
 //! Request sign extension and the exact difference between the startup and steady phases.
 
 use super::*;
+use crate::seccomp::{ioctls::IOCTL_RULES, policy::RULES};
 
 #[test]
 fn ioctl_musl_sign_extension_preserves_the_exact_request_and_phase() {
@@ -68,6 +69,49 @@ fn phase_difference_is_exactly_the_documented_set() {
         policy::RULES
             .iter()
             .any(|rule| rule.startup == ArgCheck::IoctlAllowlist)
+    );
+}
+
+/// A capture boots its source machine from a kernel and reads it under the startup filter alone.
+#[test]
+fn a_cold_boot_and_its_capture_fit_the_startup_filter() {
+    for name in [
+        "KVM_GET_API_VERSION",
+        "KVM_GET_VCPU_MMAP_SIZE",
+        "KVM_CREATE_VM",
+        "KVM_SET_TSS_ADDR",
+        "KVM_CREATE_IRQCHIP",
+        "KVM_CREATE_PIT2",
+        "KVM_CREATE_VCPU",
+        "KVM_SET_CPUID2",
+        "KVM_SET_SREGS",
+        "KVM_SET_REGS",
+        "KVM_SET_SIGNAL_MASK",
+        "KVM_IOEVENTFD",
+        "KVM_IRQFD",
+        "KVM_RUN",
+        "KVM_GET_IRQCHIP",
+        "KVM_GET_PIT2",
+        "KVM_GET_CLOCK",
+        "KVM_GET_XSAVE",
+        "KVM_GET_LAPIC",
+        "KVM_GET_MSRS",
+    ] {
+        let rule = IOCTL_RULES.iter().find(|rule| rule.name == name);
+        let request = u64::from(rule.expect(name).request);
+        let verdict = run(Phase::Startup, nr("ioctl"), [3, request, 0, 0, 0, 0]);
+        assert_eq!(verdict, bpf::RET_ALLOW, "{name}");
+    }
+    for name in [
+        "read", "write", "lseek", "pread64", "fsync", "fstat", "clone",
+    ] {
+        assert!(RULES.iter().any(|rule| rule.name == name), "{name}");
+    }
+    // This is why the files of a capture have their length before the worker gets them.
+    let ftruncate = 77;
+    assert_ne!(
+        run(Phase::Startup, ftruncate, [3, 0, 0, 0, 0, 0]),
+        bpf::RET_ALLOW
     );
 }
 

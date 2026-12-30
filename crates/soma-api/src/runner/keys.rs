@@ -1,6 +1,9 @@
 use std::{
     collections::HashMap,
-    sync::{Arc, RwLock, atomic::AtomicI64},
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicI64, AtomicU16, Ordering},
+    },
     time::Instant,
 };
 
@@ -23,6 +26,8 @@ use crate::runner::{feed::FeedEvent, ids::decode_sha256_hex, journal::ExpireReas
 #[derive(Debug)]
 pub struct KeyTable {
     state: RwLock<State>,
+    /// The runner protocol the control plane states for itself; zero while it states none.
+    protocol: AtomicU16,
 }
 
 #[derive(Debug)]
@@ -81,7 +86,19 @@ impl KeyTable {
                 stated: HashMap::new(),
                 revoked: std::collections::VecDeque::new(),
             }),
+            protocol: AtomicU16::new(0),
         }
+    }
+
+    /// Records the runner protocol the control plane at the other end of the feed states.
+    pub fn follows_protocol(&self, stated: Option<u16>) {
+        self.protocol.store(stated.unwrap_or(0), Ordering::Release);
+    }
+
+    /// Whether the control plane last followed stated runner protocol `version` or a later one.
+    #[must_use]
+    pub fn speaks(&self, version: u16) -> bool {
+        self.protocol.load(Ordering::Acquire) >= version
     }
 
     /// The last sequence number applied, which is the `after` a reconnecting feed asks for.

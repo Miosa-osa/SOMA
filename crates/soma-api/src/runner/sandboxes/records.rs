@@ -6,7 +6,7 @@
 //! from the collection because the collection is about serving calls, not about a record.
 
 use std::{
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -87,8 +87,8 @@ pub(super) struct Record {
     /// Calls that hold the sandbox without its lifecycle slot (inspect, files, terminal).
     /// They overlap freely with each other and with a command; the sweep waits for all.
     pub(super) in_flight: u32,
-    /// Whether this sandbox is currently paused in-place via KVM pause/resume.
-    pub(super) paused: bool,
+    /// Whether a pause, a resume or a resize of it was journaled, and so every later one has to be.
+    pub(super) journaled: bool,
     /// Recovered with no ledger entry, so its tenant's lifetime cap is still to be applied.
     pub(super) uncapped: bool,
     /// Reserved by a restore of a sandbox this runner had no record of and the ledger had an entry
@@ -99,6 +99,8 @@ pub(super) struct Record {
     pub(super) image: Option<OciImage>,
     /// The turn an append to one of its files takes (see [`Sandboxes::appends`]).
     appends: Arc<tokio::sync::Mutex<()>>,
+    /// The turn a journaled change of its state takes (see [`Sandboxes::transitions`]).
+    transitions: Arc<Mutex<()>>,
 }
 
 impl Record {
@@ -108,11 +110,12 @@ impl Record {
             clock,
             phase,
             in_flight: 0,
-            paused: false,
+            journaled: false,
             uncapped: false,
             readmitted: false,
             image: None,
             appends: Arc::default(),
+            transitions: Arc::default(),
         }
     }
 }
@@ -121,9 +124,18 @@ impl Sandboxes {
     /// Whether a machine a restore just built still has a record that will end it. A destroy that
     /// has only claimed the sandbox does: it waits for its turn, and ends this machine.
     pub(in crate::runner) fn stands(&self, id: &SandboxId) -> bool {
-        self.lock()
-            .get(id)
-            .is_some_and(|record| !matches!(record.phase, Phase::Destroyed { .. }))
+        self.if_stands(id, || ()).is_some()
+    }
+
+    /// Does `act` if the sandbox still stands, and keeps its end from being recorded meanwhile.
+    pub(in crate::runner) fn if_stands<R>(
+        &self,
+        id: &SandboxId,
+        act: impl FnOnce() -> R,
+    ) -> Option<R> {
+        let records = self.lock();
+        let record = records.get(id)?;
+        (!matches!(record.phase, Phase::Destroyed { .. })).then(act)
     }
 
     /// Records the image a sandbox's machine was launched from.
@@ -140,6 +152,32 @@ impl Sandboxes {
             .get(id)
             .map(|record| Arc::clone(&record.appends))
             .unwrap_or_default()
+    }
+
+    /// The turn one pause, resume or resize at a time takes at a sandbox, so that their journal
+    /// lines stand in the order in which the machine did them.
+    pub(in crate::runner) fn transitions(&self, id: &SandboxId) -> Arc<Mutex<()>> {
+        self.lock()
+            .get(id)
+            .map(|record| Arc::clone(&record.transitions))
+            .unwrap_or_default()
+    }
+
+    /// Whether the journal has a pause, a resume or a resize of a sandbox.
+    pub(in crate::runner) fn is_journaled(&self, id: &SandboxId) -> bool {
+        self.lock().get(id).is_some_and(|record| record.journaled)
+    }
+
+    /// Records that the journal gets such a line, in the ledger as well: a runner restarted while
+    /// the sandbox is paused still owes the line of its resume.
+    pub(in crate::runner) fn set_journaled(&self, id: &SandboxId) {
+        let first = self
+            .lock()
+            .get_mut(id)
+            .is_some_and(|record| !std::mem::replace(&mut record.journaled, true));
+        if first {
+            self.settle(id);
+        }
     }
 
     /// The image a sandbox's machine was launched from, when this process launched it.

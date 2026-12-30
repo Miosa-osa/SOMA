@@ -29,6 +29,21 @@ impl LocalRuntime {
         }
     }
 
+    /// What the guest did around the capture of `checkpoint`, as noted beside it on this host.
+    #[must_use]
+    pub fn checkpoint_guest(
+        &self,
+        instance: &soma::InstanceId,
+        checkpoint: &soma::OperationId,
+    ) -> soma::CheckpointGuest {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if self.host_directory.is_some() {
+            return crate::backend::guest_of(instance, checkpoint);
+        }
+        let _ = (self, instance, checkpoint);
+        soma::CheckpointGuest::UNKNOWN
+    }
+
     /// Records beside every kept checkpoint that has no tenant the one `owner` names for its
     /// Instance, so that it is known after a reboot has cleared the state root.
     pub fn record_checkpoint_tenants(&self, owner: &dyn Fn(&soma::InstanceId) -> Option<String>) {

@@ -43,26 +43,12 @@ impl<I: HostControlIo> RepairedHostControl<I> {
         nonce: &[u8],
         deadline: Instant,
     ) -> Result<(Self, GuestApi), ControlError> {
-        let usable = !nonce.is_empty()
-            && nonce.len() <= MAX_PROBE_NONCE_BYTES
-            && nonce.iter().all(u8::is_ascii_alphanumeric);
-        if !usable {
+        let Some(request) = request(nonce) else {
             return Ok((self, GuestApi::Legacy));
-        }
-        let mut path = GUEST_API_PROBE_PREFIX.to_vec();
-        path.extend_from_slice(nonce);
-        let length = u32::try_from(MAX_PROBE_NONCE_BYTES + 8).unwrap_or(u32::MAX);
-        let request = FileRequest::Read {
-            path: path.into(),
-            offset: 0,
-            length,
         };
         let (session, outcome) = self.file_until(request, deadline)?;
         self = session;
-        let api = match outcome {
-            FileOutcome::Read { bytes, .. } => parse_probe(&bytes, nonce),
-            _ => GuestApi::Legacy,
-        };
+        let api = level(&outcome, nonce);
         self.api = Some(api);
         Ok((self, api))
     }
@@ -89,6 +75,26 @@ impl<I: HostControlIo> RepairedHostControl<I> {
         let (session, level) = self.probe_guest_api(&nonce())?;
         *cache = Some(level);
         Ok((session, level))
+    }
+}
+
+/// The read that asks for the level, or `None` for a nonce that no probe may carry.
+pub(in crate::control::host) fn request(nonce: &[u8]) -> Option<FileRequest> {
+    let usable = !nonce.is_empty()
+        && nonce.len() <= MAX_PROBE_NONCE_BYTES
+        && nonce.iter().all(u8::is_ascii_alphanumeric);
+    usable.then(|| FileRequest::Read {
+        path: [GUEST_API_PROBE_PREFIX, nonce].concat().into(),
+        offset: 0,
+        length: u32::try_from(MAX_PROBE_NONCE_BYTES + 8).unwrap_or(u32::MAX),
+    })
+}
+
+/// The level a guest answered with.
+pub(in crate::control::host) fn level(outcome: &FileOutcome, nonce: &[u8]) -> GuestApi {
+    match outcome {
+        FileOutcome::Read { bytes, .. } => parse_probe(bytes, nonce),
+        _ => GuestApi::Legacy,
     }
 }
 

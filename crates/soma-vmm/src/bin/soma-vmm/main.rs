@@ -23,6 +23,8 @@
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod admission;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod capture;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod channel;
 // The status contract is stated in full on every target, though no single target can reach
 // every value: `UNSUPPORTED` exists only off the production target and the rest only on it.
@@ -34,7 +36,7 @@ mod session;
 /// Attests containment, reports it, and serves the lifecycle when the attestation admits it.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn run() -> i32 {
-    use soma_jail::{DescriptorManifest, DescriptorRole, attest};
+    use soma_jail::{ArtifactKind, DescriptorManifest, DescriptorRole, attest};
 
     let Some(encoded) = std::env::args().nth(1) else {
         return exit::NO_MANIFEST;
@@ -55,7 +57,16 @@ fn run() -> i32 {
     // nothing of it.
     let identity = soma_vmm::control::WorkerIdentity::of(&soma_version::build!());
     control.send(&format!("{}{}", attestation.encode(), identity.encode()));
-    if admission::admits_service(&attestation) {
+    if !admission::admits_service(&attestation) {
+        exit::UNCONTAINED
+    } else if manifest
+        .slot_for(DescriptorRole::Artifact(ArtifactKind::Kernel))
+        .is_some()
+    {
+        // A guest that ends itself here has failed the capture, which is answered like any other
+        // failure, so this worker does not exit with its guest.
+        capture::serve(&control, &manifest)
+    } else {
         // This process holds one machine, so a guest that ends it from inside ends the process,
         // and the exit status tells the supervisor whether the guest shut down or restarted.
         soma_vmm::sandbox::guest_end::exit_process_on_guest_end();
@@ -68,8 +79,6 @@ fn run() -> i32 {
             exit::GUEST_REBOOT
         );
         session::serve(&control, &manifest)
-    } else {
-        exit::UNCONTAINED
     }
 }
 

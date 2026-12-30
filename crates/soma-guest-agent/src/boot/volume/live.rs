@@ -7,8 +7,8 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use soma_guest::{WorkspaceAction, WorkspaceOutcome};
 
 use super::{
-    BootFailure, PERSISTENCE_PATHS, VOLUME_DEVICE, VOLUME_MOUNT, bind_path, compose, mount_device,
-    mount_ext4, mounts,
+    BootFailure, PERSISTENCE_PATHS, VOLUME_DEVICE, bind_path, compose, mount_device, mount_ext4,
+    mounts, unmount_ext4,
 };
 
 enum State {
@@ -70,7 +70,7 @@ impl Workspace {
                 return self.restore_binds(&PERSISTENCE_PATHS[index + 1..]);
             }
         }
-        if mounts::unmount(VOLUME_MOUNT).is_err() {
+        if unmount_ext4().is_err() {
             return self.restore_binds(&PERSISTENCE_PATHS);
         }
         match claim_device() {
@@ -97,7 +97,7 @@ impl Workspace {
                     .iter()
                     .rev()
                     .all(|bound| mounts::unmount(bound).is_ok());
-                return if rollback && mounts::unmount(VOLUME_MOUNT).is_ok() {
+                return if rollback && unmount_ext4().is_ok() {
                     self.reclaim()
                 } else {
                     self.inconsistent()

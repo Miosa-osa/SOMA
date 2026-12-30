@@ -3,9 +3,10 @@
 use super::{
     SnapshotError,
     capture::admission::{admit, require_placeholder_volume, retire_ingress},
-    quiesce::prove_no_ingress,
+    quiesce::{drain_blocks, prove_guest_queues_idle, prove_no_ingress},
 };
 use crate::virtio::devices::block::backend::MemoryBackend;
+use crate::virtio::devices::harness::{GuestRig, Seg};
 use crate::virtio::devices::mem::{BLOCK_SIZE, MemDevice};
 use crate::virtio::devices::net::backend::LoopbackBackend;
 use crate::virtio::devices::rng::backend::CounterEntropy;
@@ -111,4 +112,40 @@ fn a_networked_machine_whose_guest_acknowledged_a_suspend_can_be_read() {
     retire_ingress(&mut bus);
 
     assert!(prove_no_ingress(&bus).is_ok());
+}
+
+/// The device thread stops before the vCPUs do, so a guest that writes has posted more by then.
+#[test]
+fn what_a_writing_guest_left_for_its_disk_is_written_and_not_a_reason_to_refuse() {
+    let mut bus = bus();
+    let mut rig = GuestRig::new(&[16]);
+    rig.init(bus.volume_mut().expect("volume"), 1 << 32);
+    let mut statuses = Vec::new();
+    for sector in 0..3_u64 {
+        let mut header = [0_u8; 16];
+        header[0] = 1;
+        header[8..].copy_from_slice(&sector.to_le_bytes());
+        let header = rig.alloc(&header);
+        let data = rig.alloc(&[0x5a; 512]);
+        let status = rig.alloc(&[0xff]);
+        rig.submit(
+            0,
+            &[
+                Seg::readable(header, 16),
+                Seg::readable(data, 512),
+                Seg::writable(status, 1),
+            ],
+        );
+        statuses.push(status);
+    }
+    assert!(prove_guest_queues_idle(&mut bus, &rig.mem).is_err());
+
+    drain_blocks(&mut bus, &rig.mem).expect("written");
+
+    assert!(prove_guest_queues_idle(&mut bus, &rig.mem).is_ok());
+    for status in statuses {
+        assert_eq!(rig.read(status, 1), [0]);
+    }
+    // The guest has not been told. The device thread that starts next does that.
+    assert!(bus.interrupt_pending(crate::virtio::Slot::Volume));
 }

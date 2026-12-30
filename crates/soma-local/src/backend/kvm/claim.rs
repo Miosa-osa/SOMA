@@ -83,7 +83,7 @@ pub(super) fn assignment_for(
     network: Network,
     (secrets, ephemeral_writeback): (Vec<SecretFile>, bool),
     prepared_overlay: Option<std::fs::File>,
-    volume: Option<soma::VolumeAttachment>,
+    volume: Option<std::fs::File>,
 ) -> Result<Assignment, BackendFailureKind> {
     // A machine built with no overlay device has no slot to attach a head to, so cloning one
     // here would produce a private disk nothing could mount.
@@ -106,7 +106,7 @@ pub(super) fn assignment_for(
     };
     Ok(Assignment {
         overlay,
-        volume: volume.map(soma_vmm::sandbox::AssignmentVolume::CertifiedPath),
+        volume,
         generation: generation_bytes(&prepared.id)?,
         instance: identity.instance,
         operation: identity.operation,
@@ -154,7 +154,7 @@ impl ClaimedMachine {
         identity: LaunchIdentity,
         network: Network,
         (secrets, ephemeral_writeback): (Vec<SecretFile>, bool),
-        volume: Option<soma::VolumeAttachment>,
+        volume: Option<std::fs::File>,
         activate: &mut dyn FnMut(
             &soma_guest::ActivationReceipt,
         ) -> Result<

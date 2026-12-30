@@ -69,6 +69,10 @@ pub struct Saved {
     /// entry written before this field existed never owed one.
     #[serde(default)]
     pub cap_pending: bool,
+    /// A pause, a resume or a resize of the sandbox is in the journal, so later ones belong there
+    /// too. An entry written before this field existed says nothing of it.
+    #[serde(default)]
+    pub journaled: bool,
     /// When the entry was written. One an earlier build wrote does not say, nor does one written
     /// where the host does not tell how long it has been up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -89,6 +93,7 @@ impl Saved {
             hard_deadline_unix_ms: hard.map(|deadline| now.unix_ms(deadline)),
             tenant_deadline_unix_ms: tenant.map(|deadline| now.unix_ms(deadline)),
             cap_pending,
+            journaled: false,
             written: now.written(),
         }
     }

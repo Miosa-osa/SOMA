@@ -81,12 +81,15 @@ impl From<SnapshotError> for CheckpointError {
 
 /// Pauses a running guest, captures its state into unpublished files, and resumes that guest.
 ///
-/// Capture requires idle device queues and no plugged memory.
+/// Capture requires idle device queues and no plugged memory. What a guest that is writing left in
+/// the queues of its disks is carried out first, while it is paused.
 /// A mounted durable volume needs its own private target to preserve the same point in time.
 /// The guest link is held down while state is captured and restored to its source setting before
 /// the source resumes, including after a rejected capture.
 /// If pausing times out before any state mutation, the source resumes cleanly and capture is
 /// refused without poisoning the live machine.
+/// `resumed` runs as soon as the source runs again, because hashing what was captured can take
+/// minutes after that. It is not called when the source was never paused.
 /// The host must discard the staging files on error and authenticate the result before publication.
 ///
 /// # Errors
@@ -97,6 +100,7 @@ impl From<SnapshotError> for CheckpointError {
 pub fn capture_checkpoint(
     sandbox: &SandboxMachine,
     request: &CheckpointRequest<'_>,
+    resumed: impl FnOnce(),
 ) -> Result<CheckpointManifest, CheckpointError> {
     validate_targets(&request.targets)?;
     CandidateId::new(request.candidate_id).map_err(SnapshotError::from)?;
@@ -131,6 +135,7 @@ pub fn capture_checkpoint(
             resume,
         });
     }
+    resumed();
     let captured = capture?;
     Ok(finish_capture(captured, request, sandbox.hotplug_region())?)
 }
@@ -151,8 +156,9 @@ fn capture_paused(
             "the checkpoint storage targets do not cover the guest devices",
         ));
     }
-    // No device work here: a retry may see idle queues, and the resumed source keeps its pending
-    // notifications and interrupts even when this capture refuses.
+    // Only the disks are served here, below. For the other devices a retry may see idle queues, and
+    // the resumed source keeps its pending notifications and interrupts even when this capture
+    // refuses.
     if bus.net().is_some_and(|net| net.device().link_up()) {
         return Err(SnapshotError::NotQuiescent(
             "checkpoint requires the guest network link down",
@@ -165,6 +171,7 @@ fn capture_paused(
     }
     // An idle command session may exist in the source. None of its host-side transport state is
     // captured. A future restore must reset the guest channel before authenticating it again.
+    quiesce::drain_blocks(bus, &paused.memory)?;
     quiesce::prove_guest_queues_idle(bus, &paused.memory)?;
     if !request.contract.accepts_memory(paused.ram_bytes) {
         return Err(SnapshotError::NotQuiescent(

@@ -55,7 +55,7 @@ A frame or message a build does not understand is refused, never guessed at.
 | `hostd` | the local runtime and `soma-hostd` | `soma_hostd::protocol::PROTOCOL_VERSION` | not carried | Lockstep: a host runs the daemon and its clients from one release, and an unknown frame is answered with the `Protocol` failure code. |
 | `netd` | the local runtime or `soma-hostd`, and `soma-netd` | `soma_netd::PROTOCOL_VERSION` | not carried | Lockstep, as for `hostd`. |
 | `vmm-control` | the jail supervisor and the `soma-vmm` worker | `soma_vmm::control::CONTROL_PROTOCOL_VERSION` | stated once by the worker, after its attestation, with its release and commit | Lockstep, and enforced: the supervisor asks nothing of a worker that states another protocol version, release or commit ([ADR 0099](../../engineering/adr/0099-worker-states-its-release-before-it-is-asked-anything.md)). |
-| `runner` | the public runner in `soma-api` and the control plane | `soma_api::runner::control_plane::RUNNER_PROTOCOL_VERSION` | the `soma-runner-protocol` header of every feed and journal request | The control plane may be newer and must keep serving every version still installed on a host; a runner skips and logs a feed event it does not know, so new event kinds are additive. |
+| `runner` | the public runner in `soma-api` and the control plane | `soma_api::runner::control_plane::RUNNER_PROTOCOL_VERSION` | the `soma-runner-protocol` header of every feed and journal request | The control plane may be newer and must keep serving every version still installed on a host; a runner skips and logs a feed event it does not know, so new event kinds are additive. The control plane states its own version in the same header of its feed response, and one that states none is sent no journal line that version 3 added, except for a sandbox that already has such a line. A control plane that has stated 3 must therefore keep accepting those lines on every node, also after it stops stating it. |
 
 ### Guest API levels
 
@@ -66,9 +66,13 @@ Hostd protocol 6 adds the reversal of an unanswered workspace restore whose chec
 The broker and host daemon must both support those requests for same-instance recovery of a mounted workspace.
 Worker control protocol 3 carries the certified volume capacity on the same-instance recovery request.
 Worker control protocol 4 adds three file requests: a directory listing from a cursor, a directory made with a mode, and a whole-file replacement whose bytes travel raw after the request header.
+Worker control protocol 5 adds the request that captures a Generation in the jail ([ADR 0120](../../engineering/adr/0120-paused-sandboxes-outlive-a-reboot-and-capture-runs-in-the-jail.md)).
+Worker control protocol 5 gives a checkpoint request the time its guest may take to write its files, and its answer what the guest did.
 A supervisor and a worker that state different numbers refuse each other, so the pair is installed together as before.
 Runner protocol 2 reads the optional `scopes` of a `key_upsert` feed event and enforces them on every runner route, and confines a project-scoped key to its projects.
 A control plane that reads runner protocol 1 is serving a runner on which every key it feeds can use every route.
+Runner protocol 3 adds the journal kinds `pause`, `resume` and `resize` ([ADR 0119](../../engineering/adr/0119-runner-refuses-what-it-ignores-and-reports-what-a-tenant-keeps.md)).
+A runner writes them only while the control plane states version 3 or later in its feed response, so a control plane states it once every one of its nodes accepts those kinds.
 
 The guest API level is the one protocol number a host learns at run time, from the agent's answer to the probe of ADR 0051, because a guest agent is built into each Generation and can be older or newer than its host.
 Each level is defined once, here, and `soma_guest::GUEST_API_LEVEL` is the highest level this release speaks.
@@ -77,6 +81,7 @@ Each level is defined once, here, and `soma_guest::GUEST_API_LEVEL` is the highe
 | --- | --- | --- |
 | 1 | The original protocol: commands, terminals, and whole-file reads, writes, listings without metadata, existence checks, removals, and directory creation. A guest that does not echo the probe nonce is level 1. | The protocol before ADR 0051 |
 | 2 | Everything in level 1, plus stat, rename, ranged reads and writes, permission changes, and listings with size, mode, and modification time. | ADR 0051 |
+| 7 | Everything in the levels below, plus holding and releasing the workload around a capture, with an optional limit for writing its files first. | [ADR 0121](../../engineering/adr/0121-hold-the-workload-around-a-checkpoint-and-write-its-files-on-request.md) |
 
 A new level adds one row with what it allows, raises `soma_guest::GUEST_API_LEVEL`, and keeps every lower level working: a host sends a request of a level only to a guest that answered at least that level, and refuses it before the wire otherwise.
 

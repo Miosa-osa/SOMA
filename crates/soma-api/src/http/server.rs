@@ -217,7 +217,10 @@ fn serve_connection<M, F>(
             );
             return;
         }
-        if matches!(resolve(&request), Ok(Route::Filesystem(..))) {
+        if matches!(
+            resolve(&request),
+            Ok(Route::Filesystem(..) | Route::RunCommand(_))
+        ) {
             request.caller = caller::of(stream);
         }
         let keep_alive = request.keep_alive() && request_index + 1 < MAX_REQUESTS_PER_CONNECTION;

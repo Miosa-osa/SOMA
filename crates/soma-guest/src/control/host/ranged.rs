@@ -13,7 +13,8 @@ use super::super::deadline;
 use super::super::error::{ControlError, ControlFailureClass, ControlStage};
 use super::whole_file::WholeFileWrite;
 use super::{HostControlIo, RepairedHostControl};
-mod probe;
+
+pub(super) mod probe;
 mod read;
 
 /// Maximum concurrent in-flight chunk writes pipelined over the authenticated stream.
@@ -62,6 +63,12 @@ impl GuestApi {
     #[must_use]
     pub const fn has_workspace_mounts(self) -> bool {
         matches!(self, Self::Level(level) if level >= 6)
+    }
+
+    /// Whether the guest can hold the workload's programs still around a capture.
+    #[must_use]
+    pub const fn has_program_hold(self) -> bool {
+        matches!(self, Self::Level(level) if level >= 7)
     }
 
     /// Whether this guest answers level 2 file requests: stat, rename, ranges, and chmod.

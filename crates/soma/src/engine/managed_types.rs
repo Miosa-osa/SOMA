@@ -8,7 +8,8 @@ pub use outcomes::{
 };
 
 use crate::{
-    CpuTier, DirectCommand, ExecutionLimits, InstanceId, MachineName, OciImage, OperationId,
+    CpuTier, DirectCommand, ExecutionLimits, FileCaller, InstanceId, MachineName, OciImage,
+    OperationId,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -217,6 +218,7 @@ pub struct ExecuteMachineRequest {
     pub(super) instance_id: InstanceId,
     pub(super) command: DirectCommand,
     pub(super) limits: ExecutionLimits,
+    pub(super) caller: Option<FileCaller>,
 }
 
 impl ExecuteMachineRequest {
@@ -232,7 +234,24 @@ impl ExecuteMachineRequest {
             instance_id,
             command,
             limits,
+            caller: None,
         }
+    }
+
+    /// This request, given up if it has to wait for its Instance and `caller` goes away meanwhile.
+    ///
+    /// It then fails with [`BackendFailureKind::MachineBusy`](crate::BackendFailureKind::MachineBusy)
+    /// and the command never runs. One that has started runs to its end.
+    #[must_use]
+    pub fn asked_by(mut self, caller: Option<FileCaller>) -> Self {
+        self.caller = caller;
+        self
+    }
+
+    /// Who the command is given up for when it has to wait: see [`Self::asked_by`].
+    #[must_use]
+    pub const fn caller(&self) -> Option<&FileCaller> {
+        self.caller.as_ref()
     }
 
     /// The command this request asks the instance to run.

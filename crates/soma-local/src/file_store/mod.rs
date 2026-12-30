@@ -1,7 +1,10 @@
 mod barrier;
+mod document;
 mod enumerate;
 mod failure;
 mod filesystem;
+mod keeping;
+mod kept;
 mod layout;
 mod lock;
 mod revision;
@@ -18,6 +21,8 @@ use soma::{
     StoredState,
 };
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) use self::kept::{Checkpoints, KeptRecords};
 pub(crate) use self::layout::MACHINE_HOST_DIRECTORY;
 pub use self::layout::SERVICE_DIRECTORY;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -29,10 +34,7 @@ use self::{
     filesystem::{ensure_directory, existing_directory},
     layout::{LOCK_DIRECTORY, shard_lock_path},
     lock::open_lock,
-    revision::{
-        commit_revision, first_revision, prune_superseded, read_record, remove_revisions,
-        scan_revisions,
-    },
+    revision::{first_revision, prune_superseded, read_document, remove_revisions, scan_revisions},
 };
 pub(crate) use lock::publication_lock;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -47,6 +49,7 @@ pub struct FileStateStore {
     root: PathBuf,
     locks: PathBuf,
     sync: Arc<SyncBarrier>,
+    kept: Option<kept::KeptRecords>,
 }
 
 impl FileStateStore {
@@ -64,7 +67,12 @@ impl FileStateStore {
         let locks = root.join(LOCK_DIRECTORY);
         ensure_directory(&locks)?;
         let sync = for_root(&root);
-        Ok(Self { root, locks, sync })
+        Ok(Self {
+            root,
+            locks,
+            sync,
+            kept: None,
+        })
     }
 
     fn with_instance_lock<T>(
@@ -97,13 +105,16 @@ impl StateStore for FileStateStore {
         record: StateRecord,
     ) -> Result<StateRevision, StateStoreFailure> {
         self.with_instance_lock(instance_id, |directory| {
+            self.take_back(instance_id, directory)?;
             let write = self.sync.begin();
             ensure_directory(directory)?;
             if !scan_revisions(directory)?.is_empty() {
                 return Err(conflict());
             }
             let first = first_revision();
-            if let Err(failure) = commit_revision(directory, first, &record, &write) {
+            if let Err(failure) =
+                self.publish(instance_id, directory, (first, &write), None, record)
+            {
                 // A create that wrote nothing leaves nothing: a directory with no record in it
                 // would be listed as an Instance for good (SOMA#127).
                 remove_empty_directory(directory);
@@ -115,6 +126,7 @@ impl StateStore for FileStateStore {
 
     fn load(&mut self, instance_id: &InstanceId) -> Result<Option<StoredState>, StateStoreFailure> {
         self.with_instance_lock(instance_id, |directory| {
+            self.take_back(instance_id, directory)?;
             if !existing_directory(directory)? {
                 return Ok(None);
             }
@@ -127,7 +139,7 @@ impl StateStore for FileStateStore {
                 remove_empty_directory(directory);
                 return Ok(None);
             };
-            let record = read_record(path)?;
+            let record = read_document(path)?.record;
             Ok(Some(StoredState::new(*revision, record)))
         })
     }
@@ -149,13 +161,16 @@ impl StateStore for FileStateStore {
             if *current != expected {
                 return Err(conflict());
             }
-            read_record(current_path)?;
-            let next_value = expected
-                .get()
-                .checked_add(1)
-                .ok_or_else(capacity_exceeded)?;
-            let next = StateRevision::new(next_value).map_err(|_| capacity_exceeded())?;
-            commit_revision(directory, next, &replacement, &self.sync.begin())?;
+            let previous = read_document(current_path)?;
+            let next = next_revision(expected)?;
+            let write = self.sync.begin();
+            self.publish(
+                instance_id,
+                directory,
+                (next, &write),
+                Some(&previous),
+                replacement,
+            )?;
             prune_superseded(&revisions, next);
             Ok(next)
         })
@@ -171,14 +186,14 @@ impl StateStore for FileStateStore {
                 return Err(conflict());
             }
             let revisions = scan_revisions(directory)?;
-            match revisions.last_key_value() {
-                Some((current, path)) if *current == expected => {
-                    // The record is read once more so a release never removes a document this
-                    // store could not have returned, exactly as a replacement refuses one.
-                    read_record(path)?;
-                }
+            let current = match revisions.last_key_value() {
+                // The record is read once more so a release never removes a document this
+                // store could not have returned, exactly as a replacement refuses one.
+                Some((current, path)) if *current == expected => read_document(path)?,
                 _ => return Err(conflict()),
-            }
+            };
+            // First, so a crash never leaves a copy that brings a released record back.
+            self.forget(instance_id, Some(&current))?;
             remove_revisions(directory, &revisions, &self.sync.begin())?;
             remove_empty_directory(directory);
             Ok(())
@@ -200,6 +215,11 @@ impl StateStore for FileStateStore {
     ) -> Result<Option<InstanceTurn>, StateStoreFailure> {
         turn::take_within(&self.locks, instance_id, wait)
     }
+}
+
+fn next_revision(current: StateRevision) -> Result<StateRevision, StateStoreFailure> {
+    let next = current.get().checked_add(1).ok_or_else(capacity_exceeded)?;
+    StateRevision::new(next).map_err(|_| capacity_exceeded())
 }
 
 /// Removes an Instance directory that holds nothing, and leaves one that holds anything.

@@ -24,7 +24,7 @@ use soma_hostd::SuspensionId;
 use super::{ResumeRequest, SuspensionFailure, store::create_private};
 
 /// The largest mark ever read back.
-const MAX_MARK_BYTES: u64 = 4096;
+pub(super) const MAX_MARK_BYTES: u64 = 4096;
 /// The line after a mark whose launch produced an Instance.
 const RAN: &[u8] = b"ran\n";
 /// The line after a mark whose launch was sent again over an attempt nothing could settle.
@@ -108,24 +108,8 @@ impl Claim {
     /// A mark is synced whole before its launch begins, so one that does not read back belongs to
     /// a launch that never began.
     pub(crate) fn mark(&mut self) -> std::io::Result<Option<Mark>> {
-        let mut bytes = Vec::new();
         self.file.rewind()?;
-        (&self.file).take(MAX_MARK_BYTES).read_to_end(&mut bytes)?;
-        let mut lines = bytes.split_inclusive(|byte| *byte == b'\n');
-        let mark = lines
-            .next()
-            .and_then(|line| line.strip_suffix(b"\n"))
-            .and_then(|line| serde_json::from_slice::<Mark>(line).ok());
-        let (mut ran, mut unsure) = (false, false);
-        for line in lines {
-            ran |= line == RAN;
-            unsure |= line == UNSURE;
-        }
-        Ok(mark.map(|mark| Mark {
-            ran,
-            unsure,
-            ..mark
-        }))
+        read_mark(&self.file)
     }
 
     /// Writes down the resume about to launch, durably.
@@ -177,6 +161,27 @@ impl Drop for Claim {
     fn drop(&mut self) {
         let _ignored = self.file.unlock();
     }
+}
+
+/// Reads the mark in a claim's `file` from its start.
+pub(super) fn read_mark(file: &File) -> std::io::Result<Option<Mark>> {
+    let mut bytes = Vec::new();
+    file.take(MAX_MARK_BYTES).read_to_end(&mut bytes)?;
+    let mut lines = bytes.split_inclusive(|byte| *byte == b'\n');
+    let mark = lines
+        .next()
+        .and_then(|line| line.strip_suffix(b"\n"))
+        .and_then(|line| serde_json::from_slice::<Mark>(line).ok());
+    let (mut ran, mut unsure) = (false, false);
+    for line in lines {
+        ran |= line == RAN;
+        unsure |= line == UNSURE;
+    }
+    Ok(mark.map(|mark| Mark {
+        ran,
+        unsure,
+        ..mark
+    }))
 }
 
 /// A directory of decrypted or not yet sealed members, removed when this value is dropped.

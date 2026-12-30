@@ -72,11 +72,36 @@ pub const SUSPEND: Duration = behind_own_request(
         .saturating_add(SUSPEND_CAPTURE)
         .saturating_add(Duration::from_mins(1)),
 );
+/// How long a capture waits to learn what its guest can do, and how long for each answer after
+/// that beyond the time the guest was given for its work. A guest that is slower is captured as
+/// it is and keeps its machine; its answers are read once the capture is over.
+pub const CAPTURE_PATIENCE: Duration = Duration::from_secs(10);
+/// A checkpoint whose capture takes at most `work`, from a guest that may take `flush_millis` to
+/// write its files: the patience above for the level, the hold and the release, each spent at most
+/// twice, on the wait for an answer and on the answer itself, and the hold's once more when it was
+/// late.
+#[must_use]
+pub const fn checkpoint(work: Duration, flush_millis: Option<u32>) -> Duration {
+    let flush = match flush_millis {
+        Some(millis) => Duration::from_millis(millis as u64),
+        None => Duration::ZERO,
+    };
+    behind_own_request(
+        work.saturating_add(flush)
+            .saturating_add(CAPTURE_PATIENCE.saturating_mul(8)),
+    )
+}
 /// A shutdown the guest is asked for, and the machine's evidence.
-pub const STOP: Duration = behind_own_request(
-    FLUSH_BUDGET
-        .saturating_add(super::BOOT_DEADLINE)
-        .saturating_add(super::EXIT_GRACE),
-);
+pub const STOP: Duration = stop(FLUSH_BUDGET);
+
+/// The same for a guest that is given `flush` to write what it holds.
+#[must_use]
+pub const fn stop(flush: Duration) -> Duration {
+    behind_own_request(
+        flush
+            .saturating_add(super::BOOT_DEADLINE)
+            .saturating_add(super::EXIT_GRACE),
+    )
+}
 /// An abort, until the guest can no longer run.
 pub const ABORT: Duration = behind_own_request(super::EXIT_GRACE);

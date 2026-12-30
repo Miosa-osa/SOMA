@@ -10,6 +10,7 @@
 
 mod anchors;
 mod build;
+pub(super) mod capture;
 mod checkpoint;
 mod command;
 mod control;

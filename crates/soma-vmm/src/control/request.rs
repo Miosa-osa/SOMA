@@ -5,8 +5,8 @@ use super::{ControlError, field::hex, window::OutputWindow};
 mod decode;
 mod encode;
 
-use decode::{decode_execute, decode_launch, decode_output, decode_prepare, decode_stop};
-use encode::{encode_claim, encode_execute, encode_execute_in, encode_launch, encode_prepare};
+use decode::{decode_execute, decode_generation, decode_launch, decode_output, decode_stop};
+use encode::{encode_claim, encode_execute, encode_execute_in, encode_generation, encode_launch};
 
 /// The largest control packet a worker accepts.
 ///
@@ -26,6 +26,11 @@ pub enum Request {
     Attest,
     /// Restore one identity-free Generation inside the jail and park its paused VM before claim.
     Prepare(Generation),
+    /// Boot the source machine of this Generation from its kernel, and write its snapshot into the
+    /// state, memory, console, and, with a writable disk, overlay files attached, in that order.
+    ///
+    /// Only a worker that was handed a kernel serves it, and that worker serves nothing else.
+    Capture(Generation),
     /// Claim a parked sterile VM for one Instance, attaching descriptors passed via `SCM_RIGHTS`.
     Claim {
         launch: Launch,
@@ -69,9 +74,10 @@ pub enum Request {
     /// A worker that predates it refuses the word, which the supervisor reads as a machine that
     /// cannot resize its memory.
     Memory(InstanceId, Option<u64>),
-    /// Capture the matching resident machine into file descriptors carried by this packet.
+    /// Capture the matching resident machine into file descriptors carried by this packet, giving
+    /// its guest this many milliseconds to write its files first, if any.
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    Checkpoint(crate::sandbox::CheckpointSource),
+    Checkpoint(crate::sandbox::CheckpointSource, Option<u32>),
     /// Detach the declared workspace, or attach one backed by the supplied file descriptor.
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     Workspace {
@@ -96,7 +102,8 @@ impl Request {
     pub fn encode(&self) -> String {
         match self {
             Self::Attest => "attest".to_owned(),
-            Self::Prepare(generation) => encode_prepare(generation),
+            Self::Prepare(generation) => encode_generation("prepare", generation),
+            Self::Capture(generation) => encode_generation("capture", generation),
             Self::Claim {
                 launch,
                 has_network,
@@ -149,13 +156,14 @@ impl Request {
                 format!("memory {} {bytes}", hex(instance.as_bytes()))
             }
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-            Self::Checkpoint(source) => format!(
-                "checkpoint {} {} {} {} {}",
+            Self::Checkpoint(source, flush_millis) => format!(
+                "checkpoint {} {} {} {} {} {}",
                 hex(&source.instance_id),
                 hex(&source.candidate_id),
                 hex(source.root_digest.as_bytes()),
                 source.contract.version(),
                 u8::from(source.has_overlay) | (u8::from(source.has_volume) << 1),
+                flush_millis.map_or("-".to_owned(), |millis| millis.to_string()),
             ),
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
             Self::Workspace { instance, attach } => {
@@ -196,7 +204,12 @@ impl Request {
                 } else {
                     None
                 };
-                decode_prepare(&mut tokens, capacity).map(Self::Prepare)
+                decode_generation(&mut tokens, capacity).map(Self::Prepare)
+            }
+            "capture" => decode_generation(&mut tokens, None).map(Self::Capture),
+            "capture_volume" => {
+                let capacity = decode::volume_capacity(tokens.next())?;
+                decode_generation(&mut tokens, Some(capacity)).map(Self::Capture)
             }
             verb @ ("claim" | "claim_net" | "claim_volume" | "claim_volume_net") => {
                 let has_volume = matches!(verb, "claim_volume" | "claim_volume_net");
@@ -264,7 +277,7 @@ impl Request {
             "resume" => decode::decode_instance(&mut tokens).map(Self::Resume),
             "memory" => decode::decode_memory(&mut tokens),
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-            "checkpoint" => decode::decode_checkpoint(&mut tokens).map(Self::Checkpoint),
+            "checkpoint" => decode::decode_checkpoint(&mut tokens),
             _ => Err(ControlError::UnknownRequest),
         }
     }

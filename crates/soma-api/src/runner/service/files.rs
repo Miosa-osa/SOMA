@@ -10,12 +10,14 @@
 //! sandbox's places and one of its tenant's first (see `turn`), and is refused without a facade
 //! when either has none left.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
-use soma::InstanceId;
+use soma::{BackendFailureKind, InstanceId, ManagedFailure};
+use tokio::time::timeout;
 
 use crate::{
     admission::TurnUse,
+    filesystem::FILE_TURN_WAIT,
     runner::{
         backend::Backend,
         files::{self, Answer, FileCall, FileError, OnFacade, Params, ParamsRefused, Plan, Stop},
@@ -106,7 +108,8 @@ impl Runner {
 ///
 /// An append waits for the sandbox's other appends before it takes one: each writes where the file
 /// ended when it began, or publishes a file it found missing, so of two at once one would be lost.
-/// Its turn is held by the call and not by the request, which may go away first.
+/// Its turn is held by the call and not by the request, which may go away first. The wait for them
+/// is part of how long the call waits for its sandbox.
 async fn planned(
     call: FileCall,
     mut held: Hold,
@@ -133,11 +136,17 @@ async fn planned(
         Ok(plan) => plan,
         Err(error) => return refused(&error),
     };
+    let asked = Instant::now();
     let turn = if plan.appends() {
-        Some(appends.lock_owned().await)
+        let Ok(turn) = timeout(FILE_TURN_WAIT, appends.lock_owned()).await else {
+            let busy = ManagedFailure::Backend(BackendFailureKind::MachineBusy);
+            return stopped(call, Stop::Failed(busy));
+        };
+        Some(turn)
     } else {
         None
     };
+    let patience = FILE_TURN_WAIT.saturating_sub(asked.elapsed());
     let instance_id = held.instance_id;
     let caller = held.backend.caller().cloned();
     let performed = held
@@ -148,6 +157,7 @@ async fn planned(
                 facade,
                 instance_id: &instance_id,
                 caller,
+                patience: Some(patience),
                 room: room.as_mut(),
             });
             (answer, room)

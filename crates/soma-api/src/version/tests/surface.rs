@@ -10,6 +10,7 @@ use serde::de::DeserializeOwned;
 use crate::{
     envelope::{ApiError, ENVELOPE_SCHEMA, failure_body},
     filesystem::FilesystemBody,
+    handler::checkpoint::{CheckpointBody, TenantRequestBody},
     handler::network::OpenEgressBody,
     handler::prewarm::PrewarmSetBody,
     handler::suspension::{ResumeBody, SuspendBody},
@@ -23,6 +24,7 @@ use crate::{
     volumes::VolumeOperation,
     wire::{ControlBody, CreateSandboxBody, RunCommandBody},
 };
+mod bodies;
 mod document;
 mod paths;
 use document::{digest, documented_surface, documented_versions};
@@ -53,6 +55,7 @@ fn every_route() -> Vec<Route> {
         Route::ListPrepared,
         Route::PublishPrepared,
         Route::Capacity,
+        Route::KeptCheckpoints,
         Route::Autosize(instance(), false),
         Route::CreateSandbox,
         Route::GetSandbox(instance()),
@@ -174,28 +177,10 @@ fn surface() -> String {
     routes.sort();
     routes.dedup();
     lines.extend(routes);
-    let operation_field = format!(r#"{{"operation_id":"{INSTANCE}"}}"#);
-    assert!(
-        serde_json::from_str::<crate::handler::checkpoint::CheckpointBody>(&operation_field)
-            .is_ok()
-    );
-    assert!(serde_json::from_str::<crate::handler::checkpoint::CheckpointBody>("{}").is_err());
-    lines.push("body CheckpointBody operation_id(required)".to_owned());
-    let digest_field = format!(r#"{{"state_digest":"sha256:{}"}}"#, "a".repeat(64));
-    let discard_fields = format!(
-        r#"{{"checkpoint_id":"{INSTANCE}","state_digest":"sha256:{}"}}"#,
-        "a".repeat(64)
-    );
-    assert!(
-        serde_json::from_str::<crate::handler::checkpoint::DiscardBody>(&discard_fields).is_ok()
-    );
-    let checkpoint_field = format!(r#"{{"checkpoint_id":"{INSTANCE}"}}"#);
-    assert!(
-        serde_json::from_str::<crate::handler::checkpoint::DiscardBody>(&checkpoint_field).is_err()
-    );
-    assert!(
-        serde_json::from_str::<crate::handler::checkpoint::DiscardBody>(&digest_field).is_err()
-    );
+    bodies::checkpoint_requires_its_operation();
+    let accepted = fields::<CheckpointBody>().replace("operation_id", "operation_id(required)");
+    lines.push(format!("body CheckpointBody {accepted}"));
+    bodies::discard_requires_both_its_fields();
     for (name, accepted) in [
         ("AutosizeBody", fields::<crate::autosize::AutosizeBody>()),
         (
@@ -235,6 +220,7 @@ fn surface() -> String {
         ("ResumeBody", fields::<ResumeBody>()),
         ("RunCommandBody", fields::<RunCommandBody>()),
         ("SuspendBody", fields::<SuspendBody>()),
+        ("TenantRequestBody", fields::<TenantRequestBody>()),
         ("TerminalBody", fields::<TerminalBody>()),
     ] {
         lines.push(format!("body {name} {accepted}"));

@@ -176,7 +176,7 @@ fn unavailable<E>(_: E) -> BackendFailureKind {
     BackendFailureKind::Unavailable
 }
 
-fn path(instance: &InstanceId) -> PathBuf {
+pub(super) fn path(instance: &InstanceId) -> PathBuf {
     directory().join(format!("{}.img", instance.as_str()))
 }
 

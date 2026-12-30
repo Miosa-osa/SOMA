@@ -4,6 +4,8 @@
 //! is the single most consequential thing about it, and it is worth naming on its own rather than
 //! reading it out of a struct field beside the identities.
 
+use std::fs::File;
+
 use soma_guest::{LaunchNetwork, SecretFile};
 use soma_kvm::x86_64::{
     Hypervisor, NetworkAttachment, ResidentRestoreRequest, SandboxConfig, SandboxDisks,
@@ -36,8 +38,8 @@ pub enum Source {
         disks: SandboxDisks,
         /// This Instance's durable volume, absent when its Generation declares none.
         ///
-        /// The path is the host's own, named by the volume store after it certified the file.
-        volume: Option<soma::VolumeAttachment>,
+        /// Its owner opened and locked it, and the machine holds that lock for as long as it runs.
+        volume: Option<File>,
         /// The optional devices the Generation declared, which the snapshot must agree with.
         devices: DeviceSet,
         memory_bytes: u64,

@@ -43,6 +43,11 @@ pub enum EntryKind {
     Destroy,
     /// A sandbox the runner's own sweep ended; `reason` says why.
     Expire,
+    /// The runner paused, resumed or resized a sandbox. They are written only for a control plane
+    /// that says it knows them, because one that does not would refuse the batch they are in.
+    Pause,
+    Resume,
+    Resize,
 }
 
 /// Why the runner's sweep ended a sandbox (contract C7), carried as `reason` on `expire` lines.
@@ -77,7 +82,11 @@ pub struct Entry {
     /// same status, so this is the only thing that tells them apart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal: Option<RefusalKind>,
-    /// The size asked for, on `create` lines that got as far as a launch.
+    /// The disk space the sandbox holds for its own writes, on `pause` lines that could read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_disk_bytes: Option<u64>,
+    /// The size asked for, on `create` lines that got as far as a launch, and the size it then
+    /// has, on `pause`, `resume` and `resize` lines that could read it.
     #[serde(flatten)]
     pub size: Option<Size>,
 }

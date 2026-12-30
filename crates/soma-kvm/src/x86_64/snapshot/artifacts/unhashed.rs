@@ -2,24 +2,14 @@
 
 use std::fs::File;
 use std::io::{Seek as _, SeekFrom};
-use std::path::PathBuf;
 
-use super::{Artifact, SnapshotError, SnapshotPaths, Staging};
+use super::{SnapshotError, Staging};
 
 impl Staging {
-    /// Creates a staging object that is not hashed (see [`UNHASHED`]).
-    ///
-    /// # Errors
-    ///
-    /// As [`Staging::create`].
-    pub(in crate::x86_64::snapshot) fn create_unhashed(
-        paths: &SnapshotPaths,
-        artifact: Artifact,
-        published: PathBuf,
-    ) -> Result<Self, SnapshotError> {
-        let mut staging = Self::create(paths, artifact, published)?;
-        staging.hashed = false;
-        Ok(staging)
+    /// The same object, not hashed (see [`super::UNHASHED`]).
+    pub(in crate::x86_64::snapshot) const fn unhashed(mut self) -> Self {
+        self.hashed = false;
+        self
     }
 
     /// Makes this object a copy of all of `source` by sharing its extents, which costs no read

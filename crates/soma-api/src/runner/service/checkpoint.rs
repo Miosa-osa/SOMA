@@ -1,8 +1,9 @@
-//! First-class runner routes for creating and deleting sandbox checkpoints:
-//! `POST /api/v1/sandboxes/{id}/checkpoints` and `DELETE /api/v1/checkpoints/{id}`.
+//! First-class runner routes for creating, listing and deleting sandbox checkpoints:
+//! `POST /api/v1/sandboxes/{id}/checkpoints`, `GET /api/v1/checkpoints` and `DELETE /api/v1/checkpoints/{id}`.
 
 mod delete;
 mod index;
+mod kept;
 mod reconcile;
 mod refusal;
 #[cfg(test)]
@@ -11,31 +12,41 @@ mod route_tests;
 use std::sync::Arc;
 
 use serde::Serialize;
-use soma::{GenerationId, InstanceId, OperationId};
-use soma_local::{CheckpointFailure, CheckpointReceipt};
+use soma::{CheckpointGuest, GenerationId, InstanceId, OperationId};
+use soma_local::{CheckpointFailure, CheckpointReceipt, TenantCheckpointFailure};
 
 use crate::{
     admission::TurnUse,
+    handler::checkpoint::guest::FlushTimeout,
     runner::{
         keys::Principal,
         public_wire::{self, PlatformError},
     },
+    tenant_storage,
     wire::operation_id,
 };
 
 use super::{Runner, RunnerResponse, Timing, forward::unavailable};
 pub(super) use index::{CheckpointIndex, RetainedCheckpoint};
-use refusal::{checkpoint_error, discard_error};
+use refusal::discard_error;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CheckpointBody {
     operation_id: OperationId,
+    #[serde(default)]
+    flush_timeout_ms: Option<FlushTimeout>,
 }
 
 #[derive(Serialize)]
 struct CheckpointResponse<'a> {
     checkpoint_id: &'a OperationId,
+    /// What it takes on the disk now; absent when the host cannot say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    disk_bytes: Option<u64>,
+    /// Beside the receipt and not in it, because a caller here states no version and may hold
+    /// the receipt to the members it knows.
+    guest: CheckpointGuest,
     id: &'a OperationId,
     ok: bool,
     operation: &'static str,
@@ -83,19 +94,21 @@ impl Runner {
             Ok(held) => held,
             Err(refused) => return unavailable(&refused),
         };
-        let op_id = if body.iter().all(u8::is_ascii_whitespace) {
+        let (op_id, flush_millis) = if body.iter().all(u8::is_ascii_whitespace) {
             let Ok(minted) = operation_id(None) else {
                 return RunnerResponse::runtime_busy();
             };
-            minted
+            (minted, None)
         } else {
             let Ok(parsed) = serde_json::from_slice::<CheckpointBody>(body) else {
                 return RunnerResponse::platform(&PlatformError::invalid_param(
                     "operation_id",
-                    "expected operation_id or an empty body",
+                    "expected operation_id, with flush_timeout_ms from 1 to 300000 if any, or an \
+                     empty body",
                 ));
             };
-            parsed.operation_id
+            let flush = parsed.flush_timeout_ms.map(FlushTimeout::millis);
+            (parsed.operation_id, flush)
         };
         let Some(instance_id) = id.instance_id() else {
             return RunnerResponse::platform(&PlatformError::sandbox_not_found());
@@ -108,11 +121,21 @@ impl Runner {
             Err(refused) => return *refused,
         };
         let tenant_id = principal.key.tenant_id.clone();
+        let limits = principal.tenant.policy.plan.checkpoints();
         let index = Arc::clone(&self.checkpoints);
         // Indexed by the capture itself: one whose client went away is published all the same.
         let result = backend
             .call(move |facade| {
-                let receipt = facade.checkpoint(&instance_id, &op_id)?;
+                let receipt = tenant_storage::capture_for(
+                    facade,
+                    &tenant_id,
+                    limits,
+                    &instance_id,
+                    &op_id,
+                    flush_millis,
+                )?;
+                let disk_bytes = kept::disk_bytes(facade, &receipt);
+                let guest = facade.checkpoint_guest(&receipt);
                 facade.record_checkpoint_tenants(&|sandbox| {
                     (sandbox == &instance_id).then(|| tenant_id.clone())
                 });
@@ -127,14 +150,16 @@ impl Runner {
                         image,
                     });
                 }
-                Ok::<_, CheckpointFailure>(receipt)
+                Ok::<_, TenantCheckpointFailure>((receipt, disk_bytes, guest))
             })
             .await;
         match result {
-            Ok((Ok(receipt), call)) => {
+            Ok((Ok((receipt, disk_bytes, guest)), call)) => {
                 timing.call = call;
                 let encoded = public_wire::encode(&CheckpointResponse {
                     checkpoint_id: &receipt.checkpoint_id,
+                    disk_bytes,
+                    guest,
                     id: &receipt.checkpoint_id,
                     ok: true,
                     operation: "sandbox.checkpoint",
@@ -145,7 +170,7 @@ impl Runner {
             }
             Ok((Err(failure), call)) => {
                 timing.call = call;
-                checkpoint_error(failure)
+                kept::capture_error(failure)
             }
             Err(_busy) => RunnerResponse::runtime_busy(),
         }

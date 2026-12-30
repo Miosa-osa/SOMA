@@ -20,6 +20,7 @@ use crate::{
 
 mod incomplete;
 mod lost;
+mod repeated;
 mod sealing;
 
 /// The engine's test backend, staging three small members for a suspension or failing it.

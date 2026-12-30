@@ -2,8 +2,9 @@
 
 use soma_guest::{
     CommandContext, DetailedEntry, DirectoryEntry, EntryKind, FileFailure, FileOutcome,
-    FileRequest, GuestCommand, GuestMessage, HostMessage, OperationId, PtyFailure, PtyOutcome,
-    PtyRequest, PtySize, WorkspaceAction, WorkspaceOutcome,
+    FileRequest, FlushOutcome, GuestCommand, GuestMessage, HoldOutcome, HoldRequest, HostMessage,
+    OperationId, ProgramHold, PtyFailure, PtyOutcome, PtyRequest, PtySize, WorkspaceAction,
+    WorkspaceOutcome,
 };
 
 /// The messages with a body of their own form, one for each form, because a mutation starts after
@@ -84,6 +85,12 @@ pub fn host_seeds(operation: OperationId) -> Vec<HostMessage> {
             operation,
             action: WorkspaceAction::Mount,
         },
+        HostMessage::Hold {
+            operation,
+            request: HoldRequest::Hold {
+                flush_millis: Some(1_000),
+            },
+        },
     ];
     seeds.extend(files.map(|request| HostMessage::file(operation, request)));
     seeds.extend(terminals.map(|request| HostMessage::pty(operation, request)));
@@ -149,6 +156,17 @@ pub fn guest_seeds(operation: OperationId) -> Vec<GuestMessage> {
         GuestMessage::WorkspaceOutcome {
             operation,
             outcome: WorkspaceOutcome::Ready,
+        },
+        GuestMessage::HoldOutcome {
+            operation,
+            outcome: HoldOutcome::Hold {
+                programs: ProgramHold::Held,
+                flush: FlushOutcome::Written,
+            },
+        },
+        GuestMessage::HoldOutcome {
+            operation,
+            outcome: HoldOutcome::Released { held_millis: 40 },
         },
     ];
     seeds.extend(files.map(|outcome| GuestMessage::file_outcome(operation, outcome)));

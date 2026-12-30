@@ -23,6 +23,7 @@ pub use image::{
     ContentDigest, ImageBinding, ImagePlatform, ImageResolutionTimings, ImageSourceReference,
     ResolvedImage,
 };
+pub use process::Interrupt;
 pub use request::{
     ControlLimits, CreateMachine, DnsConfiguration, ExecuteCommand, ExecutionLimits, GuestCommand,
     ImageReference, InstanceId, MachineShape, NetworkConfiguration, NetworkPolicy, OneShotRun,

@@ -2,6 +2,7 @@
 
 use std::{fs::File, time::Duration};
 
+use soma::CheckpointGuest;
 use soma_kvm::{
     MachineContract,
     snapshot::{Digest, manifest::CheckpointManifest},
@@ -37,6 +38,8 @@ pub struct CheckpointJob {
     pub memory: File,
     pub overlay: Option<File>,
     pub volume: Option<File>,
+    /// How long the guest may take to write its files first; `None` leaves them as they are.
+    pub flush_millis: Option<u32>,
 }
 
 /// The result distinguishes a staged-file failure from uncertain guest execution.
@@ -47,7 +50,8 @@ pub enum CheckpointJobError {
 }
 
 impl CheckpointJob {
-    /// Runs on the worker that has the original VM and authenticated session.
+    /// Runs on the worker that has the original VM and authenticated session. `resumed` runs as
+    /// soon as a source that was paused runs again.
     ///
     /// # Errors
     ///
@@ -55,6 +59,7 @@ impl CheckpointJob {
     pub fn capture(
         &self,
         machine: &SandboxMachine,
+        resumed: impl FnOnce(),
     ) -> Result<CheckpointManifest, CheckpointJobError> {
         let CheckpointSource {
             instance_id,
@@ -78,6 +83,7 @@ impl CheckpointJob {
                     volume: self.volume.as_ref(),
                 },
             },
+            resumed,
         )
         .map_err(|error| {
             eprintln!("soma-vmm: checkpoint: {error}");
@@ -102,7 +108,8 @@ impl Session {
         &mut self,
         job: CheckpointJob,
         deadline: Duration,
-    ) -> Result<CheckpointManifest, CheckpointJobError> {
+    ) -> Result<(CheckpointManifest, CheckpointGuest), CheckpointJobError> {
+        let ceiling = ceiling::checkpoint(deadline, job.flush_millis);
         if self.poisoned || self.settle().is_err() {
             return Err(CheckpointJobError::SourceUnconfirmed);
         }
@@ -114,8 +121,8 @@ impl Session {
             self.poison(SessionError::Gone);
             return Err(CheckpointJobError::SourceUnconfirmed);
         }
-        match self.await_response(ceiling::behind_own_request(deadline)) {
-            Ok(Response::Checkpointed(Ok(manifest))) => Ok(*manifest),
+        match self.await_response(ceiling) {
+            Ok(Response::Checkpointed(Ok(checkpoint))) => Ok(*checkpoint),
             Ok(
                 Response::Checkpointed(Err(CheckpointJobError::CaptureRefused))
                 | Response::GuestPaused,
@@ -155,6 +162,7 @@ mod tests {
             memory: tempfile::tempfile().expect("memory"),
             overlay: None,
             volume: None,
+            flush_millis: None,
         }
     }
 

@@ -12,20 +12,25 @@ use super::{
 use crate::capability::MissingCapability;
 use crate::envelope::ApiError;
 use crate::facade::SandboxFacade;
-use crate::failure::managed_error;
+use crate::failure::{managed_error, stated_since};
 use crate::http::response::Response;
 use crate::owners::Resource;
 use crate::tenant::{TenantId, identify};
+use crate::version::ApiVersion;
 use crate::wire::operation_id;
 
 pub(crate) mod at_work;
+mod repeat;
 mod sizing;
 
 use at_work::Suspending;
+use repeat::{Repeat, resumed};
 use sizing::Lowered;
 
 /// How long a Suspension is kept when the caller does not say: seven days.
 const DEFAULT_RETENTION_SECS: u64 = 7 * 24 * 60 * 60;
+/// The version from which a suspension says whether the sandbox had lost writes.
+const WRITES_LOST_SINCE: ApiVersion = ApiVersion::new(1, 19);
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -61,13 +66,9 @@ struct SuspendedReport {
     suspension_id: String,
     expires_unix: u64,
     sealed_bytes: u64,
-}
-
-#[derive(Serialize)]
-struct ResumedReport {
-    instance_id: InstanceId,
-    state: &'static str,
-    resumed_from: String,
+    /// Told from [`WRITES_LOST_SINCE`] on, whether or not any were.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    writes_lost: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -138,6 +139,7 @@ pub(super) fn suspend<F: SandboxFacade + ?Sized>(
             suspension_id: suspended.suspension_id,
             expires_unix: suspended.expires_unix,
             sealed_bytes: suspended.sealed_bytes,
+            writes_lost: stated_since(WRITES_LOST_SINCE).then_some(suspended.writes_lost),
         },
         Some(&suspended.receipt),
     ))
@@ -148,16 +150,12 @@ fn admit<F: SandboxFacade + ?Sized>(
     facade: &mut F,
     suspension_id: &str,
     tenant: &TenantId,
-) -> Result<TenantId, ApiError> {
-    let owner = facade
-        .suspension_tenant(suspension_id)
-        .map_err(|failure| refusal(&failure))?;
-    if owner == tenant.as_str() {
-        Ok(tenant.clone())
-    } else if tenant.is_platform() {
-        identify(Some(&owner))
+) -> Result<String, SuspensionFailure> {
+    let owner = facade.suspension_tenant(suspension_id)?;
+    if owner == tenant.as_str() || tenant.is_platform() {
+        Ok(owner)
     } else {
-        Err(refusal(&SuspensionFailure::Unknown))
+        Err(SuspensionFailure::Unknown)
     }
 }
 
@@ -171,15 +169,27 @@ pub(super) fn resume<F: SandboxFacade + ?Sized>(
     if !facade.hosts_addressable_sandboxes() {
         return Err(MissingCapability::DurableMachineHosting.error());
     }
-    let owner = admit(facade, suspension_id, tenant)?;
-    let instance_id = match body.instance_id {
+    let named = body.instance_id;
+    let repeat = Repeat {
+        suspension_id,
+        operation: body.operation_id.as_ref(),
+        instance_id: named.as_ref(),
+        tenant,
+    };
+    let owner = match admit(facade, suspension_id, tenant) {
+        Ok(owner) => identify(Some(&owner))?,
+        Err(failure) => return repeat.answer(facade, &failure),
+    };
+    // A repeat that names no sandbox takes up the one its first attempt was launching.
+    let begun = repeat.earlier(facade)?.map(|earlier| earlier.instance_id);
+    let instance_id = match named.clone().or(begun) {
         Some(instance_id) => instance_id,
         None => InstanceId::new(uuid::Uuid::new_v4().simple().to_string()).map_err(|_| {
             ApiError::internal("a generated instance identity was rejected by the facade")
         })?,
     };
     let request = ResumeRequest {
-        operation_id: operation_id(body.operation_id)?,
+        operation_id: operation_id(body.operation_id.clone())?,
         instance_id,
         suspension_id: suspension_id.to_owned(),
         image: image(body.image)?,
@@ -187,23 +197,20 @@ pub(super) fn resume<F: SandboxFacade + ?Sized>(
     };
     let held = scope::launching(facade, &request.instance_id)?;
     let claimed = scope::claim_launch(facade, &request.instance_id, &owner)?;
-    let outcome = facade.resume_suspension(&request).map_err(|failure| {
-        drop(held);
-        if claimed {
-            super::ended::give_back(facade, &request.instance_id);
+    match facade.resume_suspension(&request) {
+        Ok(outcome) => Ok(resumed(
+            outcome.instance_id,
+            suspension_id,
+            &outcome.receipt,
+        )),
+        Err(failure) => {
+            drop(held);
+            if claimed {
+                super::ended::give_back(facade, &request.instance_id);
+            }
+            repeat.answer(facade, &failure)
         }
-        refusal(&failure)
-    })?;
-    Ok(success(
-        201,
-        "suspension.resume",
-        &ResumedReport {
-            instance_id: outcome.instance_id,
-            state: "ready",
-            resumed_from: suspension_id.to_owned(),
-        },
-        Some(&outcome.receipt),
-    ))
+    }
 }
 
 pub(super) fn destroy<F: SandboxFacade + ?Sized>(
@@ -213,7 +220,7 @@ pub(super) fn destroy<F: SandboxFacade + ?Sized>(
 ) -> Result<Response, ApiError> {
     // The platform may discard one too damaged to say whose it is.
     if !tenant.is_platform() {
-        admit(facade, suspension_id, tenant)?;
+        admit(facade, suspension_id, tenant).map_err(|failure| refusal(&failure))?;
     }
     facade
         .discard_suspension(suspension_id)

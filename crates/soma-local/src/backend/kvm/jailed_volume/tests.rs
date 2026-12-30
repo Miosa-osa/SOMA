@@ -1,6 +1,6 @@
 //! What a launch from a checkpoint fails with when the volume store refuses it its disk.
 
-use std::{ffi::OsStr, time::Duration};
+use std::{ffi::OsStr, fs::OpenOptions, path::Path, time::Duration};
 
 use super::*;
 use rustix::net::{
@@ -227,4 +227,28 @@ fn a_machine_does_not_start_on_a_volume_another_instance_attached_meanwhile() {
         Some(BackendFailureKind::ResourceConflict)
     );
     open(second).expect("and the refused start left the disk to its owner");
+}
+
+/// The store was asked once, so a start that met its restart failed although nothing was wrong.
+#[test]
+fn a_start_waits_for_a_store_that_is_being_restarted() {
+    let directory = tempfile::tempdir().expect("directory");
+    let path = directory.path().join("volume.img");
+    let capacity = NonZeroU64::new(4096).expect("capacity");
+    std::fs::write(&path, [0; 4096]).expect("disk");
+    let volume = VolumeId::new([7; 16]).expect("volume");
+    let instance = soma_hostd::InstanceId::new([1; 16]).expect("instance");
+    let owned = Reply::VolumeOwned {
+        volume,
+        state: VolumeState::Attached.code(),
+    };
+    let socket = directory.path().join("store.sock");
+    let back = socket.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        falls_silent(&back, vec![owned], Duration::ZERO);
+    });
+
+    let disk = soma::VolumeAttachment::new(*volume.as_bytes(), path);
+    open_owned(Some(&socket), instance, &disk, capacity).expect("its own volume");
 }

@@ -35,12 +35,12 @@ mod vcpu;
 pub(in crate::x86_64) mod vm_state;
 
 pub use crate::snapshot::inspection::{ArtifactEvidence, CaptureExpectation, VerifiedCapture};
-pub use artifacts::SnapshotPaths;
+pub use artifacts::{CaptureTargets, SnapshotFiles, SnapshotPaths};
 pub use attest::{attest_all, attest_sealed};
 pub use capture::{CaptureOutcome, CapturePoint, CaptureRequest, SuspendAdmission, capture};
 pub use checkpoint::{CheckpointError, CheckpointRequest, CheckpointTargets, capture_checkpoint};
 pub use error::{Artifact, SnapshotError};
-pub use installation::inspect as inspect_capture_artifacts;
+pub use installation::{evidence as measure_artifact, inspect as inspect_capture_artifacts};
 pub use objects::SnapshotObjects;
 pub use profile::check_checkpoint_cpu;
 pub use restore::{

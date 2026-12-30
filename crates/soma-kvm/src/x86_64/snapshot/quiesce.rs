@@ -12,6 +12,8 @@ use crate::virtio::{GuestMemory, MmioBus, Slot};
 const BUDGET: u32 = 64;
 /// Passes before a queue that keeps producing work is treated as not quiescent.
 const PASSES: u32 = 8;
+const UNREADABLE: SnapshotError =
+    SnapshotError::NotQuiescent("a queue could not be read while proving quiescence");
 
 /// Proves that nothing can enter the machine from the host side.
 ///
@@ -51,7 +53,37 @@ pub(super) fn drain<M: GuestMemory + ?Sized>(
     bus: &mut MmioBus,
     memory: &M,
 ) -> Result<(), SnapshotError> {
-    for slot in bus.device_set().present().collect::<Vec<_>>() {
+    let present = bus.device_set().present().collect::<Vec<_>>();
+    drain_slots(bus, memory, &present)
+}
+
+/// Carries out the block requests that a guest posted before its vCPUs stopped.
+///
+/// The device thread parks before the vCPUs do, so a guest that is writing to a disk always
+/// leaves some behind. They are no more than its queues hold, because nothing posts another. The
+/// interrupts of what completes here are raised when a device thread starts: the one of the
+/// resumed source, or the one of a machine restored from the capture.
+///
+/// # Errors
+///
+/// As [`drain`].
+pub(super) fn drain_blocks<M: GuestMemory + ?Sized>(
+    bus: &mut MmioBus,
+    memory: &M,
+) -> Result<(), SnapshotError> {
+    let pending = bus.pending_work(memory).map_err(|_| UNREADABLE)?;
+    // A disk without a request may be one whose driver is not running, which cannot be served.
+    let mut busy = vec![Slot::Root, Slot::Overlay, Slot::Volume];
+    busy.retain(|slot| pending[usize::from(slot.index())][0] != 0);
+    drain_slots(bus, memory, &busy)
+}
+
+fn drain_slots<M: GuestMemory + ?Sized>(
+    bus: &mut MmioBus,
+    memory: &M,
+    slots: &[Slot],
+) -> Result<(), SnapshotError> {
+    for &slot in slots {
         for queue in 0..slot.queue_count() {
             let mut passes = 0;
             loop {
@@ -105,9 +137,7 @@ pub(super) fn prove_guest_queues_idle<M: GuestMemory + ?Sized>(
     bus: &mut MmioBus,
     memory: &M,
 ) -> Result<(), SnapshotError> {
-    let pending = bus.pending_work(memory).map_err(|_| {
-        SnapshotError::NotQuiescent("a queue could not be read while proving quiescence")
-    })?;
+    let pending = bus.pending_work(memory).map_err(|_| UNREADABLE)?;
     for (slot, queue) in GUEST_DRIVEN {
         if pending[usize::from(slot.index())][usize::from(queue)] != 0 {
             return Err(SnapshotError::NotQuiescent(

@@ -14,6 +14,7 @@ use soma_hostd::{
 use super::{
     SuspendRequest, Suspended, SuspensionFailure,
     custody::{Plaintext, sync_directory, write_durably},
+    lost::noted,
     size::at_the_end,
     store::{Kept, Suspensions, answer, create_private, describe, hex_bytes, now_unix},
 };
@@ -111,6 +112,8 @@ impl Suspensions {
                 .as_ref()
                 .map(|image| image.as_str().to_owned()),
             shape,
+            writes_lost: noted(staging.path())
+                .map_err(|error| store_failure(&error.to_string()))?,
         };
         let kept_path = self.kept_path(id);
         create_private(kept_path.parent().unwrap_or(&self.root))
@@ -128,7 +131,7 @@ impl Suspensions {
             }
             store_failure(&describe(&error))
         })?;
-        Ok(answer(&sealed, receipt))
+        Ok(answer(&sealed, receipt, kept.writes_lost))
     }
 }
 

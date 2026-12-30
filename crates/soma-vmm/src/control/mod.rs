@@ -52,4 +52,9 @@ pub use window::{MAX_OUTPUT_WINDOW_BYTES, MAX_REPLY_BYTES, OutputStream, OutputW
 /// Version 4 is version 3 with three more file requests: a directory listing from a cursor
 /// (`ReadDirectoryFrom`), a directory made with a mode and its parents (`MakeDirectoryWith`),
 /// and a whole-file replacement (`Replace`), whose bytes travel raw after the request header.
-pub const CONTROL_PROTOCOL_VERSION: u16 = 4;
+///
+/// Version 5 is version 4 with one more request, `capture`, which boots the source machine of a
+/// Generation and writes its snapshot into the files that came with it. It also gives a
+/// checkpoint request the time its guest may take to write its files, and its answer what the
+/// guest did.
+pub const CONTROL_PROTOCOL_VERSION: u16 = 5;

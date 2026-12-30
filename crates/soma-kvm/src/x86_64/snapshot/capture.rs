@@ -26,7 +26,7 @@ use crate::virtio::Slot;
 use crate::x86_64::{
     cpuid::GuestMachine,
     error::{MachineError, Phase},
-    sandbox::SandboxMachine,
+    sandbox::{SandboxMachine, lost_writes},
 };
 
 // Assembling the manifest out of what was read is beside this file: it touches no KVM and needs
@@ -51,7 +51,7 @@ pub use request::{CaptureOutcome, CapturePoint, CaptureRequest};
 ///
 /// # Errors
 ///
-/// Returns the first typed failure; nothing complete is published when any step fails.
+/// Returns the first typed failure; no state manifest is complete when any step fails.
 #[allow(clippy::too_many_lines)]
 pub fn capture(
     sandbox: &mut SandboxMachine,
@@ -100,6 +100,8 @@ pub fn capture(
         retire_ingress(&mut bus);
     }
     quiesce::prove_queues_quiescent(&mut bus, &paused.memory)?;
+    // Read after the drain, which runs the last of them.
+    let (overlay_lost, volume_lost) = lost_writes(&bus);
     let posted = quiesce::posted(&mut bus, &paused.memory);
     quiesced.prove(QuiescePrecondition::QueuesProvenQuiescent)?;
 
@@ -146,7 +148,7 @@ pub fn capture(
     sequence.complete(CaptureStep::ReadDevices)?;
 
     let (mut memory, mut overlay) = members::write(
-        &request.paths,
+        &mut request.targets,
         (&paused.memory, paused.ram_bytes),
         request.overlay.take(),
         suspension,
@@ -200,7 +202,7 @@ pub fn capture(
         },
     )?;
     let encoded = manifest.encode();
-    let mut state = Staging::create(&request.paths, Artifact::State, request.paths.state())?;
+    let mut state = request.targets.create(Artifact::State)?;
     state.write(&encoded)?;
     sequence.complete(CaptureStep::WriteStagingObjects)?;
 
@@ -226,11 +228,10 @@ pub fn capture(
         overlay.link()?;
     }
     state.link()?;
-    artifacts::sync_directory(request.paths.directory())?;
+    request.targets.sync_directory()?;
     sequence.complete(CaptureStep::PublishGenerationManifest)?;
 
     Ok(CaptureOutcome {
-        paths: request.paths,
         memory_digest,
         memory_bytes,
         overlay_digest,
@@ -240,5 +241,6 @@ pub fn capture(
         root_digest,
         repair_point_at,
         posted_buffers: posted,
+        lost_writes: overlay_lost.saturating_add(volume_lost),
     })
 }

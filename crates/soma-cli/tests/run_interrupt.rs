@@ -137,13 +137,18 @@ fn a_request_that_arrives_as_two_signals_still_removes_the_container() {
     assert!(matches!(status, Some(130 | 143)), "{status:?}");
 }
 
-/// A caller who asks again does not want to wait for a removal that hangs.
+/// A second Ctrl-C, or a wrapper that signals again after a while, ended the run in the middle of
+/// its removal and left the container.
 #[test]
-fn a_second_request_ends_the_run_without_waiting_for_the_removal() {
-    let (status, _calls) = interrupted_by(
-        "export SOMA_TEST_REMOVAL=5",
+fn a_later_second_request_does_not_cut_the_removal_short() {
+    let (status, calls) = interrupted_by(
+        "export SOMA_TEST_REMOVAL=3",
         &["-TERM", "-INT"],
         Duration::from_secs(1),
     );
-    assert_eq!(status, Some(130), "it waited for the removal");
+    assert!(
+        calls.contains(&format!("removed soma-{INSTANCE_ID}")),
+        "the second signal ended it: {calls}"
+    );
+    assert_eq!(status, Some(143), "the first request says how it ended");
 }

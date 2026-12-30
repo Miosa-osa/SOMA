@@ -36,12 +36,12 @@ pub(super) fn encode_launch(verb: &str, launch: &Launch) -> String {
 ///
 /// Deliberately carries no operation or instance identity so a parked worker can never observe
 /// tenant state before claim.
-pub(super) fn encode_prepare(generation: &Generation) -> String {
+pub(super) fn encode_generation(verb: &str, generation: &Generation) -> String {
     let machine = generation.machine();
     let devices = generation.devices();
     let verb = devices.volume_capacity().map_or_else(
-        || "prepare".to_owned(),
-        |capacity| format!("prepare_volume {capacity}"),
+        || verb.to_owned(),
+        |capacity| format!("{verb}_volume {capacity}"),
     );
     let mut text = format!(
         "{verb} {} {} {} {} {} {} {}",

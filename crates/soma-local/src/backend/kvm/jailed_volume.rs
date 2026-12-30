@@ -1,11 +1,6 @@
 //! Opens only the volume the host's volume store already certified for this launch.
 
-use std::{
-    fs::{File, OpenOptions},
-    num::NonZeroU64,
-    os::unix::fs::OpenOptionsExt as _,
-    path::{Path, PathBuf},
-};
+use std::{fs::File, num::NonZeroU64, path::PathBuf};
 
 use soma::BackendFailureKind;
 use soma_hostd::{
@@ -15,9 +10,12 @@ use soma_hostd::{
 };
 
 mod cloned;
+mod owned;
 mod revert;
 
 pub(super) use cloned::NewClone;
+use owned::open_for;
+pub(super) use owned::{open_owned, open_resident};
 
 use super::jailed::Launching;
 use crate::CheckpointVolumeReceipt;
@@ -35,69 +33,8 @@ pub(super) fn open(
         (true, None, Some(volume)) if launch.checkpoint.is_some() => volume,
         _ => return Err(BackendFailureKind::WorkloadRejected),
     };
-    let capacity = NonZeroU64::new(u64::from(persistence.size_class_gib) * 1024 * 1024 * 1024)
-        .ok_or(BackendFailureKind::WorkloadRejected)?;
-    // The disk made with the machine is no volume of the store.
-    let scratch = *volume == super::scratch_volume::current(launch.instance)?;
-    let store = std::env::var_os(super::runtime::SOCKET_VARIABLE)
-        .filter(|_| !scratch)
-        .map(PathBuf::from);
-    let instance = soma_hostd::InstanceId::from_hex(launch.instance.as_str())
-        .map_err(|_| BackendFailureKind::WorkloadRejected)?;
-    let file = open_owned(store.as_deref(), instance, volume, capacity)?;
+    let (file, capacity) = open_for(launch.instance, volume, persistence)?;
     Ok((Some(file), Some(capacity)))
-}
-
-/// Opens and locks the volume the store at `store` handed out for `instance`, if it is still its.
-///
-/// The store hands out a path, and gives a volume that no machine holds to the next Instance of
-/// its tenant that attaches it, also in the moment before this machine opens it. It moves none
-/// whose lock is held, so what it says once the lock is taken stays true. A caller that named a
-/// file with no store to ask has the file alone.
-pub(super) fn open_owned(
-    store: Option<&Path>,
-    instance: soma_hostd::InstanceId,
-    volume: &soma::VolumeAttachment,
-    capacity: NonZeroU64,
-) -> Result<File, BackendFailureKind> {
-    let file = open_locked(&volume.path, capacity)?;
-    let Some(store) = store else {
-        return Ok(file);
-    };
-    let reply = HostClient::connect(store)
-        .and_then(|client| client.call(&Request::VolumeOwned { instance }))
-        .map_err(|_| BackendFailureKind::Unavailable)?;
-    match reply {
-        Reply::VolumeOwned { volume: owned, .. } if *owned.as_bytes() == volume.id => Ok(file),
-        Reply::VolumeOwned { .. } => Err(BackendFailureKind::ResourceConflict),
-        Reply::Failed(code) if code == FailureCode::VolumeMissing as u16 => {
-            Err(BackendFailureKind::ResourceConflict)
-        }
-        refused => Err(refusal(&refused)),
-    }
-}
-
-fn open_locked(path: &Path, capacity: NonZeroU64) -> Result<File, BackendFailureKind> {
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|_| BackendFailureKind::Unavailable)?;
-    let info = file
-        .metadata()
-        .map_err(|_| BackendFailureKind::Unavailable)?;
-    if !info.is_file() || info.len() != capacity.get() {
-        return Err(BackendFailureKind::WorkloadRejected);
-    }
-    // A store operation holds the lock for a moment; a live machine holds it for good (SOMA#234).
-    match soma_vmm::sandbox::lock_volume(&file, path, soma_vmm::sandbox::VOLUME_LOCK_WAIT) {
-        Ok(()) => Ok(file),
-        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-            Err(BackendFailureKind::ResourceConflict)
-        }
-        Err(_) => Err(BackendFailureKind::Unavailable),
-    }
 }
 
 pub(super) struct RecoveryWorkspace {

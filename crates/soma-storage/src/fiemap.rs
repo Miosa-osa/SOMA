@@ -18,6 +18,8 @@ pub const FS_IOC_FIEMAP: libc::Ioctl = 0xC020_660B;
 pub const FIEMAP_FLAG_SYNC: u32 = 0x0000_0001;
 /// `FIEMAP_EXTENT_LAST`: this is the final extent of the file.
 pub const FIEMAP_EXTENT_LAST: u32 = 0x0000_0001;
+/// `FIEMAP_EXTENT_UNKNOWN`: the extent's place on the device is not known.
+pub const FIEMAP_EXTENT_UNKNOWN: u32 = 0x0000_0002;
 /// `FIEMAP_EXTENT_DELALLOC`: the extent has delayed allocation and no physical location yet.
 pub const FIEMAP_EXTENT_DELALLOC: u32 = 0x0000_0004;
 /// `FIEMAP_EXTENT_UNWRITTEN`: the extent is allocated but unwritten and reads as zero.
@@ -104,12 +106,65 @@ impl ExtentSummary {
 /// Propagates the `ioctl` failure, including `EOPNOTSUPP` from filesystems without FIEMAP.
 pub fn summarize(fd: BorrowedFd<'_>) -> io::Result<ExtentSummary> {
     let mut summary = ExtentSummary::default();
+    walk(fd, FIEMAP_FLAG_SYNC, |extent| {
+        summary.extents += 1;
+        summary.mapped_bytes = summary.mapped_bytes.saturating_add(extent.length);
+        if extent.flags & FIEMAP_EXTENT_SHARED != 0 {
+            summary.shared_extents += 1;
+            summary.shared_bytes = summary.shared_bytes.saturating_add(extent.length);
+        }
+        if extent.flags & FIEMAP_EXTENT_UNWRITTEN != 0 {
+            summary.unwritten_extents += 1;
+        }
+        if extent.flags & FIEMAP_EXTENT_DELALLOC != 0 {
+            summary.delalloc_extents += 1;
+        }
+    })?;
+    Ok(summary)
+}
+
+/// Where on the device the blocks lie that `fd` shares with another file, after flushing dirty
+/// data. Two files on one filesystem that name the same bytes here hold them once.
+///
+/// # Errors
+///
+/// Propagates the `ioctl` failure, including `EOPNOTSUPP` from filesystems without FIEMAP.
+pub fn shared_ranges(fd: BorrowedFd<'_>) -> io::Result<Vec<std::ops::Range<u64>>> {
+    let mut ranges = Vec::new();
+    walk(fd, FIEMAP_FLAG_SYNC, |extent| {
+        let placed = extent.flags & (FIEMAP_EXTENT_UNKNOWN | FIEMAP_EXTENT_DELALLOC) == 0;
+        if placed && extent.flags & FIEMAP_EXTENT_SHARED != 0 {
+            ranges.push(extent.physical..extent.physical.saturating_add(extent.length));
+        }
+    })?;
+    Ok(ranges)
+}
+
+/// The bytes of `fd` in blocks another file shares, as the filesystem knows them now.
+///
+/// Dirty data is not flushed first, so asking costs a running file nothing. What is not flushed
+/// has no block yet, and is shared with nothing.
+///
+/// # Errors
+///
+/// Propagates the `ioctl` failure, including `EOPNOTSUPP` from filesystems without FIEMAP.
+pub fn shared_bytes_unsynced(fd: BorrowedFd<'_>) -> io::Result<u64> {
+    let mut bytes = 0_u64;
+    walk(fd, 0, |extent| {
+        if extent.flags & FIEMAP_EXTENT_SHARED != 0 {
+            bytes = bytes.saturating_add(extent.length);
+        }
+    })?;
+    Ok(bytes)
+}
+
+fn walk(fd: BorrowedFd<'_>, flags: u32, mut visit: impl FnMut(&FiemapExtent)) -> io::Result<()> {
     let mut start = 0u64;
     loop {
         let mut request = FiemapRequest {
             start,
             length: u64::MAX,
-            flags: FIEMAP_FLAG_SYNC,
+            flags,
             mapped_extents: 0,
             extent_count: BATCH_U32,
             reserved: 0,
@@ -133,22 +188,11 @@ pub fn summarize(fd: BorrowedFd<'_>) -> io::Result<ExtentSummary> {
             .map_err(|_| io::Error::other("fiemap extent count"))?
             .min(BATCH);
         if mapped == 0 {
-            return Ok(summary);
+            return Ok(());
         }
         let mut last_seen = false;
         for extent in &request.extents[..mapped] {
-            summary.extents += 1;
-            summary.mapped_bytes = summary.mapped_bytes.saturating_add(extent.length);
-            if extent.flags & FIEMAP_EXTENT_SHARED != 0 {
-                summary.shared_extents += 1;
-                summary.shared_bytes = summary.shared_bytes.saturating_add(extent.length);
-            }
-            if extent.flags & FIEMAP_EXTENT_UNWRITTEN != 0 {
-                summary.unwritten_extents += 1;
-            }
-            if extent.flags & FIEMAP_EXTENT_DELALLOC != 0 {
-                summary.delalloc_extents += 1;
-            }
+            visit(extent);
             if extent.flags & FIEMAP_EXTENT_LAST != 0 {
                 last_seen = true;
             }
@@ -159,7 +203,7 @@ pub fn summarize(fd: BorrowedFd<'_>) -> io::Result<ExtentSummary> {
             start = next;
         }
         if last_seen {
-            return Ok(summary);
+            return Ok(());
         }
     }
 }
@@ -216,6 +260,8 @@ mod tests {
                 // A file nothing was cloned from or into shares no extent with anything.
                 assert_eq!(summary.shared_bytes, 0);
                 assert_eq!(summary.unshared_bytes(), summary.mapped_bytes);
+                let shared = shared_ranges(std::os::fd::AsFd::as_fd(&file)).expect("mapped");
+                assert_eq!(shared, []);
             }
             Err(error) => assert_eq!(error.raw_os_error(), Some(libc::EOPNOTSUPP)),
         }

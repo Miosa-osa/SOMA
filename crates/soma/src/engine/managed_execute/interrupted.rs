@@ -5,7 +5,7 @@
 //! held by a process of its own does not notice that its caller died.
 
 use crate::{
-    Backend, BackendFailureKind, CleanupEvidence, CommandEnd, Milestone, MilestoneKind,
+    Backend, BackendFailureKind, CleanupEvidence, CommandEnd, FileCaller, Milestone, MilestoneKind,
     Observation, ObservationUnavailable, StateStore, TerminalStatus,
 };
 
@@ -25,11 +25,13 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
     ///
     /// # Errors
     ///
-    /// [`BackendFailureKind::MachineBusy`] while the command may still run, with nothing changed,
+    /// [`BackendFailureKind::MachineBusy`] while the command may still run, or when `caller` went
+    /// away while the backend was asked, with nothing changed,
     /// and the store's failure when the record could not be written.
     pub(in crate::engine) fn settle_interrupted(
         &mut self,
         stored: VersionedMachine,
+        caller: Option<&FileCaller>,
     ) -> Result<VersionedMachine, ManagedFailure> {
         let DurablePhase::Executing {
             active,
@@ -44,8 +46,8 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
             return Ok(stored);
         }
         match self.backend.command_end(instance_id) {
-            CommandEnd::Ended => {}
-            CommandEnd::StillRunning => {
+            CommandEnd::Ended if !caller.is_some_and(FileCaller::is_gone) => {}
+            CommandEnd::Ended | CommandEnd::StillRunning => {
                 return Err(ManagedFailure::Backend(BackendFailureKind::MachineBusy));
             }
             CommandEnd::Unknown => return Ok(stored),

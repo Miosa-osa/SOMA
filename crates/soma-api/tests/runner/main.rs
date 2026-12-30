@@ -7,6 +7,7 @@
 
 mod admission;
 mod clients;
+mod command_left;
 mod contract;
 mod control_plane;
 #[cfg(target_os = "linux")]

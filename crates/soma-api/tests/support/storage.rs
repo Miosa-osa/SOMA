@@ -17,12 +17,26 @@ impl SandboxStorage for FakeFacade {
     fn checkpoint(
         &mut self,
         _instance: &soma::InstanceId,
-        _operation: &soma::OperationId,
+        operation: &soma::OperationId,
+        flush_millis: Option<u32>,
     ) -> Result<soma_local::CheckpointReceipt, soma_local::CheckpointFailure> {
-        Err(self
-            .checkpoints
-            .capture_refusal
-            .unwrap_or(soma_local::CheckpointFailure::Unsupported))
+        self.checkpoints.flushes.push(flush_millis);
+        let published = &self.checkpoints.published;
+        let known = published
+            .iter()
+            .find(|receipt| &receipt.checkpoint_id == operation);
+        let refusal = self.checkpoints.capture_refusal;
+        known
+            .cloned()
+            .ok_or(refusal.unwrap_or(soma_local::CheckpointFailure::Unsupported))
+    }
+
+    fn checkpoint_guest(&self, _: &soma_local::CheckpointReceipt) -> soma::CheckpointGuest {
+        soma::CheckpointGuest {
+            programs: soma::CheckpointPrograms::Frozen,
+            stopped_ms: Some(41),
+            flush: soma::CheckpointFlush::Written,
+        }
     }
 
     fn checkpoints(
@@ -60,6 +74,10 @@ impl SandboxStorage for FakeFacade {
             return Err(soma_local::CheckpointFailure::Storage);
         }
         Ok(self.checkpoints.tenant.lock().expect("tenant").clone())
+    }
+
+    fn tenant_storage(&self) -> Option<&dyn soma_api::TenantStorage> {
+        (!self.checkpoints.unlisted).then_some(&self.checkpoints)
     }
 
     fn discard_checkpoint(
@@ -104,6 +122,7 @@ impl SandboxStorage for FakeFacade {
                 suspension_id: "ab".repeat(16),
                 expires_unix: 1,
                 sealed_bytes: 1,
+                writes_lost: true,
                 receipt: receipt(),
             });
         }
@@ -127,11 +146,28 @@ impl SandboxStorage for FakeFacade {
         &mut self,
         request: &soma_local::ResumeRequest,
     ) -> Result<LifecycleOutcome, soma_local::SuspensionFailure> {
-        self.suspended_for = None;
+        let tenant = self.suspended_for.take().unwrap_or_default().to_owned();
+        self.checkpoints.resumed = Some((
+            request.operation_id.clone(),
+            soma_local::EarlierResume {
+                instance_id: request.instance_id.clone(),
+                tenant,
+                receipt: Some(receipt()),
+            },
+        ));
         Ok(LifecycleOutcome {
             instance_id: request.instance_id.clone(),
             receipt: receipt(),
         })
+    }
+
+    fn earlier_resume(
+        &mut self,
+        _suspension_id: &str,
+        operation: &soma::OperationId,
+    ) -> Result<Option<soma_local::EarlierResume>, soma_local::SuspensionFailure> {
+        let resumed = self.checkpoints.resumed.clone();
+        Ok(resumed.and_then(|(made, earlier)| (&made == operation).then_some(earlier)))
     }
 
     fn suspension_holds(
@@ -237,6 +273,7 @@ impl SandboxStorage for FakeFacade {
             state: "detached",
             ready: true,
             fsck: None,
+            size_class_gib: (operation == VolumeOperation::Read).then_some(40),
         })
     }
 }

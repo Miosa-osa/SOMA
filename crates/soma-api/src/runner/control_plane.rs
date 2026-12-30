@@ -25,9 +25,14 @@ use crate::runner::{
 /// Version 2 is the first that reads `scopes` on `key_upsert` and enforces them on every route,
 /// and that confines a project-scoped key to its projects (ADRs 0088 and 0089). A control plane
 /// that sees version 1 is serving a runner on which every fed key can use every route.
-pub const RUNNER_PROTOCOL_VERSION: u16 = 2;
+///
+/// Version 3 is the first that journals `pause`, `resume` and `resize` (ADR 0119). A runner writes
+/// those lines only while the control plane states version 3 or later in the same header of its
+/// feed response, so that one that does not know them never receives them.
+pub const RUNNER_PROTOCOL_VERSION: u16 = 3;
 
-/// The request header that carries [`RUNNER_PROTOCOL_VERSION`].
+/// The header that carries [`RUNNER_PROTOCOL_VERSION`] in a request, and the control plane's own
+/// version in its feed response.
 pub const RUNNER_PROTOCOL_HEADER: &str = "soma-runner-protocol";
 
 /// How often an idle runner-to-runner link proves it is alive, and how long it may take.

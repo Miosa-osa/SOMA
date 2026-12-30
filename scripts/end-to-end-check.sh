@@ -152,6 +152,8 @@ stage_prepare_generation() {
 # Stage 4. The snapshot every later launch restores from, taken at the agent's repair point.
 stage_capture_snapshot() {
     cargo build --release -p soma-local --example capture_snapshot || return 1
+    # A development host launches without a jail as well, so its captures say that they need none.
+    [[ -n "${SOMA_VMM_BINARY:-}" ]] || export SOMA_CAPTURE_JAIL="${SOMA_CAPTURE_JAIL:-0}"
     ./target/release/examples/capture_snapshot "$ENTRY" || return 1
     local state="$ENTRY/snapshot/state.somasnap" overlay="$ENTRY/snapshot/overlay.raw"
     [[ -f "$state" ]] || { DETAIL="no snapshot state was written"; return 1; }

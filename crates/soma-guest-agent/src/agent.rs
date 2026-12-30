@@ -6,7 +6,7 @@ use soma_guest::GuestControl;
 use crate::repair::{Captured, Controller, Fault, Poisoned, State, Step};
 use crate::timings::{self, Step as Measured};
 use crate::{
-    boot, capture_warm, console, control, entropy, identity, launch_page, lifecycle,
+    boot, capture_warm, console, control, entropy, hold, identity, launch_page, lifecycle,
     network_repair, pid1, power, priority, tuning, warm,
 };
 
@@ -50,6 +50,7 @@ pub fn run() -> ! {
     // starve the agent that would answer the next request. The policy is guest kernel state
     // and a capture carries it, so a restored Instance starts already protected.
     console::report(&format!("scheduling {}", priority::raise()));
+    hold::prepare();
     let controller = Controller::captured();
     // The capture warm plan lives in the initramfs, so it is read while the initramfs is
     // still the root; early init leaves it behind. A present plan that cannot be decoded
@@ -235,13 +236,10 @@ fn reconnect(
         .ok_or(Fault::Control)?;
     let next = *material.binding();
     let fork_from = material.fork_from();
-    let identity_allowed = match fork_from {
-        None => next.instance() == known.binding.instance(),
-        Some(from) => {
-            from == known.binding.instance() && next.instance() != known.binding.instance()
-        }
-    };
     let forking = fork_from.is_some();
+    let ours = known.binding.instance();
+    let identity_allowed =
+        fork_from.unwrap_or(next.instance()) == ours && forking == (next.instance() != ours);
     if !identity_allowed
         || next.generation() != known.binding.generation()
         || next.operation() == known.binding.operation()
@@ -270,6 +268,8 @@ fn reconnect(
         *previous = network;
     }
     known.hostname = hostname;
+    // A copy's programs may run from here: the random state they draw from is its own.
+    hold::release();
     let transport = control::connect_vsock(network.vsock_cid(), Instant::now() + TRANSPORT_BUDGET)
         .map_err(|_| Fault::Transport)?;
     let deadline = Instant::now() + HANDSHAKE_BUDGET;

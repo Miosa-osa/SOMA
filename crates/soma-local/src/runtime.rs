@@ -37,6 +37,13 @@ impl LocalRuntime {
         let state_root = config.state_root.clone();
         let state = FileStateStore::open(config.state_root)
             .map_err(|failure| LocalFailure::new(LocalFailureKind::StateStore(failure.kind())))?;
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        let state = if backend_kind == BackendKind::LinuxKvm {
+            kept::settle_once(&state_root);
+            state.with_kept(crate::backend::kept_records(&state_root))
+        } else {
+            state
+        };
         #[cfg_attr(
             not(all(target_os = "linux", target_arch = "x86_64")),
             allow(unused_mut)
@@ -283,6 +290,9 @@ impl std::fmt::Debug for LocalRuntime {
 }
 
 mod control;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod kept;
 mod publication;
 mod published;
 mod suspension;
+mod tenant_checkpoints;

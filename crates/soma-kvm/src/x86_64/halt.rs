@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use super::{
-    Machine, MachineError, Phase, guest,
+    Hypervisor, Machine, MachineError, Phase, guest,
     ports::{PortBus, PortBusHandle},
     run::GuestExit,
     serial::Serial,
@@ -95,7 +95,7 @@ impl HaltGuestEvidence {
 /// unexpected way, or when it does not halt before the deadline.
 pub fn run_halt_guest(config: &HaltGuestConfig) -> Result<HaltGuestEvidence, MachineError> {
     let mut clock = Stopwatch::new();
-    let mut machine = Machine::create(config.ram_bytes, &mut clock)?;
+    let mut machine = Machine::create_on(Hypervisor::Device, config.ram_bytes, false, &mut clock)?;
     let outcome = prepare_and_run(&mut machine, config, &mut clock);
     drop(machine);
     clock.lap(Phase::Cleanup);

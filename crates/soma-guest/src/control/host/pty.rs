@@ -70,6 +70,7 @@ impl<I: HostControlIo> RepairedHostControl<I> {
             | GuestMessage::Stderr { .. }
             | GuestMessage::Terminal { .. }
             | GuestMessage::WorkspaceOutcome { .. }
+            | GuestMessage::HoldOutcome { .. }
             | GuestMessage::FileOutcome { .. }
             | GuestMessage::RepairComplete { .. }
             | GuestMessage::SuspendAck { .. }

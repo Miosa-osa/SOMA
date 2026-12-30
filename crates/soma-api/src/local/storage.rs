@@ -41,6 +41,14 @@ impl SandboxStorage for LocalFacade {
         Ok(lifecycle(outcome.receipt()))
     }
 
+    fn earlier_resume(
+        &mut self,
+        suspension_id: &str,
+        operation: &soma::OperationId,
+    ) -> Result<Option<soma_local::EarlierResume>, soma_local::SuspensionFailure> {
+        self.runtime.earlier_resume(suspension_id, operation)
+    }
+
     fn suspension_tenant(
         &mut self,
         suspension_id: &str,
@@ -65,8 +73,10 @@ impl SandboxStorage for LocalFacade {
         &mut self,
         instance: &soma::InstanceId,
         operation: &soma::OperationId,
+        flush_millis: Option<u32>,
     ) -> Result<soma_local::CheckpointReceipt, soma_local::CheckpointFailure> {
-        self.runtime.checkpoint_machine(instance, operation)
+        self.runtime
+            .checkpoint_machine(instance, operation, flush_millis)
     }
 
     fn checkpoints(
@@ -74,6 +84,11 @@ impl SandboxStorage for LocalFacade {
         instance: &soma::InstanceId,
     ) -> Result<Vec<soma_local::CheckpointReceipt>, soma_local::CheckpointFailure> {
         self.runtime.published_checkpoints(instance)
+    }
+
+    fn checkpoint_guest(&self, taken: &soma_local::CheckpointReceipt) -> soma::CheckpointGuest {
+        self.runtime
+            .checkpoint_guest(&taken.instance_id, &taken.checkpoint_id)
     }
 
     fn record_checkpoint_tenants(&self, owner: &dyn Fn(&soma::InstanceId) -> Option<String>) {
@@ -85,6 +100,10 @@ impl SandboxStorage for LocalFacade {
         instance: &soma::InstanceId,
     ) -> Result<Option<String>, soma_local::CheckpointFailure> {
         self.runtime.checkpoint_tenant(instance)
+    }
+
+    fn tenant_storage(&self) -> Option<&dyn crate::TenantStorage> {
+        Some(&self.runtime)
     }
 
     fn discard_checkpoint(

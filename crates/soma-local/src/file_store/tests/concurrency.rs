@@ -12,7 +12,7 @@ use crate::file_store::{
     barrier::SyncBarrier,
     filesystem::ensure_directory,
     layout::{instance_lock_path, revision_path},
-    revision::{commit_revision, read_record},
+    revision::{commit_revision, read_document},
 };
 
 #[test]
@@ -65,12 +65,7 @@ fn concurrent_revision_publication_never_replaces_an_existing_target() {
         let sync = Arc::clone(&sync);
         handles.push(thread::spawn(move || {
             barrier.wait();
-            commit_revision(
-                &directory,
-                StateRevision::INITIAL,
-                &record(&value),
-                &sync.begin(),
-            )
+            commit_revision(&directory, StateRevision::INITIAL, &value, &sync.begin())
         }));
     }
     barrier.wait();
@@ -89,13 +84,13 @@ fn concurrent_revision_publication_never_replaces_an_existing_target() {
             .count(),
         1
     );
-    let published = read_record(&revision_path(
+    let published = read_document(&revision_path(
         root.path(),
         &instance(),
         StateRevision::INITIAL,
     ))
     .expect("read winning publication");
-    assert!(matches!(published.as_bytes(), b"first" | b"second"));
+    assert!(matches!(published.record.as_bytes(), b"first" | b"second"));
 }
 
 #[test]

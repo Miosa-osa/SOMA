@@ -21,6 +21,7 @@ use crate::{route::TransferRoute, tenant::TenantId, transfer::refusal};
 #[serde(deny_unknown_fields)]
 pub(crate) struct CommitBody {
     owner: soma::MachineName,
+    #[serde(deserialize_with = "crate::handler::checkpoint::guest::echoed")]
     receipt: soma_local::CheckpointReceipt,
     #[serde(default)]
     absent: bool,

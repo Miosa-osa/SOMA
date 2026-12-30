@@ -67,6 +67,7 @@ impl Runner {
             Route::Pause(id) => self.pause(principal, id, &request.body, timing).await,
             Route::Resume(id) => self.resume(principal, id, &request.body, timing).await,
             Route::Checkpoint(id) => self.checkpoint(principal, id, &request.body, timing).await,
+            Route::ListCheckpoints => self.list_checkpoints(principal, timing).await,
             Route::DeleteCheckpoint(checkpoint_id) => {
                 self.delete_checkpoint(principal, checkpoint_id, None, &request.body, timing)
                     .await

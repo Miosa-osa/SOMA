@@ -125,14 +125,19 @@ pub struct TenantPolicy {
     pub plan: PlanLimits,
 }
 
-/// The most one sandbox may have under the tenant's plan; `None` is no limit, which is also what
-/// a control plane that does not send them says.
+/// The most one sandbox may have under the tenant's plan, and the most checkpoints the tenant may
+/// have asked for on one host; `None` is no limit, which is also what a control plane that does
+/// not send them says.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct PlanLimits {
     #[serde(default, deserialize_with = "lenient_count")]
     pub max_cpu_count: Option<u64>,
     #[serde(default, deserialize_with = "lenient_count")]
     pub max_memory_mb: Option<u64>,
+    #[serde(default, deserialize_with = "lenient_count")]
+    pub max_checkpoints: Option<u64>,
+    #[serde(default, deserialize_with = "lenient_count")]
+    pub max_checkpoint_bytes: Option<u64>,
 }
 
 /// A tenant's policy joined with its live sandbox count on this runner.

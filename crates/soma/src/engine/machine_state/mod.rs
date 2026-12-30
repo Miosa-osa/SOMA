@@ -1,6 +1,7 @@
 mod active;
 mod durable;
 mod model;
+mod restorable;
 mod tombstone;
 
 pub(super) use model::{

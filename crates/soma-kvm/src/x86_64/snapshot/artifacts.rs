@@ -74,8 +74,8 @@ impl SnapshotPaths {
 /// One staging object being written, hashed, and published.
 pub(super) struct Staging {
     artifact: Artifact,
-    path: PathBuf,
-    published: PathBuf,
+    /// The staging name and the certified name, which a file the caller handed over does not have.
+    names: Option<(PathBuf, PathBuf)>,
     file: File,
     written: u64,
     running: Hasher,
@@ -110,15 +110,18 @@ impl Staging {
             .create_new(true)
             .open(&path)
             .map_err(|error| SnapshotError::io(artifact, "create staging object", &error))?;
-        Ok(Self {
+        Ok(Self::over(artifact, file, Some((path, published))))
+    }
+
+    fn over(artifact: Artifact, file: File, names: Option<(PathBuf, PathBuf)>) -> Self {
+        Self {
             artifact,
-            path,
-            published,
+            names,
             file,
             written: 0,
             running: Hasher::new(),
             hashed: true,
-        })
+        }
     }
 
     /// Appends bytes to the staging object.
@@ -194,9 +197,7 @@ impl Staging {
     ///
     /// Returns the flush or read failure, or [`SnapshotError::StagingDigestMismatch`].
     pub(super) fn seal(&mut self) -> Result<Digest, SnapshotError> {
-        self.file
-            .set_len(self.written)
-            .map_err(|error| SnapshotError::io(self.artifact, "set length", &error))?;
+        self.settle_length()?;
         self.file
             .sync_all()
             .map_err(|error| SnapshotError::io(self.artifact, "sync", &error))?;
@@ -211,7 +212,7 @@ impl Staging {
         }
     }
 
-    /// Publishes the certified name and removes the staging name.
+    /// Publishes the certified name and removes the staging name, for an object that has names.
     ///
     /// # Errors
     ///
@@ -219,14 +220,17 @@ impl Staging {
     pub(super) fn link(self) -> Result<(), SnapshotError> {
         // A link fails when the certified name exists, so publication can never overwrite an
         // object another snapshot already names.
-        let outcome = fs::hard_link(&self.path, &self.published).map_err(|error| {
+        let Some((path, published)) = self.names else {
+            return Ok(());
+        };
+        let outcome = fs::hard_link(&path, &published).map_err(|error| {
             if error.kind() == std::io::ErrorKind::AlreadyExists {
                 SnapshotError::AlreadyPublished(self.artifact)
             } else {
                 SnapshotError::io(self.artifact, "publish", &error)
             }
         });
-        let _ignored = fs::remove_file(&self.path);
+        let _ignored = fs::remove_file(&path);
         outcome
     }
 }
@@ -272,5 +276,7 @@ pub(super) fn sync_directory(directory: &Path) -> Result<(), SnapshotError> {
         .map_err(|error| SnapshotError::io(Artifact::Directory, "sync", &error))
 }
 
+mod targets;
 mod unhashed;
+pub use targets::{CaptureTargets, SnapshotFiles};
 pub(super) use unhashed::clone_extents;

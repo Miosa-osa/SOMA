@@ -211,10 +211,17 @@ impl LocalRuntime {
 
     /// Counts the durable records and names the ones that reached a terminal phase.
     ///
+    /// The records of paused sandboxes that are kept on permanent disk are brought in step first,
+    /// because this is what a service asks regularly.
+    ///
     /// # Errors
     ///
     /// Returns the facade's typed managed failure when the store cannot be read.
     pub fn terminal_census(&mut self) -> Result<soma::TerminalCensus, ManagedFailure> {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if self.backend_kind == soma::BackendKind::LinuxKvm {
+            super::kept::settle(&self.state_root);
+        }
         self.engine.terminal_census()
     }
 

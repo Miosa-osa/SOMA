@@ -67,6 +67,10 @@ These rules belong to the public runner under `/api/v1` and to its feed and jour
 A runner that enforces them names protocol 2 in the `soma-runner-protocol` header (ADRs 0088 and 0089).
 
 A `create` line of the journal carries `cpu_count`, `memory_mb` and `disk_mb`, and a fork that makes a sandbox writes one with status 201 ([ADR 0112](../../engineering/adr/0112-runner-streams-journal-feed-and-intake-bounds.md)).
+A pause, a resume, a restore and a resize that this runner carried out leave a `pause`, `resume`, `resume` and `resize` line, for a control plane that states runner protocol 3 or later ([ADR 0119](../../engineering/adr/0119-runner-refuses-what-it-ignores-and-reports-what-a-tenant-keeps.md)).
+Each carries the `cpu_count`, `memory_mb` and `disk_mb` the sandbox has after it, and a `pause` line also `held_disk_bytes`, the disk space its own writes take.
+What could not be read is left out, as the size is on the line of a repeated pause.
+A size or a disk space that could not be read is left out.
 
 The runner counts its key table as current up to the last heartbeat, or the beginning of the last completed snapshot, with no line lost since ([ADR 0112](../../engineering/adr/0112-runner-streams-journal-feed-and-intake-bounds.md)).
 It answers every create, restore and fork `503 feed_stale` before the first snapshot has ended, once the table has not been current for `feed_stale_after_seconds`, and while a full snapshot it asked for over a lost line has not ended.
@@ -92,8 +96,16 @@ Before, a tunnel stayed open for as long as its sandbox ran ([ADR 0035](../../en
 
 A `tenant_policy` feed event may carry `max_cpu_count` and `max_memory_mb`, the most one sandbox of the tenant may have.
 A create, a new fork or a resize that asks for more receives `403` with the platform error code `PLAN_LIMIT_EXCEEDED` and `details` naming the `field` and its `limit`.
+It may also carry `max_checkpoints` and `max_checkpoint_bytes`, the most checkpoints the tenant may have asked for on one host and the most disk space they may take there ([ADR 0119](../../engineering/adr/0119-runner-refuses-what-it-ignores-and-reports-what-a-tenant-keeps.md)).
+Every `POST /api/v1/sandboxes/{id}/checkpoints` is one the tenant asked for; one past a limit receives the same `403 PLAN_LIMIT_EXCEEDED`, with `field` as `checkpoints` or `checkpoint_bytes`.
 An absent or null field is no limit, so a control plane that sends neither gets the behavior from before they existed.
 Sandboxes that already run and restores are not refused, so a tenant whose plan became smaller keeps its data in reach.
+
+`GET /api/v1/checkpoints` answers the checkpoints of the key's tenant on this runner's host, and requires `sandboxes:read`.
+Each entry carries `checkpoint_id`, `sandbox_id`, the receipt as `result`, `disk_bytes`, and `requested`, true when the tenant asked for it.
+`disk_bytes` is counted as [What a tenant keeps on this host](#what-a-tenant-keeps-on-this-host) says, and the answer to a capture carries it as well, unless the host could not say.
+It lists one host only, so a caller with sandboxes on several runners asks each.
+A key limited to projects sees only the checkpoints whose project the runner knows, which after a restart excludes those of a sandbox that was destroyed before it.
 
 A create's `project_id` must be a hyphenated UUID, and anything else receives `400 INVALID_PARAM`.
 A key scoped to one entry that names no project has its sandbox placed in that entry, which confines the sandbox to the keys whose scope holds it.
@@ -101,6 +113,11 @@ The placed entry is not a project: the journal's `project_id` carries only a pro
 A key scoped to several projects must name one or receives `400 INVALID_PARAM`.
 A key scoped to no project receives `403 {"error":"forbidden"}` on every create.
 A sandbox with no project and no placed entry answers to the unscoped keys of its tenant and to the key that created it, and to no other scoped key.
+
+A create that asks for something this runner does not apply is refused by name with `400 RUNNER_UNSUPPORTED_REQUEST`, before anything is launched ([ADR 0119](../../engineering/adr/0119-runner-refuses-what-it-ignores-and-reports-what-a-tenant-keeps.md)).
+That now includes `region`, `workdir`, `tags`, `metadata`, and a `disk_mb` or `disk_size_mb` other than the size the sandbox gets.
+Each of them was answered `201` before, with nothing of it done.
+A field left at `null`, `false`, an empty string, an empty list or an empty object asks for nothing and is accepted.
 
 The journal shipper treats a `200` acknowledgement below the first offset of the batch it answers as a failed delivery and backs off before it posts again.
 
@@ -162,6 +179,7 @@ A runner sends one owner at most 512 calls at once, and a further one waits for 
 | 1.16 | sha256:5af3cfe973ed3423cb1591780a2415a5dd9034db6e17aae9774b98416c1b8217 | Adds `eco` as a third `cpu_tier` value on `POST /v1/sandboxes` (`shared`, `dedicated`, or `eco`) to enforce low cgroup `cpu.weight = 50` for idle-burst eco sandboxes. |
 | 1.17 | sha256:65235991b2a17e2e3b4f94d3abba85c77e846c39a619e11f89ea5bcaba4c9ca3 | Makes `GET /v1/capacity`, `POST /v1/prepared/prune` and `PUT /v1/prewarm` platform-only, and adds the refusals `sandbox_busy`, `connection_limit` and `request_timeout`, a per-tenant `runtime_busy`, and `resize_unavailable` and `unsupported_backend` on autosize (ADR 0115). |
 | 1.18 | sha256:2ecdf3bbad610abfc5a2edd1558cecd63f32d36233bb70d465e744e834fc7b78 | Adds optional `require_prepared` to `POST /v1/sandboxes` with the refusal `409 prepared_pool_short`, and `revision` and `if_revision` on the prewarm routes with the refusal `409 revision_mismatch` (ADR 0090). It also carries the other additions of the same round, which their own sections and ADRs describe. Adds optional `rootfs_tar_sha256` and `reuse_existing` to `POST /v1/prepared/generations`, which a service before 1.18 refuses as unknown fields, and `oci_manifest_digest` to `PreparedSummary` on that route and on `GET /v1/prepared` (ADR 0094). Adds the retryable refusal `409 operation_in_progress` for a sandbox between two states (ADR 0091), and `result.cpu_tier` in the answer to a create that names `cpu_tier` (ADR 0092). Adds `GET /v1/sandboxes/{instance}/checkpoints`, `discard_checkpoints` and `retained_checkpoints` on `DELETE /v1/sandboxes/{instance}`, optional `shape` and `name` on restore and fork with the refusal `409 shape_not_recorded`, and the capture refusals `sandbox_paused`, `memory_plugged` and `volume_not_attached` (ADR 0093). Adds optional `turn_wait_ms` on the terminal routes with the retryable refusal `429 turn_busy`, a `result` carrying the captured output on `413 output_limit` and `504 guest_timeout` of a command, and `terminal` limits in `GET /v1/version` (ADR 0095). Adds `executable_digest` to `GET /v1/version` and `volume_store` to `GET /v1/capacity` (ADR 0100). Adds optional `keep_alive` to restore, fork and the suspension resume, and the refusal `422 prepared_not_offered` for a `require_prepared` create that a host never serves from its pool (ADR 0102). |
+| 1.19 | sha256:9cefac07ec2531ad63f7824d45d49f25c213b8b20c01ef61d2be86e7de04bcff | Adds `GET /v1/checkpoints`, the checkpoints the caller keeps on this host with the disk space each takes, and optional `tenant_request` on `POST /v1/sandboxes/{instance}/checkpoints` with the refusals `403 checkpoint_count_exceeded`, `403 checkpoint_bytes_exceeded` and `409 checkpoint_tenant_unknown` (ADR 0119). Adds optional `flush_timeout_ms` to the same request, and `guest`, what the guest did around the capture, to its answer and to `GET /v1/sandboxes/{instance}/checkpoints` (ADR 0121). Answers a filesystem call that waited 25 seconds for its sandbox with the retryable `429 turn_busy` instead of leaving it to wait, and a suspension resume sent again under its own `operation_id` with the sandbox the first one started instead of `404 suspension_not_found`. Adds `size_class_gib` to the answers of a volume attach and a volume read, and `writes_lost` to the answer of a suspension (ADR 0118). |
 
 The upstream development branch numbered these additions 1.1 through 1.3 before integration.
 The integrated API continues the resident lifecycle sequence and serves both sets of routes starting at 1.8.
@@ -172,13 +190,14 @@ The surface of the current version, one fact per line: the API version, the enve
 The digest in the table above is the SHA-256 of this block's text.
 
 ```text
-api 1.18
+api 1.19
 envelope soma.api.v1 error operation receipt result schema status
 route DELETE /v1/checkpoints/imports/{import} checkpoint.import.abort
 route DELETE /v1/sandboxes/{instance} sandbox.destroy
 route DELETE /v1/sandboxes/{instance}/network/egress/{window} sandbox.network.egress.close
 route DELETE /v1/suspensions/{suspension} suspension.destroy
 route GET /v1/capacity host.capacity
+route GET /v1/checkpoints checkpoint.list
 route GET /v1/prepared prepared.list
 route GET /v1/prewarm prewarm.status
 route GET /v1/sandboxes sandbox.list
@@ -232,7 +251,7 @@ route PUT /v1/checkpoints/imports/{import}/state checkpoint.import.receive
 route PUT /v1/checkpoints/imports/{import}/workspace checkpoint.import.receive
 route PUT /v1/prewarm prewarm.set
 route PUT /v1/sandboxes/{instance}/autosize sandbox.autosize
-body CheckpointBody operation_id(required)
+body CheckpointBody operation_id(required) flush_timeout_ms tenant_request
 body AutosizeBody enabled min_cpu max_cpu min_memory_mb max_memory_mb
 body CheckpointCommitBody owner receipt absent tenant
 body CheckpointExportBody owner receipt artifact
@@ -253,6 +272,7 @@ body RestoreBody operation_id checkpoint_id image shape name keep_alive
 body ResumeBody operation_id instance_id image keep_alive
 body RunCommandBody executable arguments limits stdin env operation_id
 body SuspendBody operation_id image retention_secs
+body TenantRequestBody max_count max_bytes
 body TerminalBody columns rows input wait_ms operation_id turn_wait_ms
 ```
 
@@ -316,10 +336,32 @@ The source may be active or stopped.
 The request must use the source owner's bearer key and an isolated shape.
 
 A fork, and a restore of a checkpoint, continue the programs that were running when the checkpoint was made.
-The guest refreshes the kernel's random source before the sandbox reports ready, but those programs already run in the moments before that, and in two copies of one checkpoint they can draw the same random values then.
+The guest holds those programs from before the capture until the copy's kernel has a fresh random source, so two copies do not draw the same values from the kernel.
+A checkpoint whose `guest.programs` is not `frozen` does not give that: its programs may already run in the moments before the refresh, and in two copies they can draw the same random values then.
 A program that keeps a random generator of its own, seeded before the checkpoint, repeats its values in every copy until it is seeded again.
 Create keys, tokens and identifiers that must be unique in a process started after the copy reports ready, or have the program seed its generator again then.
 
+## What the guest does around a capture
+
+A checkpoint stops the sandbox's programs for a moment, so that no copy runs one before it has random values of its own.
+`POST /v1/sandboxes/{instance}/checkpoints` accepts an optional `flush_timeout_ms`, from 1 to 300000, from 1.19.
+With it the guest first writes its files to its disks, for at most that long, while its programs still run, and the checkpoint is captured whether that worked or not.
+Without it nothing is written out, as before.
+
+The answer then carries `guest`, a note of what the guest did, for a request that states `soma-api-version` 1.19 or later or that names `flush_timeout_ms`.
+Each entry of `GET /v1/sandboxes/{instance}/checkpoints` carries it for a request that states 1.19 or later.
+
+- `programs` is `frozen` when every program stood still, `incomplete` when not all were seen to in time, `unsupported` for a guest agent that cannot do it, `no_answer` for a guest that did not answer in time, and `unknown` for a checkpoint without a note.
+- `stopped_ms` is how long the programs of the running sandbox stood still, and is absent when they were not held or the guest did not confirm the release in time.
+- `flush` is `not_requested`, `written`, `timed_out`, `failed`, `unsupported`, `no_answer` or `unknown`.
+  Once a disk has refused a write, every later answer is `failed` for as long as that disk stays mounted, because the data may still be missing on it.
+
+A slow or silent guest delays the answer by no more than about a minute and a half beyond `flush_timeout_ms`, and never refuses the checkpoint.
+Sending the same `operation_id` again answers the checkpoint that was taken and its note, and writes nothing.
+The note stays on the host: an export does not carry it, and an imported checkpoint answers `unknown`.
+The export and import routes accept a receipt with `guest` and ignore that member.
+`POST /api/v1/sandboxes/{id}/checkpoints` on the public runner takes the same field and answers `guest` beside `result`.
+See [ADR 0121](../../engineering/adr/0121-hold-the-workload-around-a-checkpoint-and-write-its-files-on-request.md).
 
 ## Capture refusals and the list of published checkpoints
 
@@ -335,6 +377,34 @@ Both routes answer the retryable `503 checkpoint_storage_unavailable`, and captu
 Each entry is the receipt its capture answered, so a caller whose capture request timed out can record or discard what was published.
 A sandbox with none, and a host with no checkpoint store, answer an empty list.
 A service that has no way to list checkpoints answers `409 checkpoint_unsupported` here and to a destroy with `discard_checkpoints`, and leaves `retained_checkpoints` out of any other destroy.
+
+## What a tenant keeps on this host
+
+From 1.19 `GET /v1/checkpoints` answers every checkpoint the calling tenant keeps on this host, and the platform is answered those of every tenant ([ADR 0119](../../engineering/adr/0119-runner-refuses-what-it-ignores-and-reports-what-a-tenant-keeps.md)).
+The result carries `checkpoints`, their `count`, and the sum of their sizes as `disk_bytes`.
+Each entry has four members:
+
+- `checkpoint` is the receipt its capture answered, as `GET /v1/sandboxes/{instance}/checkpoints` lists it, and is what a caller sends back to export, import or discard it.
+- `disk_bytes` is the disk space it really takes now, in allocated blocks.
+  The sizes in the receipt, `memory_bytes`, `overlay_bytes` and `volume.bytes`, are the full lengths of its files, holes and shared blocks included.
+- `tenant` is the tenant it belongs to, or `null` for one whose tenant was never recorded, which only the platform sees.
+- `tenant_requested` is true when the tenant asked for it.
+
+Blocks that several checkpoints of one tenant share are counted once, at the oldest of them.
+The size of a checkpoint can therefore grow when an older one is discarded, so a caller that bills reads the list again instead of keeping the first answer.
+Blocks shared with the disk of a sandbox, or with a prepared image, count at the checkpoint.
+A filesystem that cannot tell which blocks are shared reports each checkpoint in full.
+
+From 1.19 `POST /v1/sandboxes/{instance}/checkpoints` accepts an optional `tenant_request`, which says that the tenant asked for this checkpoint.
+It is an object with two optional numbers, the most the tenant may have asked for on this host: `max_count` checkpoints and `max_bytes` of disk space.
+A number left out is no limit, and `{}` marks the checkpoint without limiting it.
+A checkpoint captured without `tenant_request` is the platform's own work, for example for a pause or a fork, and counts against no limit.
+So does one that was captured before 1.19.
+A capture over the first limit answers `403 checkpoint_count_exceeded` and one over the second `403 checkpoint_bytes_exceeded`, neither retryable.
+When the platform sends `tenant_request` for a sandbox this host has no owner record of, such as one the public runner created, the answer is `409 checkpoint_tenant_unknown` and nothing is captured.
+The size of a checkpoint is known only once it is written, so one that turns out too large is captured, removed again and then refused.
+Sending an `operation_id` again whose checkpoint is kept answers its receipt and counts nothing twice.
+A checkpoint imported from off-host storage is not marked, so it counts against no limit on the host that received it.
 
 ## Destroy a sandbox that has checkpoints
 
@@ -447,6 +517,7 @@ A caller that sends either names the version that added it in `soma-api-version`
 
 `keep_alive` set to `true` asks the host not to end the machine for idleness.
 Without it a machine that receives no request for 30 minutes is ended by its host, and any request that names the sandbox, an inspection included, starts the 30 minutes again.
+The host first asks the guest to write its files to its disks, for up to 90 seconds, and then ends the machine whether or not the guest has answered ([ADR 0122](../../engineering/adr/0122-last-writes-before-an-unasked-end-and-a-volume-locked-before-its-machine.md)).
 With it the machine ends when it is stopped or destroyed, when its guest ends, or when its host process or its jailed worker dies.
 A jailed sandbox whose machine ended because a file, terminal, pause, resume, resize or checkpoint exchange failed inside it reads `stopped` with the reason `machine_lost`, as after a crash; the first read may still answer `503 backend_unavailable`.
 A jailed sandbox whose worker runs but gave its host no usable answer in time may still serve its network, so a read is refused with `503 backend_unavailable` and ends nothing, where it used to end the machine and read as `machine_lost`.
@@ -594,6 +665,10 @@ A fork that fails removes that volume once its machine is gone.
 The volume stays, and its tenant can destroy it, when the machine is not proven gone, when the process that holds the machine was killed, or when the sandbox already ran and its launch was then undone.
 A copy whose fork was cut off can still be under way after the fork has failed, and a destroy or a read of it is answered `409 VolumeBusy` until it has ended.
 An attach by another tenant answers `409 VolumeBusy`.
+An attach may name a larger `size_class_gib` than the volume has; it is accepted, and the volume keeps its size, because a volume is never resized.
+From 1.19 the answers of an attach and of `GET /v1/volumes/{volume}` carry `result.size_class_gib`, the size the volume has ([ADR 0118](../../engineering/adr/0118-waiting-requests-that-end-and-answers-that-say-what-happened.md)).
+An attach whose volume the host then does not describe is still answered `200` and leaves the field out, and a read tells it later.
+A request that states an earlier version or none is not sent the field.
 An attach, a detach, a destroy or a read of a volume waits while that volume is checked, and not while another one is ([ADR 0053](../../engineering/adr/0053-durable-data-volume.md)).
 An attach that creates a volume also waits while the host creates another one, so that each is admitted on the free space the one before it left.
 An attach and a destroy of one volume are also served one at a time, whichever service on the host receives them, so a repeat waits for the request before it.
@@ -617,6 +692,10 @@ A stop or a `DELETE` of a sandbox detaches the volume it ran with only when the 
 ## Suspend a sandbox and resume it
 
 `POST /v1/sandboxes/{instance}/suspend` answers `suspension_id`, `expires_unix` and `sealed_bytes`, and the sandbox has ended.
+From 1.19 the answer also carries `writes_lost`: `true` when the host's disk refused writes of the sandbox since its machine started, most often because the disk was full ([ADR 0118](../../engineering/adr/0118-waiting-requests-that-end-and-answers-that-say-what-happened.md)).
+The suspension has succeeded all the same and the Suspension can be resumed; what was refused is missing from its disk, and files written last before the suspension are the likeliest to be affected.
+`false` says that the machine host reported none, which one started by a build before 1.19 never does.
+A request that states an earlier version or none is not sent the field.
 The host may not have confirmed the release of everything the sandbox held, which the answer does not say.
 The caller has nothing to do for it: the service asks the host again when it retires the sandbox's record, first about ten minutes after the sandbox ended and then every minute, and keeps the record until the host confirms or answers that it holds nothing of the sandbox.
 The machine host that can name what is owed leaves by itself after ten minutes, so by the first of those requests it has usually left, and what it could not release may then stay on the host ([ADR 0096](../../engineering/adr/0096-egress-windows-on-the-loopback-listener.md)).
@@ -634,7 +713,7 @@ Until then the sandbox may have less memory, which `GET /v1/sandboxes/{instance}
 What the owner sets on the same service while the suspension is at work stands: after a `PATCH .../resources` that names `memory_mb` the service asks for that size and not the earlier one, unless that change was refused, and a range set or turned off through `PUT .../autosize` stays as it was set.
 Automatic sizing changes nothing while the suspension is at work, and `GET .../autosize` still shows the range.
 A guest that does not take that memory again is left with less, which `GET /v1/sandboxes/{instance}/resources` shows, and an earlier resize it had not finished is not taken up again.
-The same request sent again with the same `operation_id` is answered with the same three values while the Suspension is held and the service keeps the record of the ended sandbox, which it does for about ten minutes ([ADR 0108](../../engineering/adr/0108-local-suspension-custody-sealed-checkpoints-and-the-docker-contract.md)).
+The same request sent again with the same `operation_id` is answered with the same values while the Suspension is held and the service keeps the record of the ended sandbox, which it does for about ten minutes ([ADR 0108](../../engineering/adr/0108-local-suspension-custody-sealed-checkpoints-and-the-docker-contract.md)).
 After that a tenant's repeat answers `404 machine_not_found`, although the Suspension may still be held, and the platform's answers `409 state_conflict` while it is.
 A caller that left `operation_id` out cannot repeat it, because the service draws one for each request.
 A repeat, or any other suspension of the same sandbox, sent to the same service while the first request is still at work is refused at once, as a suspension that could not get the sandbox is under [Limits a caller can meet](#limits-a-caller-can-meet).
@@ -658,9 +737,12 @@ A discard answered `500 suspension_store_failed` is sent again until it answers 
 The resumed sandbox has no open terminal: a suspension ends the shell of the one that was open, and the program in its foreground unless that ignores a hangup, while what runs in its background and every other process goes on ([ADR 0034](../../engineering/adr/0034-per-sandbox-state-and-suspension.md)).
 A terminal call after the resume needs a new `terminal/open`, and output the old terminal had not delivered is lost.
 The resumed sandbox's `/etc/hosts` keeps the workload's own lines, and only the line that names the suspended sandbox is replaced ([ADR 0106](../../engineering/adr/0106-a-command-ends-when-its-group-lets-go-of-its-output.md)).
-A resume that answered has spent its Suspension, so the same request sent again answers `404 suspension_not_found`.
-That answer does not name the sandbox the first request started, and a sandbox whose `instance_id` the host chose is then found only among the caller's running sandboxes, so a caller that must not lose it states its own `instance_id`.
-A resume whose answer was lost while the Suspension is still held is sent again with the same `operation_id` and `instance_id`.
+A resume that answered has spent its Suspension, and a resume of it under another `operation_id`, or under none, answers `404 suspension_not_found`.
+The same request sent again with the same `operation_id` is answered `201` with the sandbox the first one started, when it states `soma-api-version` 1.19 or later ([ADR 0118](../../engineering/adr/0118-waiting-requests-that-end-and-answers-that-say-what-happened.md)).
+The host remembers that for 24 hours, and for the last 1024 Suspensions that were resumed on it.
+A repeat that states another `instance_id` than the first one's sandbox, one of another tenant, and one whose sandbox has ended since answer the same `404`, as every repeat does to a request that states an earlier version or none.
+A caller that leaves `operation_id` out cannot repeat its resume, because the service draws one for each request.
+A resume whose answer was lost while the Suspension is still held is sent again with the same `operation_id`, and with the same `instance_id` when it stated one; from 1.19 on one that stated none takes up the sandbox the first request was launching.
 It starts no second sandbox over a record that says the first one ran: the exact request is replayed while that record is active, and anything else is refused with `409 state_conflict`.
 A resume whose machine ran and was not published leaves the Suspension in use: every other resume of it is answered `409 resource_conflict` until it is discarded or expires.
 
@@ -669,7 +751,7 @@ A resume whose machine ran and was not published leaves the Suspension in use: e
 `GET /v1/capacity`, `POST /v1/prepared/prune` and `PUT /v1/prewarm` read or change what every tenant on the host shares, so they answer the `soma-platform` tenant only.
 Any other caller receives `403 platform_only`.
 Before 1.17 these three answered every identified caller; [ADR 0115](../../engineering/adr/0115-platform-only-host-routes-and-admission-refusals.md) records why that changed within the major and what to change first.
-`POST /v1/prepared/prune` also refuses the Generation of every Suspension that has not expired, as `has_instances` with the Suspension's identity in `detail`, and removes nothing while a Suspension is being sealed or cannot be read ([ADR 0054](../../engineering/adr/0054-release-prepared-generations.md)).
+`POST /v1/prepared/prune` also refuses the Generation of every Suspension that has not expired or expired less than about an hour ago, as `has_instances` with the Suspension's identity in `detail`, and removes nothing while a Suspension is being sealed or cannot be read ([ADR 0054](../../engineering/adr/0054-release-prepared-generations.md)).
 `GET /v1/prewarm` stays open to every identified caller.
 Its answer is the same for every tenant and describes the whole host: the memory budget and what is committed of it, every target with its image reference, Generation and memory, the counts of machines prepared, claimed and missed for each, and under `uncovered_demand` the image reference and memory of launches that no target covered.
 A machine that was prepared and whose process has ended is not counted as prepared, and `last_failure` of its target then says that it ended until a later build succeeds ([ADR 0052](../../engineering/adr/0052-runtime-prewarm-targets.md)).
@@ -699,10 +781,17 @@ A write, `filesystem/chmod` and `filesystem/rename` have the same hour, because 
 A sandbox held by a machine host of an earlier build keeps the former limit of 10 seconds, for a write, a chmod and a rename too, until it is launched again.
 One that takes longer than its limit ends the sandbox, which then reads `stopped` with the reason `machine_lost` ([ADR 0090](../../engineering/adr/0090-keep-alive-required-preparation-and-prewarm-revision.md)).
 `filesystem/remove` leaves out a `/` or `/.` at the end of `path`, so `link/` removes the link and never what it names; before, a recursive remove of it emptied the directory the link named and answered `wrong_kind`.
+A filesystem call waits at most 25 seconds behind another operation of its sandbox, most often a command, when its request states `soma-api-version` 1.19 or later.
+It is then answered `429 turn_busy`, which is retryable: nothing was read or changed, and the same call may be sent again.
+A request that states an earlier version, or none, waits for as long as the operation takes, as before.
+On the public runner every `fs`, `files` and forwarded `filesystem` call has that bound: the first two are answered `429 SANDBOX_BUSY`, and a forwarded one `429 turn_busy`.
+The bound there is on the first of the guest operations a call is made of; a call of which one was served goes on, and an upload is given up in the same way before each of its transfers.
 A filesystem call that waits behind another operation of its sandbox when its caller closes the connection is given up and never carried out, so a save its caller gave up on does not land on a later one.
 Closing only the sending side of the connection counts as closing it while the call waits.
 On the public runner, cancelling the one request over HTTP/2 or HTTP/3 counts as closing the connection does.
-A call that was already sent to the sandbox when its caller left runs to its end ([ADR 0115](../../engineering/adr/0115-platform-only-host-routes-and-admission-refusals.md)).
+A command is held to the same on the loopback listener and on the public runner: one that still waits behind another operation of its sandbox when its caller closes the connection never runs, so a caller may send it again without having it run twice.
+Before, such a command ran once the operation before it had ended.
+A call that was already sent to the sandbox when its caller left, and a command that has started, run to their end ([ADR 0118](../../engineering/adr/0118-waiting-requests-that-end-and-answers-that-say-what-happened.md), [ADR 0115](../../engineering/adr/0115-platform-only-host-routes-and-admission-refusals.md)).
 
 Since 1.18 ([ADR 0087](../../engineering/adr/0087-paged-listings-directory-modes-and-atomic-replace.md)):
 

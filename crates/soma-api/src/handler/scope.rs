@@ -26,7 +26,7 @@ use crate::{
 ///
 /// Returns the absent sandbox's refusal, or a refusal when ownership cannot be read.
 pub(crate) fn admit<F: SandboxFacade + ?Sized>(
-    facade: &F,
+    facade: &mut F,
     route: &Route,
     tenant: &TenantId,
 ) -> Result<(), ApiError> {
@@ -36,6 +36,7 @@ pub(crate) fn admit<F: SandboxFacade + ?Sized>(
     if super::checkpoint::kept_for(facade, route, tenant)? {
         return Ok(());
     }
+    super::checkpoint::own_again(facade, id, tenant)?;
     require(facade, Resource::Sandbox, id.as_str(), tenant)
 }
 
@@ -110,6 +111,7 @@ pub(super) fn reserve<F: SandboxFacade + ?Sized>(
     identity: &InstanceId,
     tenant: &TenantId,
 ) -> Result<bool, ApiError> {
+    super::checkpoint::own_again(facade, identity, tenant)?;
     let Some(owners) = facade.owners() else {
         return Ok(false);
     };
@@ -137,6 +139,7 @@ pub(super) fn claim_launch<F: SandboxFacade + ?Sized>(
     identity: &InstanceId,
     tenant: &TenantId,
 ) -> Result<bool, ApiError> {
+    super::checkpoint::own_again(facade, identity, tenant)?;
     if unowned_here(facade, identity, tenant)? {
         return Err(taken());
     }

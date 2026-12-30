@@ -4,7 +4,7 @@ This list holds decisions that a round of defect fixes raised and deliberately d
 Each needs an owner to choose, and then an ADR before the code changes.
 Remove an entry when its ADR is written.
 
-The ADRs from the same rounds, 0081 to 0117, and the amendment to ADR 0031 are proposed and also wait for approval.
+The ADRs from the same rounds, 0081 to 0121, and the amendment to ADR 0031 are proposed and also wait for approval.
 Older ADRs gained sentences in the same rounds: 0020, 0021, 0034, 0038, 0042, 0058, 0077 and 0079, which are accepted, and 0048, 0049, 0051, 0052, 0053, 0054, 0055 and 0056, which are proposed.
 None of them was run on KVM.
 
@@ -27,39 +27,11 @@ The limitation is stated in `crates/soma/src/engine/managed_inspection/executing
 [ADR 0095](0095-terminal-turn-wait-and-stopped-command-output.md) proposes `StateStore::turn_within`, which is that turn, and uses it for terminal calls only.
 Using it in an inspection is still undecided.
 
-### Keep copies of one checkpoint from drawing the same random values
-
-Until the guest agent has refreshed the kernel's random generator, the processes of two forks or restores of one checkpoint can draw the same values ([ADR 0058](0058-resident-checkpoints.md)).
-Decide between two ways to close it.
-A VM generation identifier device lets the guest kernel refresh itself on restore, and needs ACPI in a guest kernel built without it, a new device in the machine contract, and new Generations; its driver also runs on an interrupt, so a short time remains.
-Freezing the customer's processes before every capture, and thawing them after the refresh, leaves no such time, and needs a new guest request and a pause the running source notices at each checkpoint.
-
-### Flush the guest's files before a checkpoint
-
-A checkpoint does not ask the guest to write out its files, so a recovery that uses only the disk of a checkpoint can miss recent changes ([ADR 0067](0067-import-detached-workspaces-for-cold-recovery.md)).
-Asking for it needs a new guest request and a new guest API level, and each checkpoint then waits for the flush, which can take minutes on a large sandbox with a slow disk.
-The receipt needs a field that says whether the flush worked, and a build that reads receipts today refuses one with a field it does not know.
-Decide whether every checkpoint flushes, only one that asks for it, or none.
-
-### Say in the answer of a suspend that writes were lost
-
-When the host's disk refuses the last writes of a guest that is being suspended, the sandbox is still answered as suspended, and only the host's log says so.
-A guest that acknowledged Suspend cannot be given back, so refusing at that point would destroy the sandbox.
-Decide whether the answer gains a field that says it, which changes a public interface.
-
 ### Narrow the system call filter before the guest runs
 
 A jailed worker narrows its filter only when the broker sends `Seal`, which is after the machine has reported Ready, so the guest first runs under the wide startup filter.
 Decide whether the worker should seal itself before the first `KVM_RUN` and keep `Seal` as an acknowledgement.
 It was not attempted because only a KVM host can show that the narrow filter admits every call from restore to Ready, and a missed call would end every jailed launch.
-
-### Capture a snapshot inside the jail
-
-`capture_snapshot` boots the source machine of a Generation in its own process, without namespaces, a cgroup leaf or a system call filter, also on a host that jails every sandbox.
-The guest it boots is the content of the image, so an image that attacks its host meets one barrier less there than a launch gives it.
-A publish that compiles on the host starts the tool with an empty environment, which keeps the service's credentials from it and is no jail.
-Capturing in the jailed worker needs a new worker request, descriptors for the objects a capture writes, and the system calls it makes in the filter, which changes the process topology.
-Decide it before anybody but the operator chooses the content of an image that is captured.
 
 ### Require the head directory on the encrypted data mount
 
@@ -290,7 +262,8 @@ The one rule that covers all of them: before a process of a new build is started
 | Shared state | What goes wrong with both builds running | Recorded in |
 | --- | --- | --- |
 | Instance records under a state root | A build from before terminations took the Instance turn ends an Instance without holding it, and a new process that wins the turn concludes the other died and runs the same cleanup beside it. A build from before a launch took the turn launches without holding it. A launching record that a termination claimed carries `ending`, and a failed launch sent again over an unsettled attempt, or whose machine was released instead of published, carries `relaunched`; an older build refuses either record as corrupt, so it can neither inspect, launch over nor destroy that Instance. The same holds for the record of a suspension whose release did not complete, which an older build does not write, and for the record of an Instance destroyed with its checkpoints kept, which may say `stopped` with the cleanup method `forced`; destroy such an Instance with its checkpoints discarded before a rollback. | [ADR 0105](0105-bounded-termination-waits-and-launch-settlement.md) |
-| Suspensions under a state root | An older process takes no claim, writes no mark and holds no lock on its plaintext, so a new process can resume the same Suspension, and its sweep removes plaintext the older process is using. An unreleased build of this branch reads `ran` only on the line after the mark, so a claim file of mark, `unsure`, `ran` reads there as not run. A resume an older build recorded names no Suspension: sent again here it is refused and its Suspension stays busy until it is discarded or expires. A resume this build recorded is launched a second time by an older build when its machine is gone. An older build seals under random identities, so this build does not recognise the repeat of a suspension an older one took. An older build knows only the host key in the store, so after a rollback a Suspension this build sealed is kept and cannot be resumed until this build is back; resume or discard it before. | [ADR 0108](0108-local-suspension-custody-sealed-checkpoints-and-the-docker-contract.md), [ADR 0105](0105-bounded-termination-waits-and-launch-settlement.md), [ADR 0034](0034-per-sandbox-state-and-suspension.md) |
+| Records of paused sandboxes that are kept beside the checkpoints | An older build refuses such a record as corrupt, so it cannot resume, start or destroy the sandbox. Start this build once with `SOMA_KEEP_PAUSED_RECORDS=0` before a rollback, which hands the records back. | [ADR 0120](0120-paused-sandboxes-outlive-a-reboot-and-capture-runs-in-the-jail.md) |
+| Suspensions under a state root | An older process takes no claim, writes no mark and holds no lock on its plaintext, so a new process can resume the same Suspension, and its sweep removes plaintext the older process is using. An unreleased build of this branch reads `ran` only on the line after the mark, so a claim file of mark, `unsure`, `ran` reads there as not run. A resume an older build recorded names no Suspension: sent again here it is refused and its Suspension stays busy until it is discarded or expires. A resume this build recorded is launched a second time by an older build when its machine is gone. An older build seals under random identities, so this build does not recognise the repeat of a suspension an older one took. An older build knows only the host key in the store, so after a rollback a Suspension this build sealed is kept and cannot be resumed until this build is back; resume or discard it before. So is one whose answer said `writes_lost`, whose record beside it has a field an older build refuses. | [ADR 0108](0108-local-suspension-custody-sealed-checkpoints-and-the-docker-contract.md), [ADR 0105](0105-bounded-termination-waits-and-launch-settlement.md), [ADR 0034](0034-per-sandbox-state-and-suspension.md), [ADR 0118](0118-waiting-requests-that-end-and-answers-that-say-what-happened.md) |
 | Machine host socket names in the host directory | The directory lock excludes only processes of the new build. An older process unlinks a name it could not connect to, and an older machine host unlinks its Instance's name by path when it leaves, so it can take the name of a new host. The displaced host notices within about fifteen seconds, stops serving, kills its jailed worker even while it runs a command, and releases its machine; until then two hosts can hold a machine for one Instance. A host whose machine is not in a jail first finishes the request it is serving, which for a command is its own timeout, up to an hour, and thirty seconds more, and at most five minutes on a host of an earlier build. A caller that stays connected and stops reading its answer can hold a host of this build for two and a half minutes more, and an older one without a limit, before it releases the machine. | [ADR 0108](0108-local-suspension-custody-sealed-checkpoints-and-the-docker-contract.md) |
 | The binary of a running `soma-api`, replaced by an upgrade | A service starts machine hosts from the image it runs, so a launch message does not cross builds. An older service started them by its path, and once a new file has been renamed over that path, every create that finds no prepared host fails until the service restarts. Restart an older service as soon as its binary is replaced. | [ADR 0042](0042-machine-host-child-reaping.md) |
 | Machine hosts and workers of an older build that hold a kept or paused machine | Such a worker sends its guest nothing of its own. When 24 hours pass without a guest request the agent resets the machine, and the older host boots one started by a create again on an empty root disk, so its processes and root disk are lost and it reads as running; one that was restored, forked or resumed reads as lost. A recursive remove longer than 10 seconds ends such a sandbox too. Launch these sandboxes again after the upgrade, and until then send each one guest request a day, such as a command; one that is paused cannot be sent any. | [ADR 0090](0090-keep-alive-required-preparation-and-prewarm-revision.md) |
@@ -350,8 +323,6 @@ These were found while the records above were written and are not yet fixed.
 - A suspension checks for free room and reserves none, so a disk that other writers fill between that check and the end of the seal still costs the sandbox and its state.
   Its allowance for what the guest flushes last is no strict bound either, and guest memory is counted at its full size, so a suspension of an idle sandbox can be refused that would have fitted.
   Closing the first needs a reservation (ADR 0034).
-- A host whose clock is far ahead still destroys Suspensions that have not expired, once it has been up for ten minutes or when the clock jumps while it runs (ADR 0034).
-  Decide whether an expired Suspension may be kept for a grace period, so that a wrong clock can be corrected first.
 - A host that does not set `SOMA_SUSPENSION_ENCRYPTED_MOUNT` is not asked whether its suspension store is on an encrypted disk, and stages guest memory in the clear on one that is not (ADR 0034).
   Decide whether a production host must set it, which refuses suspensions on hosts that carry them out today.
   No suspension of a sandbox with an activated network has run on a KVM host since the host lowers its link gate for one.

@@ -29,6 +29,7 @@ pub use self::config::SandboxConfig;
 pub(in crate::x86_64) use self::evidence::Timeline;
 pub use self::evidence::{Milestone, MilestoneMark, SandboxEvidence};
 pub use self::restored::NetworkAttachment;
+pub(in crate::x86_64) use self::teardown::lost_writes;
 use super::{
     InterruptController, Machine, MachineError, Phase,
     channel::ControlChannel,
@@ -39,6 +40,7 @@ use super::{
     event_loop::{EventLoop, ParkedDevices},
     events::{IrqLines, NotifyFds},
     exits::ExitLedger,
+    hypervisor::Hypervisor,
     launch_page::LaunchPageSlot,
     loader::{self, INITRAMFS_LIMIT, KERNEL_IMAGE_LIMIT},
     ports::PortBusHandle,
@@ -141,6 +143,16 @@ impl SandboxMachine {
     ///
     /// Returns the typed phase failure; everything created before it is released in reverse.
     pub fn create(config: SandboxConfig) -> Result<Self, MachineError> {
+        Self::create_on(Hypervisor::Device, config)
+    }
+
+    /// As [`Self::create`], on a hypervisor handle the caller names, so a process without a
+    /// filesystem can boot a machine too.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::create`].
+    pub fn create_on(hypervisor: Hypervisor, config: SandboxConfig) -> Result<Self, MachineError> {
         let capture = config.disks.volume_placeholder;
         if !config.contract.accepts_vcpus(config.vcpus) {
             return Err(MachineError::invalid(
@@ -160,7 +172,7 @@ impl SandboxMachine {
         let initramfs = loader::read_bounded(config.initramfs, INITRAMFS_LIMIT)?;
         clock.lap(Phase::ReadKernel);
         let mut machine =
-            Machine::create_with_huge_pages(config.ram_bytes, config.huge_pages, &mut clock)?;
+            Machine::create_on(hypervisor, config.ram_bytes, config.huge_pages, &mut clock)?;
         timeline.mark(Milestone::CreateVm);
         timeline.mark(Milestone::MapRegister);
         machine.configure_platform(InterruptController::InKernel, true, &mut clock)?;

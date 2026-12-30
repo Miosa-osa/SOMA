@@ -21,7 +21,9 @@ pub enum Reply<'a> {
     /// A confirmed workspace outcome for the addressed Instance.
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     Workspace(InstanceId, soma_guest::WorkspaceOutcome),
-    Checkpointed(InstanceId, [u8; 32]),
+    /// The digest of a finished capture, and what its guest did.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    Checkpointed(InstanceId, [u8; 32], &'a soma::CheckpointGuest),
     CheckpointUnconfirmed,
     FileComplete(InstanceId),
     Failure(&'a Failure),
@@ -34,6 +36,8 @@ pub enum Reply<'a> {
     Pty(&'a soma::PtyAnswer),
     /// The identity-free Generation was restored and parked with vCPUs paused awaiting claim.
     Prepared,
+    /// The source machine was captured into the files that came with the request.
+    Captured,
     /// The seccomp filter now denies every startup-only syscall.
     Sealed,
     /// The next checkpoint recovery may skip reading the attested artifact.
@@ -76,9 +80,13 @@ impl Reply<'_> {
             Self::Workspace(instance, outcome) => {
                 format!("workspace {} {}", hex(instance.as_bytes()), *outcome as u8)
             }
-            Self::Checkpointed(instance, digest) => {
-                format!("checkpointed {} {}", hex(instance.as_bytes()), hex(digest))
-            }
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            Self::Checkpointed(instance, digest, guest) => format!(
+                "checkpointed {} {} {}",
+                hex(instance.as_bytes()),
+                hex(digest),
+                hex(&serde_json::to_vec(guest).expect("a closed set of words serializes")),
+            ),
             Self::CheckpointUnconfirmed => "checkpoint_unconfirmed".to_owned(),
             Self::FileComplete(instance) => {
                 format!("file_complete instance={}", hex(instance.as_bytes()))
@@ -109,6 +117,7 @@ impl Reply<'_> {
                 hex(&serde_json::to_vec(answer).expect("terminal answer serializes"))
             ),
             Self::Prepared => "prepared".to_owned(),
+            Self::Captured => "captured".to_owned(),
             Self::Sealed => "sealed".to_owned(),
             Self::ArtifactAttested => "artifact_attested".to_owned(),
             Self::Rejected(reason) => format!("rejected {reason}"),

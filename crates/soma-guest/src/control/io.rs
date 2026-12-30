@@ -40,6 +40,19 @@ pub trait HostControlIo: ControlIo {
     ///
     /// Returns the adapter error if repair could not be committed atomically by the deadline.
     fn commit_repair(&mut self, deadline: Instant) -> Result<(), Self::Error>;
+
+    /// Waits until the peer has sent something that was not read yet, and takes none of it.
+    ///
+    /// `false` is a peer that was silent until the deadline, which costs the transport nothing.
+    /// An adapter that cannot tell says `true`, and the read that follows does the waiting.
+    ///
+    /// # Errors
+    ///
+    /// Returns the adapter error if the transport is over.
+    fn await_input(&mut self, deadline: Instant) -> Result<bool, Self::Error> {
+        let _ = deadline;
+        Ok(true)
+    }
 }
 
 pub(crate) enum FrameReadError {
@@ -95,6 +108,10 @@ impl<I: ControlIo> OwnedIo<I> {
 }
 
 impl<I: HostControlIo> OwnedIo<I> {
+    pub(crate) fn await_input(&mut self, deadline: Instant) -> Result<bool, ()> {
+        self.inner.await_input(deadline).map_err(|_| ())
+    }
+
     pub(crate) fn commit_repair(&mut self, deadline: Instant) -> Result<(), ()> {
         self.inner.commit_repair(deadline).map_err(|_| ())
     }

@@ -7,7 +7,10 @@ use std::{
 use bytes::Bytes;
 use http_body_util::BodyExt;
 
-use crate::runner::{control_plane::Client, keys::KeyTable};
+use crate::runner::{
+    control_plane::{Client, RUNNER_PROTOCOL_HEADER},
+    keys::KeyTable,
+};
 
 /// The control plane sends a heartbeat every 5 s; three missed ones end the connection.
 const IDLE_LIMIT: Duration = Duration::from_secs(15);
@@ -84,6 +87,8 @@ async fn follow(client: &Client, table: &KeyTable) -> io::Result<usize> {
             response.status()
         )));
     }
+    let stated = response.headers().get(RUNNER_PROTOCOL_HEADER);
+    table.follows_protocol(stated.and_then(|value| value.to_str().ok()?.parse().ok()));
     let mut body = response.into_body();
     let mut reader = LineReader::default();
     let mut applied = 0;

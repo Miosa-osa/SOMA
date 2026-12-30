@@ -16,8 +16,10 @@ use std::fs::File;
 use std::os::fd::{FromRawFd as _, OwnedFd};
 
 use soma_jail::{ArtifactKind, ControlSocket, DescriptorManifest, DescriptorRole};
+use soma_kvm::x86_64::Hypervisor;
 
-use crate::sandbox::ActivationChannel;
+use crate::Generation;
+use crate::sandbox::{ActivationChannel, SourceDisks, SourceOutputs, capture_source};
 
 /// The open handles one jailed machine is built from.
 pub(crate) struct MachineResources {
@@ -89,6 +91,41 @@ impl MachineResources {
             .as_ref()
             .and_then(|head| head.metadata().ok())
             .map(|metadata| metadata.len())
+    }
+}
+
+/// What a worker that captures a Generation holds in place of [`MachineResources`]: the kernel and
+/// the disks its source machine boots from.
+pub struct SourceMachine {
+    kvm: OwnedFd,
+    disks: SourceDisks,
+}
+
+impl SourceMachine {
+    /// Adopts the manifest slots of a capture, or `None` when one of them is absent.
+    #[must_use]
+    pub fn adopt(manifest: &DescriptorManifest) -> Option<Self> {
+        let file = |role| own(manifest, role).map(File::from);
+        Some(Self {
+            kvm: own(manifest, DescriptorRole::Kvm)?,
+            disks: SourceDisks {
+                kernel: file(DescriptorRole::Artifact(ArtifactKind::Kernel))?,
+                initramfs: file(DescriptorRole::Artifact(ArtifactKind::Initramfs))?,
+                root: file(DescriptorRole::RootDisk)?,
+                overlay: file(DescriptorRole::OverlayHead),
+                volume: file(DescriptorRole::DataVolume),
+            },
+        })
+    }
+
+    /// Boots the source machine of `generation` and writes its snapshot, as [`capture_source`].
+    ///
+    /// # Errors
+    ///
+    /// As [`capture_source`].
+    pub fn capture(self, generation: &Generation, outputs: SourceOutputs) -> Result<(), String> {
+        let hypervisor = Hypervisor::Adopted(self.kvm);
+        capture_source(hypervisor, generation, self.disks, outputs)
     }
 }
 
