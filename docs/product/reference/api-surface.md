@@ -180,6 +180,7 @@ A runner sends one owner at most 512 calls at once, and a further one waits for 
 | 1.17 | sha256:65235991b2a17e2e3b4f94d3abba85c77e846c39a619e11f89ea5bcaba4c9ca3 | Makes `GET /v1/capacity`, `POST /v1/prepared/prune` and `PUT /v1/prewarm` platform-only, and adds the refusals `sandbox_busy`, `connection_limit` and `request_timeout`, a per-tenant `runtime_busy`, and `resize_unavailable` and `unsupported_backend` on autosize (ADR 0115). |
 | 1.18 | sha256:2ecdf3bbad610abfc5a2edd1558cecd63f32d36233bb70d465e744e834fc7b78 | Adds optional `require_prepared` to `POST /v1/sandboxes` with the refusal `409 prepared_pool_short`, and `revision` and `if_revision` on the prewarm routes with the refusal `409 revision_mismatch` (ADR 0090). It also carries the other additions of the same round, which their own sections and ADRs describe. Adds optional `rootfs_tar_sha256` and `reuse_existing` to `POST /v1/prepared/generations`, which a service before 1.18 refuses as unknown fields, and `oci_manifest_digest` to `PreparedSummary` on that route and on `GET /v1/prepared` (ADR 0094). Adds the retryable refusal `409 operation_in_progress` for a sandbox between two states (ADR 0091), and `result.cpu_tier` in the answer to a create that names `cpu_tier` (ADR 0092). Adds `GET /v1/sandboxes/{instance}/checkpoints`, `discard_checkpoints` and `retained_checkpoints` on `DELETE /v1/sandboxes/{instance}`, optional `shape` and `name` on restore and fork with the refusal `409 shape_not_recorded`, and the capture refusals `sandbox_paused`, `memory_plugged` and `volume_not_attached` (ADR 0093). Adds optional `turn_wait_ms` on the terminal routes with the retryable refusal `429 turn_busy`, a `result` carrying the captured output on `413 output_limit` and `504 guest_timeout` of a command, and `terminal` limits in `GET /v1/version` (ADR 0095). Adds `executable_digest` to `GET /v1/version` and `volume_store` to `GET /v1/capacity` (ADR 0100). Adds optional `keep_alive` to restore, fork and the suspension resume, and the refusal `422 prepared_not_offered` for a `require_prepared` create that a host never serves from its pool (ADR 0102). |
 | 1.19 | sha256:9cefac07ec2531ad63f7824d45d49f25c213b8b20c01ef61d2be86e7de04bcff | Adds `GET /v1/checkpoints`, the checkpoints the caller keeps on this host with the disk space each takes, and optional `tenant_request` on `POST /v1/sandboxes/{instance}/checkpoints` with the refusals `403 checkpoint_count_exceeded`, `403 checkpoint_bytes_exceeded` and `409 checkpoint_tenant_unknown` (ADR 0119). Adds optional `flush_timeout_ms` to the same request, and `guest`, what the guest did around the capture, to its answer and to `GET /v1/sandboxes/{instance}/checkpoints` (ADR 0121). Answers a filesystem call that waited 25 seconds for its sandbox with the retryable `429 turn_busy` instead of leaving it to wait, and a suspension resume sent again under its own `operation_id` with the sandbox the first one started instead of `404 suspension_not_found`. Adds `size_class_gib` to the answers of a volume attach and a volume read, and `writes_lost` to the answer of a suspension (ADR 0118). |
+| 1.20 | sha256:13a4ed347921c353f0ccebef5fb490a6bb5ea1897a6ef9eafc398d3a6535bc0f | Adds portable extra data volumes (`kind: "data"`, slots `0..=3`, `/dev/vdd..vdg`, `/mnt/volumes/0..3`) on `POST /v1/volumes/attach`, `POST /v1/volumes/detach`, `POST /v1/volumes/destroy`, `DELETE /v1/volumes/{volume}`, and `GET /v1/volumes/{volume}`. Adds optional `extra_volumes` (`ExtraVolumeSpec`) on `POST /v1/sandboxes` and `extra_volumes` on sandbox create/stop reports, `extra_volume_slots` on `GET /v1/prepared`, and `409 extra_volumes_attached` on checkpoint capture while extra data volumes are mounted. |
 
 The upstream development branch numbered these additions 1.1 through 1.3 before integration.
 The integrated API continues the resident lifecycle sequence and serves both sets of routes starting at 1.8.
@@ -190,12 +191,13 @@ The surface of the current version, one fact per line: the API version, the enve
 The digest in the table above is the SHA-256 of this block's text.
 
 ```text
-api 1.19
+api 1.20
 envelope soma.api.v1 error operation receipt result schema status
 route DELETE /v1/checkpoints/imports/{import} checkpoint.import.abort
 route DELETE /v1/sandboxes/{instance} sandbox.destroy
 route DELETE /v1/sandboxes/{instance}/network/egress/{window} sandbox.network.egress.close
 route DELETE /v1/suspensions/{suspension} suspension.destroy
+route DELETE /v1/volumes/{volume} volume.destroy
 route GET /v1/capacity host.capacity
 route GET /v1/checkpoints checkpoint.list
 route GET /v1/prepared prepared.list
@@ -256,9 +258,10 @@ body AutosizeBody enabled min_cpu max_cpu min_memory_mb max_memory_mb
 body CheckpointCommitBody owner receipt absent tenant
 body CheckpointExportBody owner receipt artifact
 body ControlBody operation_id
-body CreateSandboxBody image volume_id shape name instance_id operation_id ephemeral_writeback huge_pages cpu_tier keep_alive require_prepared network
+body CreateSandboxBody image volume_id shape name instance_id operation_id ephemeral_writeback huge_pages cpu_tier keep_alive require_prepared network extra_volumes
 body DestroyBody operation_id discard_checkpoints
 body DiscardBody checkpoint_id(required) state_digest(required)
+body ExtraVolumeSpec volume_id slot size_bytes read_only
 body FilesystemBody path content recursive to offset length mode create shorten parents atomic operation_id
 body NetworkBody egress windowed
 body OpenEgressBody egress ttl_ms window_id dns
@@ -1040,3 +1043,16 @@ A caller that sends either names `1.18` in `soma-api-version`, so an older servi
 `oci_manifest_digest` in `PreparedSummary` is absent before 1.18, and a caller that needs it treats an absent field as unknown.
 
 Every directory in `SOMA_GENERATION_STORE` whose name starts with `.incoming` is staging and is never read as an entry.
+
+## Portable extra data volumes (1.20)
+
+From 1.20, a Generation prepared with `SOMA_PREPARE_EXTRA_VOLUMES=N` (`1..=4`) declares up to four dynamic virtio-blk extra data-volume slots (`/dev/vdd` through `/dev/vdg`), mounted at fixed host-controlled paths (`/mnt/volumes/0` through `/mnt/volumes/3`).
+`GET /v1/prepared` reports `extra_volume_slots` (`0..=4`) on every resolved entry.
+Portable data volumes (`kind: "data"`) are scoped to their owning tenant and carry no Generation lock, so a detached data volume can be moved across sandboxes and templates within the same tenant while cross-tenant access is refused with `403 wrong_tenant`.
+
+- `POST /v1/volumes/attach` accepts optional `kind` (`"workspace"` default or `"data"`), `slot` (`0..=3`, required for `"data"`), `read_only` (default `false`), and `size_bytes` (4 KiB-aligned between 4 MiB and 1 TiB on first create; `0` or omitted preserves an existing volume's size).
+- `POST /v1/volumes/detach` accepts optional `kind` and `slot` (`0..=3`). If the guest holds open files on `/mnt/volumes/<slot>`, detach returns `409 volume_busy` and leaves hostd state `attached`. Detaching a volume on a stopped or absent sandbox releases hostd state directly.
+- `POST /v1/volumes/destroy` with `kind: "data"` and `DELETE /v1/volumes/{volume}` (with an empty body or optional JSON body) destroy a detached portable data volume without requiring any sandbox to be stopped.
+- `POST /v1/sandboxes` accepts optional `extra_volumes` (array of up to 4 `{ volume_id, slot, size_bytes, read_only }` entries) attached after the sandbox reaches ready. If any attach fails, already-attached extra volumes are detached and the newly launched sandbox is destroyed before returning the error.
+- Stopping or destroying a sandbox releases every attached portable data volume back to `detached` without deleting its backing file.
+- Capturing a checkpoint while any extra data volume is attached is refused with `409 extra_volumes_attached`; detach all extra data volumes first.

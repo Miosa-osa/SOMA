@@ -37,6 +37,7 @@ pub const fn state_name(code: u8) -> &'static str {
     match code {
         1 => "attached",
         2 => "detached",
+        4 => "staging",
         _ => "deleting",
     }
 }
@@ -51,6 +52,26 @@ pub(super) fn refusal_for(code: u16) -> ApiError {
         Some(FailureCode::VolumeInstanceMismatch) => conflict(
             "VolumeInstanceMismatch",
             "the volume is bound to another instance",
+        ),
+        Some(FailureCode::VolumeWrongTenant) => ApiError::new(
+            403,
+            "wrong_tenant",
+            "the volume belongs to another tenant",
+            false,
+        ),
+        Some(FailureCode::VolumeAlreadyAttached) => conflict(
+            "volume_already_attached",
+            "the data volume or target slot is already attached",
+        ),
+        Some(FailureCode::VolumeWrongKind) => conflict(
+            "volume_wrong_kind",
+            "the volume kind does not match this operation",
+        ),
+        Some(FailureCode::VolumeInvalidSlot) => ApiError::new(
+            400,
+            "invalid_volume_slot",
+            "extra volume slot must be an integer between 0 and 3",
+            false,
         ),
         Some(FailureCode::Conflict) => {
             conflict("Conflict", "a replayed operation carried a changed intent")

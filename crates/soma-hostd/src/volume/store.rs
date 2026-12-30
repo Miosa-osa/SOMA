@@ -24,7 +24,7 @@ use super::repair::{RepairOutcome, RepairReceipt, VolumeRepair};
 use super::service::{
     AttachOutcome, AttachRequest, DetachOutcome, DetachRequest, VOLUME_DEVICE, VolumeStore,
 };
-use super::sidecar::{VolumeSidecar, VolumeState};
+use super::sidecar::{VolumeKind, VolumeSidecar, VolumeState};
 
 /// The sparse ext4 file inside one volume directory.
 pub const VOLUME_FILE: &str = "volume.img";
@@ -231,10 +231,16 @@ impl DirectoryVolumes {
         let Some(sidecar) = existing else {
             return Ok(());
         };
+        if sidecar.kind != VolumeKind::Workspace {
+            return Err(VolumeError::WrongKind(
+                "the volume is a data volume, not a workspace",
+            ));
+        }
         match sidecar.state {
             VolumeState::Deleting => Err(VolumeError::Busy("a delete is in progress")),
+            VolumeState::Staging => Err(VolumeError::Busy("the volume is currently staging")),
             VolumeState::Attached | VolumeState::Detached
-                if sidecar.instance != request.instance =>
+                if sidecar.instance != Some(request.instance) =>
             {
                 Err(VolumeError::Busy("the volume belongs to another Instance"))
             }
@@ -265,6 +271,7 @@ impl VolumeRepair for CleanRepair {
 
 #[cfg(any(target_os = "linux", all(unix, test)))]
 mod checkpoint;
+mod data_volume;
 mod index;
 mod operations;
 mod reclaim;

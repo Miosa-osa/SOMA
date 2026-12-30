@@ -1,6 +1,9 @@
 //! Daemon reply frames.
 
+mod data_volumes;
 mod volumes;
+
+pub use data_volumes::DataVolumeEntry;
 
 use super::{ProtocolError, array};
 use crate::{InstanceId, LeaseGeneration, MAX_LISTED, VolumeId, WorkerId};
@@ -141,6 +144,54 @@ pub enum Reply {
         free_bytes: Option<u64>,
         /// The free bytes the root keeps for the volumes it already holds.
         reserve_bytes: u64,
+    },
+    /// A portable data volume was staged and repaired; the supervisor binds `path` to `slot`.
+    DataVolumeStaged {
+        /// The portable data volume identity.
+        volume: VolumeId,
+        /// The extra data-volume slot (`0..4`).
+        slot: u8,
+        /// Whether this attachment is read-only.
+        read_only: bool,
+        /// Exact provisioned size in bytes.
+        size_bytes: u64,
+        /// The repair outcome code.
+        repair: u8,
+        /// The repair exit code, carried as its own byte.
+        exit_code: i8,
+        /// The host's path to `volume.img`.
+        path: String,
+    },
+    /// A portable data volume was committed as attached to `(instance, slot)`.
+    DataVolumeAttached {
+        /// The portable data volume identity.
+        volume: VolumeId,
+        /// The extra data-volume slot (`0..4`).
+        slot: u8,
+        /// Whether this attachment is read-only.
+        read_only: bool,
+        /// Exact provisioned size in bytes.
+        size_bytes: u64,
+        /// The volume state code.
+        state: u8,
+    },
+    /// All portable data volumes currently attached or staged on one Instance.
+    DataVolumeList {
+        /// Attached or staged entries in slot order.
+        volumes: Vec<DataVolumeEntry>,
+    },
+    /// One portable data volume's sidecar projection.
+    DataVolumeInspected {
+        /// The portable data volume identity.
+        volume: VolumeId,
+        /// The volume state code.
+        state: u8,
+        /// The attached slot (`0..4`), or `None` when detached.
+        slot: Option<u8>,
+        /// Whether the current attachment is read-only.
+        read_only: bool,
+        /// Exact provisioned size in bytes.
+        size_bytes: u64,
     },
     /// A typed failure code from [`crate::failure_code`].
     Failed(u16),

@@ -55,6 +55,46 @@ impl LocalRuntime {
         crate::backend::change_workspace(directory, instance, request)
     }
 
+    /// Live-attaches one portable extra data volume (`VolumeKind::Data`, slots `0..4`) on the
+    /// running Instance's owner.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::ExtraVolumeFailure`] on unavailable hosting, paused guest, slot conflict,
+    /// guest refusal, or host daemon refusal.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub fn attach_extra_volume(
+        &self,
+        instance: &soma::InstanceId,
+        request: &soma_hostd::DataVolumeStageRequest,
+    ) -> Result<crate::ExtraVolumeSuccess, crate::ExtraVolumeFailure> {
+        let directory = self
+            .host_directory
+            .as_deref()
+            .ok_or(crate::ExtraVolumeFailure::Unavailable)?;
+        crate::backend::attach_extra_volume(directory, instance, request)
+    }
+
+    /// Live-detaches one portable extra data volume (`VolumeKind::Data`, slots `0..4`) from the
+    /// running Instance's owner.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::ExtraVolumeFailure`] when the guest mount is busy, the sandbox is absent
+    /// or paused, or the host daemon refuses the detach.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub fn detach_extra_volume(
+        &self,
+        instance: &soma::InstanceId,
+        request: &soma_hostd::DataVolumeSlotRequest,
+    ) -> Result<crate::ExtraVolumeSuccess, crate::ExtraVolumeFailure> {
+        let directory = self
+            .host_directory
+            .as_deref()
+            .ok_or(crate::ExtraVolumeFailure::Unavailable)?;
+        crate::backend::detach_extra_volume(directory, instance, request)
+    }
+
     /// Pauses a hosted Machine after receiving confirmation from its owner.
     ///
     /// # Errors

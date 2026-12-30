@@ -14,6 +14,7 @@ pub(super) mod capture;
 mod checkpoint;
 mod command;
 mod control;
+mod extra_volume;
 mod file;
 mod launch;
 mod memory;
@@ -84,13 +85,9 @@ pub(super) struct Jailed {
     handle: Option<JailHandle>,
     pub(super) control: control::Control,
     pub(super) instance: VmmInstanceId,
-    /// The attestation the worker sent before it served anything, kept so that a later
-    /// question about this machine's containment is answered by what it proved rather than by
-    /// what its broker assumed.
+    /// The attestation the worker sent before it served anything.
     attestation: ProbeReport,
-    /// The volume a fork copied for this machine, destroyed with the machine until the launch is
-    /// answered. A field is dropped after [`Drop::drop`] has torn the jail down, and the store
-    /// refuses the destroy while the worker still holds the disk.
+    /// The volume a fork copied for this machine, dropped after [`Drop::drop`] tears down the jail.
     clone: Option<super::jailed_volume::NewClone>,
     /// Set once an exchange ended without a certain answer.
     pub(super) poisoned: bool,
@@ -212,7 +209,8 @@ impl Jailed {
             test_worker_alive: true,
         };
         jailed.attestation = jailed.admit(anchors, launching.instance)?;
-        let mut declared = DeclaredDevices::new(devices.overlay(), devices.net());
+        let mut declared = DeclaredDevices::new(devices.overlay(), devices.net())
+            .with_extra_volumes(devices.extra_volumes());
         if let Some(capacity) = volume_bytes {
             declared = declared.with_volume_capacity(capacity);
         }

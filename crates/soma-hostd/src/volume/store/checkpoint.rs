@@ -24,7 +24,7 @@ mod stage;
 use crate::VolumeError;
 #[cfg(target_os = "linux")]
 use crate::{
-    Request, VolumeId, VolumeRecordKind, VolumeSidecar, VolumeState,
+    Request, VolumeId, VolumeKind, VolumeRecordKind, VolumeSidecar, VolumeState,
     volume::{CheckpointVolumeBinding, CheckpointVolumeRequest, placement},
 };
 use sparse_copy::clone_sparse;
@@ -57,7 +57,8 @@ impl DirectoryVolumes {
         let _copying = self.copying(id, request.destination)?;
         let state = self.turn(&[id], &[request.source, request.destination])?;
         if let Some(existing) = state.get(&id) {
-            if existing.instance != request.destination
+            if existing.kind != VolumeKind::Workspace
+                || existing.instance != Some(request.destination)
                 || existing.state != VolumeState::Attached
                 || fs::read(path.join(ORIGIN)).as_deref().ok() != Some(intent.as_slice())
             {
@@ -66,17 +67,16 @@ impl DirectoryVolumes {
             self.finish_copy(id)?;
             return Ok(self.recovery_binding(existing));
         }
-        if state
-            .values()
-            .any(|record| record.instance == request.destination)
-            || path.exists()
+        if state.values().any(|record| {
+            record.kind == VolumeKind::Workspace && record.instance == Some(request.destination)
+        }) || path.exists()
         {
             return Err(VolumeError::Busy(
                 "the recovery Instance already owns a workspace",
             ));
         }
         let source = super::serve::owned_volume(state.values(), request.source)?;
-        if source.generation != request.generation {
+        if source.generation != Some(request.generation) {
             return Err(VolumeError::ChangedIntent);
         }
         let source = source.clone();
@@ -92,9 +92,9 @@ impl DirectoryVolumes {
             return Err(VolumeError::ChangedIntent);
         }
         if state.contains_key(&id)
-            || state
-                .values()
-                .any(|record| record.instance == request.destination)
+            || state.values().any(|record| {
+                record.kind == VolumeKind::Workspace && record.instance == Some(request.destination)
+            })
             || path.exists()
         {
             return Err(VolumeError::Busy(
@@ -107,7 +107,7 @@ impl DirectoryVolumes {
         let now = super::now_nanos();
         let restored = VolumeSidecar {
             volume: id,
-            instance: request.destination,
+            instance: Some(request.destination),
             state: VolumeState::Attached,
             dek_id: key.dek_id,
             created_at_nanos: now,

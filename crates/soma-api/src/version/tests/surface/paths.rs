@@ -1,6 +1,6 @@
 //! The path template a route serves and one concrete path for it.
 
-use super::{IMPORT, INSTANCE, Route, SUSPENSION, VOLUME, VolumeOperation};
+use super::{IMPORT, INSTANCE, Route, SUSPENSION, VOLUME};
 use crate::route::{NetworkRoute, TransferRoute};
 
 /// The path template of a route, with `{instance}`, `{port}`, `{volume}`, `{suspension}`, and
@@ -45,8 +45,8 @@ pub(super) fn template(route: &Route) -> String {
         Route::Network(_, NetworkRoute::Close(_)) => {
             "/v1/sandboxes/{instance}/network/egress/{window}".to_owned()
         }
-        Route::Volume(VolumeOperation::Read, _) => "/v1/volumes/{volume}".to_owned(),
-        Route::Volume(operation, _) => format!(
+        Route::Volume(_, Some(_)) => "/v1/volumes/{volume}".to_owned(),
+        Route::Volume(operation, None) => format!(
             "/v1/volumes/{}",
             operation.name().trim_start_matches("volume.")
         ),

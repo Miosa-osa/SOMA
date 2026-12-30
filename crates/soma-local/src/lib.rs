@@ -7,6 +7,7 @@ mod checkpoint;
 mod config;
 mod egress;
 mod error;
+mod extra_volume;
 mod file_store;
 pub mod interrupt;
 mod pause;
@@ -36,6 +37,10 @@ mod test_support;
 
 pub use backend::{BackendProbe, BackendSelection, MachineHosting, machine_hosting, probe_backend};
 pub use egress::{EgressSetFailure, EgressSetOutcome, EgressSetRequest, MAX_EGRESS_WINDOW};
+pub use extra_volume::{
+    EXTRA_VOLUME_MOUNT_PREFIX, ExtraVolumeFailure, ExtraVolumeSuccess, MAX_EXTRA_VOLUMES,
+    data_volume_device, data_volume_mount_point,
+};
 pub use prepared_catalog::{CatalogError, PreparedSummary, prepared_catalog};
 pub use prepared_publish::{
     PublishPreparedError, PublishPreparedOutcome, PublishPreparedRequest,

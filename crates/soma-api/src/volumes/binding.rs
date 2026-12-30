@@ -149,10 +149,12 @@ pub(super) fn says_gone(
 ) -> Result<bool, VolumeFailure> {
     let refused = |code: FailureCode| Err(VolumeFailure::Refused(code as u16));
     match read {
-        Reply::VolumeInspected { state, .. } if *state == VolumeState::Deleting.code() => {
+        Reply::VolumeInspected { state, .. } | Reply::DataVolumeInspected { state, .. }
+            if *state == VolumeState::Deleting.code() =>
+        {
             refused(FailureCode::VolumeBusy)
         }
-        Reply::VolumeInspected { .. } => Ok(false),
+        Reply::VolumeInspected { .. } | Reply::DataVolumeInspected { .. } => Ok(false),
         Reply::Failed(code)
             if FailureCode::from_wire(*code) == Some(FailureCode::VolumeMissing) =>
         {

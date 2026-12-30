@@ -26,7 +26,7 @@ use super::{
     private_file, restore_path, rollback, stage_exists, superseded::HISTORY_PREFIX, sync,
 };
 use crate::{
-    InstanceId, OperationId, VolumeId, VolumeSidecar,
+    InstanceId, OperationId, VolumeId, VolumeKind, VolumeSidecar,
     volume::{
         record::now_nanos,
         store::{index::Turn, reclaim, workspace::holds_stage},
@@ -130,7 +130,8 @@ impl DirectoryVolumes {
         let mut state = self.turn(&[request.volume], &[request.checkpoint.source])?;
         state.settle_copies(request.checkpoint.source, request.operation);
         let owner = owned_volume(state.values(), request.checkpoint.source)?.clone();
-        if owner.generation != request.checkpoint.generation || owner.volume != request.volume {
+        if owner.generation != Some(request.checkpoint.generation) || owner.volume != request.volume
+        {
             return Err(VolumeError::ChangedIntent);
         }
         let path = restore_path(&self.directory(owner.volume), request.operation);
@@ -176,7 +177,11 @@ impl DirectoryVolumes {
         };
         let owner = state
             .get(&volume)
-            .filter(|owner| owner.instance == instance && owner.state != VolumeState::Deleting)
+            .filter(|owner| {
+                owner.kind == VolumeKind::Workspace
+                    && owner.instance == Some(instance)
+                    && owner.state != VolumeState::Deleting
+            })
             .cloned()
             .ok_or(VolumeError::ChangedIntent)?;
         let path = restore_path(&self.directory(volume), operation);
@@ -202,10 +207,9 @@ impl DirectoryVolumes {
             if !unanswered(&restore_path(&self.directory(volume), operation))? {
                 continue;
             }
-            if state
-                .get(&volume)
-                .is_some_and(|owner| owner.instance == instance)
-            {
+            if state.get(&volume).is_some_and(|owner| {
+                owner.kind == VolumeKind::Workspace && owner.instance == Some(instance)
+            }) {
                 return Ok(Some(volume));
             }
             found = Some(volume);
@@ -235,12 +239,7 @@ impl DirectoryVolumes {
         record(self, &path, ANSWERED, b"")
     }
 
-    /// Notes the revision a detach is about to write, when what it detaches is an unanswered
-    /// restore exactly as its publication left it.
-    ///
-    /// The caller holds the disk's lock, so the restore's worker is gone and nothing else has had
-    /// the disk. A crash before the sidecar follows leaves the attached revision, which the
-    /// repeated detach finds again.
+    /// Notes the revision a detach writes when detaching an unanswered restore.
     pub(in crate::volume::store) fn note_restore_detached(
         &self,
         attached: &VolumeSidecar,

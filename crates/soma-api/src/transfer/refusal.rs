@@ -17,7 +17,8 @@ pub fn refusal(failure: soma_local::CheckpointFailure) -> ApiError {
         CheckpointFailure::CaptureRefused
         | CheckpointFailure::Paused
         | CheckpointFailure::MemoryPlugged
-        | CheckpointFailure::VolumeNotAttached => ApiError::new(
+        | CheckpointFailure::VolumeNotAttached
+        | CheckpointFailure::ExtraVolumesAttached => ApiError::new(
             409,
             "checkpoint_transfer_refused",
             "the owner, receipt or received artifacts do not match the checkpoint",

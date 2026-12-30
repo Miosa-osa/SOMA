@@ -16,6 +16,7 @@ fn body() -> VolumeBody {
         size_class_gib: 10,
         generation_id: Some(hex(0xe5, 32)),
         tenant: Some("tenant-alpha".to_owned()),
+        ..VolumeBody::default()
     }
 }
 

@@ -21,7 +21,7 @@ fn a_volume_whose_machine_is_gone_is_taken_over_by_a_new_instance() {
         assert_eq!(outcome.state, VolumeState::Attached);
         assert_eq!(
             volumes.inspect(volume(1)).expect("exists").instance,
-            instance(8)
+            Some(instance(8))
         );
         assert_eq!(volumes.owned(instance(8)).expect("owned").volume, volume(1));
         assert!(
@@ -43,7 +43,7 @@ fn a_volume_whose_worker_still_holds_its_lock_is_never_taken_over() {
     );
     assert_eq!(
         volumes.inspect(volume(1)).expect("exists").instance,
-        instance(9)
+        Some(instance(9))
     );
 }
 

@@ -18,7 +18,7 @@ pub enum VolumeError {
     RepairRefused(&'static str),
     /// The host has no encrypted data mount, or the volume's key could not be made or removed.
     Encryption(&'static str),
-    /// The requested class does not fit the volume, or its geometry disagrees with its sidecar.
+    /// The requested class or byte size does not fit the volume, or its geometry disagrees.
     Geometry(&'static str),
     /// A replay presented a changed intent under an operation that already ran.
     ChangedIntent,
@@ -28,6 +28,14 @@ pub enum VolumeError {
     Capacity(&'static str),
     /// The request names an Instance the volume is not bound to, so nothing was changed.
     InstanceMismatch(&'static str),
+    /// The volume belongs to a different tenant than the request.
+    WrongTenant(&'static str),
+    /// The data volume or target extra slot is already attached.
+    AlreadyAttached(&'static str),
+    /// A workspace operation targeted a data volume, or a data operation targeted a workspace.
+    WrongKind(&'static str),
+    /// The requested extra data-volume slot is outside `0..4`.
+    InvalidSlot(&'static str),
 }
 
 impl VolumeError {
@@ -43,7 +51,11 @@ impl VolumeError {
             | Self::Geometry(detail)
             | Self::Ledger(detail)
             | Self::Capacity(detail)
-            | Self::InstanceMismatch(detail) => detail,
+            | Self::InstanceMismatch(detail)
+            | Self::WrongTenant(detail)
+            | Self::AlreadyAttached(detail)
+            | Self::WrongKind(detail)
+            | Self::InvalidSlot(detail) => detail,
             Self::ChangedIntent => "changed intent under a replayed volume operation",
         }
     }
@@ -74,6 +86,10 @@ mod tests {
             VolumeError::Ledger("checksum"),
             VolumeError::Capacity("full"),
             VolumeError::InstanceMismatch("bound elsewhere"),
+            VolumeError::WrongTenant("belongs to another tenant"),
+            VolumeError::AlreadyAttached("already attached"),
+            VolumeError::WrongKind("wrong volume kind"),
+            VolumeError::InvalidSlot("slot out of range"),
         ];
         for error in errors {
             assert!(!error.detail().is_empty());

@@ -5,20 +5,23 @@
 //! order that keeps a volume safe: create, then repair, then bind, each with its write-ahead
 //! records around it.
 
+mod attach;
 pub(super) mod create;
 mod destroy;
 mod owner;
 mod takeover;
 
 pub(super) use owner::{owned_volume, refusal};
-pub(super) use takeover::require_unlocked;
+pub(super) use takeover::{require_data_released, require_unlocked};
 
 use super::{
-    AttachOutcome, AttachRequest, DetachOutcome, DetachRequest, DirectoryVolumes, RepairOutcome,
-    RepairReceipt, VOLUME_DEVICE, VolumeError, VolumeRecordKind, VolumeSidecar, VolumeState,
-    VolumeStore, fs, now_nanos,
+    AttachOutcome, AttachRequest, DetachOutcome, DetachRequest, DirectoryVolumes, VolumeError,
+    VolumeKind, VolumeRecordKind, VolumeSidecar, VolumeState, VolumeStore, fs, now_nanos,
 };
-use crate::volume::service::VolumeBinding;
+use crate::volume::service::{
+    DataVolumeAttachment, DataVolumeBinding, DataVolumeDestroyRequest, DataVolumeSlotRequest,
+    DataVolumeStageRequest, VolumeBinding,
+};
 use crate::{InstanceId, VolumeId};
 
 impl VolumeStore for DirectoryVolumes {
@@ -78,6 +81,45 @@ impl VolumeStore for DirectoryVolumes {
         self.admit_workspace_detach(request)
     }
 
+    fn stage_data_volume(
+        &self,
+        request: &DataVolumeStageRequest,
+    ) -> Result<DataVolumeBinding, VolumeError> {
+        self.stage_data_volume_impl(request)
+    }
+
+    fn commit_data_volume(
+        &self,
+        request: &DataVolumeSlotRequest,
+    ) -> Result<DataVolumeAttachment, VolumeError> {
+        self.commit_data_volume_impl(request)
+    }
+
+    fn abort_data_volume(
+        &self,
+        request: &DataVolumeSlotRequest,
+    ) -> Result<DetachOutcome, VolumeError> {
+        self.abort_data_volume_impl(request)
+    }
+
+    fn detach_data_volume(
+        &self,
+        request: &DataVolumeSlotRequest,
+    ) -> Result<DetachOutcome, VolumeError> {
+        self.detach_data_volume_impl(request)
+    }
+
+    fn destroy_data_volume(&self, request: &DataVolumeDestroyRequest) -> Result<(), VolumeError> {
+        self.destroy_data_volume_impl(request)
+    }
+
+    fn list_data_volumes_for_instance(
+        &self,
+        instance: InstanceId,
+    ) -> Result<Vec<DataVolumeAttachment>, VolumeError> {
+        self.list_data_volumes_impl(instance)
+    }
+
     #[cfg(target_os = "linux")]
     fn recovery_reconcile(
         &self,
@@ -105,73 +147,7 @@ impl VolumeStore for DirectoryVolumes {
     }
 
     fn attach(&self, request: &AttachRequest) -> Result<AttachOutcome, VolumeError> {
-        self.check_operation(request.operation, request.fingerprint)?;
-        // A host whose volume root is not on its encrypted data mount refuses the attach before
-        // anything is created, so a tenant's bytes are never written to unencrypted disk.
-        if !self.encrypted {
-            return Err(VolumeError::Encryption(
-                "the volume root is not on this host's encrypted data mount",
-            ));
-        }
-        let state = self.turn(&[request.volume], &[request.instance])?;
-        let current = takeover::current(
-            state.get(&request.volume),
-            request,
-            &self.file(request.volume),
-        )?;
-        Self::admit(current.as_ref(), request)?;
-        if state
-            .values()
-            .any(|sidecar| sidecar.instance == request.instance && sidecar.volume != request.volume)
-        {
-            return Err(VolumeError::Busy(
-                "the Instance already owns another volume",
-            ));
-        }
-        let existing = state.get(&request.volume);
-        if existing.is_some() {
-            self.require_unstaged_workspace(request.volume)?;
-            // Also for the Instance that owns it: a repair cannot run on a file its machine holds,
-            // and would report a sound volume as one whose check failed.
-            takeover::require_unlocked(&self.file(request.volume))?;
-        }
-        let mut sidecar = VolumeSidecar {
-            volume: request.volume,
-            instance: request.instance,
-            generation: request.generation,
-            tenant: request.tenant.clone(),
-            size_class_gib: existing.map_or(request.size_class_gib, |value| value.size_class_gib),
-            state: VolumeState::Attached,
-            dek_id: existing.map_or([0; 16], |value| value.dek_id),
-            created_at_nanos: existing.map_or_else(now_nanos, |value| value.created_at_nanos),
-            last_transition_nanos: now_nanos(),
-        };
-        let file = self.file(request.volume);
-        let prior_state = existing.map(|value| value.state);
-        let check = state.check(self, request.volume, request.instance);
-        let receipt = if let Some(prior) = prior_state {
-            check.repair_for(&file, prior == VolumeState::Detached)?
-        } else {
-            self.create_volume(request.volume, &mut sidecar, &file)?;
-            // It exists from here on, whatever the rest of this attach answers. One the index did
-            // not hold could be neither attached again nor destroyed before a restart.
-            check.record(VolumeSidecar {
-                state: VolumeState::Detached,
-                ..sidecar.clone()
-            })?;
-            // Freshly formatted under the volume lock and never mounted; skip redundant e2fsck.
-            RepairReceipt::new(request.volume, RepairOutcome::Clean, 0, now_nanos())
-        };
-        self.transition(VolumeRecordKind::AttachBegin, request.volume)?;
-        self.write_sidecar(&sidecar)?;
-        self.transition(VolumeRecordKind::AttachEnd, request.volume)?;
-        check.record(sidecar)?;
-        Ok(AttachOutcome {
-            volume: request.volume,
-            device: VOLUME_DEVICE,
-            state: VolumeState::Attached,
-            repair: Some(receipt),
-        })
+        self.attach_workspace(request)
     }
 
     fn binding(&self, instance: InstanceId) -> Result<VolumeBinding, VolumeError> {
@@ -183,20 +159,12 @@ impl VolumeStore for DirectoryVolumes {
             ));
         }
         let state = self.turn(&[], &[instance])?;
-        // A start resolves the volume this Instance owns, detached or already attached: a stop
-        // leaves it detached, and a start is what reattaches it. A volume a delete is in progress
-        // on is not one a machine may be given.
         let sidecar = owned_volume(state.values(), instance)?.clone();
         self.require_unstaged_workspace(sidecar.volume)?;
         let file = self.file(sidecar.volume);
         takeover::require_unlocked(&file)?;
-        // The repair runs here rather than in the guest, on a file no machine holds yet: this is
-        // the one place a start can check the filesystem without racing a running guest.
         let check = state.check(self, sidecar.volume, instance);
         let repair = check.repair_for(&file, sidecar.state == VolumeState::Detached)?;
-        // The start reattaches: the sidecar says attached before the machine exists, so a start
-        // interrupted between here and a running guest leaves a volume the next start finds and
-        // attaches again, rather than one no Instance owns.
         let attached = VolumeSidecar {
             state: VolumeState::Attached,
             last_transition_nanos: now_nanos(),
@@ -231,15 +199,18 @@ impl VolumeStore for DirectoryVolumes {
         let Some(existing) = state.get(&request.volume) else {
             return Err(VolumeError::Missing("no sidecar names this volume"));
         };
-        if existing.instance != request.instance {
+        if existing.kind != VolumeKind::Workspace {
+            return Err(VolumeError::WrongKind(
+                "the volume is a data volume, not a workspace",
+            ));
+        }
+        if existing.instance != Some(request.instance) {
             return Err(VolumeError::Busy("the volume belongs to another Instance"));
         }
         if existing.state == VolumeState::Deleting {
             return Err(VolumeError::Busy("a delete is in progress"));
         }
         self.require_unstaged_workspace(request.volume)?;
-        // This inode is held for the lifetime of a worker. Keep the lock until
-        // the detached sidecar and its ledger have both been published.
         let file = fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -254,8 +225,6 @@ impl VolumeStore for DirectoryVolumes {
                 return Err(VolumeError::Ledger("the volume lock could not be checked"));
             }
         }
-        // A volume that is already detached keeps its revision: nothing was written to it since,
-        // and an interrupted restore is reverted only over a revision it knows.
         let revision = if existing.state == VolumeState::Detached {
             existing.last_transition_nanos
         } else {

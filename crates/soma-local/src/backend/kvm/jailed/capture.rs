@@ -126,7 +126,11 @@ fn spec(generation: &Generation, label: &str) -> Result<JailSpec, String> {
         leaf: LeafName::new(label).map_err(|error| error.to_string())?,
         limits: cgroup_limits(memory.div_ceil(MIB), share),
         rlimits: Rlimits {
-            nofile: slots + CAPTURE_FDS + MACHINE_FD_BUDGET + u32::from(vcpus) * VCPU_FD_BUDGET,
+            nofile: slots
+                + CAPTURE_FDS
+                + MACHINE_FD_BUDGET
+                + u32::from(devices.extra_volumes()) * 4
+                + u32::from(vcpus) * VCPU_FD_BUDGET,
             nproc: PIDS_MAX,
             fsize_bytes: memory
                 .max(machine.writable_disk().get())

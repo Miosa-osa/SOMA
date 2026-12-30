@@ -62,6 +62,24 @@ pub(super) fn prepared(request: &Request, rest: &[&str]) -> Result<Route, ApiErr
     }
 }
 
+pub(super) fn volumes(request: &Request, rest: &[&str]) -> Result<Route, ApiError> {
+    use crate::volumes::VolumeOperation;
+    match rest {
+        ["attach"] => post_only(request, Route::Volume(VolumeOperation::Attach, None)),
+        ["detach"] => post_only(request, Route::Volume(VolumeOperation::Detach, None)),
+        ["destroy"] => post_only(request, Route::Volume(VolumeOperation::Destroy, None)),
+        [id] => match request.method {
+            Method::Get => Ok(Route::Volume(VolumeOperation::Read, Some((*id).to_owned()))),
+            Method::Delete => Ok(Route::Volume(
+                VolumeOperation::Destroy,
+                Some((*id).to_owned()),
+            )),
+            _ => Err(ApiError::method_not_allowed()),
+        },
+        _ => Err(ApiError::not_found()),
+    }
+}
+
 pub(super) fn get_only(request: &Request, route: Route) -> Result<Route, ApiError> {
     if request.method == Method::Get {
         Ok(route)

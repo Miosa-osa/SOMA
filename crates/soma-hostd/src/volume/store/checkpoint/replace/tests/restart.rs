@@ -75,17 +75,17 @@ fn a_restarted_store_can_publish_then_roll_back_the_exact_operation() {
     let backing = store.file(volume);
     let path = restore_path(&directory, operation);
     fs::create_dir(&directory).unwrap();
-    let sidecar = crate::VolumeSidecar {
+    let sidecar = crate::VolumeSidecar::workspace(
         volume,
         instance,
         generation,
-        tenant: String::from("fixture"),
-        size_class_gib: 1,
-        state: VolumeState::Detached,
-        dek_id: [1; 16],
-        created_at_nanos: 1,
-        last_transition_nanos: TRANSITION,
-    };
+        String::from("fixture"),
+        1,
+        VolumeState::Detached,
+        [1; 16],
+        1,
+        TRANSITION,
+    );
     private(
         &directory.join(crate::volume::SIDECAR_FILE),
         &sidecar.encode().unwrap(),
@@ -176,17 +176,17 @@ fn exact_pending_restore_recovers_both_durable_publication_cuts() {
         let store = open();
         let directory = store.directory(volume);
         fs::create_dir(&directory).unwrap();
-        let sidecar = crate::VolumeSidecar {
+        let sidecar = crate::VolumeSidecar::workspace(
             volume,
             instance,
             generation,
-            tenant: String::from("fixture"),
-            size_class_gib: 1,
-            state: VolumeState::Detached,
-            dek_id: [1; 16],
-            created_at_nanos: 1,
-            last_transition_nanos: TRANSITION,
-        };
+            String::from("fixture"),
+            1,
+            VolumeState::Detached,
+            [1; 16],
+            1,
+            TRANSITION,
+        );
         store.write_sidecar(&sidecar).unwrap();
         let (backing, placeholder, mut intent, mut worker) = stage(&directory);
         let path = restore_path(&directory, request.operation);

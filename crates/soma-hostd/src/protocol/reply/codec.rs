@@ -3,6 +3,7 @@
 //! It lives apart from the reply enum so that file stays inside the source budget; the wire is
 //! the same wire and every arm is the arm that was there.
 
+use super::data_volumes::{decode_data_volume, encode_data_volume};
 use super::volumes::{decode_volume, encode_volume};
 use super::{ProtocolError, Reply, array, listed};
 use crate::{LeaseGeneration, MAX_LISTED, WorkerId};
@@ -103,6 +104,10 @@ impl Reply {
                 out.extend_from_slice(&free_bytes.unwrap_or(0).to_be_bytes());
                 out.extend_from_slice(&reserve_bytes.to_be_bytes());
             }
+            Self::DataVolumeStaged { .. }
+            | Self::DataVolumeAttached { .. }
+            | Self::DataVolumeList { .. }
+            | Self::DataVolumeInspected { .. } => encode_data_volume(&mut out, self),
             Self::Failed(code) => {
                 out.push(0xff);
                 out.extend_from_slice(&code.to_be_bytes());
@@ -174,6 +179,7 @@ impl Reply {
                     reserve_bytes: u64::from_be_bytes(array(&bytes[10..18])),
                 })
             }
+            (Some(17..=20), _) => decode_data_volume(bytes),
             (Some(0xff), 3) => Ok(Self::Failed(u16::from_be_bytes([bytes[1], bytes[2]]))),
             _ => Err(ProtocolError("reply")),
         }

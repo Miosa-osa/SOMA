@@ -5,8 +5,8 @@
 //! the next open of the store, carries the destroy to its end.
 
 use super::super::{
-    DirectoryVolumes, VolumeError, VolumeRecordKind, VolumeSidecar, VolumeState, fs, io, now_nanos,
-    reclaim,
+    DirectoryVolumes, VolumeError, VolumeKind, VolumeRecordKind, VolumeSidecar, VolumeState, fs,
+    io, now_nanos, reclaim,
 };
 use crate::{InstanceId, VolumeId};
 
@@ -21,9 +21,15 @@ impl DirectoryVolumes {
     ) -> Result<(), VolumeError> {
         let mut state = self.turn(&[volume], &[])?;
         let decided = match state.get(&volume) {
+            // A workspace destroy names an Instance; data volumes are destroyed via DataVolumeDestroy.
+            Some(sidecar) if instance.is_some() && sidecar.kind != VolumeKind::Workspace => {
+                return Err(VolumeError::WrongKind(
+                    "the volume is a data volume, not a workspace",
+                ));
+            }
             // A destroy ends the data, so it is refused before anything is recorded unless the
             // caller names the Instance the volume is bound to (SOMA#268).
-            Some(sidecar) if instance.is_some_and(|named| named != sidecar.instance) => {
+            Some(sidecar) if instance.is_some_and(|named| sidecar.instance != Some(named)) => {
                 return Err(VolumeError::InstanceMismatch(
                     "the volume is bound to another Instance",
                 ));
@@ -103,7 +109,10 @@ impl DirectoryVolumes {
         }
     }
 
-    fn finish_destroy(&self, volume: VolumeId) -> Result<(), VolumeError> {
+    pub(in crate::volume::store) fn finish_destroy(
+        &self,
+        volume: VolumeId,
+    ) -> Result<(), VolumeError> {
         match fs::remove_dir_all(self.directory(volume)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
                 return Err(VolumeError::Ledger("volume unlink"));
@@ -124,7 +133,10 @@ impl DirectoryVolumes {
     }
 
     /// Locks the volume's file, or answers `None` when it has none left to lock.
-    fn lock_unused(&self, volume: VolumeId) -> Result<Option<fs::File>, VolumeError> {
+    pub(in crate::volume::store) fn lock_unused(
+        &self,
+        volume: VolumeId,
+    ) -> Result<Option<fs::File>, VolumeError> {
         let file = match fs::OpenOptions::new()
             .read(true)
             .write(true)

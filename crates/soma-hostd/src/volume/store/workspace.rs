@@ -9,8 +9,8 @@ use std::{
 
 use super::{
     AttachOutcome, AttachRequest, DetachRequest, DirectoryVolumes, VOLUME_DEVICE, VOLUME_FILE,
-    VolumeError, VolumeRecordKind, VolumeSidecar, VolumeState, WORKSPACE_RESTORE_PREFIX, now_nanos,
-    serve::require_unlocked,
+    VolumeError, VolumeKind, VolumeRecordKind, VolumeSidecar, VolumeState,
+    WORKSPACE_RESTORE_PREFIX, now_nanos, serve::require_unlocked,
 };
 use crate::{OperationId, VolumeId, volume::VolumeBinding};
 
@@ -73,7 +73,7 @@ impl DirectoryVolumes {
         self.require_unstaged_workspace(existing.volume)?;
         let path = self.file(existing.volume);
         require_unlocked(&path)?;
-        let check = state.check(self, existing.volume, existing.instance);
+        let check = state.check(self, existing.volume, request.instance);
         let repair = check.repair_for(&path, existing.state == VolumeState::Detached)?;
         // The guest writes this file before the attachment is committed. From here on no revision
         // an interrupted restore recorded may still describe the volume, or its reconciliation
@@ -137,7 +137,12 @@ impl DirectoryVolumes {
         let existing = state
             .get(&request.volume)
             .ok_or(VolumeError::Missing("the workspace does not exist"))?;
-        if existing.instance != request.instance || existing.state == VolumeState::Deleting {
+        if existing.kind != VolumeKind::Workspace {
+            return Err(VolumeError::WrongKind(
+                "the volume is a data volume, not a workspace",
+            ));
+        }
+        if existing.instance != Some(request.instance) || existing.state == VolumeState::Deleting {
             return Err(VolumeError::Busy(
                 "the Instance does not own this workspace",
             ));
@@ -169,7 +174,7 @@ fn exact_workspace<'a>(
             "the requested class is not the workspace's own",
         ));
     }
-    if existing.generation != request.generation || existing.tenant != request.tenant {
+    if existing.generation != Some(request.generation) || existing.tenant != request.tenant {
         return Err(VolumeError::ChangedIntent);
     }
     Ok(existing)

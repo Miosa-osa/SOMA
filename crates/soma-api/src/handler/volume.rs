@@ -10,9 +10,11 @@ use crate::envelope::ApiError;
 use crate::facade::{SandboxFacade, VolumeFailure};
 use crate::failure::managed_error;
 use crate::owners::Resource;
-use crate::report::VolumeReady;
+use crate::report::{ExtraVolumeReady, VolumeReady};
 use crate::tenant::TenantId;
-use crate::volumes::{FsckReport, VOLUME_DEVICE, VolumeBody, VolumeOperation};
+use crate::volumes::{
+    FsckReport, VOLUME_DEVICE, VolumeBody, VolumeOperation, extra_volume_refusal,
+};
 
 use super::scope;
 
@@ -101,9 +103,7 @@ pub(super) fn detach_for_stop<F: SandboxFacade + ?Sized>(
         instance_id: instance.as_str().to_owned(),
         volume_id: owned.volume.clone(),
         request_fingerprint: derived("fingerprint", operation.as_str()),
-        size_class_gib: 0,
-        generation_id: None,
-        tenant: None,
+        ..VolumeBody::default()
     };
     facade
         .volume(VolumeOperation::Detach, &detach)
@@ -113,6 +113,62 @@ pub(super) fn detach_for_stop<F: SandboxFacade + ?Sized>(
         state: "detached",
         device: VOLUME_DEVICE,
     }))
+}
+
+/// Detaches every portable extra data volume (`VolumeKind::Data`) still bound to `instance` after
+/// a stop, WITHOUT deleting any volume.
+pub(super) fn detach_data_volumes_for_stop<F: SandboxFacade + ?Sized>(
+    facade: &mut F,
+    instance: &soma::InstanceId,
+    operation: &soma::OperationId,
+    tenant: &TenantId,
+) -> Result<Vec<ExtraVolumeReady>, ApiError> {
+    let entries = facade
+        .data_volumes_for_instance(instance.as_str())
+        .map_err(VolumeFailure::refusal)?;
+    if entries.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Ok(host_instance) = soma_hostd::InstanceId::from_hex(instance.as_str()) else {
+        return Ok(Vec::new());
+    };
+    let mut released = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let vol_hex = entry.volume.hex();
+        if !scope::owns(facade, Resource::Volume, &vol_hex, tenant)? {
+            continue;
+        }
+        let _alone = super::volumes::changing(facade, &vol_hex)?;
+        let seed = format!("{}:{}:{}", operation.as_str(), vol_hex, entry.slot);
+        let Ok(op_id) = soma_hostd::OperationId::from_hex(&derived("data-op", &seed)) else {
+            continue;
+        };
+        let Ok(fp) = soma_hostd::RequestFingerprint::from_hex(&derived("fingerprint", &seed))
+        else {
+            continue;
+        };
+        let slot_req = soma_hostd::DataVolumeSlotRequest {
+            operation: op_id,
+            instance: host_instance,
+            volume: entry.volume,
+            fingerprint: fp,
+            slot: entry.slot,
+            tenant: entry.tenant,
+        };
+        let detached = facade
+            .detach_data_volume(instance, &slot_req)
+            .map_err(extra_volume_refusal)?;
+        released.push(ExtraVolumeReady {
+            volume_id: detached.volume_id,
+            slot: detached.slot,
+            device: detached.device,
+            mount_point: detached.mount_point,
+            read_only: detached.read_only,
+            size_bytes: Some(entry.size_bytes),
+            state: detached.state,
+        });
+    }
+    Ok(released)
 }
 
 /// Releases the volume a destroyed sandbox was running with, which nobody else detaches once the
@@ -130,6 +186,13 @@ pub(super) fn detach_for_destroy<F: SandboxFacade + ?Sized>(
     if let Err(error) = detach_for_stop(facade, instance, operation, tenant) {
         eprintln!(
             "soma-api: the volume of destroyed sandbox {} was not detached: {}",
+            instance.as_str(),
+            error.body().code
+        );
+    }
+    if let Err(error) = detach_data_volumes_for_stop(facade, instance, operation, tenant) {
+        eprintln!(
+            "soma-api: extra data volumes of destroyed sandbox {} were not detached: {}",
             instance.as_str(),
             error.body().code
         );

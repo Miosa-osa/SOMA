@@ -74,6 +74,7 @@ fn a_volume_is_not_moved_away_from_a_sandbox_whose_restore_may_be_unfinished() {
             size_class_gib: 10,
             generation_id: Some("3".repeat(64)),
             tenant: Some("tenant".to_owned()),
+            ..VolumeBody::default()
         };
         let answer = facade.volume(VolumeOperation::Attach, &body);
         (

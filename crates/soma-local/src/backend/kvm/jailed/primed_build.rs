@@ -76,6 +76,12 @@ pub(super) fn spec_primed(
     } else {
         0
     };
+    let extra_volumes = manifest_meta.device_set().extra_volumes();
+    let data_volume_limit = if extra_volumes > 0 {
+        soma_hostd::MAX_DATA_VOLUME_BYTES
+    } else {
+        0
+    };
     Ok(JailSpec {
         identity: WORKER_IDENTITY,
         leaf: LeafName::new(leaf_label).map_err(|_| BackendFailureKind::WorkloadRejected)?,
@@ -84,9 +90,14 @@ pub(super) fn spec_primed(
             nofile: slots
                 + CLAIM_EXTRA_FDS
                 + MACHINE_FD_BUDGET
+                + u32::from(extra_volumes) * 4
                 + u32::from(booted_vcpus.max(1)) * VCPU_FD_BUDGET,
             nproc: PIDS_MAX,
-            fsize_bytes: max_memory.max(storage).max(volume).max(MIB),
+            fsize_bytes: max_memory
+                .max(storage)
+                .max(volume)
+                .max(data_volume_limit)
+                .max(MIB),
             address_space_bytes: None,
         },
         manifest,
@@ -181,7 +192,8 @@ pub(super) fn generation_spec(
             HotplugBytes::new(bytes).map_err(|_| BackendFailureKind::WorkloadRejected)?,
         );
     }
-    let mut declared = DeclaredDevices::new(devices.overlay(), devices.net());
+    let mut declared = DeclaredDevices::new(devices.overlay(), devices.net())
+        .with_extra_volumes(devices.extra_volumes());
     if prepared.manifest.persistence.enabled {
         let capacity =
             NonZeroU64::new(u64::from(prepared.manifest.persistence.size_class_gib) << 30)

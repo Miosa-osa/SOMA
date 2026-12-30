@@ -9,7 +9,7 @@
 
 use std::{fs, io, path::Path};
 
-use super::super::{VolumeError, VolumeSidecar, VolumeState};
+use super::super::{VolumeError, VolumeKind, VolumeSidecar, VolumeState};
 use crate::volume::AttachRequest;
 
 /// The sidecar an attach is admitted against: the volume as it is when this Instance owns it, or
@@ -28,12 +28,17 @@ pub(in crate::volume::store) fn current(
     let Some(existing) = existing else {
         return Ok(None);
     };
+    if existing.kind != VolumeKind::Workspace {
+        return Err(VolumeError::WrongKind(
+            "the volume is a data volume, not a workspace",
+        ));
+    }
     // Checked before anything else: the attach writes the request's tenant into the sidecar, so
     // one that names the recorded Instance would otherwise take the volume from its tenant.
     if existing.tenant != request.tenant {
         return Err(VolumeError::Busy("the volume belongs to another Instance"));
     }
-    if existing.instance == request.instance || existing.state == VolumeState::Deleting {
+    if existing.instance == Some(request.instance) || existing.state == VolumeState::Deleting {
         return Ok(Some(existing.clone()));
     }
     require_released(path)?;
@@ -44,7 +49,7 @@ pub(in crate::volume::store) fn current(
         ));
     }
     Ok(Some(VolumeSidecar {
-        instance: request.instance,
+        instance: Some(request.instance),
         ..existing.clone()
     }))
 }
@@ -55,7 +60,7 @@ pub(in crate::volume::store) fn current(
 ///
 /// Returns `Busy` while anything still holds the volume or when the proof cannot be made; nothing
 /// is changed.
-fn require_released(path: &Path) -> Result<(), VolumeError> {
+pub(in crate::volume::store) fn require_released(path: &Path) -> Result<(), VolumeError> {
     let in_use = VolumeError::Busy("the volume is still in use");
     let Ok(file) = fs::OpenOptions::new().read(true).write(true).open(path) else {
         // No file to hold proves nothing about the machine, so the binding stays where it is.
@@ -98,6 +103,25 @@ pub(in crate::volume::store) fn require_unlocked(path: &Path) -> Result<(), Volu
         Err(fs::TryLockError::Error(_)) => {
             Err(VolumeError::Ledger("the volume lock could not be checked"))
         }
+    }
+}
+
+/// Proves a detached or previously held data volume has no live process holding its file.
+///
+/// On Linux this checks both the exclusive `flock` and `/proc/*/fd` via [`require_released`].
+/// On non-Linux hosts (unit test targets without `/proc`) it checks the exclusive `flock` via
+/// [`require_unlocked`].
+pub(in crate::volume::store) fn require_data_released(path: &Path) -> Result<(), VolumeError> {
+    #[cfg(target_os = "linux")]
+    {
+        match fs::symlink_metadata(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            _ => require_released(path),
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        require_unlocked(path)
     }
 }
 

@@ -60,7 +60,7 @@ fn a_volume_another_process_has_open_is_never_taken_over_even_without_a_lock() {
         .inspect(VolumeId::new([1; 16]).expect("nonzero"))
         .expect("exists")
         .instance;
-    assert_eq!(owner, InstanceId::new([9; 16]).expect("nonzero"));
+    assert_eq!(owner, Some(InstanceId::new([9; 16]).expect("nonzero")));
 
     volumes
         .attach(&attach(8, 3))

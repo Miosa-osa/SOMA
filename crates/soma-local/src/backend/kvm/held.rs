@@ -123,6 +123,16 @@ impl Held {
         }
     }
 
+    pub(super) fn change_extra_volume(
+        &mut self,
+        change: soma_vmm::sandbox::ExtraVolumeChange,
+    ) -> Result<soma_guest::ExtraVolumeStatus, BackendFailureKind> {
+        match self {
+            Self::Resident(session) => session.change_extra_volume(change).map_err(failure_kind),
+            Self::Jailed(jailed) => jailed.change_extra_volume(change),
+        }
+    }
+
     pub(super) fn pause(&mut self) -> Result<(), BackendFailureKind> {
         match self {
             Self::Resident(session) => session.pause().map_err(failure_kind),
@@ -150,9 +160,9 @@ impl Held {
                     (digest, guest)
                 })
                 .map_err(|error| match error {
-                    CheckpointJobError::CaptureRefused
-                    | CheckpointJobError::ExtraVolumesAttached => {
-                        crate::CheckpointFailure::CaptureRefused
+                    CheckpointJobError::CaptureRefused => crate::CheckpointFailure::CaptureRefused,
+                    CheckpointJobError::ExtraVolumesAttached => {
+                        crate::CheckpointFailure::ExtraVolumesAttached
                     }
                     CheckpointJobError::SourceUnconfirmed => crate::CheckpointFailure::Unconfirmed,
                 }),

@@ -15,6 +15,22 @@ mod network;
 pub use control::ControlBody;
 pub use network::{Egress, NetworkBody, NetworkEcho};
 
+/// One portable extra data volume attached to a sandbox during `POST /v1/sandboxes`.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExtraVolumeSpec {
+    /// Hex-encoded 16-byte volume identity.
+    pub volume_id: String,
+    /// Target extra-volume slot (`0..=3`, mapping to `/dev/vdd..vdg` and `/mnt/volumes/0..3`).
+    pub slot: u8,
+    /// Provisioned byte size (4 KiB-aligned, 4 MiB..=1 TiB; `0` preserves an existing volume's size).
+    #[serde(default)]
+    pub size_bytes: u64,
+    /// Mount both the host block device and guest ext4 filesystem read-only.
+    #[serde(default)]
+    pub read_only: bool,
+}
+
 /// The body of a create-sandbox request.
 ///
 /// `shape`, `name`, `instance_id`, and `operation_id` deserialize straight into the portable
@@ -64,6 +80,9 @@ pub struct CreateSandboxBody {
     /// The egress by name; it replaces the network of `shape.capabilities` (ADR 0096).
     #[serde(default)]
     pub network: Option<NetworkBody>,
+    /// Optional portable extra data volumes (`VolumeKind::Data`, slots `0..=3`) attached on launch.
+    #[serde(default)]
+    pub extra_volumes: Vec<ExtraVolumeSpec>,
 }
 
 /// The body of a run-command request.

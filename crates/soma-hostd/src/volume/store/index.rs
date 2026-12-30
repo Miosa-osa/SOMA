@@ -70,10 +70,11 @@ impl Index {
         self.checks.iter().any(|(volume, instance)| {
             volumes.contains(volume)
                 || instances.contains(instance)
-                || self
-                    .volumes
-                    .get(volume)
-                    .is_some_and(|sidecar| instances.contains(&sidecar.instance))
+                || self.volumes.get(volume).is_some_and(|sidecar| {
+                    sidecar
+                        .instance
+                        .is_some_and(|bound| instances.contains(&bound))
+                })
         })
     }
 }

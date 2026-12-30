@@ -5,95 +5,27 @@
 //! policy testable without a kernel, and a second adapter can carry the same semantics without
 //! speaking this socket.
 
+mod data;
 mod recovery;
+mod types;
 
-use std::path::PathBuf;
-
-use crate::{GenerationId, InstanceId, OperationId, RequestFingerprint, VolumeId};
+use crate::{InstanceId, OperationId, VolumeId};
 
 use super::error::VolumeError;
 use super::readiness::StoreReadiness;
-use super::repair::RepairReceipt;
 use super::sidecar::{VolumeSidecar, VolumeState};
 
+pub use data::{
+    DataVolumeAttachment, DataVolumeBinding, DataVolumeDestroyRequest, DataVolumeSlotRequest,
+    DataVolumeStageRequest,
+};
 pub use recovery::{
     CheckpointVolumeBinding, CheckpointVolumeRequest, WorkspaceImportRequest,
     WorkspaceRestoreRequest,
 };
-
-/// The device a Step A volume is bound to, in the order the machine contract names its disks.
-pub const VOLUME_DEVICE: &str = "vdc";
-
-/// One attach request, which creates the volume on first attach and is idempotent thereafter.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AttachRequest {
-    /// The operation, which is the idempotency key.
-    pub operation: OperationId,
-    /// The owning Instance.
-    pub instance: InstanceId,
-    /// The volume.
-    pub volume: VolumeId,
-    /// The fingerprint of this request under the operation.
-    pub fingerprint: RequestFingerprint,
-    /// The requested disk class in GiB.
-    pub size_class_gib: u32,
-    /// The Generation the owning Instance was launched from.
-    pub generation: GenerationId,
-    /// The owning tenant label.
-    pub tenant: String,
-}
-
-/// One detach request.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct DetachRequest {
-    /// The operation, which is the idempotency key.
-    pub operation: OperationId,
-    /// The owning Instance.
-    pub instance: InstanceId,
-    /// The volume.
-    pub volume: VolumeId,
-    /// The fingerprint of this request under the operation.
-    pub fingerprint: RequestFingerprint,
-}
-
-/// The outcome of one attach.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AttachOutcome {
-    /// The volume.
-    pub volume: VolumeId,
-    /// The device it is bound to.
-    pub device: &'static str,
-    /// The state after the attach.
-    pub state: VolumeState,
-    /// The repair receipt, when a repair ran.
-    pub repair: Option<RepairReceipt>,
-}
-
-/// What a start needs to bind one Instance's volume to the machine that will serve it.
-///
-/// The path is the host's own, derived from the store root and the volume the Instance owns, so a
-/// caller cannot name a file of its choosing. The repair is this start's receipt: the volume is
-/// checked on the host, offline, under the volume lock, before any machine holds it.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct VolumeBinding {
-    /// The volume bound to the Instance.
-    pub volume: VolumeId,
-    /// The file the machine binds over its placeholder.
-    pub path: PathBuf,
-    /// The disk class the volume was created with.
-    pub size_class_gib: u32,
-    /// The repair this start ran on the detached file.
-    pub repair: RepairReceipt,
-}
-
-/// The outcome of one detach.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct DetachOutcome {
-    /// The volume.
-    pub volume: VolumeId,
-    /// The state after the detach.
-    pub state: VolumeState,
-}
+pub use types::{
+    AttachOutcome, AttachRequest, DetachOutcome, DetachRequest, VOLUME_DEVICE, VolumeBinding,
+};
 
 /// The volume lifecycle seam the daemon drives.
 pub trait VolumeStore {
@@ -131,6 +63,75 @@ pub trait VolumeStore {
     /// Refuses an unknown workspace, a conflicting owner, or a changed operation.
     fn validate_live_detach(&self, _request: &DetachRequest) -> Result<VolumeState, VolumeError> {
         Err(VolumeError::Missing("live workspace detach is unavailable"))
+    }
+
+    /// Stages (creating if absent) one portable extra data volume for `(instance, slot)`.
+    ///
+    /// # Errors
+    ///
+    /// Refuses wrong tenant, wrong kind, invalid slot/size, occupied slot, or held lock.
+    fn stage_data_volume(
+        &self,
+        _request: &DataVolumeStageRequest,
+    ) -> Result<DataVolumeBinding, VolumeError> {
+        Err(VolumeError::Missing("data volumes are unavailable"))
+    }
+
+    /// Commits a staged extra data volume after the worker holds its exclusive lock.
+    ///
+    /// # Errors
+    ///
+    /// Refuses an unlocked file, wrong tenant, or mismatched staging state.
+    fn commit_data_volume(
+        &self,
+        _request: &DataVolumeSlotRequest,
+    ) -> Result<DataVolumeAttachment, VolumeError> {
+        Err(VolumeError::Missing("data volumes are unavailable"))
+    }
+
+    /// Rolls back a staged extra data volume to `Detached` without deleting customer data.
+    ///
+    /// # Errors
+    ///
+    /// Refuses an attached volume, wrong tenant, or a file still locked by a worker.
+    fn abort_data_volume(
+        &self,
+        _request: &DataVolumeSlotRequest,
+    ) -> Result<DetachOutcome, VolumeError> {
+        Err(VolumeError::Missing("data volumes are unavailable"))
+    }
+
+    /// Detaches one portable extra data volume after the worker released its descriptor.
+    ///
+    /// # Errors
+    ///
+    /// Refuses wrong tenant, wrong Instance/slot, or a file still locked by a worker.
+    fn detach_data_volume(
+        &self,
+        _request: &DataVolumeSlotRequest,
+    ) -> Result<DetachOutcome, VolumeError> {
+        Err(VolumeError::Missing("data volumes are unavailable"))
+    }
+
+    /// Destroys one detached portable extra data volume owned by `tenant`.
+    ///
+    /// # Errors
+    ///
+    /// Refuses wrong tenant, wrong kind, an attached volume, or a file still in use.
+    fn destroy_data_volume(&self, _request: &DataVolumeDestroyRequest) -> Result<(), VolumeError> {
+        Err(VolumeError::Missing("data volumes are unavailable"))
+    }
+
+    /// Lists all portable extra data volumes currently attached or staged for `instance`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VolumeError`] if the volume store index cannot be read.
+    fn list_data_volumes_for_instance(
+        &self,
+        _instance: InstanceId,
+    ) -> Result<Vec<DataVolumeAttachment>, VolumeError> {
+        Ok(Vec::new())
     }
 
     /// Imports a saved disk into a fresh, detached destination workspace.
@@ -195,6 +196,7 @@ pub trait VolumeStore {
     /// Reconciles the workspace of an exact unfinished broker restore after worker teardown.
     ///
     /// # Errors
+    ///
     /// Refuses a changed intent, unexpected volume revision, or a live worker.
     fn recovery_reconcile(&self, _request: &WorkspaceRestoreRequest) -> Result<(), VolumeError> {
         Err(VolumeError::Missing("workspace recovery is unavailable"))
@@ -202,11 +204,8 @@ pub trait VolumeStore {
 
     /// Reverts whatever an unanswered restore of this Instance left, named by its operation alone.
     ///
-    /// It is [`Self::recovery_reconcile`] for a caller that can no longer state the checkpoint,
-    /// because the checkpoint was discarded. The caller holds the Instance turn, has confirmed
-    /// worker teardown, and has a record that says the operation was never answered.
-    ///
     /// # Errors
+    ///
     /// Refuses an unexpected volume revision or a live worker.
     fn recovery_settle(
         &self,
@@ -218,10 +217,8 @@ pub trait VolumeStore {
 
     /// Notes that the restore under `operation` was answered: its previous disk is superseded.
     ///
-    /// The caller has recorded the restored machine durably. Nothing reverts the restore after
-    /// this, and one that never hears of it keeps its previous disk.
-    ///
     /// # Errors
+    ///
     /// Refuses a restore that was never published, or whose volume has left this Instance.
     fn recovery_answered(
         &self,
@@ -235,33 +232,24 @@ pub trait VolumeStore {
     ///
     /// # Errors
     ///
-    /// Returns [`VolumeError`] for a missing volume, one attached to another Instance, a repair
-    /// that could not make the file consistent, a class below the volume's own, or a changed
-    /// intent under a replayed operation.
+    /// Returns [`VolumeError`] on refusal.
     fn attach(&self, request: &AttachRequest) -> Result<AttachOutcome, VolumeError>;
 
     /// Flushes and detaches the volume from its Instance, leaving the file in place.
     ///
     /// # Errors
     ///
-    /// Returns [`VolumeError`] for a missing volume or a changed intent under a replay.
+    /// Returns [`VolumeError`] on refusal.
     fn detach(&self, request: &DetachRequest) -> Result<DetachOutcome, VolumeError>;
 
     /// Opens the volume attached to one Instance, repairing it for the start that asked.
     ///
-    /// It is the start's half of the volume lifecycle: the file is checked offline before any
-    /// machine holds it, and a volume that is not attached to this Instance is refused rather
-    /// than handed to a machine that would write it.
-    ///
     /// # Errors
     ///
-    /// Returns [`VolumeError::Missing`] when no attached volume names this Instance, and the
-    /// repair refusals [`VolumeError`] already carries.
+    /// Returns [`VolumeError`] on refusal.
     fn binding(&self, instance: InstanceId) -> Result<VolumeBinding, VolumeError>;
 
     /// Reads the volume one Instance owns, without touching its state.
-    ///
-    /// A stop needs to know which volume it is detaching and must not attach one to find out.
     ///
     /// # Errors
     ///
@@ -270,15 +258,9 @@ pub trait VolumeStore {
 
     /// Destroys the volume file and its data key, for the Instance the volume is bound to.
     ///
-    /// The data cannot be had back, so `instance` must be the one the volume's record names. Its
-    /// blocks are freed and not overwritten; only the host's encrypted data mount protects them.
-    /// A volume that is already gone is destroyed for any Instance, because nothing is left to
-    /// protect and a replay after a lost answer must succeed.
-    ///
     /// # Errors
     ///
-    /// Returns [`VolumeError::InstanceMismatch`], with nothing changed, when the volume is bound
-    /// to another Instance, and [`VolumeError`] for a volume still in use or a failed unlink.
+    /// Returns [`VolumeError`] on refusal.
     fn destroy(&self, volume: VolumeId, instance: InstanceId) -> Result<(), VolumeError>;
 
     /// Returns the sidecar projection of one volume.

@@ -14,6 +14,8 @@ impl Live {
             instance: instance.clone(),
             held,
             workspace_offline: None,
+            extra_volume_slots: 0,
+            extra_volumes: [None; 4],
             paused: false,
             generation: GenerationId::new(format!("sha256:{}", "1".repeat(64))).expect("digest"),
             checkpoint_source: soma_vmm::sandbox::CheckpointSource {

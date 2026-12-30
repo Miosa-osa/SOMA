@@ -206,6 +206,7 @@ fn with_repairs(
 mod binding;
 mod capacity;
 mod checking;
+mod data_volume;
 mod encryption;
 mod keyring;
 mod operations;

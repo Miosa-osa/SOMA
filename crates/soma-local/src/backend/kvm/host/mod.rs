@@ -29,7 +29,10 @@ mod warm;
 mod warm_gate;
 mod window;
 mod wire;
-pub(crate) use control::{checkpoint, pause, resize, resume, set_egress, workspace};
+pub(crate) use control::{
+    attach_extra_volume, checkpoint, detach_extra_volume, pause, resize, resume, set_egress,
+    workspace,
+};
 
 #[cfg(test)]
 mod tests;

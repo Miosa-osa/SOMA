@@ -41,6 +41,9 @@ impl Jailed {
             Ok(Outcome::Rejected(reason)) if reason == "unknown request" => {
                 Err(CheckpointFailure::Unsupported)
             }
+            Ok(Outcome::Rejected(reason)) if reason == "extra volumes attached" => {
+                Err(CheckpointFailure::ExtraVolumesAttached)
+            }
             Ok(Outcome::Rejected(_)) => Err(CheckpointFailure::CaptureRefused),
             _ => {
                 self.poison(BackendFailureKind::GuestFailure);
