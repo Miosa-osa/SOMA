@@ -54,7 +54,7 @@ pub(crate) fn snapshot() -> PoolSnapshot {
                     .iter()
                     .filter(|host| host.primed.as_ref() == Some(&target.key))
                     .count(),
-                building: target.building,
+                building: target.in_flight > 0,
                 last_failure: target.last_failure.clone(),
                 claimed_primed: demand.primed,
                 claimed_miss: demand.miss,

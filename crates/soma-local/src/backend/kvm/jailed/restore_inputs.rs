@@ -5,8 +5,51 @@ use std::fs::File;
 
 use soma::BackendFailureKind;
 
-use super::build::Recovery;
-use crate::backend::kvm::{boot::private_head_from, checkpoint::RestoreArtifacts};
+use super::{Launching, build::Recovery};
+use crate::backend::kvm::{
+    boot::private_head_from, checkpoint::RestoreArtifacts, jailed_volume::VolumeOrigin,
+};
+
+pub(super) struct OpenedState {
+    pub(super) memory: File,
+    pub(super) state: File,
+    pub(super) head: Option<File>,
+    pub(super) recovery: Option<Recovery>,
+}
+
+pub(super) fn open_recovery(
+    checkpoint: RestoreArtifacts,
+    launching: &Launching<'_>,
+    overlay: bool,
+    volume: Option<(&File, &VolumeOrigin)>,
+) -> Result<OpenedState, BackendFailureKind> {
+    if checkpoint.overlay.is_some() != overlay {
+        return Err(BackendFailureKind::WorkloadRejected);
+    }
+    let head = Recovery::clone_head(&checkpoint)?;
+    let root = launching
+        .prepared
+        .attestation(&launching.prepared.manifest.root.descriptor);
+    let private_head = crate::backend::kvm::boot::head_root_is_private();
+    let private_scratch = crate::backend::kvm::scratch_volume::scratch_root_is_private();
+    let attestations = Recovery::attestations(
+        &checkpoint,
+        head.as_ref(),
+        volume,
+        root,
+        (private_head, private_scratch),
+    );
+    Ok(OpenedState {
+        memory: checkpoint.memory,
+        state: checkpoint.state,
+        head,
+        recovery: Some(Recovery {
+            digest: checkpoint.digest,
+            overlay: checkpoint.overlay,
+            attestations,
+        }),
+    })
+}
 
 impl Recovery {
     /// A private head for this Instance cloned from the checkpoint's saved overlay.
@@ -25,17 +68,20 @@ impl Recovery {
             .transpose()
     }
 
-    /// The broker's attestations of the checkpoint memory, of the Generation root as its content
-    /// was verified, and of the head this broker step has just cloned from the saved overlay.
+    /// The broker's attestations of the checkpoint memory, the Generation root, the head cloned
+    /// from the saved overlay, and a volume freshly materialized from an attested local checkpoint
+    /// volume.
     ///
-    /// The head is vouched for here, after the clone and before any descriptor reaches the
-    /// worker, and only under a private head root and while the saved overlay still has its
-    /// recorded stamp. A launch from a Generation template builds no recovery, so it has none.
+    /// Both the head and any checkpoint volume are vouched for only after materialization and
+    /// locking, before any descriptor reaches the worker, and only while the saved checkpoint
+    /// artifact still matches its local publication record. Cross-host imported checkpoints carry
+    /// no publication record and are always hashed in full.
     pub(super) fn attestations(
         checkpoint: &RestoreArtifacts,
         head: Option<&File>,
+        volume: Option<(&File, &VolumeOrigin)>,
         root: Option<soma_kvm::snapshot::ArtifactAttestation>,
-        private_head_root: bool,
+        (private_head_root, private_scratch_root): (bool, bool),
     ) -> soma_kvm::snapshot::RestoreAttestations {
         let head = checkpoint
             .overlay
@@ -49,8 +95,36 @@ impl Recovery {
                     head,
                 )
             });
+        let volume =
+            checkpoint
+                .volume_file
+                .as_ref()
+                .zip(volume)
+                .and_then(|(saved, (file, origin))| match origin {
+                    VolumeOrigin::Scratch if private_scratch_root => {
+                        crate::backend::kvm::checkpoint::vouch_volume(
+                            saved,
+                            checkpoint.volume_attestation,
+                            file,
+                        )
+                    }
+                    VolumeOrigin::Scratch => None,
+                    VolumeOrigin::Staged(dir) => {
+                        crate::backend::kvm::checkpoint::vouch_staged_volume(
+                            saved,
+                            checkpoint.volume_attestation,
+                            dir,
+                            file,
+                        )
+                    }
+                });
         let memory = checkpoint.memory_attestation;
-        soma_kvm::snapshot::RestoreAttestations { memory, root, head }
+        soma_kvm::snapshot::RestoreAttestations {
+            memory,
+            root,
+            head,
+            volume,
+        }
     }
 }
 

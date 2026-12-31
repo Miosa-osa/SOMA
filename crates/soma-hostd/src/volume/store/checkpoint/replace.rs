@@ -23,7 +23,7 @@ use swap::{publish, require_worker_lock, rollback, verify_stage};
 
 use super::{
     CheckpointVolumeBinding, DirectoryVolumes, IO_FAILURE, Request, Staging, VOLUME_FILE,
-    VolumeError, VolumeState, open_archive,
+    VolumeAttestation, VolumeError, VolumeState, open_archive_with_attestation,
 };
 use crate::{
     OperationId,
@@ -50,15 +50,24 @@ impl DirectoryVolumes {
         &self,
         request: &WorkspaceRestoreRequest,
     ) -> Result<CheckpointVolumeBinding, VolumeError> {
-        self.stage_workspace_from(request, || {
-            open_archive(request.checkpoint.source, request.checkpoint.checkpoint)
+        self.stage_workspace_with_attestation(request, || {
+            open_archive_with_attestation(request.checkpoint.source, request.checkpoint.checkpoint)
         })
     }
 
+    #[cfg(test)]
     fn stage_workspace_from(
         &self,
         request: &WorkspaceRestoreRequest,
         archive: impl FnOnce() -> Result<File, VolumeError>,
+    ) -> Result<CheckpointVolumeBinding, VolumeError> {
+        self.stage_workspace_with_attestation(request, || archive().map(|file| (file, None)))
+    }
+
+    fn stage_workspace_with_attestation(
+        &self,
+        request: &WorkspaceRestoreRequest,
+        archive: impl FnOnce() -> Result<(File, Option<VolumeAttestation>), VolumeError>,
     ) -> Result<CheckpointVolumeBinding, VolumeError> {
         let fingerprint = self.restore_fingerprint(request)?;
         // Dropped after the index is let go, once the stage is published or will not be.
@@ -95,8 +104,10 @@ impl DirectoryVolumes {
             // Unlinked outside the turn, which every volume waits for, and before the copy asks
             // for its room.
             drop(superseded);
-            let pending = self.stage_copy(
-                archive()?,
+            let (archive_file, archive_attest) = archive()?;
+            let pending = self.stage_copy_attested(
+                &archive_file,
+                archive_attest,
                 owner.size_class_gib,
                 request.checkpoint.digest.as_bytes(),
             )?;

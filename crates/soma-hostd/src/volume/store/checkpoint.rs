@@ -15,11 +15,16 @@ use super::VOLUME_FILE;
 use super::{DirectoryVolumes, SIDECAR_FILE, reclaim, scan::ORIGIN};
 
 #[cfg(target_os = "linux")]
+mod attest;
+#[cfg(target_os = "linux")]
 mod import;
 #[cfg(target_os = "linux")]
 mod replace;
 mod sparse_copy;
 mod stage;
+
+#[cfg(target_os = "linux")]
+use attest::{VolumeAttestation, read_archive_attestation, stage_checkpoint_volume};
 
 use crate::VolumeError;
 #[cfg(target_os = "linux")]
@@ -27,6 +32,7 @@ use crate::{
     Request, VolumeId, VolumeKind, VolumeRecordKind, VolumeSidecar, VolumeState,
     volume::{CheckpointVolumeBinding, CheckpointVolumeRequest, placement},
 };
+#[cfg(test)]
 use sparse_copy::clone_sparse;
 #[cfg(target_os = "linux")]
 use sparse_copy::copied_bytes;
@@ -82,8 +88,14 @@ impl DirectoryVolumes {
         let source = source.clone();
         // Copying a large disk can take minutes. Do not hold the store lock while reading it.
         drop(state);
-        let archive = open_archive(request.source, request.checkpoint)?;
-        let pending = self.stage_copy(archive, source.size_class_gib, request.digest.as_bytes())?;
+        let (archive, archive_attest) =
+            open_archive_with_attestation(request.source, request.checkpoint)?;
+        let pending = self.stage_copy_attested(
+            &archive,
+            archive_attest,
+            source.size_class_gib,
+            request.digest.as_bytes(),
+        )?;
         pending.write(ORIGIN, &intent)?;
 
         let mut state = self.turn(&[id], &[request.source, request.destination])?;
@@ -127,15 +139,27 @@ impl DirectoryVolumes {
     /// The turn at the room is not held during the copy, which can take minutes.
     fn stage_copy(
         &self,
-        archive: File,
+        archive: &File,
+        size_class_gib: u32,
+        digest: &[u8; 32],
+    ) -> Result<Staging, VolumeError> {
+        self.stage_copy_attested(archive, None, size_class_gib, digest)
+    }
+
+    /// Materializes a saved disk beside the volumes once the root has room, using `FICLONE` when
+    /// a local `volume.attest` vouches for `archive` and falling back to sparse verification.
+    fn stage_copy_attested(
+        &self,
+        archive: &File,
+        archive_attest: Option<VolumeAttestation>,
         size_class_gib: u32,
         digest: &[u8; 32],
     ) -> Result<Staging, VolumeError> {
         let length = u64::from(size_class_gib) << 30;
         // Dropped after a failed copy has been removed, and once a finished one is on the disk.
-        let _promised = self.promise_room(copied_bytes(&archive, length)?)?;
+        let _promised = self.promise_room(copied_bytes(archive, length)?)?;
         let pending = Staging::new(&self.root)?;
-        clone_sparse(archive, &pending.path.join(VOLUME_FILE), length, digest)?;
+        stage_checkpoint_volume(archive, &pending, length, digest, archive_attest)?;
         Ok(pending)
     }
 
@@ -180,6 +204,14 @@ fn open_archive(
     source: crate::InstanceId,
     checkpoint: crate::OperationId,
 ) -> Result<File, VolumeError> {
+    open_archive_with_attestation(source, checkpoint).map(|(file, _)| file)
+}
+
+#[cfg(target_os = "linux")]
+fn open_archive_with_attestation(
+    source: crate::InstanceId,
+    checkpoint: crate::OperationId,
+) -> Result<(File, Option<VolumeAttestation>), VolumeError> {
     let root = PathBuf::from(
         std::env::var_os("SOMA_CHECKPOINT_DIR")
             .ok_or(VolumeError::Missing("checkpoint storage is unavailable"))?,
@@ -200,11 +232,13 @@ fn open_archive(
             "checkpoint storage is unavailable or unencrypted",
         ));
     }
-    OpenOptions::new()
+    let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(archive.join("volume.raw"))
-        .map_err(|_| VolumeError::Missing("the checkpoint disk is unavailable"))
+        .map_err(|_| VolumeError::Missing("the checkpoint disk is unavailable"))?;
+    let attestation = read_archive_attestation(&archive);
+    Ok((file, attestation))
 }
 
 #[cfg(all(test, target_os = "linux"))]

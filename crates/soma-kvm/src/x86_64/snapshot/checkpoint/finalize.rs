@@ -1,5 +1,7 @@
-//! Post-resume checkpoint finalization: sync staged files, hash reflinked blocks, and seal
-//! the `SOMACKP` v2 manifest while the guest is already live.
+//! Post-resume checkpoint finalization: sync staged files, hash reflinked blocks concurrently,
+//! and seal the `SOMACKP` v2 manifest while the guest is already live.
+
+use std::{fs::File, thread};
 
 use crate::{
     snapshot::{
@@ -33,16 +35,18 @@ pub(super) struct PausedCapture {
     pub(super) devices: Vec<(Slot, DeviceState)>,
 }
 
-/// Verifies staged files, computes `SOMACKP` v2 digests for any reflinked blocks, builds the
-/// manifest, and writes `state.somackp` after the live guest has already resumed.
+/// Verifies staged files, computes `SOMACKP` v2 digests for any reflinked blocks concurrently,
+/// builds the manifest, and writes `state.somackp` after the live guest has already resumed.
 pub(super) fn finish_capture(
     captured: PausedCapture,
     request: &CheckpointRequest<'_>,
     hotplug: Option<crate::memory_layout::HotplugRegion>,
 ) -> Result<CheckpointManifest, SnapshotError> {
-    verify_staged_len(Artifact::Memory, request.targets.memory, captured.ram_bytes)?;
-    let overlay = finalize_block(Artifact::Overlay, captured.overlay, request.targets.overlay)?;
-    let volume = finalize_block(Artifact::Volume, captured.volume, request.targets.volume)?;
+    let (overlay, volume) = finalize_artifacts(
+        (request.targets.memory, captured.ram_bytes),
+        (captured.overlay, request.targets.overlay),
+        (captured.volume, request.targets.volume),
+    )?;
     let mut devices = captured.devices;
     for (slot, state) in &mut devices {
         let updated = match *slot {
@@ -83,3 +87,59 @@ pub(super) fn finish_capture(
     seal_state(request.targets.state, &manifest.encode())?;
     Ok(manifest)
 }
+
+/// Overlaps length verification of `memory.raw` with post-resume verification and sparse-block
+/// hashing of `overlay` and `volume` using at most two bounded scoped threads
+/// (`clone(CLONE_THREAD)` is allowlisted in steady-state seccomp). Falls back cleanly to inline
+/// execution if thread creation hits the cgroup PID ceiling.
+pub(super) fn finalize_artifacts(
+    (memory_file, ram_bytes): (&File, u64),
+    (overlay, overlay_file): (CapturedBlock, Option<&File>),
+    (volume, volume_file): (CapturedBlock, Option<&File>),
+) -> Result<(Digest, Digest), SnapshotError> {
+    if matches!(overlay, CapturedBlock::Absent) && matches!(volume, CapturedBlock::Absent) {
+        verify_staged_len(Artifact::Memory, memory_file, ram_bytes)?;
+        return Ok((Digest::from_bytes([0; 32]), Digest::from_bytes([0; 32])));
+    }
+    thread::scope(|scope| {
+        let mem_handle = thread::Builder::new()
+            .name("soma-ckp-mem".to_owned())
+            .spawn_scoped(scope, || {
+                verify_staged_len(Artifact::Memory, memory_file, ram_bytes)
+            })
+            .ok();
+        let ov_handle = if matches!(overlay, CapturedBlock::Absent) {
+            None
+        } else {
+            thread::Builder::new()
+                .name("soma-ckp-ovl".to_owned())
+                .spawn_scoped(scope, || {
+                    finalize_block(Artifact::Overlay, overlay, overlay_file)
+                })
+                .ok()
+        };
+
+        // Run the volume inline on the calling thread, plus any artifact whose thread could not
+        // spawn (for example under a tight cgroup PID ceiling).
+        let vol_res = finalize_block(Artifact::Volume, volume, volume_file);
+        let ov_res = match ov_handle {
+            Some(handle) => handle.join().unwrap_or(Err(SnapshotError::NotQuiescent(
+                "overlay finalize panicked",
+            ))),
+            None => finalize_block(Artifact::Overlay, overlay, overlay_file),
+        };
+        let mem_res = match mem_handle {
+            Some(handle) => handle
+                .join()
+                .unwrap_or(Err(SnapshotError::NotQuiescent("memory verify panicked"))),
+            None => verify_staged_len(Artifact::Memory, memory_file, ram_bytes),
+        };
+
+        mem_res?;
+        Ok((ov_res?, vol_res?))
+    })
+}
+
+#[cfg(test)]
+#[path = "finalize_tests.rs"]
+mod tests;

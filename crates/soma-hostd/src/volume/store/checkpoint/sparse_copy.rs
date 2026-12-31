@@ -8,11 +8,7 @@
 //! Legacy `SOMACKP` v1 linear SHA-256 digests remain accepted via an on-demand fallback pass
 //! only when the fast v2 sparse-block digest does not match `expected`.
 
-use std::{
-    fs::{self, File, OpenOptions},
-    os::unix::fs::{FileExt as _, MetadataExt as _, OpenOptionsExt as _},
-    path::Path,
-};
+use std::{fs::File, os::unix::fs::FileExt as _};
 
 use sha2::{Digest as _, Sha256};
 
@@ -119,12 +115,17 @@ pub(super) fn copied_bytes(source: &File, length: u64) -> Result<u64, VolumeErro
     Ok(bytes)
 }
 
+#[cfg(test)]
 pub(super) fn clone_sparse(
     source: File,
-    target: &Path,
+    target: &std::path::Path,
     length: u64,
     expected: &[u8; 32],
 ) -> Result<(), VolumeError> {
+    use std::{
+        fs::{self, OpenOptions},
+        os::unix::fs::{MetadataExt as _, OpenOptionsExt as _},
+    };
     let meta = source.metadata().map_err(|_| IO_FAILURE)?;
     if !meta.is_file() || meta.len() != length || meta.mode() & 0o077 != 0 {
         return Err(BAD_SNAPSHOT);
@@ -146,7 +147,7 @@ pub(super) fn clone_sparse(
     }
 }
 
-fn copy_and_verify(
+pub(super) fn copy_and_verify(
     source: &File,
     target: &File,
     length: u64,

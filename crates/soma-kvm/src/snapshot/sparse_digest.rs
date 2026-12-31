@@ -65,6 +65,16 @@ impl SparseBlockHasher {
         if bytes.is_empty() || is_all_zero(bytes) {
             return;
         }
+        self.update_nonzero_block(offset, bytes);
+    }
+
+    /// Feeds one aligned non-zero block already checked by [`is_all_zero`], avoiding a second
+    /// scan of the block during single-pass sparse copy.
+    pub fn update_nonzero_block(&mut self, offset: u64, bytes: &[u8]) {
+        debug_assert!(offset.is_multiple_of(SPARSE_BLOCK_BYTES as u64));
+        debug_assert!(!bytes.is_empty() && bytes.len() <= SPARSE_BLOCK_BYTES);
+        debug_assert!(offset.saturating_add(bytes.len() as u64) <= self.logical_len);
+        debug_assert!(!is_all_zero(bytes));
         let span = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
         self.hasher.update(offset.to_le_bytes());
         self.hasher.update(span.to_le_bytes());

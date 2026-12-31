@@ -46,7 +46,7 @@ mod tests {
 
     use super::super::{
         Builder,
-        refill::{Next, next_missing, refill_pass},
+        refill::{PoolStatus, peek_status, refill_pass},
         set_desired, snapshot, take,
         tests::{building, fresh, host, key, wanted},
     };
@@ -83,7 +83,7 @@ mod tests {
         for passes in 1..=2 {
             refill_pass();
             assert_eq!(builds.load(Ordering::SeqCst), passes);
-            assert!(matches!(next_missing(Instant::now()), Next::Wait(_)));
+            assert!(matches!(peek_status(Instant::now()), PoolStatus::Wait(_)));
             assert!(snapshot().targets[0].last_failure.is_some());
             locked(&pool().desired).targets[0].pace.elapse();
         }
@@ -106,9 +106,9 @@ mod tests {
         assert_eq!(read.targets[0].prepared, 1);
         let reason = read.targets[0].last_failure.as_deref();
         assert!(reason.is_some_and(|reason| reason.contains("ended")));
-        assert!(matches!(next_missing(Instant::now()), Next::Wait(_)));
+        assert!(matches!(peek_status(Instant::now()), PoolStatus::Wait(_)));
         locked(&pool().desired).targets[0].pace.elapse();
-        assert!(matches!(next_missing(Instant::now()), Next::Build(_)));
+        assert!(matches!(peek_status(Instant::now()), PoolStatus::Ready));
         let mut claimed = take(&key("node:22"), true).expect("the live one");
         assert_ne!(claimed.child.id(), pid);
         assert!(take(&key("node:22"), true).is_none());
