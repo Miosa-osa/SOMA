@@ -31,6 +31,8 @@ use soma_storage::{ClassName, TemplateDigest};
 use super::Ownership;
 use crate::backend::kvm::identity::LaunchIdentity;
 
+#[path = "runtime/concurrency_tests.rs"]
+mod concurrency;
 #[path = "runtime/test_host.rs"]
 pub(in crate::backend::kvm) mod host;
 #[path = "runtime/refusal_tests.rs"]

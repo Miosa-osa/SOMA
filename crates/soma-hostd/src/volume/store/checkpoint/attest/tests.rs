@@ -169,3 +169,49 @@ fn tampered_local_source_invalidates_attestation_and_fails_closed() {
     assert!(!stage.path.join(VOLUME_FILE).exists());
     assert!(!stage.path.join(VOLUME_ATTESTATION).exists());
 }
+
+#[test]
+fn concurrent_forks_stage_independent_copies_from_one_checkpoint_archive() {
+    use std::sync::{Arc, Barrier};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut bytes = vec![0_u8; 2 * SPARSE_BLOCK_BYTES];
+    bytes[4096..4104].copy_from_slice(b"fanout!!");
+    let digest = sparse_digest(&bytes);
+    let source_path = dir.path().join("volume.raw");
+    let source = write_private(&source_path, &bytes);
+    let attest = VolumeAttestation::new(digest, FileStamp::of(&source.metadata().unwrap()));
+    drop(source);
+
+    let forks = 8;
+    let barrier = Arc::new(Barrier::new(forks));
+    let root = Arc::new(dir.path().to_path_buf());
+    let expected = Arc::new(bytes);
+    let mut joins = Vec::with_capacity(forks);
+    for index in 0..forks {
+        let barrier = Arc::clone(&barrier);
+        let root = Arc::clone(&root);
+        let expected = Arc::clone(&expected);
+        let source_path = source_path.clone();
+        joins.push(std::thread::spawn(move || {
+            barrier.wait();
+            let opened = File::open(&source_path).expect("open archive");
+            let stage = Staging::new(&root).expect("staging dir");
+            stage_checkpoint_volume(
+                &opened,
+                &stage,
+                expected.len() as u64,
+                &digest,
+                Some(attest),
+            )
+            .unwrap_or_else(|error| panic!("fork {index} staging failed: {error:?}"));
+            assert_eq!(
+                fs::read(stage.path.join(VOLUME_FILE)).expect("read staged"),
+                *expected
+            );
+        }));
+    }
+    for join in joins {
+        join.join().expect("fork thread completed");
+    }
+}
