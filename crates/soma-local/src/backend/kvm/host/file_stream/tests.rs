@@ -10,7 +10,10 @@ use soma::{FileAnswer, FileOperation, InstanceId, MAX_FILE_BYTES};
 
 use crate::file_wire::{self, FileWireReply};
 
-use super::super::{Answer, Call, channel, file_stream, wire::Refusal};
+use super::super::{
+    Answer, Call, channel, file_stream,
+    wire::{MAX_LINE_BYTES, Refusal},
+};
 
 fn instance(hex: char) -> InstanceId {
     InstanceId::new(hex.to_string().repeat(InstanceId::LENGTH)).expect("instance")
@@ -29,7 +32,7 @@ fn persistent_file_stream_reuses_one_connection_across_multiple_4mib_chunks() {
         let server = scope.spawn(move || {
             let (mut stream, _) = listener.accept().expect("accept");
             accepts_ref.fetch_add(1, Ordering::SeqCst);
-            let call = channel::hear::<Call>(&stream, Duration::from_secs(5), 4096);
+            let call = channel::hear::<Call>(&stream, Duration::from_secs(5), MAX_LINE_BYTES);
             assert!(matches!(call, Some(Call::FileStream { .. })));
             channel::answer(&stream, &Answer::FileStreamed).expect("upgrade");
             for _ in 0..3 {
@@ -86,7 +89,7 @@ fn yielded_stream_reconnects_cleanly_without_losing_the_request() {
             // First connection serves one op, then yields before reading the next.
             let (mut first, _) = listener.accept().expect("first");
             assert!(matches!(
-                channel::hear::<Call>(&first, Duration::from_secs(5), 4096),
+                channel::hear::<Call>(&first, Duration::from_secs(5), MAX_LINE_BYTES),
                 Some(Call::FileStream { .. })
             ));
             channel::answer(&first, &Answer::FileStreamed).expect("upgrade");
@@ -103,7 +106,7 @@ fn yielded_stream_reconnects_cleanly_without_losing_the_request() {
             // Second connection receives the retried op.
             let (mut second, _) = listener.accept().expect("second");
             assert!(matches!(
-                channel::hear::<Call>(&second, Duration::from_secs(5), 4096),
+                channel::hear::<Call>(&second, Duration::from_secs(5), MAX_LINE_BYTES),
                 Some(Call::FileStream { .. })
             ));
             channel::answer(&second, &Answer::FileStreamed).expect("upgrade");
@@ -152,7 +155,7 @@ fn falls_back_to_legacy_json_call_against_older_machine_host() {
         let server = scope.spawn(move || {
             // Simulate older machine-host: drops socket on unknown `FileStream` variant.
             let (first, _) = listener.accept().expect("first");
-            let _unknown = channel::hear::<Call>(&first, Duration::from_secs(5), 4096);
+            let _unknown = channel::hear::<Call>(&first, Duration::from_secs(5), MAX_LINE_BYTES);
             drop(first);
 
             // Accepts legacy JSON `Call::File`.
