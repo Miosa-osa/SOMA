@@ -184,18 +184,19 @@ pub fn serve<I: ControlIo>(
         let _ = terminal.perform(&PtyRequest::Close);
         Ok(connected)
     };
+    let mut first_request = true;
     loop {
         // The wait below reaps while it is idle; this covers a caller whose requests arrive
         // faster than that wait ever times out. A request that itself waits, a command or a
         // terminal read, reaps inside its own wait, since this runs only once per request.
         pid1::reap_due();
-        hotplug::rescale_if_memory_changed();
         let (next, request) = match control.next_request(Instant::now() + REQUEST_WAIT) {
             Ok(request) => request,
             Err(error) if error.class() == ControlFailureClass::Io => {
                 match succeed(&mut terminal) {
                     Ok(connected) => {
                         control = connected;
+                        first_request = true;
                         continue;
                     }
                     Err(fault) => return controller.poison(fault).into(),
@@ -203,6 +204,7 @@ pub fn serve<I: ControlIo>(
             }
             Err(_) => return controller.poison(Fault::Control).into(),
         };
+        dispatch::rescale_before(&request, &mut first_request);
         if !matches!(request, GuestRequest::File { .. }) {
             // Release any cached file transfer descriptor before executing commands, unmounting
             // workspaces, or parking/stopping the guest.

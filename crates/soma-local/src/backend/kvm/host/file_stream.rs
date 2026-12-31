@@ -86,17 +86,30 @@ pub(super) fn call(
             Err(failure) => return Err(failure),
         }
     }
-    match open_stream(caller, directory, instance, TURN_CEILING, ceiling)? {
-        OpenOutcome::Stream(mut stream) => match exchange_binary(&mut stream, operation, ceiling) {
-            Ok(BinaryOutcome::Reply(result)) => {
-                put_pooled(key, stream);
-                result
+    // Another caller can connect between `Answer::FileStreamed` and the first binary op,
+    // causing the host to yield before reading anything; retry once while the caller stays.
+    for attempt in 0..2 {
+        if attempt > 0 && caller.is_some_and(FileCaller::is_gone) {
+            return Err(transport::NOT_SENT);
+        }
+        match open_stream(caller, directory, instance, TURN_CEILING, ceiling)? {
+            OpenOutcome::Stream(mut stream) => {
+                match exchange_binary(&mut stream, operation, ceiling) {
+                    Ok(BinaryOutcome::Reply(result)) => {
+                        put_pooled(key, stream);
+                        return result;
+                    }
+                    Ok(BinaryOutcome::Yielded) if attempt == 0 => {}
+                    Ok(BinaryOutcome::Yielded) => return Err(transport::NOT_SENT),
+                    Err(failure) => return Err(failure),
+                }
             }
-            Ok(BinaryOutcome::Yielded) => Err(transport::NOT_SENT),
-            Err(failure) => Err(failure),
-        },
-        OpenOutcome::LegacyHost => legacy_call(caller, directory, instance, operation, ceiling),
+            OpenOutcome::LegacyHost => {
+                return legacy_call(caller, directory, instance, operation, ceiling);
+            }
+        }
     }
+    Err(transport::NOT_SENT)
 }
 
 enum OpenOutcome {

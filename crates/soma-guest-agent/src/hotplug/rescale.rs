@@ -64,6 +64,29 @@ struct RescaleState {
     last_mem_total: u64,
 }
 
+impl RescaleState {
+    fn record_if_changed(
+        &mut self,
+        now: Instant,
+        force: bool,
+        read: impl FnOnce() -> Option<MemorySnapshot>,
+    ) -> Option<MemorySnapshot> {
+        if !force
+            && let Some(last) = self.last_checked
+            && now.saturating_duration_since(last) < CHECK_INTERVAL
+        {
+            return None;
+        }
+        self.last_checked = Some(now);
+        let snapshot = read()?;
+        if snapshot.mem_total.abs_diff(self.last_mem_total) < DELTA_THRESHOLD_BYTES {
+            return None;
+        }
+        self.last_mem_total = snapshot.mem_total;
+        Some(snapshot)
+    }
+}
+
 static STATE: Mutex<RescaleState> = Mutex::new(RescaleState {
     last_checked: None,
     last_mem_total: 0,
@@ -72,23 +95,23 @@ static STATE: Mutex<RescaleState> = Mutex::new(RescaleState {
 /// Rate-limited check for `virtio-mem` memory changes; rescales writeback caps and OOM-safe
 /// `/tmp` sizing whenever `MemTotal` shifts by at least 64 MiB.
 pub fn rescale_if_memory_changed() {
+    rescale_with(false);
+}
+
+/// Immediate check for `virtio-mem` memory changes that bypasses [`CHECK_INTERVAL`], so fast
+/// primed claims and live resizes rescale before the first command or file call touches `/tmp`.
+pub fn rescale_now() {
+    rescale_with(true);
+}
+
+fn rescale_with(force: bool) {
     let now = Instant::now();
     let Ok(mut state) = STATE.lock() else {
         return;
     };
-    if let Some(last) = state.last_checked
-        && now.saturating_duration_since(last) < CHECK_INTERVAL
-    {
-        return;
-    }
-    state.last_checked = Some(now);
-    let Some(snapshot) = read_meminfo(MEMINFO_PATH) else {
+    let Some(snapshot) = state.record_if_changed(now, force, || read_meminfo(MEMINFO_PATH)) else {
         return;
     };
-    if snapshot.mem_total.abs_diff(state.last_mem_total) < DELTA_THRESHOLD_BYTES {
-        return;
-    }
-    state.last_mem_total = snapshot.mem_total;
     drop(state);
 
     let tmp_is_tmpfs =

@@ -9,7 +9,7 @@
 )]
 mod support;
 
-use support::{FIXTURE_INSTANCE_ID, FakeFacade, Mode, call, identified};
+use support::{Call, FIXTURE_INSTANCE_ID, FakeFacade, Mode, call, identified};
 
 #[test]
 fn a_sandbox_whose_machine_is_gone_reads_as_stopped_with_its_reason() {
@@ -86,6 +86,11 @@ fn capacity_does_not_count_sandboxes_whose_machine_host_is_absent() {
     assert_eq!(
         body["result"]["running_sandboxes"], 1,
         "a durable record whose machine host vanished must not be counted as running"
+    );
+    assert_eq!(
+        facade.calls.iter().filter(|&&c| c == Call::List).count(),
+        1,
+        "GET /v1/capacity must scan the state store only once"
     );
 }
 

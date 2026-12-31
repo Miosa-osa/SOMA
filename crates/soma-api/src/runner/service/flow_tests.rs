@@ -51,6 +51,8 @@ pub(super) struct Engine {
     pub(super) launches: AtomicUsize,
     pub(super) launched: Mutex<Vec<LaunchMachineRequest>>,
     pub(super) destroys: AtomicUsize,
+    /// How many terminal record releases reached the facade.
+    pub(super) releases: AtomicUsize,
     /// How many destroys still give up waiting for the sandbox before one goes through.
     pub(super) destroys_held: AtomicUsize,
     /// How many commands reached the facade. A refused command must leave this where it was.

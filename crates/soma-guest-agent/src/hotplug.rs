@@ -10,7 +10,7 @@
 
 mod rescale;
 
-pub use rescale::rescale_if_memory_changed;
+pub use rescale::{rescale_if_memory_changed, rescale_now};
 
 use std::fs;
 use std::io;

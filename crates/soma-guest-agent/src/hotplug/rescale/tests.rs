@@ -182,3 +182,48 @@ fn parses_meminfo_and_mountinfo_correctly() {
 ";
     assert!(!is_tmp_mounted_tmpfs(overlay_info));
 }
+
+#[test]
+fn rescale_now_bypasses_check_interval_after_primed_hotplug() {
+    let mut state = RescaleState {
+        last_checked: None,
+        last_mem_total: 0,
+    };
+    let t0 = Instant::now();
+    let boot = MemorySnapshot {
+        mem_total: 2 * GIB,
+        swap_total: 0,
+    };
+    assert_eq!(
+        state.record_if_changed(t0, false, || Some(boot)),
+        Some(boot)
+    );
+
+    // Simulate a fast primed claim hotplugging +14 GiB within CHECK_INTERVAL (250 ms).
+    let t1 = t0 + Duration::from_millis(50);
+    let hotplugged = MemorySnapshot {
+        mem_total: 16 * GIB - 64 * MIB,
+        swap_total: 0,
+    };
+    let read_called = Cell::new(false);
+    assert_eq!(
+        state.record_if_changed(t1, false, || {
+            read_called.set(true);
+            Some(hotplugged)
+        }),
+        None,
+        "rate-limited path stays throttled inside CHECK_INTERVAL"
+    );
+    assert!(!read_called.get(), "throttled call skips reading meminfo");
+
+    let observed = state
+        .record_if_changed(t1, true, || Some(hotplugged))
+        .expect("rescale_now bypasses CHECK_INTERVAL");
+    assert_eq!(observed, hotplugged);
+    let plan = plan_rescale(observed, true, true);
+    assert_eq!(plan.writeback, WritebackAction::SetCaps(4 * GIB));
+    assert_eq!(plan.tmp, TmpAction::UnmountToOverlay);
+
+    // Repeating with unchanged MemTotal is a no-op even when forced.
+    assert_eq!(state.record_if_changed(t1, true, || Some(hotplugged)), None);
+}
