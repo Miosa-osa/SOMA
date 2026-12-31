@@ -70,6 +70,7 @@ fn a_default_that_needs_a_network_this_host_cannot_give_is_named_at_load() {
 fn a_large_shape_and_allowed_unrestricted_egress_are_checked_too() {
     let mut large = config(false, isolated_shape());
     large.large = Some(LargeShape {
+        image: None,
         vcpu_count: DEFAULT_LARGE_VCPU_COUNT,
         memory_mib: DEFAULT_LARGE_MEMORY_MIB,
         storage_mib: DEFAULT_LARGE_STORAGE_MIB,
@@ -175,4 +176,51 @@ fn image_generations_maps_oci_aliases_and_rejects_unmapped_images() {
         Some("docker.io/library/node:22")
     );
     assert_eq!(cfg.resolve_image("python:3.12"), None);
+}
+
+#[test]
+fn sized_and_large_image_overrides_validate_and_resolve() {
+    let shape = serde_json::to_value(isolated_shape()).expect("shape json");
+    let valid = serde_json::json!({
+        "image": "soma-default:G10-v12",
+        "shape": shape,
+        "template_id": "t",
+        "medium": {
+            "image": "soma-default:G20-v12",
+            "vcpu_count": 4,
+            "memory_mib": 8192,
+            "storage_mib": 20480,
+            "public_egress": true
+        },
+        "large": {
+            "image": "soma-default:G40-v12",
+            "vcpu_count": 8,
+            "memory_mib": 16384,
+            "storage_mib": 40960,
+            "public_egress": true
+        }
+    });
+    let parsed: LaunchConfig = serde_json::from_value(valid).expect("valid config");
+    assert!(parsed.validate().is_ok());
+    assert_eq!(
+        parsed.large.as_ref().and_then(LargeShape::image),
+        Some("soma-default:G40-v12")
+    );
+    assert_eq!(
+        parsed.resolve_size_image("soma-default:G40-v12", Some("soma-default:G40-v12")),
+        Some("soma-default:G40-v12")
+    );
+    assert_eq!(
+        parsed.resolve_size_image("alpine:3.20", Some("soma-default:G40-v12")),
+        None
+    );
+
+    let bad = serde_json::json!({
+        "image": "soma-default:G10-v12",
+        "shape": serde_json::to_value(isolated_shape()).expect("shape json"),
+        "template_id": "t",
+        "large": { "image": "" }
+    });
+    let parsed_bad: LaunchConfig = serde_json::from_value(bad).expect("parses before validate");
+    assert!(parsed_bad.validate().is_err());
 }
