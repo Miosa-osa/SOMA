@@ -12,11 +12,14 @@ use super::packet::{VSOCK_SHUTDOWN_RCV, VSOCK_SHUTDOWN_SEND};
 /// file writes can queue multiple chunks without blocking).
 pub const HOST_TX_BUFFER: usize = 2 << 20;
 
-/// Unadvertised consumed bytes required before emitting a standalone `VSOCK_OP_CREDIT_UPDATE`.
+/// Upper bound on unadvertised consumed bytes before emitting a standalone
+/// `VSOCK_OP_CREDIT_UPDATE` (512 KiB for peers whose effective window is >= 2 MiB).
 ///
-/// Coalescing credit updates at a quarter of [`HOST_BUF_ALLOC`] (512 KiB) keeps the peer window
-/// at least 75% open while eliminating per-read KVM kicks and guest interrupts. Any outgoing
-/// `RW`, `SHUTDOWN`, or `CREDIT_REQUEST` reply advertises the latest `fwd_cnt` immediately.
+/// The actual per-connection threshold is [`HostEndpoint::credit_update_threshold`], which scales
+/// down to a quarter of `min(HOST_BUF_ALLOC, peer_buf_alloc)` so guests whose kernel caps TX
+/// credit at `min(peer_buf_alloc, local_buf_alloc)` (Linux CVE-2026-23086, 256 KiB default on
+/// `v12` guests) never stall waiting for credit. Any outgoing `RW`, `SHUTDOWN`, or
+/// `CREDIT_REQUEST` reply also advertises the latest `fwd_cnt` immediately.
 pub const CREDIT_UPDATE_THRESHOLD: u32 = HOST_BUF_ALLOC / 4;
 
 /// Progress of a host-initiated orderly shutdown.
@@ -72,11 +75,40 @@ impl HostEndpoint {
             self.credit
                 .consumed(u32::try_from(count).unwrap_or(u32::MAX));
             let (_, fwd_cnt) = self.credit.local_fields();
-            if fwd_cnt.wrapping_sub(self.last_advertised_fwd_cnt) >= CREDIT_UPDATE_THRESHOLD {
+            if fwd_cnt.wrapping_sub(self.last_advertised_fwd_cnt) >= self.credit_update_threshold()
+            {
                 self.credit_update_due = true;
             }
         }
         count
+    }
+
+    /// Dynamic coalescing threshold for standalone credit updates on this connection.
+    ///
+    /// Linux `virtio_vsock` caps a socket's effective TX window at `min(peer_buf_alloc,
+    /// local_buf_alloc)`. Scaling the threshold to a quarter of the smaller advertised buffer
+    /// keeps both `v12` guests (256 KiB default -> 64 KiB threshold) and `v13` guests (4 MiB
+    /// buffer -> 512 KiB threshold) flowing without deadlock.
+    #[must_use]
+    pub fn credit_update_threshold(&self) -> u32 {
+        let effective_window = HOST_BUF_ALLOC.min(self.credit.peer_buf_alloc());
+        (effective_window / 4).clamp(1, CREDIT_UPDATE_THRESHOLD)
+    }
+
+    /// Marks a standalone credit update due if any consumed bytes remain unadvertised and no
+    /// update is already queued, returning whether the device thread must be woken.
+    ///
+    /// Called immediately before the host blocks waiting for more guest bytes so that a guest
+    /// with any TX window can never stall waiting for sub-threshold credit.
+    pub const fn flush_credit_if_unadvertised(&mut self) -> bool {
+        if !self.open || self.credit_update_due {
+            return false;
+        }
+        if self.credit.local_fields().1 == self.last_advertised_fwd_cnt {
+            return false;
+        }
+        self.credit_update_due = true;
+        true
     }
 
     /// Queues host bytes for the guest; returns how many were accepted,

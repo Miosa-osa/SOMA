@@ -16,7 +16,9 @@ mod ready;
 
 use std::{
     ffi::{OsStr, OsString},
-    path::PathBuf,
+    path::{Path, PathBuf},
+    thread,
+    time::Duration,
 };
 
 pub(crate) use ready::await_host_runtime;
@@ -40,6 +42,13 @@ pub(super) const SOCKET_VARIABLE: &str = "SOMA_HOSTD_SOCKET";
 /// the daemon's pool, so that pool does not have to be sized for every machine (SOMA#217).
 /// Left unset, a configured socket still means ownership, as it always has.
 pub(super) const OWNERSHIP_VARIABLE: &str = "SOMA_HOSTD_LAUNCH_OWNERSHIP";
+
+/// Short retry backoffs for transient transport failures against `soma-hostd` (restart or burst).
+const RETRY_DELAYS: [Duration; 3] = [
+    Duration::from_millis(5),
+    Duration::from_millis(15),
+    Duration::from_millis(40),
+];
 
 /// Who owns the Instances one Backend launches.
 pub(super) enum Ownership {
@@ -95,7 +104,7 @@ impl Ownership {
             return Ok(());
         };
         let frame = frame::launch_frame(instance, launch.operation, launch.guest_cid)?;
-        match HostClient::connect(socket).and_then(|host| host.launch(&frame)) {
+        match send_once(socket, |host| host.launch(&frame)) {
             Ok(Registration::Live { .. }) => Ok(()),
             // The Host holds a worker for this claim whose launch page it cannot repeat.
             Ok(Registration::Replayed { .. }) => Err(BackendFailureKind::ResourceConflict),
@@ -113,7 +122,7 @@ impl Ownership {
         if let Self::HostRuntime(socket) = self
             && let Ok(instance) = frame::host_instance(instance)
         {
-            let _ignored = HostClient::connect(socket).and_then(|host| host.destroy(instance));
+            let _ignored = call_idempotent(socket, |host| host.destroy(instance));
         }
     }
 
@@ -132,7 +141,7 @@ impl Ownership {
             return Ok(true);
         };
         let identity = frame::host_instance(instance)?;
-        match HostClient::connect(socket).and_then(|host| host.destroy(identity)) {
+        match call_idempotent(socket, |host| host.destroy(identity)) {
             Ok(receipt) => Ok(receipt.complete),
             // An Instance no durable record carries was never owned, so there is nothing left
             // to end; every other refusal leaves ownership unresolved and is reported.
@@ -146,11 +155,8 @@ impl Ownership {
         let Self::HostRuntime(socket) = self else {
             return false;
         };
-        frame::host_instance(instance).is_ok_and(|identity| {
-            HostClient::connect(socket)
-                .and_then(|host| host.get(identity))
-                .is_ok()
-        })
+        frame::host_instance(instance)
+            .is_ok_and(|identity| call_idempotent(socket, |host| host.get(identity)).is_ok())
     }
 }
 
@@ -179,6 +185,55 @@ pub(super) const fn launch_refusal(error: ClientError) -> BackendFailureKind {
             BackendFailureKind::CapacityExhausted
         }
         _ => BackendFailureKind::Unavailable,
+    }
+}
+
+const fn is_transient_connect(errno: i32) -> bool {
+    matches!(errno, libc::EAGAIN | libc::EINTR | libc::ECONNREFUSED)
+}
+
+/// Connects on demand for one non-idempotent call (`launch`), retrying only when the request was
+/// never sent (transient connect or send failure). A `Receive` failure is never retried because
+/// the Host may have already processed the launch.
+pub(super) fn send_once<T>(
+    socket: &Path,
+    call: impl Fn(&HostClient) -> Result<T, ClientError>,
+) -> Result<T, ClientError> {
+    let mut attempt = 0;
+    loop {
+        let outcome = HostClient::connect(socket).and_then(|client| call(&client));
+        let retryable = match &outcome {
+            Err(ClientError::Send(_)) => true,
+            Err(ClientError::Connect(errno)) => is_transient_connect(*errno),
+            _ => false,
+        };
+        if !retryable || attempt >= RETRY_DELAYS.len() {
+            return outcome;
+        }
+        thread::sleep(RETRY_DELAYS[attempt]);
+        attempt += 1;
+    }
+}
+
+/// Connects on demand for one idempotent call (`destroy`, `get`), retrying briefly on transient
+/// transport errors (such as a Host restart or burst saturation) and never on typed Host refusals.
+pub(super) fn call_idempotent<T>(
+    socket: &Path,
+    call: impl Fn(&HostClient) -> Result<T, ClientError>,
+) -> Result<T, ClientError> {
+    let mut attempt = 0;
+    loop {
+        let outcome = HostClient::connect(socket).and_then(|client| call(&client));
+        let retryable = match &outcome {
+            Err(ClientError::Send(_) | ClientError::Receive(_)) => true,
+            Err(ClientError::Connect(errno)) => is_transient_connect(*errno),
+            _ => false,
+        };
+        if !retryable || attempt >= RETRY_DELAYS.len() {
+            return outcome;
+        }
+        thread::sleep(RETRY_DELAYS[attempt]);
+        attempt += 1;
     }
 }
 

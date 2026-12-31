@@ -281,3 +281,6 @@ fn a_host_out_of_descriptors_keeps_its_machine() {
     let said = String::from_utf8_lossy(&ran.stdout);
     assert!(ran.status.success() && said.contains("1 passed"), "{said}");
 }
+
+#[path = "destroy_tests.rs"]
+mod destroy_tests;

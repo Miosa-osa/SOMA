@@ -66,7 +66,7 @@ async fn raw_put(
     response
 }
 
-async fn download_with(
+pub(super) async fn download_with(
     runner: &Runner,
     id: &str,
     path: &str,

@@ -71,6 +71,12 @@ impl Credit {
         Ok(())
     }
 
+    /// Receive buffer size advertised by the peer in its most recent packet header.
+    #[must_use]
+    pub const fn peer_buf_alloc(&self) -> u32 {
+        self.peer_buf_alloc
+    }
+
     /// Bytes the host may send now.
     #[must_use]
     pub fn peer_free(&self) -> u32 {

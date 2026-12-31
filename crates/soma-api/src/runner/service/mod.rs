@@ -12,6 +12,8 @@ mod detached_tests;
 mod dispatch;
 mod download;
 #[cfg(test)]
+mod download_sizes_tests;
+#[cfg(test)]
 mod early_tests;
 mod egress;
 #[cfg(test)]
