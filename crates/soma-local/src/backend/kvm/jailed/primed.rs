@@ -1,15 +1,7 @@
 //! One already-jailed, already-restored, identity-free worker parked before tenant claim.
 //!
-//! Security invariants:
-//! - The worker runs inside its own full sterile jail (user/mnt/pid/net/ipc/uts namespaces, empty
-//!   read-only root, cgroup v2 leaf under `SOMA_JAIL_CGROUP_ROOT`) and proves containment via
-//!   [`ProbeReport`] before `Request::Prepare` is ever sent.
-//! - While parked in the pool it holds zero tenant identity, zero secrets, zero writable overlay,
-//!   zero volume, and zero network endpoint; vCPUs remain paused.
-//! - [`PrimedJailed::claim`] consumes `self` by value: a successful claim transfers per-Instance
-//!   descriptors via `SCM_RIGHTS`, unpauses and authenticates the guest, narrows seccomp via
-//!   `Request::Seal`, and returns a live [`Jailed`]; any failure drops `self` and reconciles the
-//!   jail immediately so nothing is leaked or reused.
+//! Security invariants: full sterile jail verified via [`ProbeReport`] before `Request::Prepare`,
+//! zero tenant state while parked, and single-use consumption on [`PrimedJailed::claim`].
 
 use std::fs::File;
 
@@ -159,17 +151,23 @@ impl PrimedJailed {
         } else {
             None
         };
-        if needs_cpu_share_update(
-            launching.vcpus,
-            self.booted_vcpus,
-            launching.tuning.cpu_tier,
-        ) && let Some(handle) = self.handle.as_ref()
-        {
-            let share = launching
-                .tuning
-                .cpu_share(launching.vcpus, self.booted_vcpus);
-            crate::backend::kvm::resize::apply_cpu_share(handle.cgroup(), share)
-                .map_err(|_| BackendFailureKind::Unavailable)?;
+        if let Some(handle) = self.handle.as_ref() {
+            if needs_cpu_share_update(
+                launching.vcpus,
+                self.booted_vcpus,
+                launching.tuning.cpu_tier,
+            ) {
+                let share = launching
+                    .tuning
+                    .cpu_share(launching.vcpus, self.booted_vcpus);
+                crate::backend::kvm::resize::apply_cpu_share(handle.cgroup(), share)
+                    .map_err(|_| BackendFailureKind::Unavailable)?;
+            }
+            if let Err(note) =
+                crate::backend::kvm::resize::ccd::apply_to_leaf(handle.cgroup(), self.booted_vcpus)
+            {
+                anchors.record(launching.instance.as_str(), &note);
+            }
         }
         let vmm_instance = VmmInstanceId::new(launching.instance_bytes)
             .map_err(|_| BackendFailureKind::WorkloadRejected)?;

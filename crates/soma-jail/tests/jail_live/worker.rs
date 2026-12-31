@@ -70,7 +70,7 @@ fn stop_request() -> Request {
 fn the_worker_attests_the_jail_it_was_launched_into() {
     let live = harness::require();
     let limits = harness::limits();
-    let mut jail = live.launch_vmm("vmm-attest", &ROLES, limits);
+    let mut jail = live.launch_vmm("vmm-attest", &ROLES, limits.clone());
 
     let report = jail.report();
     assert!(

@@ -33,6 +33,7 @@ pub(super) fn launch() -> LaunchConfig {
 pub(super) fn launch_serving_large() -> LaunchConfig {
     LaunchConfig {
         large: Some(LargeShape {
+            image: None,
             vcpu_count: 8,
             memory_mib: 16 * 1024,
             storage_mib: 20 * 1024,

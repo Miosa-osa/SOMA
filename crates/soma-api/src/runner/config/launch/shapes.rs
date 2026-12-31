@@ -12,6 +12,9 @@ pub(super) const DEFAULT_LARGE_STORAGE_MIB: u64 = 20 * 1024;
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SizedShape {
+    /// Optional Generation image reference overriding `launch.image` for this size.
+    #[serde(default)]
+    pub image: Option<String>,
     pub vcpu_count: u16,
     pub memory_mib: u64,
     pub storage_mib: u64,
@@ -21,6 +24,12 @@ pub struct SizedShape {
 }
 
 impl SizedShape {
+    /// Optional per-size Generation image override.
+    #[must_use]
+    pub fn image(&self) -> Option<&str> {
+        self.image.as_deref()
+    }
+
     /// The machine shape this block describes.
     ///
     /// # Panics
@@ -41,6 +50,10 @@ impl SizedShape {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LargeShape {
+    /// Optional Generation image reference overriding `launch.image` for `size: "large"`
+    /// (for example `"soma-default:G40-v12"`).
+    #[serde(default)]
+    pub image: Option<String>,
     #[serde(default = "default_large_vcpu_count")]
     pub vcpu_count: u16,
     #[serde(default = "default_large_memory_mib")]
@@ -53,6 +66,12 @@ pub struct LargeShape {
 }
 
 impl LargeShape {
+    /// Optional per-size Generation image override.
+    #[must_use]
+    pub fn image(&self) -> Option<&str> {
+        self.image.as_deref()
+    }
+
     /// The machine shape this block describes.
     ///
     /// # Panics

@@ -98,7 +98,7 @@ fn only_the_capture_receipt_is_a_capture_and_a_reason_is_plain_text() {
 fn a_capture_is_confined_as_a_sandbox_of_its_shape_and_gets_no_network() {
     let spec = spec(&test_generation(Some(1 << 33)), "soma-capture-test").expect("a jail");
     let share = crate::backend::kvm::resize::burst::plan(2, 2, soma::CpuTier::Shared);
-    assert_eq!(spec.limits, cgroup_limits(1024, share));
+    assert_eq!(spec.limits, cgroup_limits_for(1024, share, 1, None));
     assert_eq!(spec.identity, WORKER_IDENTITY);
     assert_eq!(spec.phase, Phase::Startup);
     assert_eq!(spec.rlimits.fsize_bytes, 1 << 33, "the largest file");

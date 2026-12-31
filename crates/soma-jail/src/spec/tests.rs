@@ -22,6 +22,7 @@ fn spec() -> JailSpec {
             },
             cpu_max_burst_us: Some(100_000),
             cpu_weight: Some(100),
+            cpuset_cpus: None,
             pids_max: 8,
             io_max: None,
         },
@@ -74,6 +75,15 @@ fn rejects_invalid_limits() {
         bad.limits.cpu_weight = Some(invalid_weight);
         assert_eq!(bad.validate(), Err(SpecError::CpuWeightInvalid));
     }
+    let mut bad = spec();
+    bad.limits.cpuset_cpus = Some("7-0".to_owned());
+    assert_eq!(bad.validate(), Err(SpecError::CpusetInvalid));
+    let mut bad = spec();
+    bad.limits.cpuset_cpus = Some(String::new());
+    assert_eq!(bad.validate(), Err(SpecError::CpusetInvalid));
+    let mut good = spec();
+    good.limits.cpuset_cpus = Some("0-7,16-23".to_owned());
+    assert_eq!(good.validate(), Ok(()));
     let mut bad = spec();
     bad.limits.pids_max = 0;
     assert_eq!(bad.validate(), Err(SpecError::PidsMaxZero));

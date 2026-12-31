@@ -16,10 +16,15 @@ impl CgroupReadback {
     pub(super) fn skipped(&self, limits: &CgroupLimits) -> Vec<&'static str> {
         let burst = limits.cpu_max_burst_us.is_some() && self.cpu_max_burst_us.is_none();
         let weight = limits.cpu_weight.is_some() && self.cpu_weight.is_none();
-        [(burst, "cpu.max.burst"), (weight, "cpu.weight")]
-            .into_iter()
-            .filter_map(|(skipped, file)| skipped.then_some(file))
-            .collect()
+        let cpuset = limits.cpuset_cpus.is_some() && self.cpuset_cpus.is_none();
+        [
+            (burst, "cpu.max.burst"),
+            (weight, "cpu.weight"),
+            (cpuset, "cpuset.cpus"),
+        ]
+        .into_iter()
+        .filter_map(|(skipped, file)| skipped.then_some(file))
+        .collect()
     }
 }
 
@@ -37,6 +42,7 @@ impl CgroupLeaf {
         let io_max = self.read("io.max").ok().filter(|value| !value.is_empty());
         let cpu_max_burst_us = self.read_optional("cpu.max.burst")?;
         let cpu_weight = self.read_optional("cpu.weight")?;
+        let cpuset_cpus = self.read_optional_string("cpuset.cpus")?;
         Ok(CgroupReadback {
             memory_max: parse_max("memory.max", &self.read("memory.max")?)?,
             swap_max: parse_max("memory.swap.max", &self.read("memory.swap.max")?)?,
@@ -47,6 +53,7 @@ impl CgroupLeaf {
             },
             cpu_max_burst_us,
             cpu_weight,
+            cpuset_cpus,
             pids_max: u32::try_from(parse_max("pids.max", &self.read("pids.max")?)?)
                 .map_err(|_| readback("pids.max", "u32", "overflow"))?,
             io_max,
@@ -60,6 +67,15 @@ impl CgroupLeaf {
                 .parse()
                 .map(Some)
                 .map_err(|_| readback(file, "integer", &value)),
+            Err(CgroupError::Read { errno, .. }) if errno == libc::ENOENT => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Reads an optional string limit, or nothing when the controller file is absent (`ENOENT`).
+    fn read_optional_string(&self, file: &'static str) -> Result<Option<String>, CgroupError> {
+        match self.read(file) {
+            Ok(value) => Ok(Some(value)),
             Err(CgroupError::Read { errno, .. }) if errno == libc::ENOENT => Ok(None),
             Err(error) => Err(error),
         }
@@ -119,6 +135,16 @@ impl CgroupLeaf {
                 actual == requested,
                 requested.to_string(),
                 actual.to_string(),
+            )?;
+        }
+        if let (Some(requested), Some(actual)) =
+            (limits.cpuset_cpus.as_deref(), found.cpuset_cpus.as_deref())
+        {
+            expect(
+                "cpuset.cpus",
+                actual == requested,
+                requested.to_owned(),
+                actual.to_owned(),
             )?;
         }
         let pids = limits.pids_max;

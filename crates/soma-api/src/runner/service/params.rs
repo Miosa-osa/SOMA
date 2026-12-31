@@ -16,7 +16,7 @@ mod select;
 
 use fields::{CREATE_FIELDS, UNSUPPORTED_CREATE_PARAMS};
 use network::apply_network;
-use select::{select_image, select_shape};
+use select::{select_image, select_size};
 
 pub(super) use exec::ExecParams;
 pub(super) use network::EgressRequest;
@@ -81,8 +81,8 @@ impl CreateParams {
                 )));
             }
         }
-        let image = select_image(params.get("image"), launch)?;
-        let shape = select_shape(params.get("size"), launch)?;
+        let (shape, size_image) = select_size(params.get("size"), launch)?;
+        let image = select_image(params.get("image"), size_image, launch)?;
         let (shape, egress, windowed) = apply_network(shape, params.get("network"), launch)?;
         if params.get("persistent").is_some_and(truthy) {
             return Err(PlatformError::unsupported("persistent sandboxes"));

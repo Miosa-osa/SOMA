@@ -28,7 +28,7 @@ mod restore_inputs;
 mod workspace;
 
 #[cfg(test)]
-pub(super) use build::cgroup_limits;
+pub(super) use build::{cgroup_limits, pids_max_for_vcpus};
 #[cfg(test)]
 pub(super) use primed::needs_cpu_share_update;
 

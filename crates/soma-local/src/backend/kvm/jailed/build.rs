@@ -1,10 +1,7 @@
 //! Opening everything a jailed machine needs, on the side that still has a filesystem.
 //!
-//! This is the half of the split that keeps the paths. It resolves the Generation store, opens
-//! the hypervisor device and the immutable root, opens the two published snapshot objects,
-//! clones this Instance's private head and unlinks it, and creates the pre-connected control
-//! socket. What crosses into the jail is that set of descriptors and nothing else: no path, no
-//! directory handle, no environment, and no name.
+//! Opens `/dev/kvm`, the immutable root, snapshot artifacts, private head, and control socket;
+//! only descriptors cross into the jail.
 
 use std::fs::{File, OpenOptions};
 use std::os::fd::OwnedFd;
@@ -27,20 +24,13 @@ use crate::backend::kvm::{
 /// Bytes in one mebibyte.
 pub(super) const MIB: u64 = 1024 * 1024;
 
-/// The ephemeral identity every jailed worker runs as inside its own user namespace.
-///
-/// The value is fixed because it is never a host identity: each worker has its own user
-/// namespace, so two workers holding the same number share nothing at all. It is only required
-/// to be neither zero nor an overflow identity.
+/// Ephemeral unprivileged identity inside each worker's isolated user namespace.
 pub(super) const WORKER_IDENTITY: Identity = Identity {
     uid: 60_001,
     gid: 60_001,
 };
 
-/// How much host memory one machine's jail may use beyond its guest RAM.
-///
-/// The worker maps the memory image privately, so the guest's own pages are charged to it, and
-/// this covers the VMM's stacks, device buffers, and the retained operation receipts.
+/// Host memory headroom beyond guest RAM for VMM stacks, device buffers, and operation receipts.
 pub(super) const HOST_OVERHEAD_BYTES: u64 = 512 * MIB;
 
 /// Descriptors shared by one machine, including the standard streams and launcher slots,
@@ -60,11 +50,17 @@ pub(super) const fn extra_volume_fd_budget(extra_volumes: u8, vcpus: u16) -> u32
     (extra_volumes as u32) * (4 + vcpus)
 }
 
-/// Threads and processes one machine's jail may hold.
+/// Baseline threads and processes one machine's jail may hold.
 ///
-/// A machine runs its vCPU, its device loop, and its sandbox thread; the ceiling is generous
-/// enough for the runtime's own helpers and finite enough that a worker cannot fork a host.
+/// A machine runs its vCPUs, its device loop, its sandbox thread, and up to two checkpoint
+/// finalization threads. Wide vCPU shapes scale above this baseline via [`pids_max_for_vcpus`].
 pub(super) const PIDS_MAX: u32 = 32;
+
+/// Scales the per-jail thread ceiling (`max(32, 24 + booted_vcpus)`) for wide vCPU shapes.
+pub(in crate::backend::kvm) const fn pids_max_for_vcpus(booted_vcpus: u16) -> u32 {
+    let scaled = 24_u32.saturating_add(booted_vcpus as u32);
+    if scaled > PIDS_MAX { scaled } else { PIDS_MAX }
+}
 
 /// The descriptor roles one jailed machine receives, in manifest order.
 fn roles(overlay: bool, volume: bool, network: bool) -> Vec<DescriptorRole> {
@@ -235,17 +231,19 @@ pub(super) fn spec(
     let slots =
         u32::try_from(manifest.roles().len()).map_err(|_| BackendFailureKind::WorkloadRejected)?;
     let share = launching.tuning.cpu_share(launching.vcpus, booted_vcpus);
+    let pids_max = pids_max_for_vcpus(booted_vcpus);
+    let cpuset_cpus = crate::backend::kvm::resize::ccd::select(booted_vcpus);
     Ok(JailSpec {
         identity: WORKER_IDENTITY,
         leaf: LeafName::new(&super::leaf_of(instance.as_str()))
             .map_err(|_| BackendFailureKind::WorkloadRejected)?,
-        limits: cgroup_limits(memory_mib, share),
+        limits: cgroup_limits_for(memory_mib, share, booted_vcpus, cpuset_cpus),
         rlimits: Rlimits {
             nofile: slots
                 + MACHINE_FD_BUDGET
                 + extra_volume_fd_budget(extra_volumes, booted_vcpus)
                 + u32::from(booted_vcpus.max(1)) * VCPU_FD_BUDGET,
-            nproc: PIDS_MAX,
+            nproc: pids_max,
             // The broker may also pass a writable checkpoint descriptor for the guest RAM, or
             // live-attach portable data volumes up to MAX_DATA_VOLUME_BYTES.
             fsize_bytes: memory_mib
@@ -266,21 +264,30 @@ pub(super) fn spec(
 }
 
 /// Builds the cgroup v2 limits for one jailed worker from its memory budget and CPU share plan.
-pub(in crate::backend::kvm) const fn cgroup_limits(
+#[cfg(test)]
+pub(in crate::backend::kvm) fn cgroup_limits(
     memory_mib: u64,
     share: soma_jail::CpuSharePlan,
+) -> CgroupLimits {
+    cgroup_limits_for(memory_mib, share, 1, None)
+}
+
+/// Builds cgroup v2 limits with scaled `pids.max` and optional single-CCD `cpuset.cpus` pinning.
+pub(super) fn cgroup_limits_for(
+    memory_mib: u64,
+    share: soma_jail::CpuSharePlan,
+    booted_vcpus: u16,
+    cpuset_cpus: Option<String>,
 ) -> CgroupLimits {
     CgroupLimits {
         memory_max_bytes: memory_mib
             .saturating_mul(MIB)
             .saturating_add(HOST_OVERHEAD_BYTES),
-        // Proportional cpu.weight enforces multi-tenant fairness under contention (with eco
-        // pinned to 50) while cpu.max + cpu.max.burst allow host-aware elastic bursting up to the
-        // booted shape (or strict capping when SOMA_CPU_BURST=strict or cpu_tier=dedicated).
         cpu_max: share.cpu_max,
         cpu_max_burst_us: Some(share.cpu_max_burst_us),
         cpu_weight: Some(share.cpu_weight),
-        pids_max: PIDS_MAX,
+        cpuset_cpus,
+        pids_max: pids_max_for_vcpus(booted_vcpus),
         io_max: None,
     }
 }

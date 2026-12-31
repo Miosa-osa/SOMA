@@ -253,3 +253,13 @@ fn prewarmed_jailed_worker_claim_updates_cgroup_for_eco_and_dedicated_even_at_bo
     assert!(needs_cpu_share_update(8, 8, soma::CpuTier::Eco));
     assert!(needs_cpu_share_update(2, 8, soma::CpuTier::Eco));
 }
+
+#[test]
+fn pids_max_scales_for_wide_vcpu_shapes_while_preserving_baseline() {
+    use crate::backend::kvm::jailed::pids_max_for_vcpus;
+
+    assert_eq!(pids_max_for_vcpus(1), 32);
+    assert_eq!(pids_max_for_vcpus(8), 32);
+    assert_eq!(pids_max_for_vcpus(12), 36);
+    assert_eq!(pids_max_for_vcpus(16), 40);
+}

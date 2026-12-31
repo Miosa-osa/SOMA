@@ -26,8 +26,8 @@ use soma_vmm::{
 use super::NetworkLaunch;
 use super::anchors::Anchors;
 use super::build::{
-    MACHINE_FD_BUDGET, MIB, PIDS_MAX, VCPU_FD_BUDGET, WORKER_IDENTITY, cgroup_limits,
-    extra_volume_fd_budget,
+    MACHINE_FD_BUDGET, MIB, VCPU_FD_BUDGET, WORKER_IDENTITY, cgroup_limits_for,
+    extra_volume_fd_budget, pids_max_for_vcpus,
 };
 use super::control;
 use crate::backend::kvm::{claim, identity::generation_bytes, prepared::PreparedGeneration};
@@ -83,17 +83,19 @@ pub(super) fn spec_primed(
     } else {
         0
     };
+    let pids_max = pids_max_for_vcpus(booted_vcpus);
     Ok(JailSpec {
         identity: WORKER_IDENTITY,
         leaf: LeafName::new(leaf_label).map_err(|_| BackendFailureKind::WorkloadRejected)?,
-        limits: cgroup_limits(memory_mib, share),
+        // Leave sterile primed workers unpinned while parked; single-CCD pinning applies on claim.
+        limits: cgroup_limits_for(memory_mib, share, booted_vcpus, None),
         rlimits: Rlimits {
             nofile: slots
                 + CLAIM_EXTRA_FDS
                 + MACHINE_FD_BUDGET
                 + extra_volume_fd_budget(extra_volumes, booted_vcpus)
                 + u32::from(booted_vcpus.max(1)) * VCPU_FD_BUDGET,
-            nproc: PIDS_MAX,
+            nproc: pids_max,
             fsize_bytes: max_memory
                 .max(storage)
                 .max(volume)

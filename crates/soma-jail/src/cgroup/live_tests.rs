@@ -147,3 +147,32 @@ fn memory_is_raised_before_a_plug_and_lowered_only_after_an_unplug() {
     fs::write(root.path().join("soma-m/memory.current"), "800").expect("unplugged");
     assert_eq!(leaf.lower_memory_max(1000), Ok(1000));
 }
+
+#[test]
+fn cpuset_cpus_writes_when_present_and_degrades_cleanly_when_absent() {
+    let (root, leaf) = leaf();
+    // Absent `cpuset.cpus` (controller not delegated) returns Ok(None) without failing.
+    assert_eq!(leaf.set_cpuset_cpus("0-7,16-23"), Ok(None));
+
+    // Delegated `cpuset.cpus` writes and reads back.
+    let cpuset_path = root.path().join("soma-x/cpuset.cpus");
+    fs::write(&cpuset_path, "").expect("seed cpuset");
+    assert_eq!(
+        leaf.set_cpuset_cpus("0-7,16-23"),
+        Ok(Some("0-7,16-23".to_owned()))
+    );
+    assert_eq!(fs::read_to_string(&cpuset_path).expect("read"), "0-7,16-23");
+    assert_eq!(
+        leaf.set_cpuset_cpus("8-15,24-31"),
+        Ok(Some("8-15,24-31".to_owned()))
+    );
+
+    // Invalid CPU lists are refused before writing.
+    for invalid in ["", "7-0", "0-7\n", "abc", "0,,1"] {
+        assert!(leaf.set_cpuset_cpus(invalid).is_err(), "{invalid:?}");
+    }
+    assert_eq!(
+        fs::read_to_string(&cpuset_path).expect("kept"),
+        "8-15,24-31"
+    );
+}

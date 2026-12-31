@@ -103,6 +103,28 @@ impl LaunchConfig {
         None
     }
 
+    /// Resolves a requested `image` parameter against `image_generations`, `launch.image`, or
+    /// the selected size's configured `image` override.
+    #[must_use]
+    pub fn resolve_size_image<'a>(
+        &'a self,
+        requested: &str,
+        size_image: Option<&'a str>,
+    ) -> Option<&'a str> {
+        if let Some(found) = self.resolve_image(requested) {
+            return Some(found);
+        }
+        let target = size_image?;
+        let trimmed = requested.trim();
+        if !trimmed.is_empty()
+            && (trimmed == target || canonical_oci_ref(trimmed) == canonical_oci_ref(target))
+        {
+            Some(target)
+        } else {
+            None
+        }
+    }
+
     /// What a fork or a restore that states `stated` launches: the image a create under that
     /// name does, or the reference itself when no create name reads as it. The engine holds either
     /// to the workload the source was launched with.
@@ -135,14 +157,26 @@ impl LaunchConfig {
         if let Some(small) = &self.small {
             MachineShape::new(small.vcpu_count, small.memory_mib, small.storage_mib)
                 .map_err(|_| invalid("launch.small is not a valid machine shape"))?;
+            if let Some(image) = &small.image {
+                soma::OciImage::parse(image.clone())
+                    .map_err(|_| invalid("launch.small.image is not a valid OCI reference"))?;
+            }
         }
         if let Some(medium) = &self.medium {
             MachineShape::new(medium.vcpu_count, medium.memory_mib, medium.storage_mib)
                 .map_err(|_| invalid("launch.medium is not a valid machine shape"))?;
+            if let Some(image) = &medium.image {
+                soma::OciImage::parse(image.clone())
+                    .map_err(|_| invalid("launch.medium.image is not a valid OCI reference"))?;
+            }
         }
         if let Some(large) = &self.large {
             MachineShape::new(large.vcpu_count, large.memory_mib, large.storage_mib)
                 .map_err(|_| invalid("launch.large is not a valid machine shape"))?;
+            if let Some(image) = &large.image {
+                soma::OciImage::parse(image.clone())
+                    .map_err(|_| invalid("launch.large.image is not a valid OCI reference"))?;
+            }
         }
         if self
             .cpu_tier

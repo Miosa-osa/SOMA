@@ -14,6 +14,7 @@ use super::{KvmBackend, held::Held};
 
 pub(in crate::backend::kvm) mod burst;
 mod capture;
+pub(in crate::backend::kvm) mod ccd;
 mod link;
 mod memory;
 mod size;
@@ -187,6 +188,7 @@ fn apply_initial_unjailed_cpu(instance: &InstanceId, live: &super::lifecycle::Li
     };
     let share = burst::plan(live.cpu_limit, live.vcpus, live.cpu_tier);
     let _ignored = apply_cpu_share(&leaf, share);
+    let _ignored = ccd::apply_to_leaf(&leaf, live.vcpus);
 }
 
 pub(in crate::backend::kvm) fn apply_cpu_share(
