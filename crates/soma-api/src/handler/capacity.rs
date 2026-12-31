@@ -66,7 +66,7 @@ pub(super) fn report<F: SandboxFacade + ?Sized>(
             sandboxes: host.fits(memory_mib),
         })
         .collect();
-    let ownerless_sandboxes = super::scope::ownerless(facade)?;
+    let ownerless_sandboxes = super::scope::ownerless_from(facade.owners(), &listing)?;
     Ok(success(
         200,
         operation,

@@ -253,3 +253,45 @@ fn persistent_file_stream_reads_256k_1m_4m_and_16m_over_one_connection() {
     );
     file_stream::evict(directory.path(), &id);
 }
+
+#[test]
+fn initial_yield_on_fresh_stream_retries_open_stream_once() {
+    let directory = tempfile::tempdir().expect("dir");
+    let id = instance('e');
+    let listener = UnixListener::bind(channel::socket_path(directory.path(), &id)).expect("bind");
+
+    thread::scope(|scope| {
+        let server = scope.spawn(move || {
+            let (mut first, _) = listener.accept().expect("first");
+            assert!(matches!(
+                channel::hear::<Call>(&first, Duration::from_secs(5), MAX_LINE_BYTES),
+                Some(Call::FileStream { .. })
+            ));
+            channel::answer(&first, &Answer::FileStreamed).expect("upgrade");
+            file_wire::write_yield(&mut first).expect("immediate yield");
+            drop(first);
+
+            let (mut second, _) = listener.accept().expect("second");
+            assert!(matches!(
+                channel::hear::<Call>(&second, Duration::from_secs(5), MAX_LINE_BYTES),
+                Some(Call::FileStream { .. })
+            ));
+            channel::answer(&second, &Answer::FileStreamed).expect("upgrade");
+            assert!(matches!(
+                file_wire::read_operation(&mut second).expect("op"),
+                FileOperation::Exists { .. }
+            ));
+            let reply = FileWireReply::<Refusal>::Answered(FileAnswer::Done);
+            file_wire::write_reply(&mut second, &reply).expect("reply");
+        });
+
+        let op = FileOperation::Exists {
+            path: b"/tmp/retry".to_vec(),
+        };
+        let answer = file_stream::call(directory.path(), &id, &op, None, Duration::from_secs(10))
+            .expect("retry succeeded");
+        assert_eq!(answer, FileAnswer::Done);
+        server.join().expect("server");
+    });
+    file_stream::evict(directory.path(), &id);
+}

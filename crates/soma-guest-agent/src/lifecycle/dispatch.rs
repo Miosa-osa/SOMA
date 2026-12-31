@@ -3,16 +3,34 @@
 use std::time::Instant;
 
 use soma_guest::{
-    ControlFailureClass, ControlIo, ExtraVolumeRequest, FileRequest, GuestControl, HoldRequest,
-    MAX_BULK_CHUNK_BYTES, MAX_CHUNK_BYTES, PtyRequest, WorkspaceAction,
+    ControlFailureClass, ControlIo, ExtraVolumeRequest, FileRequest, GuestControl, GuestRequest,
+    HoldRequest, MAX_BULK_CHUNK_BYTES, MAX_CHUNK_BYTES, PtyRequest, WorkspaceAction,
 };
 
 use crate::filesystem;
 use crate::hold;
+use crate::hotplug;
 use crate::pty::Terminal;
 use crate::repair::Fault;
 
 use super::{OUTCOME_BUDGET, TERMINAL_BUDGET};
+
+/// Checks for `virtio-mem` hotplug changes right after a request arrives and before it runs.
+///
+/// The first request after `Prepare` or reconnect, and every `Execute`, bypass the 250 ms rate
+/// limit so primed claims and live resizes rescale `/tmp` and dirty-writeback caps before any
+/// command or file write touches `/tmp`.
+pub(super) fn rescale_before(request: &GuestRequest, first_request: &mut bool) {
+    if *first_request || matches!(request, GuestRequest::Execute { .. }) {
+        *first_request = false;
+        hotplug::rescale_now();
+    } else if !matches!(
+        request,
+        GuestRequest::Shutdown { .. } | GuestRequest::Suspend { .. }
+    ) {
+        hotplug::rescale_if_memory_changed();
+    }
+}
 
 pub(super) fn hold<I: ControlIo>(
     control: GuestControl<I>,

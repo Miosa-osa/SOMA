@@ -167,8 +167,22 @@ impl Runner {
                 sandboxes.release(&id);
                 return failed("operation_id_rejected");
             };
+            let release_id = instance_id.clone();
             let request = DestroyMachineRequest::new(operation, instance_id);
-            match backend.call(move |facade| facade.destroy(request)).await {
+            match backend
+                .call(move |facade| {
+                    let outcome = facade.destroy(request);
+                    if outcome.is_ok() {
+                        // The runner tracks tombstones in memory and never replays on-disk
+                        // terminal records, so releasing right after destroy keeps the state root
+                        // lean during bursts while `release` still guards checkpoints/owners.
+                        let _ignored =
+                            crate::retention::TerminalRecords::release(facade, &release_id);
+                    }
+                    outcome
+                })
+                .await
+            {
                 // A sandbox the state store does not know is already gone, which is what was
                 // asked.
                 Ok((

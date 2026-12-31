@@ -5,7 +5,7 @@
 //! ([`crate::tenant::PLATFORM_TENANT`]), which also answers for every tenant's; see
 //! [`crate::owners`].
 
-use soma::{InstanceId, ManagedFailure, ManagedStateError, SandboxPhase};
+use soma::{InstanceId, MachineListing, ManagedFailure, ManagedStateError, SandboxPhase};
 use soma_hostd::FailureCode;
 
 use crate::{
@@ -13,7 +13,7 @@ use crate::{
     facade::SandboxFacade,
     failure::managed_error,
     http::response::Response,
-    owners::{self, Access, Claim, Resource},
+    owners::{self, Access, Claim, Owners, Resource},
     report::SandboxListReport,
     route::Route,
     tenant::TenantId,
@@ -176,19 +176,24 @@ pub(super) fn unowned_here<F: SandboxFacade + ?Sized>(
 /// Returns the listing's refusal, or a refusal when an owner record cannot be read.
 pub fn ownerless<F: SandboxFacade + ?Sized>(facade: &mut F) -> Result<Vec<InstanceId>, ApiError> {
     let listing = facade.list().map_err(|failure| managed_error(&failure))?;
-    let Some(owners) = facade.owners() else {
+    ownerless_from(facade.owners(), &listing)
+}
+
+pub(super) fn ownerless_from(
+    owners: Option<&Owners>,
+    listing: &MachineListing,
+) -> Result<Vec<InstanceId>, ApiError> {
+    let Some(owners) = owners else {
         return Ok(Vec::new());
     };
     let mut ownerless = Vec::new();
     for entry in listing.entries() {
-        if entry.phase() == SandboxPhase::Terminating {
-            continue;
-        }
         let id = entry.instance_id();
-        if owners
-            .owner(Resource::Sandbox, id.as_str())
-            .map_err(|_| unavailable())?
-            .is_none()
+        if entry.phase() != SandboxPhase::Terminating
+            && owners
+                .owner(Resource::Sandbox, id.as_str())
+                .map_err(|_| unavailable())?
+                .is_none()
         {
             ownerless.push(id.clone());
         }

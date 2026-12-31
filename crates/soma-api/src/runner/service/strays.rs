@@ -92,9 +92,13 @@ fn take_down(facade: &mut dyn SandboxFacade, sandboxes: &Sandboxes, id: &Sandbox
 fn destroy(facade: &mut dyn SandboxFacade, id: &SandboxId) -> Result<(), &'static str> {
     let instance = id.instance_id().ok_or("invalid_instance_id")?;
     let operation = operation_id(None).map_err(|_| "operation_id_rejected")?;
-    match facade.destroy(DestroyMachineRequest::new(operation, instance)) {
+    match facade.destroy(DestroyMachineRequest::new(operation, instance.clone())) {
+        Ok(_) => {
+            let _ignored = crate::retention::TerminalRecords::release(facade, &instance);
+            Ok(())
+        }
         // One the state store does not know is already gone.
-        Ok(_) | Err(ManagedFailure::State(ManagedStateError::MachineNotFound)) => Ok(()),
+        Err(ManagedFailure::State(ManagedStateError::MachineNotFound)) => Ok(()),
         Err(failure) => Err(failure_code(&failure)),
     }
 }

@@ -251,7 +251,8 @@ impl SandboxFacade for Fake {
         &mut self,
         _instance_id: &soma::InstanceId,
     ) -> Result<soma::MachineRelease, ManagedFailure> {
-        unreachable!("the runner never releases records; the record sweep does")
+        self.0.releases.fetch_add(1, Ordering::SeqCst);
+        Ok(soma::MachineRelease::Released)
     }
 
     fn stop(&mut self, _: StopMachineRequest) -> Result<LifecycleOutcome, ManagedFailure> {

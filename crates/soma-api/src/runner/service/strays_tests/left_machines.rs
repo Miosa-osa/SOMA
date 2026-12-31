@@ -118,9 +118,33 @@ async fn a_create_that_failed_leaves_no_machine() {
                 runner.end_strays().await;
                 let destroys = engine.destroys.load(Ordering::SeqCst);
                 assert_eq!(destroys, 1, "{body} {held} {left:?}");
+                assert_eq!(
+                    engine.releases.load(Ordering::SeqCst),
+                    1,
+                    "stray destroy immediately releases its terminal record"
+                );
             }
         }
     }
+}
+
+#[tokio::test]
+async fn destroying_a_runner_sandbox_immediately_releases_its_terminal_record() {
+    let engine = Arc::new(Engine::default());
+    let runner = runner(&engine, r#""*""#, "null");
+    let created = call(&runner, http::Method::POST, "/api/v1/sandboxes", "{}").await;
+    assert_eq!(created.status, 201);
+    let id = body_of(&created)["id"].as_str().expect("id").to_owned();
+    let deleted = call(
+        &runner,
+        http::Method::DELETE,
+        &format!("/api/v1/sandboxes/{id}"),
+        "",
+    )
+    .await;
+    assert_eq!(deleted.status, 200);
+    assert_eq!(engine.destroys.load(Ordering::SeqCst), 1);
+    assert_eq!(engine.releases.load(Ordering::SeqCst), 1);
 }
 
 /// A launch whose rollback finished has nothing to destroy.
