@@ -190,17 +190,17 @@ fn a_sandbox_with_stops_waiting_refuses_the_next_stop_and_can_still_be_destroyed
     assert_eq!(status(&exchange(&address, &stop)), 200);
 }
 
-/// One sandbox may hold four of the eight workers and one tenant six, so a tenant reaches its own
+/// One sandbox may hold four of the eight workers and one tenant five, so a tenant reaches its own
 /// bound across two sandboxes with neither of them full. The refusal is the tenant's alone.
 #[test]
 fn a_tenant_with_its_share_of_requests_waiting_is_refused_and_another_tenant_is_served() {
     const OTHER_INSTANCE: &str = "0123456789abcdef0123456789abcdef";
-    const TENANT_SHARE: usize = 6;
+    const TENANT_SHARE: usize = 5;
     let (release, held) = channel();
     let service = service_with_one_create_place(TENANT_SHARE, held);
     let address = service.address.clone();
 
-    let mut waiting = in_flight(&service, &command_at("acme", FIXTURE_INSTANCE_ID), 4);
+    let mut waiting = in_flight(&service, &command_at("acme", FIXTURE_INSTANCE_ID), 3);
     waiting.extend(in_flight(&service, &command_at("acme", OTHER_INSTANCE), 2));
 
     let refused = exchange(&address, &command_at("acme", OTHER_INSTANCE));

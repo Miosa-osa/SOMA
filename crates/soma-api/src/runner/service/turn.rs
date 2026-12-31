@@ -12,7 +12,7 @@
 //!
 //! A destroy a caller asks for waits for that turn too, for at most
 //! [`crate::local::TERMINATION_TURN_WAIT`], and is counted as the listener counts one: among its
-//! tenant's few places for endings, apart from the work it ends.
+//! tenant's places for destroys, apart from stops and the work it ends.
 //!
 //! A create, a restore and a fork start a machine, and take one of the runner's own places for
 //! creates instead: see [`Runner::starting`]. A create that also runs a command holds a facade

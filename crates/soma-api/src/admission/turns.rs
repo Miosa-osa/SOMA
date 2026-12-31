@@ -15,8 +15,10 @@
 //! [`crate::local::TERMINATION_TURN_WAIT`] each; a suspension first asks the machine's host for
 //! the sandbox's size, which waits behind a command for longer. They are counted apart from the
 //! work they end, and a destroy apart from a stop, so a sandbox with its share of commands waiting
-//! can still be stopped, and one with stops waiting behind a command can still be destroyed. Their
-//! shares are small: nothing is gained by a third stop of one sandbox waiting beside two.
+//! can still be stopped, and one with stops waiting behind a command can still be destroyed. Per
+//! sandbox their shares are small: nothing is gained by a third stop or destroy of one sandbox
+//! waiting beside two. Across a tenant's sandboxes, destroys get a larger share than stops so
+//! burst teardowns reclaim host resources without throttling behind running commands.
 
 use std::{
     collections::HashMap,
@@ -93,7 +95,8 @@ type Place = (TurnUse, String, Option<String>);
 pub struct TurnAdmission {
     per_sandbox: usize,
     per_tenant: usize,
-    endings_per_tenant: usize,
+    stops_per_tenant: usize,
+    destroys_per_tenant: usize,
     window_closers: WindowClosers,
     reapers: WindowClosers,
     in_flight: Arc<Mutex<HashMap<Place, usize>>>,
@@ -107,22 +110,25 @@ impl Default for TurnAdmission {
 
 impl TurnAdmission {
     /// Lets one sandbox hold an eighth of a pool of `workers` facades, or four when that is more,
-    /// and one tenant three quarters of it across its sandboxes.
+    /// and one tenant nine sixteenths of it across its sandboxes.
     ///
     /// One sandbox always leaves a facade to the others, unless the pool has only one. Beside
     /// that, one tenant may have a sixteenth of the pool, and at least one facade, waiting on
-    /// stops and suspensions, and as much again on destroys. So in a pool of sixteen or more one
-    /// tenant always leaves an eighth of it to the others and to the runner's window sweep, whose
-    /// [`WindowClosers`] hold at most a sixteenth of such a pool: a sixteenth is always left to
-    /// the other tenants' requests. The loopback listener's own sweep is not counted here.
+    /// stops and suspensions, and a quarter of the pool, and at least one facade, on destroys
+    /// (destroys free host resources without waiting on commands). So in a pool of sixteen or more
+    /// one tenant always leaves an eighth of it to the others and to the runner's window sweep,
+    /// whose [`WindowClosers`] hold at most a sixteenth of such a pool: a sixteenth is always left
+    /// to the other tenants' requests. The loopback listener's own sweep is not counted here.
     #[must_use]
     pub fn for_workers(workers: usize) -> Self {
+        let reserved = (workers / 16) * 7 + ((workers % 16) * 7) / 16;
         Self {
             per_sandbox: (workers / 8)
                 .max(SANDBOX_FLOOR)
                 .min(workers.saturating_sub(1).max(1)),
-            per_tenant: (workers - workers / 4).max(1),
-            endings_per_tenant: (workers / 16).max(1),
+            per_tenant: (workers - reserved).max(1),
+            stops_per_tenant: (workers / 16).max(1),
+            destroys_per_tenant: (workers / 4).max(1),
             window_closers: WindowClosers::for_workers(workers),
             // Half the sweep's share, so that both still leave the other tenants a facade.
             reapers: WindowClosers::for_workers(workers / 2),
@@ -170,7 +176,8 @@ impl TurnAdmission {
     ) -> Result<TurnPermit, ApiError> {
         let (per_sandbox, per_tenant) = match turn_use {
             TurnUse::Work => (self.per_sandbox, self.per_tenant),
-            TurnUse::Stop | TurnUse::Destroy => (ENDINGS_PER_SANDBOX, self.endings_per_tenant),
+            TurnUse::Stop => (ENDINGS_PER_SANDBOX, self.stops_per_tenant),
+            TurnUse::Destroy => (ENDINGS_PER_SANDBOX, self.destroys_per_tenant),
         };
         let name = tenant.as_str().to_owned();
         let sandbox = (turn_use, name.clone(), Some(place.to_owned()));
@@ -235,31 +242,5 @@ impl Drop for TurnPermit {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{TurnAdmission, WindowClosers};
-
-    /// The window sweep's closes are outside every tenant's share. With a fixed eight of them a
-    /// pool of eight was the sweep's alone, and a pool of sixteen was all held by the sweep and
-    /// one tenant.
-    #[test]
-    fn the_window_sweep_and_one_tenant_leave_a_sixteenth_of_the_pool() {
-        for workers in 1..=1024_usize {
-            let closers = WindowClosers::for_workers(workers);
-            assert!(closers.per_tenant >= 1 && closers.per_tenant <= closers.at_once);
-            assert!(closers.at_once <= (workers / 16).max(1), "{workers}");
-            assert!(closers.at_once <= 8, "{workers}");
-            if workers < 16 {
-                continue;
-            }
-            let turns = TurnAdmission::for_workers(workers);
-            assert_eq!(turns.window_closers(), closers);
-            let held = turns.per_tenant + 2 * turns.endings_per_tenant + closers.at_once;
-            assert!(held <= workers - workers / 16, "{workers}: {held}");
-            let held = held + turns.reapers().at_once;
-            assert!(held < workers || workers < 32, "{workers}: {held}");
-        }
-        let default = TurnAdmission::default().window_closers();
-        assert_eq!((default.at_once, default.per_tenant), (8, 2));
-        assert_eq!(TurnAdmission::default().reapers(), default);
-    }
-}
+#[path = "turns_tests.rs"]
+mod tests;
