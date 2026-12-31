@@ -1,6 +1,6 @@
 //! One tenant's calls against the pool the runner leases from, as the service wires it.
 //!
-//! The pool has eight facades, so one sandbox may hold four of them and one tenant six. Each
+//! The pool has eight facades, so one sandbox may hold four of them and one tenant five. Each
 //! test has one tenant ask for more than its share and then looks at what is left for another.
 
 use std::{
@@ -16,7 +16,7 @@ use super::super::{
 
 const WORKERS: usize = 8;
 const PER_SANDBOX: usize = 4;
-const PER_TENANT: usize = 6;
+const PER_TENANT: usize = 5;
 /// How long a guest call is held, as one waiting behind a long command for its turn is.
 const HELD: Duration = Duration::from_millis(900);
 

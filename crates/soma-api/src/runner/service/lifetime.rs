@@ -80,7 +80,7 @@ impl Runner {
             }
         };
         // A destroy waits for its sandbox's turn on a pooled facade, so it takes one of its
-        // tenant's places for endings first, as the loopback listener counts the same request.
+        // tenant's places for destroys first, as the loopback listener counts the same request.
         // Refused, the sandbox is given back as it was, for the destroy sent again. An id with
         // no instance is refused by the release itself, before any facade.
         let admitted = id

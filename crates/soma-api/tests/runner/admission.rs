@@ -18,8 +18,8 @@ use crate::{
     support::{TOKEN, config, eventually, scratch, snapshot, start_runner_sharing},
 };
 
-/// A pool of sixteen facades leaves one tenant a single place for destroys.
-const WORKERS: usize = 16;
+/// A pool of four facades leaves one tenant a single place for destroys.
+const WORKERS: usize = 4;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_destroy_takes_one_of_its_tenants_places_in_the_admission_the_runner_was_given() {
