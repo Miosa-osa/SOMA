@@ -65,6 +65,8 @@ async fn an_upload_whose_request_is_dropped_leaves_no_sibling_in_the_guest() {
             forwarded: false,
             upgrade: false,
             content_type: Some(content_type.to_owned()),
+            content_encoding: None,
+            accept_encoding: None,
             streamed: Some(streamed),
         };
         let serving = Arc::clone(&runner);

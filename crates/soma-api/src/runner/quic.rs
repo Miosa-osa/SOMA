@@ -232,11 +232,16 @@ async fn serve_h3_request(
             }
         }
     };
-    let content_type = request
-        .headers()
-        .get(http::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
+    let header = |name| {
+        request
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+    };
+    let content_type = header(http::header::CONTENT_TYPE);
+    let content_encoding = header(http::header::CONTENT_ENCODING);
+    let accept_encoding = header(http::header::ACCEPT_ENCODING);
     let response = match read {
         Some(Ok((body, streamed))) => {
             let (parts, ()) = request.into_parts();
@@ -251,6 +256,8 @@ async fn serve_h3_request(
                 // HTTP/3 has no `Upgrade`; a tunnel needs HTTP/1.1.
                 upgrade: false,
                 content_type,
+                content_encoding,
+                accept_encoding,
                 streamed,
             });
             // As on TCP, a request nobody waits for any more is dropped, and what it began that

@@ -122,7 +122,7 @@ pub(super) fn open_for(
 }
 
 /// Connects and waits up to `turn` for the host to listen, with nothing of a call sent yet.
-fn reach(
+pub(super) fn reach(
     caller: Option<&FileCaller>,
     directory: &Path,
     instance: &InstanceId,

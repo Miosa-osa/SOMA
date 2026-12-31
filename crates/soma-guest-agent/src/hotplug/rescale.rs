@@ -1,0 +1,171 @@
+//! Post-hotplug memory scaling for writeback caps and OOM-safe `/tmp` sizing.
+//!
+//! When `virtio-mem` grows or shrinks a running guest, kernel page-cache writeback caps
+//! (`vm.dirty_bytes` / `vm.dirty_background_bytes`) scale proportionally to the new `MemTotal`
+//! (25% / 18.75%, capped at 4 GiB / 3 GiB) so large builds stay buffered in reclaimable page
+//! cache.
+//!
+//! `/tmp` remount safety rule (empirically verified on 16 GiB / 0-swap `G40-v12` boxes):
+//! NEVER remount `/tmp` to `tmpfs size=50%` on `>= 8 GiB` guests without swap, because
+//! un-evictable `tmpfs` pages + zero swap OOM-kill parallel compilers (`tsgo`). Only remount
+//! `/tmp` when `/tmp` is already `tmpfs` AND either swap is present (`size=50%`) OR `MemTotal`
+//! is below `8 GiB` (`size=min(MemTotal/2, 2 GiB)`). When `/tmp` is on `overlay`, skip remount.
+
+use std::{
+    fs,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+use crate::{mounts, tuning};
+
+const MEMINFO_PATH: &str = "/proc/meminfo";
+const MOUNTINFO_PATH: &str = "/proc/self/mountinfo";
+const CHECK_INTERVAL: Duration = Duration::from_millis(250);
+const DELTA_THRESHOLD_BYTES: u64 = 64 * 1024 * 1024;
+const NO_SWAP_TMPFS_CEILING_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+const NO_SWAP_TMPFS_MAX_MIB: u64 = 2048;
+const MIB: u64 = 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct MemorySnapshot {
+    mem_total: u64,
+    swap_total: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum WritebackAction {
+    SetCaps(u64),
+    RestoreDefaults,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum TmpAction {
+    Skip,
+    Remount(String),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct RescalePlan {
+    writeback: WritebackAction,
+    tmp: TmpAction,
+}
+
+struct RescaleState {
+    last_checked: Option<Instant>,
+    last_mem_total: u64,
+}
+
+static STATE: Mutex<RescaleState> = Mutex::new(RescaleState {
+    last_checked: None,
+    last_mem_total: 0,
+});
+
+/// Rate-limited check for `virtio-mem` memory changes; rescales writeback caps and OOM-safe
+/// `/tmp` sizing whenever `MemTotal` shifts by at least 64 MiB.
+pub fn rescale_if_memory_changed() {
+    let now = Instant::now();
+    let Ok(mut state) = STATE.lock() else {
+        return;
+    };
+    if let Some(last) = state.last_checked
+        && now.saturating_duration_since(last) < CHECK_INTERVAL
+    {
+        return;
+    }
+    state.last_checked = Some(now);
+    let Some(snapshot) = read_meminfo(MEMINFO_PATH) else {
+        return;
+    };
+    if snapshot.mem_total.abs_diff(state.last_mem_total) < DELTA_THRESHOLD_BYTES {
+        return;
+    }
+    state.last_mem_total = snapshot.mem_total;
+    drop(state);
+
+    let tmp_is_tmpfs =
+        fs::read_to_string(MOUNTINFO_PATH).is_ok_and(|text| is_tmp_mounted_tmpfs(&text));
+    let plan = plan_rescale(snapshot, tmp_is_tmpfs);
+    apply_plan(&plan);
+}
+
+fn plan_rescale(snapshot: MemorySnapshot, tmp_is_tmpfs: bool) -> RescalePlan {
+    let writeback = if tuning::writeback_applies(snapshot.mem_total) {
+        let nominal = tuning::nominal_ram_bytes(snapshot.mem_total);
+        WritebackAction::SetCaps(tuning::dirty_cap(nominal))
+    } else {
+        WritebackAction::RestoreDefaults
+    };
+    let tmp = if !tmp_is_tmpfs {
+        TmpAction::Skip
+    } else if snapshot.swap_total > 0 {
+        TmpAction::Remount("size=50%,mode=1777".to_owned())
+    } else if snapshot.mem_total < NO_SWAP_TMPFS_CEILING_BYTES {
+        let half_mib = (snapshot.mem_total / 2 / MIB).clamp(64, NO_SWAP_TMPFS_MAX_MIB);
+        TmpAction::Remount(format!("size={half_mib}m,mode=1777"))
+    } else {
+        TmpAction::Skip
+    };
+    RescalePlan { writeback, tmp }
+}
+
+fn apply_plan(plan: &RescalePlan) {
+    match plan.writeback {
+        WritebackAction::SetCaps(cap_bytes) => {
+            let _ = tuning::apply_hotplug_caps(cap_bytes);
+        }
+        WritebackAction::RestoreDefaults => {
+            let _ = tuning::restore_hotplug_defaults();
+        }
+    }
+    if let TmpAction::Remount(options) = &plan.tmp {
+        let _ = mounts::remount("/tmp", libc::MS_NOSUID | libc::MS_NODEV, options);
+    }
+}
+
+fn read_meminfo(path: &str) -> Option<MemorySnapshot> {
+    parse_meminfo(&fs::read_to_string(path).ok()?)
+}
+
+fn parse_meminfo(text: &str) -> Option<MemorySnapshot> {
+    let mut mem_total = None;
+    let mut swap_total = 0_u64;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            mem_total = parse_kib(rest);
+        } else if let Some(rest) = line.strip_prefix("SwapTotal:")
+            && let Some(bytes) = parse_kib(rest)
+        {
+            swap_total = bytes;
+        }
+    }
+    Some(MemorySnapshot {
+        mem_total: mem_total?,
+        swap_total,
+    })
+}
+
+fn parse_kib(rest: &str) -> Option<u64> {
+    rest.split_whitespace()
+        .next()?
+        .parse::<u64>()
+        .ok()?
+        .checked_mul(1024)
+}
+
+/// Returns `true` when the active (last) mount on `/tmp` in `/proc/self/mountinfo` is `tmpfs`.
+fn is_tmp_mounted_tmpfs(mountinfo: &str) -> bool {
+    let mut active_fstype: Option<&str> = None;
+    for line in mountinfo.lines() {
+        let Some((before, after)) = line.split_once(" - ") else {
+            continue;
+        };
+        if before.split(' ').nth(4) == Some("/tmp") {
+            active_fstype = after.split(' ').next();
+        }
+    }
+    active_fstype == Some("tmpfs")
+}
+
+#[cfg(test)]
+mod tests;

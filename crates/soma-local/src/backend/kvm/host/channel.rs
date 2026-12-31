@@ -6,20 +6,25 @@
 
 use std::{
     fs::{self, File},
-    io::{self, BufRead, BufReader, ErrorKind, Read, Write},
+    io::{BufRead, BufReader, ErrorKind, Read as _, Write},
     os::unix::{
         fs::{MetadataExt as _, PermissionsExt as _},
         net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard, PoisonError},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use serde::{Serialize, de::DeserializeOwned};
 use soma::InstanceId;
 
-use super::{HostFailure, transport, wire::MAX_LINE_BYTES};
+use super::{
+    HostFailure,
+    deadline_io::{DeadlineReader, DeadlineWriter},
+    transport,
+    wire::MAX_LINE_BYTES,
+};
 
 /// Only the owning user may address a machine host.
 const PRIVATE: u32 = 0o700;
@@ -44,10 +49,8 @@ pub(super) const ANSWER_STALL: Duration = if cfg!(test) {
     Duration::from_secs(150)
 };
 
-/// The most bytes given to the kernel at once by a write that has a deadline.
-///
-/// A socket's send timeout starts again for each buffer the kernel fills, and this fits in one.
-const WRITE_STEP: usize = 16 * 1024;
+/// Read buffer size for line-framed requests and answers (64 KiB vs std's 8 KiB default).
+const LINE_READ_BUFFER: usize = 64 * 1024;
 
 pub(super) fn socket_path(directory: &Path, instance: &InstanceId) -> PathBuf {
     directory.join(format!("{}.sock", instance.as_str()))
@@ -223,30 +226,13 @@ pub(super) fn answer(stream: &UnixStream, value: &impl Serialize) -> Result<(), 
 /// Writes one line to a caller that has to take all of it `within`.
 ///
 /// A write timeout alone bounds each wait, so a caller that reads a byte now and then would hold
-/// whoever answers it for as long as it liked. Here every write is given what is left.
+/// whoever answers it for as long as it liked. Here every write shares one absolute deadline.
 pub(super) fn answer_within(
     stream: &UnixStream,
     value: &impl Serialize,
     within: Duration,
 ) -> Result<(), ()> {
-    struct Until<'a>(&'a UnixStream, Instant);
-
-    impl Write for Until<'_> {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            let left = self.1.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err(ErrorKind::TimedOut.into());
-            }
-            self.0.set_write_timeout(Some(left))?;
-            self.0.write(&bytes[..bytes.len().min(WRITE_STEP)])
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    write_line(&mut Until(stream, Instant::now() + within), value)
+    write_line(&mut DeadlineWriter::new(stream, within), value)
 }
 
 /// Reads one bounded line, returning nothing when the peer is gone or the line is inadmissible.
@@ -268,27 +254,14 @@ fn read_line_of<T: DeserializeOwned>(reader: &mut impl BufRead, most: u64) -> Op
 /// bytes and all of it within `within`.
 ///
 /// A read timeout alone bounds each read, so a caller that sends a byte now and then would hold
-/// whoever listens to it for as long as it liked. Here every read is given what is left.
+/// whoever listens to it for as long as it liked. Here every read shares one absolute deadline.
 pub(super) fn hear<T: DeserializeOwned>(
     stream: &UnixStream,
     within: Duration,
     most: u64,
 ) -> Option<T> {
-    struct Until<'a>(&'a UnixStream, Instant);
-
-    impl Read for Until<'_> {
-        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-            let left = self.1.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err(ErrorKind::TimedOut.into());
-            }
-            self.0.set_read_timeout(Some(left))?;
-            self.0.read(bytes)
-        }
-    }
-
     let heard = read_line_of(
-        &mut BufReader::new(Until(stream, Instant::now() + within)),
+        &mut BufReader::with_capacity(LINE_READ_BUFFER, DeadlineReader::new(stream, within)),
         most,
     );
     // What was left for the last read is not a limit for whoever reads the stream next.

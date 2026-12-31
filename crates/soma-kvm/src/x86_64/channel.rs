@@ -119,8 +119,10 @@ impl ControlChannel {
             let count = endpoint.read(&mut buf[filled..]);
             if count > 0 {
                 filled += count;
-                // Consumed bytes free host credit; the device thread sends the update.
-                self.kick();
+                // Only wake the device thread once coalesced credit reaches the update threshold.
+                if endpoint.credit_update_due() {
+                    self.kick();
+                }
             }
             if filled == buf.len() {
                 return Ok(Some(()));

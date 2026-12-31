@@ -130,7 +130,11 @@ async fn owner() -> (Peers, Arc<Produced>) {
         "runners": {"a": {"address": address.to_string(), "server_name": "localhost"}},
     }))
     .expect("peers");
-    (Peers::new(&config, &shown).expect("peers"), produced)
+    let mut peers = Peers::new(&config, &shown).expect("peers");
+    // Use a 64 KiB stream window here so the 1-byte `/bytes` frame test runs in milliseconds
+    // while production keeps the 4 MiB stream window verified below.
+    peers.window_override = Some((64 * 1024, 32 * 1024 * 1024));
+    (peers, produced)
 }
 
 async fn ask(peers: &Peers, path: &str) -> RunnerResponse {
@@ -144,6 +148,8 @@ async fn ask(peers: &Peers, path: &str) -> RunnerResponse {
         forwarded: false,
         upgrade: false,
         content_type: None,
+        content_encoding: None,
+        accept_encoding: None,
         streamed: None,
     };
     match peers.forward('a', &request, Stream::alone()).await {
@@ -197,7 +203,10 @@ async fn answers_nobody_reads_neither_starve_nor_cut_the_others() {
     read_on(&mut ask(&peers, "/short").await, 1).await;
     // Nor is an unread answer itself cut, in frames of any size: what was in flight arrives, and
     // more after it.
-    let window = usize::try_from(PEER_STREAM_WINDOW_BYTES).expect("a window");
+    // Production peer links use a 4 MiB stream window; this test overrides to 64 KiB so
+    // draining two full windows of 1-byte frames completes quickly.
+    assert_eq!(PEER_STREAM_WINDOW_BYTES, 4 * 1024 * 1024);
+    let window = 64 * 1024;
     read_on(unread.last_mut().expect("the one of bytes"), 2 * window).await;
     assert_eq!(produced.open.load(Ordering::SeqCst), 130, "none had ended");
 }

@@ -78,6 +78,7 @@ impl<I: HostControlIo> RepairedHostControl<I> {
             | GuestMessage::FileOutcome { .. }
             | GuestMessage::WorkspaceOutcome { .. }
             | GuestMessage::HoldOutcome { .. }
+            | GuestMessage::BulkCipherAck { .. }
             | GuestMessage::PtyOutcome { .. } => Err(self
                 .channel
                 .fail(ControlStage::ExtraVolume, ControlFailureClass::Lifecycle)),

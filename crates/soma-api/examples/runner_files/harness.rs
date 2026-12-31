@@ -118,6 +118,8 @@ pub(super) fn request(method: http::Method, target: &str, body: &str) -> RunnerR
         forwarded: false,
         upgrade: false,
         content_type: None,
+        content_encoding: None,
+        accept_encoding: None,
         streamed: None,
     }
 }

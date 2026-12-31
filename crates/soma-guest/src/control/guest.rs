@@ -38,7 +38,16 @@ impl<I: ControlIo> GuestControl<I> {
         })
     }
 
+    /// Whether this session has upgraded to AES-256-GCM 512 KiB bulk framing.
+    #[must_use]
+    pub const fn is_bulk_cipher(&self) -> bool {
+        self.channel.is_bulk()
+    }
+
     /// Receives one lifecycle-valid request before the caller's absolute idle deadline.
+    ///
+    /// Handles in-band `HostMessage::BulkCipher` upgrades transparently when idle so the caller
+    /// loop only observes workload requests.
     ///
     /// # Errors
     ///
@@ -47,7 +56,7 @@ impl<I: ControlIo> GuestControl<I> {
         let Self {
             mut channel,
             state,
-            operations,
+            mut operations,
         } = self;
         if !matches!(
             state,
@@ -55,39 +64,58 @@ impl<I: ControlIo> GuestControl<I> {
         ) {
             return Err(channel.fail(active_stage(&state), ControlFailureClass::Lifecycle));
         }
-        let request = match channel.receive_host(deadline) {
-            Ok(request) => request,
-            Err(failure) => {
-                return Err(channel_failure(
-                    &mut channel,
-                    receive_stage(&state),
-                    failure,
-                ));
+        loop {
+            let request = match channel.receive_host(deadline) {
+                Ok(request) => request,
+                Err(failure) => {
+                    return Err(channel_failure(
+                        &mut channel,
+                        receive_stage(&state),
+                        failure,
+                    ));
+                }
+            };
+            match (&state, request) {
+                (GuestState::AwaitPrepare(expected), HostMessage::Prepare { operation })
+                    if operation == *expected =>
+                {
+                    return Ok((
+                        Self {
+                            channel,
+                            state: GuestState::PrepareReporting(operation),
+                            operations,
+                        },
+                        GuestRequest::Prepare { operation },
+                    ));
+                }
+                (GuestState::AwaitPrepare(_), HostMessage::Prepare { .. }) => {
+                    return Err(channel.fail(ControlStage::Repair, ControlFailureClass::Protocol));
+                }
+                // Every other message is one this state cannot serve, whether it names repair
+                // work that is already done or ordinary work that repair has not admitted yet.
+                (GuestState::AwaitPrepare(_), _) => {
+                    return Err(channel.fail(ControlStage::Repair, ControlFailureClass::Lifecycle));
+                }
+                (GuestState::RepairedIdle, HostMessage::BulkCipher { operation, key }) => {
+                    if channel.is_bulk() || !operations.reserve(operation) {
+                        return Err(
+                            channel.fail(ControlStage::File, ControlFailureClass::Lifecycle)
+                        );
+                    }
+                    if let Err(failure) =
+                        channel.send_guest(&GuestMessage::bulk_cipher_ack(operation), deadline)
+                    {
+                        return Err(channel_failure(&mut channel, ControlStage::File, failure));
+                    }
+                    if let Err(failure) = channel.activate_bulk(&key) {
+                        return Err(channel_failure(&mut channel, ControlStage::File, failure));
+                    }
+                }
+                (GuestState::RepairedIdle, request) => {
+                    return guest_idle::accept(channel, operations, request);
+                }
+                _ => unreachable!("active states return before receiving"),
             }
-        };
-        match (state, request) {
-            (GuestState::AwaitPrepare(expected), HostMessage::Prepare { operation })
-                if operation == expected =>
-            {
-                Ok((
-                    Self {
-                        channel,
-                        state: GuestState::PrepareReporting(operation),
-                        operations,
-                    },
-                    GuestRequest::Prepare { operation },
-                ))
-            }
-            (GuestState::AwaitPrepare(_), HostMessage::Prepare { .. }) => {
-                Err(channel.fail(ControlStage::Repair, ControlFailureClass::Protocol))
-            }
-            // Every other message is one this state cannot serve, whether it names repair
-            // work that is already done or ordinary work that repair has not admitted yet.
-            (GuestState::AwaitPrepare(_), _) => {
-                Err(channel.fail(ControlStage::Repair, ControlFailureClass::Lifecycle))
-            }
-            (GuestState::RepairedIdle, request) => guest_idle::accept(channel, operations, request),
-            _ => unreachable!("active states return before receiving"),
         }
     }
 

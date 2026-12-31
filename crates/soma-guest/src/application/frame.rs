@@ -1,6 +1,8 @@
-use crate::{Error, MAX_RECORD_PAYLOAD};
+use crate::{Error, MAX_RECORD_PAYLOAD, record::bulk::MAX_BULK_RECORD_PAYLOAD};
 
 use super::{HEADER_SIZE, OperationId};
+
+const BULK_HEADER_SIZE: usize = HEADER_SIZE + 2;
 
 const MAGIC: &[u8; 4] = b"SOMA";
 const VERSION: u16 = crate::APPLICATION_PROTOCOL_VERSION;
@@ -17,6 +19,7 @@ pub(super) enum Kind {
     Workspace = 7,
     Hold = 8,
     ExtraVolume = 9,
+    BulkCipher = 10,
     RepairComplete = 129,
     Stdout = 130,
     Stderr = 131,
@@ -28,6 +31,7 @@ pub(super) enum Kind {
     WorkspaceOutcome = 137,
     HoldOutcome = 138,
     ExtraVolumeOutcome = 139,
+    BulkCipherAck = 140,
 }
 
 impl Kind {
@@ -42,6 +46,7 @@ impl Kind {
             7 => Ok(Self::Workspace),
             8 => Ok(Self::Hold),
             9 => Ok(Self::ExtraVolume),
+            10 => Ok(Self::BulkCipher),
             129 => Ok(Self::RepairComplete),
             130 => Ok(Self::Stdout),
             131 => Ok(Self::Stderr),
@@ -53,11 +58,13 @@ impl Kind {
             137 => Ok(Self::WorkspaceOutcome),
             138 => Ok(Self::HoldOutcome),
             139 => Ok(Self::ExtraVolumeOutcome),
+            140 => Ok(Self::BulkCipherAck),
             _ => Err(Error::ApplicationMessageRejected),
         }
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct DecodedFrame<'a> {
     pub(super) kind: Kind,
     pub(super) operation: OperationId,
@@ -99,6 +106,55 @@ pub(super) fn decode(encoded: &[u8]) -> Result<DecodedFrame<'_>, Error> {
     let operation =
         OperationId::new(reader.array()?).map_err(|_| Error::ApplicationMessageRejected)?;
     let body_length = usize::from(reader.u16()?);
+    let body = reader.take(body_length)?;
+    reader.finish()?;
+    Ok(DecodedFrame {
+        kind,
+        operation,
+        body,
+    })
+}
+
+pub(super) fn encode_bulk(
+    kind: Kind,
+    operation: OperationId,
+    body: &[u8],
+) -> Result<Vec<u8>, Error> {
+    if BULK_HEADER_SIZE
+        .checked_add(body.len())
+        .is_none_or(|size| size > MAX_BULK_RECORD_PAYLOAD)
+    {
+        return Err(Error::ApplicationMessageTooLarge);
+    }
+    let body_length = u32::try_from(body.len()).map_err(|_| Error::ApplicationMessageTooLarge)?;
+    let mut encoded = Vec::with_capacity(BULK_HEADER_SIZE + body.len());
+    encoded.extend_from_slice(MAGIC);
+    encoded.extend_from_slice(&VERSION.to_be_bytes());
+    encoded.push(kind as u8);
+    encoded.push(0);
+    encoded.extend_from_slice(&0_u16.to_be_bytes());
+    encoded.extend_from_slice(&operation.to_bytes());
+    encoded.extend_from_slice(&body_length.to_be_bytes());
+    encoded.extend_from_slice(body);
+    Ok(encoded)
+}
+
+pub(super) fn decode_bulk(encoded: &[u8]) -> Result<DecodedFrame<'_>, Error> {
+    if encoded.len() < BULK_HEADER_SIZE || encoded.len() > MAX_BULK_RECORD_PAYLOAD {
+        return Err(Error::ApplicationMessageRejected);
+    }
+    let mut reader = Reader::new(encoded);
+    if reader.take(4)? != MAGIC || reader.u16()? != VERSION {
+        return Err(Error::ApplicationMessageRejected);
+    }
+    let kind = Kind::parse(reader.u8()?)?;
+    if reader.u8()? != 0 || reader.u16()? != 0 {
+        return Err(Error::ApplicationMessageRejected);
+    }
+    let operation =
+        OperationId::new(reader.array()?).map_err(|_| Error::ApplicationMessageRejected)?;
+    let body_length =
+        usize::try_from(reader.u32()?).map_err(|_| Error::ApplicationMessageRejected)?;
     let body = reader.take(body_length)?;
     reader.finish()?;
     Ok(DecodedFrame {
@@ -159,6 +215,14 @@ impl<'a> Reader<'a> {
 
     pub(super) fn field(&mut self, maximum: usize) -> Result<&'a [u8], Error> {
         let length = usize::from(self.u16()?);
+        if length > maximum {
+            return Err(Error::ApplicationMessageRejected);
+        }
+        self.take(length)
+    }
+
+    pub(super) fn bulk_field(&mut self, maximum: usize) -> Result<&'a [u8], Error> {
+        let length = usize::try_from(self.u32()?).map_err(|_| Error::ApplicationMessageRejected)?;
         if length > maximum {
             return Err(Error::ApplicationMessageRejected);
         }

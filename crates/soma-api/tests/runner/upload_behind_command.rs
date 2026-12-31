@@ -189,9 +189,12 @@ async fn many_waiting_uploads_of_one_tenant_are_read_no_further_than_its_share()
         }
         before = now;
     }
-    // Beside the share, each has its flow control window and what its client has buffered to send,
-    // and four pieces of 256 KiB in the runner.
-    let most = 64 * MIB + UPLOADS * 7 * MIB;
+    // Beside the share, each has its HTTP/2 stream flow-control window, what its client has
+    // buffered to send, and buffered pieces in the runner.
+    let stream_window =
+        usize::try_from(soma_api::runner::limits::HTTP2_INITIAL_STREAM_WINDOW_BYTES)
+            .expect("window fits usize");
+    let most = 64 * MIB + UPLOADS * (stream_window + 3 * MIB);
     assert!(before <= most, "{} MiB were read", before / MIB);
 
     *engine.busy_from.lock().expect("busy") = None;

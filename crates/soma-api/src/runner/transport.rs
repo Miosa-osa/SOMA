@@ -120,9 +120,8 @@ where
         // Written from the one buffer that `max_buf_size` bounds, not from a list of answers.
         .writev(false)
         .max_buf_size(MAX_HTTP1_BUFFER_BYTES);
-    // Explicit 4 MiB / 8 MiB initial windows instead of hyper's `adaptive_window(true)`
-    // because hyper resets initial windows to 64 KiB when adaptive mode is enabled, which stalls
-    // short and first-RTT WAN uploads at 64 KiB / RTT.
+    // Explicit 16 MiB / 32 MiB initial windows instead of hyper's `adaptive_window(true)`, which
+    // resets initial windows to 64 KiB and stalls first-RTT WAN uploads.
     builder
         .http2()
         .timer(TokioTimer::new())
@@ -201,7 +200,7 @@ async fn respond(
             }
         }
     };
-    let content_type = header_text(&parts.headers, http::header::CONTENT_TYPE).map(str::to_owned);
+    let header = |name| header_text(&parts.headers, name).map(str::to_owned);
     let mut response = runner
         .handle(RunnerRequest {
             method: parts.method,
@@ -212,7 +211,9 @@ async fn respond(
             received,
             forwarded,
             upgrade,
-            content_type,
+            content_type: header(http::header::CONTENT_TYPE),
+            content_encoding: header(http::header::CONTENT_ENCODING),
+            accept_encoding: header(http::header::ACCEPT_ENCODING),
             streamed,
         })
         .await;

@@ -53,30 +53,32 @@ pub const MAX_CLIENT_STREAMS_PER_CONNECTION: u32 = 16;
 /// Request streams of one HTTP/3 connection that may end without a request on them. `h3` 0.0.8
 /// remembers the number of each until the connection closes, so past this it takes no more.
 pub const MAX_STREAMS_WITHOUT_A_REQUEST: usize = 1024;
-/// Initial HTTP/2 per-stream flow-control window (4 MiB) so WAN uploads saturate from RTT 1.
-pub const HTTP2_INITIAL_STREAM_WINDOW_BYTES: u32 = 4 * 1024 * 1024;
-/// Initial HTTP/2 connection-level flow-control window (8 MiB).
-pub const HTTP2_INITIAL_CONNECTION_WINDOW_BYTES: u32 = 8 * 1024 * 1024;
+/// Initial HTTP/2 per-stream flow-control window (16 MiB) so high-BDP WAN transfers saturate
+/// beyond 500 MiB/s without stalling on `WINDOW_UPDATE` round trips.
+pub const HTTP2_INITIAL_STREAM_WINDOW_BYTES: u32 = 16 * 1024 * 1024;
+/// Initial HTTP/2 connection-level flow-control window (32 MiB).
+pub const HTTP2_INITIAL_CONNECTION_WINDOW_BYTES: u32 = 32 * 1024 * 1024;
 /// Largest HTTP/2 DATA frame payload accepted or sent (256 KiB vs 16 KiB RFC default).
 pub const HTTP2_MAX_FRAME_BYTES: u32 = 256 * 1024;
-/// Maximum HTTP/2 per-stream send buffer (4 MiB, matching one full filesystem transfer chunk).
-pub const HTTP2_MAX_SEND_BUF_BYTES: usize = 4 * 1024 * 1024;
-/// What one answer forwarded by a peer may have in flight on its private link (64 KiB).
-pub const PEER_STREAM_WINDOW_BYTES: u32 = 64 * 1024;
-/// The connection window of that link (32 MiB). It bounds nothing here, because a link carries one
-/// call: `h2` takes half of it as the budget it charges `256 - length` of every unread DATA frame
-/// under 256 bytes to, and closes the link when that runs out. An unread answer costs the most in
-/// frames of one byte, which is what a slow reader's window updates can cut small events down to.
-pub const PEER_CONNECTION_WINDOW_BYTES: u32 = 32 * 1024 * 1024;
-// 64 Ki frames of one byte cost 65,536 * 255 = 16,711,680 of 16,777,216.
+/// Maximum HTTP/2 per-stream send buffer (8 MiB, matching two full filesystem transfer chunks).
+pub const HTTP2_MAX_SEND_BUF_BYTES: usize = 8 * 1024 * 1024;
+/// What one answer forwarded by a peer may have in flight on its private link (4 MiB).
+pub const PEER_STREAM_WINDOW_BYTES: u32 = 4 * 1024 * 1024;
+/// The connection window of that link (2 GiB - 1, RFC 7540 maximum). It bounds nothing here,
+/// because a link carries one call: `h2` takes half of it as the budget it charges `256 - length`
+/// of every unread DATA frame under 256 bytes to, and closes the link when that runs out. An
+/// unread answer costs the most in frames of one byte, which is what a slow reader's window
+/// updates can cut small events down to.
+pub const PEER_CONNECTION_WINDOW_BYTES: u32 = (1 << 31) - 1;
+// 4 Mi frames of one byte cost 4,194,304 * 255 = 1,069,547,520 of 1,073,741,823.
 const _: () = assert!(PEER_CONNECTION_WINDOW_BYTES / 2 >= PEER_STREAM_WINDOW_BYTES * 255);
 /// Calls one peer is sent at once, each on a link of its own; a further one waits.
 /// A link is a descriptor at each end, which the runner's descriptor limit has to allow for.
 pub const PEER_CALLS: usize = 512;
-/// QUIC per-stream receive window (4 MiB) for HTTP/3 uploads.
-pub const QUIC_STREAM_WINDOW_BYTES: u32 = 4 * 1024 * 1024;
-/// QUIC connection-level receive and send window (8 MiB) for HTTP/3 transfers.
-pub const QUIC_CONNECTION_WINDOW_BYTES: u32 = 8 * 1024 * 1024;
+/// QUIC per-stream receive window (16 MiB) for HTTP/3 uploads.
+pub const QUIC_STREAM_WINDOW_BYTES: u32 = 16 * 1024 * 1024;
+/// QUIC connection-level receive and send window (32 MiB) for HTTP/3 transfers.
+pub const QUIC_CONNECTION_WINDOW_BYTES: u32 = 32 * 1024 * 1024;
 /// That receive window until a request on the connection has shown an admitted key (256 KiB). It
 /// covers what nothing reads: the two QPACK streams `h3` 0.0.8 only stores, and bytes sent behind
 /// a gap on any stream.

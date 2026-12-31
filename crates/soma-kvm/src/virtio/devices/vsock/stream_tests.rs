@@ -84,11 +84,10 @@ fn a_stream_and_the_control_connection_carry_bytes_without_meeting() {
     guest.post_rx(4096);
     guest.post_rx(4096);
     let packets = guest.recv();
-    // The control connection read bytes too, so its credit update goes out ahead of the stream.
-    assert_eq!(packets.len(), 2, "{packets:?}");
-    assert_eq!(packets[0].0.src_port, SOMA_CONTROL_PORT);
-    assert_eq!(packets[0].0.op, VSOCK_OP_CREDIT_UPDATE);
-    let (header, payload) = &packets[1];
+    // Control read only 3 bytes (below CREDIT_UPDATE_THRESHOLD), so its credit update is
+    // coalesced and only the stream's RW packet goes out.
+    assert_eq!(packets.len(), 1, "{packets:?}");
+    let (header, payload) = &packets[0];
     assert_eq!(header.op, VSOCK_OP_RW);
     assert_eq!(
         (header.src_port, header.dst_port),

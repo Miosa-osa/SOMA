@@ -32,6 +32,10 @@ pub struct RunnerRequest {
     pub upgrade: bool,
     /// The `Content-Type` header, which an upload's multipart boundary is read from.
     pub content_type: Option<String>,
+    /// The `Content-Encoding` header, used for `zstd` request body decompression on file uploads.
+    pub content_encoding: Option<String>,
+    /// The `Accept-Encoding` header, used for optional `zstd` response compression on downloads.
+    pub accept_encoding: Option<String>,
     /// The body, handed on as it arrives, for the one route that streams it; `body` is then
     /// empty.
     pub streamed: Option<StreamedBody>,

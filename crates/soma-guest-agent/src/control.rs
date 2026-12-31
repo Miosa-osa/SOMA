@@ -5,28 +5,29 @@
 //! with absolute deadlines mapped onto socket timeouts.
 //! The same adapter works over any stream with timeouts, so tests use a Unix socket pair.
 
-#![allow(unsafe_code)]
-
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
-use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use soma_guest::ControlIo;
 
-use crate::timings::{self, Step};
-use crate::{hold, pid1};
+use crate::pid1;
+use crate::timings;
 
 pub use soma_guest::CONTROL_VSOCK_PORT;
+pub use vsock::connect_vsock;
+use vsock::{errno_of, last_errno};
 
 mod cid;
+mod vsock;
 
-use cid::await_local_cid;
 #[cfg(test)]
 use cid::{CID_POLL, FIRST_CID_POLL, await_cid_with, cid_polls};
 
-const MIN_TIMEOUT: Duration = Duration::from_millis(1);
+pub(super) const MIN_TIMEOUT: Duration = Duration::from_millis(1);
+/// Tight budget threshold below which socket timeouts are always refreshed verbatim.
+const SHORT_TIMEOUT_FLOOR: Duration = Duration::from_millis(200);
 /// Longest one read waits for the peer before the idle work runs and the read is taken again.
 ///
 /// It is what an idle guest pays for not being asleep for good: one wake-up per slice.
@@ -79,11 +80,16 @@ impl DeadlineStream for UnixStream {
 }
 
 /// `ControlIo` adapter that turns absolute deadlines into bounded stream operations.
+///
+/// Caches the active socket read/write timeouts so high-throughput chunked transfers do not
+/// issue a `setsockopt` syscall on every read or write iteration.
 #[derive(Debug)]
 pub struct StreamIo<S: DeadlineStream> {
     stream: S,
     poisoned: bool,
     idle: fn(),
+    last_read_timeout: Option<Duration>,
+    last_write_timeout: Option<Duration>,
 }
 
 impl<S: DeadlineStream> StreamIo<S> {
@@ -93,6 +99,8 @@ impl<S: DeadlineStream> StreamIo<S> {
             stream,
             poisoned: false,
             idle: || {},
+            last_read_timeout: None,
+            last_write_timeout: None,
         }
     }
 
@@ -116,6 +124,39 @@ impl<S: DeadlineStream> StreamIo<S> {
         }
         Ok(remaining.max(MIN_TIMEOUT))
     }
+
+    fn ensure_read_timeout(&mut self, want: Duration) -> Result<(), IoFault> {
+        if needs_timeout_update(self.last_read_timeout, want) {
+            self.stream
+                .set_read_timeout(want)
+                .map_err(|_| IoFault::Io)?;
+            self.last_read_timeout = Some(want);
+        }
+        Ok(())
+    }
+
+    fn ensure_write_timeout(&mut self, want: Duration) -> Result<(), IoFault> {
+        if needs_timeout_update(self.last_write_timeout, want) {
+            self.stream
+                .set_write_timeout(want)
+                .map_err(|_| IoFault::Io)?;
+            self.last_write_timeout = Some(want);
+        }
+        Ok(())
+    }
+}
+
+fn needs_timeout_update(current: Option<Duration>, want: Duration) -> bool {
+    let Some(prev) = current else {
+        return true;
+    };
+    if prev == want {
+        return false;
+    }
+    if want < SHORT_TIMEOUT_FLOOR || prev < SHORT_TIMEOUT_FLOOR {
+        return true;
+    }
+    prev.abs_diff(want) > want / 4
 }
 
 impl<S: DeadlineStream> ControlIo for StreamIo<S> {
@@ -140,12 +181,8 @@ impl<S: DeadlineStream> StreamIo<S> {
     fn fill(&mut self, bytes: &mut [u8], deadline: Instant) -> Result<(), IoFault> {
         let mut filled = 0;
         while filled < bytes.len() {
-            // The deadline is checked here on every pass, so a wait taken in slices still ends
-            // at it.
             let remaining = self.remaining(deadline)?;
-            self.stream
-                .set_read_timeout(remaining.min(IDLE_SLICE))
-                .map_err(|_| IoFault::Io)?;
+            self.ensure_read_timeout(remaining.min(IDLE_SLICE))?;
             match self.stream.read(&mut bytes[filled..]) {
                 Ok(0) => return Err(IoFault::Io),
                 Ok(count) => filled += count,
@@ -162,9 +199,7 @@ impl<S: DeadlineStream> StreamIo<S> {
         let mut written = 0;
         while written < bytes.len() {
             let remaining = self.remaining(deadline)?;
-            self.stream
-                .set_write_timeout(remaining)
-                .map_err(|_| IoFault::Io)?;
+            self.ensure_write_timeout(remaining)?;
             match self.stream.write(&bytes[written..]) {
                 Ok(0) => return Err(IoFault::Io),
                 Ok(count) => written += count,
@@ -182,70 +217,6 @@ fn is_timeout(error: &io::Error) -> bool {
         error.kind(),
         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
     )
-}
-
-/// Verifies the assigned CID and connects to the host control endpoint before the deadline.
-///
-/// # Errors
-///
-/// Returns a redacted device, socket, or connection failure.
-pub fn connect_vsock(
-    expected_cid: u32,
-    deadline: Instant,
-) -> Result<StreamIo<UnixStream>, TransportError> {
-    timings::measure(Step::CidWait, || await_local_cid(expected_cid, deadline))?;
-    let opened = Instant::now();
-    // SAFETY: `socket` has no memory preconditions; the descriptor is checked before use.
-    let fd = unsafe { libc::socket(libc::AF_VSOCK, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
-    if fd < 0 {
-        return Err(TransportError::Socket(last_errno()));
-    }
-    // SAFETY: `fd` is a fresh descriptor owned by nothing else.
-    let owned = unsafe { OwnedFd::from_raw_fd(fd) };
-    let family = libc::sa_family_t::try_from(libc::AF_VSOCK)
-        .map_err(|_| TransportError::Socket(libc::EINVAL))?;
-    let address = libc::sockaddr_vm {
-        svm_family: family,
-        svm_reserved1: 0,
-        svm_port: CONTROL_VSOCK_PORT,
-        svm_cid: libc::VMADDR_CID_HOST,
-        svm_zero: [0; 4],
-    };
-    let length = libc::socklen_t::try_from(std::mem::size_of::<libc::sockaddr_vm>())
-        .map_err(|_| TransportError::Socket(libc::EINVAL))?;
-    let timeout = deadline
-        .saturating_duration_since(Instant::now())
-        .max(MIN_TIMEOUT);
-    let stream = UnixStream::from(owned);
-    stream
-        .set_write_timeout(Some(timeout))
-        .map_err(|error| TransportError::Socket(errno_of(&error)))?;
-    // SAFETY: `connect` reads exactly `length` bytes from the valid `sockaddr_vm` local.
-    let connected = unsafe {
-        libc::connect(
-            stream.as_raw_fd(),
-            (&raw const address).cast::<libc::sockaddr>(),
-            length,
-        )
-    };
-    if connected != 0 {
-        return Err(TransportError::Connect(last_errno()));
-    }
-    timings::record(Step::VsockConnect, opened.elapsed());
-    // Waiting for the next request is where an idle guest sits, so it is also where an orphan
-    // that exits between commands is collected (SOMA#214).
-    Ok(StreamIo::new(stream).while_idle(|| {
-        pid1::reap_due();
-        hold::release_overdue();
-    }))
-}
-
-fn errno_of(error: &io::Error) -> i32 {
-    error.raw_os_error().unwrap_or(0)
-}
-
-fn last_errno() -> i32 {
-    errno_of(&io::Error::last_os_error())
 }
 
 #[cfg(test)]

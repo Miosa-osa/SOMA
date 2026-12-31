@@ -12,6 +12,7 @@
 
 pub(crate) mod answer;
 pub(crate) mod call;
+pub(crate) mod compression;
 mod disposition;
 pub(crate) mod error;
 pub(crate) mod guest;

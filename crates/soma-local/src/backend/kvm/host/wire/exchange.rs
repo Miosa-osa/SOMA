@@ -57,6 +57,17 @@ pub(in crate::backend::kvm::host) enum Call {
         instance_id: InstanceId,
         operation: FileOperation,
     },
+    /// Upgrade this connection into a persistent binary-framed filesystem stream.
+    ///
+    /// The host answers with one line (`file_streamed`) and then serves binary `FileOperation`
+    /// frames directly on the same socket until the client disconnects, the stream idles, or
+    /// another caller connects to the host listener (at which point the host writes a single
+    /// yield byte before closing so the client knows no request was read).
+    /// A host built before this call refuses the unknown variant and drops the socket cleanly,
+    /// letting the client fall back to legacy `Call::File`.
+    FileStream {
+        instance_id: InstanceId,
+    },
     /// Perform one bounded terminal operation inside the machine this host holds.
     ///
     /// The portable operation crosses as itself for the reason the filesystem one does: the host
@@ -204,6 +215,8 @@ pub(in crate::backend::kvm::host) enum Answer {
     FileAnswered {
         answer: FileAnswer,
     },
+    /// The connection now carries binary-framed filesystem exchanges.
+    FileStreamed,
     PtyAnswered {
         answer: PtyAnswer,
     },

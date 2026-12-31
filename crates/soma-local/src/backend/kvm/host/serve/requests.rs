@@ -115,6 +115,7 @@ pub(super) fn perform(backend: &mut KvmBackend, call: Call) -> Answer {
         | Call::Shutdown
         | Call::WorkerEnded
         | Call::Tunnel { .. }
+        | Call::FileStream { .. }
         | Call::ExecuteStreaming { .. } => Answer::Refused(BackendFailureKind::Unsupported.into()),
     }
 }

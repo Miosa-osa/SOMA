@@ -79,6 +79,11 @@ pub enum GuestMessage {
         /// Identity of the Suspend operation.
         operation: OperationId,
     },
+    /// Acknowledges a `BulkCipher` upgrade before switching the channel to AES-256-GCM bulk framing.
+    BulkCipherAck {
+        /// Identity of the `BulkCipher` operation.
+        operation: OperationId,
+    },
 }
 
 impl GuestMessage {
@@ -136,48 +141,72 @@ impl GuestMessage {
         Self::SuspendAck { operation }
     }
 
+    /// Creates a `BulkCipher` upgrade acknowledgement.
+    #[must_use]
+    pub const fn bulk_cipher_ack(operation: OperationId) -> Self {
+        Self::BulkCipherAck { operation }
+    }
+
     /// Encodes this message as exactly one authenticated-record payload.
     ///
     /// # Errors
     ///
     /// Returns an error for a locally invalid terminal status.
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
+        self.encode_with(false)
+    }
+
+    /// Encodes this message for a bulk-upgraded AES-256-GCM session (supports 512 KiB chunks).
+    pub(crate) fn encode_bulk(&self) -> Result<Vec<u8>, Error> {
+        self.encode_with(true)
+    }
+
+    fn encode_with(&self, bulk: bool) -> Result<Vec<u8>, Error> {
+        let pack = |kind, operation, body: &[u8]| {
+            if bulk {
+                frame::encode_bulk(kind, operation, body)
+            } else {
+                frame::encode(kind, operation, body)
+            }
+        };
         match self {
             Self::RepairComplete { operation } => {
-                frame::encode(frame::Kind::RepairComplete, *operation, &[])
+                pack(frame::Kind::RepairComplete, *operation, &[])
             }
             Self::Stdout { operation, chunk } => {
-                frame::encode(frame::Kind::Stdout, *operation, chunk.as_bytes())
+                pack(frame::Kind::Stdout, *operation, chunk.as_bytes())
             }
             Self::Stderr { operation, chunk } => {
-                frame::encode(frame::Kind::Stderr, *operation, chunk.as_bytes())
+                pack(frame::Kind::Stderr, *operation, chunk.as_bytes())
             }
             Self::Terminal { operation, report } => {
-                frame::encode(frame::Kind::Terminal, *operation, &report.encode()?)
+                pack(frame::Kind::Terminal, *operation, &report.encode()?)
             }
             Self::FileOutcome { operation, outcome } => {
-                frame::encode(frame::Kind::FileOutcome, *operation, &outcome.encode_body())
+                let body = if bulk {
+                    outcome.encode_body_bulk()
+                } else {
+                    outcome.encode_body()
+                };
+                pack(frame::Kind::FileOutcome, *operation, &body)
             }
             Self::PtyOutcome { operation, outcome } => {
-                frame::encode(frame::Kind::PtyOutcome, *operation, &outcome.encode_body())
+                pack(frame::Kind::PtyOutcome, *operation, &outcome.encode_body())
             }
             Self::WorkspaceOutcome { operation, outcome } => {
-                frame::encode(frame::Kind::WorkspaceOutcome, *operation, &[*outcome as u8])
+                pack(frame::Kind::WorkspaceOutcome, *operation, &[*outcome as u8])
             }
             Self::HoldOutcome { operation, outcome } => {
-                frame::encode(frame::Kind::HoldOutcome, *operation, &outcome.encode_body())
+                pack(frame::Kind::HoldOutcome, *operation, &outcome.encode_body())
             }
-            Self::ExtraVolumeOutcome { operation, outcome } => frame::encode(
+            Self::ExtraVolumeOutcome { operation, outcome } => pack(
                 frame::Kind::ExtraVolumeOutcome,
                 *operation,
                 &outcome.encode_body(),
             ),
-            Self::ShutdownAck { operation } => {
-                frame::encode(frame::Kind::ShutdownAck, *operation, &[])
-            }
-            Self::SuspendAck { operation } => {
-                frame::encode(frame::Kind::SuspendAck, *operation, &[])
-            }
+            Self::ShutdownAck { operation } => pack(frame::Kind::ShutdownAck, *operation, &[]),
+            Self::SuspendAck { operation } => pack(frame::Kind::SuspendAck, *operation, &[]),
+            Self::BulkCipherAck { operation } => pack(frame::Kind::BulkCipherAck, *operation, &[]),
         }
     }
 
@@ -187,7 +216,15 @@ impl GuestMessage {
     ///
     /// Returns [`Error::ApplicationMessageRejected`] for every malformed message.
     pub fn decode(encoded: &[u8]) -> Result<Self, Error> {
-        let decoded = frame::decode(encoded)?;
+        Self::decode_frame(frame::decode(encoded)?, false)
+    }
+
+    /// Decodes one guest message from a bulk-upgraded record payload.
+    pub(crate) fn decode_bulk(encoded: &[u8]) -> Result<Self, Error> {
+        Self::decode_frame(frame::decode_bulk(encoded)?, true)
+    }
+
+    fn decode_frame(decoded: frame::DecodedFrame<'_>, allow_bulk: bool) -> Result<Self, Error> {
         match decoded.kind {
             frame::Kind::RepairComplete if decoded.body.is_empty() => {
                 Ok(Self::repair_complete(decoded.operation))
@@ -204,10 +241,14 @@ impl GuestMessage {
                 decoded.operation,
                 TerminalReport::decode(decoded.body)?,
             )),
-            frame::Kind::FileOutcome => Ok(Self::file_outcome(
-                decoded.operation,
-                FileOutcome::decode_body(decoded.body)?,
-            )),
+            frame::Kind::FileOutcome => {
+                let outcome = if allow_bulk {
+                    FileOutcome::decode_body_bulk(decoded.body)?
+                } else {
+                    FileOutcome::decode_body(decoded.body)?
+                };
+                Ok(Self::file_outcome(decoded.operation, outcome))
+            }
             frame::Kind::PtyOutcome => Ok(Self::pty_outcome(
                 decoded.operation,
                 PtyOutcome::decode_body(decoded.body)?,
@@ -230,10 +271,15 @@ impl GuestMessage {
             frame::Kind::SuspendAck if decoded.body.is_empty() => {
                 Ok(Self::suspend_ack(decoded.operation))
             }
+            frame::Kind::BulkCipherAck if decoded.body.is_empty() => {
+                Ok(Self::bulk_cipher_ack(decoded.operation))
+            }
             frame::Kind::File
             | frame::Kind::Workspace
             | frame::Kind::Hold
             | frame::Kind::ExtraVolume
+            | frame::Kind::BulkCipher
+            | frame::Kind::BulkCipherAck
             | frame::Kind::Suspend
             | frame::Kind::SuspendAck
             | frame::Kind::Pty

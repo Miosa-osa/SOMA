@@ -1,0 +1,181 @@
+use std::{
+    io::BufReader,
+    os::unix::net::UnixListener,
+    sync::atomic::{AtomicUsize, Ordering},
+    thread,
+    time::Duration,
+};
+
+use soma::{FileAnswer, FileOperation, InstanceId, MAX_FILE_BYTES};
+
+use crate::file_wire::{self, FileWireReply};
+
+use super::super::{Answer, Call, channel, file_stream, wire::Refusal};
+
+fn instance(hex: char) -> InstanceId {
+    InstanceId::new(hex.to_string().repeat(InstanceId::LENGTH)).expect("instance")
+}
+
+#[test]
+fn persistent_file_stream_reuses_one_connection_across_multiple_4mib_chunks() {
+    let directory = tempfile::tempdir().expect("dir");
+    let id = instance('a');
+    let listener = UnixListener::bind(channel::socket_path(directory.path(), &id)).expect("bind");
+    let accepts = AtomicUsize::new(0);
+    let payload = vec![0x5a_u8; MAX_FILE_BYTES];
+
+    thread::scope(|scope| {
+        let accepts_ref = &accepts;
+        let server = scope.spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            accepts_ref.fetch_add(1, Ordering::SeqCst);
+            let call = channel::hear::<Call>(&stream, Duration::from_secs(5), 4096);
+            assert!(matches!(call, Some(Call::FileStream { .. })));
+            channel::answer(&stream, &Answer::FileStreamed).expect("upgrade");
+            for _ in 0..3 {
+                let op = file_wire::read_operation(&mut stream).expect("op");
+                let FileOperation::WriteRange { bytes, .. } = op else {
+                    panic!("expected write_range");
+                };
+                assert_eq!(bytes.len(), MAX_FILE_BYTES);
+                let reply = FileWireReply::<Refusal>::Answered(FileAnswer::Written {
+                    bytes: bytes.len() as u64,
+                });
+                file_wire::write_reply(&mut stream, &reply).expect("reply");
+            }
+            let _ignored = file_wire::write_yield(&mut stream);
+        });
+
+        for offset in 0..3_u64 {
+            let op = FileOperation::WriteRange {
+                path: b"/tmp/chunk.bin".to_vec(),
+                offset: offset * MAX_FILE_BYTES as u64,
+                create: offset == 0,
+                shorten: offset == 2,
+                bytes: payload.clone(),
+            };
+            let answer =
+                file_stream::call(directory.path(), &id, &op, None, Duration::from_secs(10))
+                    .expect("binary call");
+            assert_eq!(
+                answer,
+                FileAnswer::Written {
+                    bytes: MAX_FILE_BYTES as u64
+                }
+            );
+        }
+        server.join().expect("server");
+    });
+
+    assert_eq!(
+        accepts.load(Ordering::SeqCst),
+        1,
+        "all three 4 MiB chunks reused one persistent connection"
+    );
+    file_stream::evict(directory.path(), &id);
+}
+
+#[test]
+fn yielded_stream_reconnects_cleanly_without_losing_the_request() {
+    let directory = tempfile::tempdir().expect("dir");
+    let id = instance('b');
+    let listener = UnixListener::bind(channel::socket_path(directory.path(), &id)).expect("bind");
+
+    thread::scope(|scope| {
+        let server = scope.spawn(move || {
+            // First connection serves one op, then yields before reading the next.
+            let (mut first, _) = listener.accept().expect("first");
+            assert!(matches!(
+                channel::hear::<Call>(&first, Duration::from_secs(5), 4096),
+                Some(Call::FileStream { .. })
+            ));
+            channel::answer(&first, &Answer::FileStreamed).expect("upgrade");
+            let op = file_wire::read_operation(&mut first).expect("first op");
+            assert!(matches!(op, FileOperation::Exists { .. }));
+            file_wire::write_reply(
+                &mut first,
+                &FileWireReply::<Refusal>::Answered(FileAnswer::Status { kind: None }),
+            )
+            .expect("first reply");
+            file_wire::write_yield(&mut first).expect("yield");
+            drop(first);
+
+            // Second connection receives the retried op.
+            let (mut second, _) = listener.accept().expect("second");
+            assert!(matches!(
+                channel::hear::<Call>(&second, Duration::from_secs(5), 4096),
+                Some(Call::FileStream { .. })
+            ));
+            channel::answer(&second, &Answer::FileStreamed).expect("upgrade");
+            let op = file_wire::read_operation(&mut second).expect("second op");
+            assert!(matches!(op, FileOperation::Exists { .. }));
+            file_wire::write_reply(
+                &mut second,
+                &FileWireReply::<Refusal>::Answered(FileAnswer::Done),
+            )
+            .expect("second reply");
+        });
+
+        let exists = FileOperation::Exists {
+            path: b"/tmp/x".to_vec(),
+        };
+        let first = file_stream::call(
+            directory.path(),
+            &id,
+            &exists,
+            None,
+            Duration::from_secs(10),
+        )
+        .expect("first");
+        assert_eq!(first, FileAnswer::Status { kind: None });
+        let second = file_stream::call(
+            directory.path(),
+            &id,
+            &exists,
+            None,
+            Duration::from_secs(10),
+        )
+        .expect("second after yield");
+        assert_eq!(second, FileAnswer::Done);
+        server.join().expect("server");
+    });
+    file_stream::evict(directory.path(), &id);
+}
+
+#[test]
+fn falls_back_to_legacy_json_call_against_older_machine_host() {
+    let directory = tempfile::tempdir().expect("dir");
+    let id = instance('c');
+    let listener = UnixListener::bind(channel::socket_path(directory.path(), &id)).expect("bind");
+
+    thread::scope(|scope| {
+        let server = scope.spawn(move || {
+            // Simulate older machine-host: drops socket on unknown `FileStream` variant.
+            let (first, _) = listener.accept().expect("first");
+            let _unknown = channel::hear::<Call>(&first, Duration::from_secs(5), 4096);
+            drop(first);
+
+            // Accepts legacy JSON `Call::File`.
+            let (mut second, _) = listener.accept().expect("second");
+            let mut reader = BufReader::new(second.try_clone().expect("clone"));
+            let call = channel::read_line::<Call>(&mut reader).expect("legacy call");
+            assert!(matches!(call, Call::File { .. }));
+            channel::write_line(
+                &mut second,
+                &Answer::FileAnswered {
+                    answer: FileAnswer::Done,
+                },
+            )
+            .expect("legacy reply");
+        });
+
+        let op = FileOperation::MakeDirectory {
+            path: b"/tmp/legacy".to_vec(),
+        };
+        let answer = file_stream::call(directory.path(), &id, &op, None, Duration::from_secs(10))
+            .expect("legacy fallback");
+        assert_eq!(answer, FileAnswer::Done);
+        server.join().expect("server");
+    });
+    file_stream::evict(directory.path(), &id);
+}

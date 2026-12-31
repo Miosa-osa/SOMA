@@ -8,7 +8,9 @@
 use crate::Error;
 
 use super::super::super::frame::Reader;
-use super::super::{MAX_CHUNK_BYTES, MAX_ENTRIES, MAX_MODIFIED, MAX_PATH_BYTES, check_mode};
+use super::super::{
+    MAX_BULK_CHUNK_BYTES, MAX_CHUNK_BYTES, MAX_ENTRIES, MAX_MODIFIED, MAX_PATH_BYTES, check_mode,
+};
 use super::{DetailedEntry, DirectoryEntry, EntryKind, FileFailure, FileOutcome};
 
 const READ: u8 = 1;
@@ -19,6 +21,7 @@ const DONE: u8 = 5;
 const FAILED: u8 = 6;
 const STAT: u8 = 7;
 const LISTED_DETAILED: u8 = 8;
+const BULK_READ: u8 = 9;
 
 impl FileOutcome {
     /// Encodes this outcome as one frame body.
@@ -86,17 +89,48 @@ impl FileOutcome {
         out
     }
 
-    /// Decodes one exact outcome body.
+    /// Encodes this outcome as one frame body for a bulk-upgraded session (supports 512 KiB).
+    #[must_use]
+    pub(crate) fn encode_body_bulk(&self) -> Vec<u8> {
+        if let Self::Read { bytes, end } = self
+            && bytes.len() > MAX_CHUNK_BYTES
+        {
+            let mut out = Vec::with_capacity(bytes.len() + 6);
+            out.push(BULK_READ);
+            out.push(u8::from(*end));
+            let len = u32::try_from(bytes.len()).expect("a bounded bulk chunk");
+            out.extend_from_slice(&len.to_be_bytes());
+            out.extend_from_slice(bytes);
+            return out;
+        }
+        self.encode_body()
+    }
+
+    /// Decodes one exact outcome body (legacy 60 KiB limit).
     ///
     /// # Errors
     ///
     /// Returns [`Error::ApplicationMessageRejected`] for every malformed body.
     pub fn decode_body(body: &[u8]) -> Result<Self, Error> {
+        Self::decode_with_bulk(body, false)
+    }
+
+    /// Decodes one exact outcome body on a bulk-upgraded session (accepts 512 KiB chunks).
+    pub(crate) fn decode_body_bulk(body: &[u8]) -> Result<Self, Error> {
+        Self::decode_with_bulk(body, true)
+    }
+
+    fn decode_with_bulk(body: &[u8], allow_bulk: bool) -> Result<Self, Error> {
         let mut reader = Reader::new(body);
         let outcome = match reader.u8()? {
             READ => {
                 let end = flag(&mut reader)?;
                 let bytes = reader.field(MAX_CHUNK_BYTES)?.into();
+                Self::Read { bytes, end }
+            }
+            BULK_READ if allow_bulk => {
+                let end = flag(&mut reader)?;
+                let bytes = reader.bulk_field(MAX_BULK_CHUNK_BYTES)?.into();
                 Self::Read { bytes, end }
             }
             WRITTEN => Self::Written {

@@ -227,6 +227,8 @@ async fn raw_binary_upload_streams_directly_without_multipart() {
             forwarded: false,
             upgrade: false,
             content_type: Some("application/octet-stream".to_owned()),
+            content_encoding: None,
+            accept_encoding: None,
             streamed,
         };
 

@@ -49,9 +49,16 @@ pub fn invalidate_cache() {
     contents::invalidate_cache();
 }
 
-/// Performs one decoded filesystem request and returns the outcome that answers it.
+/// Performs one decoded filesystem request using the legacy 60 KiB read chunk limit.
+#[cfg(test)]
 #[must_use]
 pub fn perform(request: &FileRequest) -> FileOutcome {
+    perform_with_limit(request, soma_guest::MAX_CHUNK_BYTES)
+}
+
+/// Performs one decoded filesystem request with an explicit per-read chunk ceiling.
+#[must_use]
+pub fn perform_with_limit(request: &FileRequest, max_chunk: usize) -> FileOutcome {
     if let FileRequest::Read { path, offset, .. } = request
         && let Some(nonce) = path.strip_prefix(GUEST_API_PROBE_PREFIX)
     {
@@ -61,7 +68,9 @@ pub fn perform(request: &FileRequest) -> FileOutcome {
         return FileOutcome::Failed(FileFailure::Failed);
     };
     match request {
-        FileRequest::Read { offset, length, .. } => contents::read(&path, *offset, *length),
+        FileRequest::Read { offset, length, .. } => {
+            contents::read(&path, *offset, *length, max_chunk)
+        }
         FileRequest::Write {
             offset,
             create,

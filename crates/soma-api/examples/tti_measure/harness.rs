@@ -149,6 +149,8 @@ pub(super) fn request(method: http::Method, path: &str, body: &str) -> RunnerReq
         forwarded: false,
         upgrade: false,
         content_type: None,
+        content_encoding: None,
+        accept_encoding: None,
         streamed: None,
     }
 }

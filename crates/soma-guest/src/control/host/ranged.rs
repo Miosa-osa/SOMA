@@ -5,9 +5,11 @@
 //! an unknown request tag as a protocol fault and ends the session. Level 3 is a command with an
 //! argument longer than [`crate::LEVEL_TWO_ARGUMENT_BYTES`], under the same rule.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, time::Instant};
 
-use crate::{FileFailure, FileOutcome, FileRequest, MAX_CHUNK_BYTES, OperationId};
+use crate::{
+    FileFailure, FileOutcome, FileRequest, MAX_BULK_CHUNK_BYTES, MAX_CHUNK_BYTES, OperationId,
+};
 
 use super::super::deadline;
 use super::super::error::{ControlError, ControlFailureClass, ControlStage};
@@ -17,12 +19,17 @@ use super::{HostControlIo, RepairedHostControl};
 pub(super) mod probe;
 mod read;
 
-/// Maximum concurrent in-flight chunk writes pipelined over the authenticated stream.
+/// Maximum concurrent in-flight 60 KiB chunk writes pipelined over the legacy Noise stream.
 ///
-/// Each encrypted write record is at most ~61.5 KiB, so 3 in-flight writes (~185 KiB) stay
-/// strictly below Linux's default 256 KiB `AF_VSOCK` receive window in the guest while keeping
-/// the guest writer continuously fed.
-const WRITE_PIPELINE_DEPTH: usize = 3;
+/// Eight 61.5 KiB records (~492 KiB) fit well inside the host's 2 MiB vsock TX queue so the
+/// host never stalls waiting on guest replies while keeping `v12` guests continuously saturated.
+const WRITE_PIPELINE_DEPTH: usize = 8;
+
+/// Maximum concurrent in-flight 512 KiB chunk writes pipelined over an AES-256-GCM bulk stream.
+///
+/// Three 512 KiB records (~1.5 MiB) fit cleanly within both the host 2 MiB vsock TX buffer and
+/// the level-9 guest's 4 MiB vsock receive buffer.
+const BULK_WRITE_PIPELINE_DEPTH: usize = 3;
 
 /// The virtual directory a probe reads `<prefix><nonce>` under.
 ///
@@ -75,6 +82,12 @@ impl GuestApi {
     #[must_use]
     pub const fn has_extra_volumes(self) -> bool {
         matches!(self, Self::Level(level) if level >= 8)
+    }
+
+    /// Whether the guest supports negotiated AES-256-GCM 512 KiB bulk file framing.
+    #[must_use]
+    pub const fn has_bulk_files(self) -> bool {
+        matches!(self, Self::Level(level) if level >= 9)
     }
 
     /// Whether this guest answers level 2 file requests: stat, rename, ranges, and chmod.
@@ -159,9 +172,19 @@ impl<I: HostControlIo> RepairedHostControl<I> {
     /// Returns a redacted File error after poisoning the transport exactly once, including when
     /// the guest answers a write with anything but the exact count of bytes it was handed.
     pub fn write_range(
+        self,
+        write: RangeWrite<'_>,
+        maximum: usize,
+    ) -> Result<(Self, WholeFileWrite), ControlError> {
+        self.write_range_until(write, maximum, deadline::file_work())
+    }
+
+    /// [`Self::write_range`] with an explicit whole-transfer deadline.
+    pub(super) fn write_range_until(
         mut self,
         write: RangeWrite<'_>,
         maximum: usize,
+        deadline: Instant,
     ) -> Result<(Self, WholeFileWrite), ControlError> {
         let RangeWrite {
             path,
@@ -173,23 +196,22 @@ impl<I: HostControlIo> RepairedHostControl<I> {
         if bytes.len() > maximum {
             return Ok((self, WholeFileWrite::TooLarge));
         }
+        let (chunk_limit, pipeline_depth) = if self.channel.is_bulk() {
+            (MAX_BULK_CHUNK_BYTES, BULK_WRITE_PIPELINE_DEPTH)
+        } else {
+            (MAX_CHUNK_BYTES, WRITE_PIPELINE_DEPTH)
+        };
         let mut position = offset;
         let mut remaining = bytes;
         let mut first = true;
-        let mut in_flight: VecDeque<(OperationId, u64)> =
-            VecDeque::with_capacity(WRITE_PIPELINE_DEPTH);
+        let mut in_flight: VecDeque<(OperationId, u64)> = VecDeque::with_capacity(pipeline_depth);
         let mut done_sending = false;
-        let deadline = deadline::file_work();
         loop {
             // When creating a new file, wait for the first chunk before pipelining follow-ups so
             // a refused create never queues additional write records against a missing target.
-            let depth = if first && create {
-                1
-            } else {
-                WRITE_PIPELINE_DEPTH
-            };
+            let depth = if first && create { 1 } else { pipeline_depth };
             while !done_sending && in_flight.len() < depth {
-                let (chunk, rest) = remaining.split_at(remaining.len().min(MAX_CHUNK_BYTES));
+                let (chunk, rest) = remaining.split_at(remaining.len().min(chunk_limit));
                 let last = rest.is_empty();
                 let expected = u64::try_from(chunk.len()).unwrap_or(u64::MAX);
                 let operation = self.send_file_request(

@@ -124,6 +124,67 @@ fn credit_bounds_host_sends_and_credit_request_is_answered() {
 }
 
 #[test]
+fn credit_updates_coalesce_until_threshold_and_piggyback_on_rw() {
+    use super::connection::CREDIT_UPDATE_THRESHOLD;
+
+    let mut guest = GuestVsock::boot();
+    connect(&mut guest);
+
+    let chunk = vec![5u8; usize::try_from(MAX_PAYLOAD_LEN).expect("small")];
+    let threshold = usize::try_from(CREDIT_UPDATE_THRESHOLD).expect("threshold");
+    let mut consumed = 0usize;
+    let mut buf = vec![0u8; chunk.len()];
+
+    // Consume up to just below CREDIT_UPDATE_THRESHOLD: no standalone update is due.
+    while consumed + chunk.len() < threshold {
+        guest.send(hdr(VSOCK_OP_RW, MAX_PAYLOAD_LEN, 0, 0), &chunk);
+        let n = guest.device().endpoint().expect("ep").read(&mut buf);
+        assert_eq!(n, chunk.len());
+        consumed += n;
+        assert!(
+            !guest.device().endpoint().expect("ep").credit_update_due(),
+            "below threshold ({consumed} < {threshold})"
+        );
+    }
+    guest.post_rx(4096);
+    assert!(guest.recv().is_empty(), "no spurious credit update packet");
+
+    // Crossing CREDIT_UPDATE_THRESHOLD triggers exactly one coalesced VSOCK_OP_CREDIT_UPDATE.
+    guest.send(hdr(VSOCK_OP_RW, MAX_PAYLOAD_LEN, 0, 0), &chunk);
+    let n = guest.device().endpoint().expect("ep").read(&mut buf);
+    consumed += n;
+    assert!(guest.device().endpoint().expect("ep").credit_update_due());
+    let packets = guest.recv();
+    assert_eq!(packets.len(), 1);
+    assert_eq!(packets[0].0.op, VSOCK_OP_CREDIT_UPDATE);
+    assert_eq!(packets[0].0.buf_alloc, HOST_BUF_ALLOC);
+    assert_eq!(
+        packets[0].0.fwd_cnt,
+        u32::try_from(consumed).expect("fits u32")
+    );
+    assert!(!guest.device().endpoint().expect("ep").credit_update_due());
+
+    // Subsequent small read is piggybacked on an outgoing RW packet and advances advertised fwd_cnt.
+    guest.send(hdr(VSOCK_OP_RW, 16, 0, 0), &[9u8; 16]);
+    assert_eq!(
+        guest.device().endpoint().expect("ep").read(&mut buf[..16]),
+        16
+    );
+    consumed += 16;
+    assert!(!guest.device().endpoint().expect("ep").credit_update_due());
+    assert_eq!(guest.device().endpoint().expect("ep").write(b"ack"), 3);
+    guest.post_rx(4096);
+    let packets = guest.recv();
+    assert_eq!(packets.len(), 1);
+    assert_eq!(packets[0].0.op, VSOCK_OP_RW);
+    assert_eq!(packets[0].1, b"ack");
+    assert_eq!(
+        packets[0].0.fwd_cnt,
+        u32::try_from(consumed).expect("fits u32")
+    );
+}
+
+#[test]
 fn impossible_credit_and_window_overrun_reset_the_connection() {
     let mut guest = GuestVsock::boot();
     connect(&mut guest);

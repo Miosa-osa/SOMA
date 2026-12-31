@@ -149,40 +149,53 @@ impl VsockDevice {
         chain: &DescriptorChain,
         mem: &M,
     ) -> Result<(), DeviceFault> {
-        let Some(endpoint) = self.slot(target).as_mut() else {
-            return Ok(());
+        let credit_ok = match self.slot(target).as_mut() {
+            Some(endpoint) => endpoint
+                .update_peer_credit(header.buf_alloc, header.fwd_cnt)
+                .is_ok(),
+            None => return Ok(()),
         };
-        if endpoint
-            .update_peer_credit(header.buf_alloc, header.fwd_cnt)
-            .is_err()
-        {
+        if !credit_ok {
             self.abort(target, header.src_port);
-            {
-                self.reject();
-                return Ok(());
-            }
+            self.reject();
+            return Ok(());
         }
         match header.op {
-            VSOCK_OP_RST => endpoint.close(),
+            VSOCK_OP_RST => {
+                if let Some(endpoint) = self.slot(target).as_mut() {
+                    endpoint.close();
+                }
+            }
             VSOCK_OP_SHUTDOWN => {
-                endpoint.peer_shutdown(header.flags);
-                if endpoint.peer_fully_shut() {
+                let fully_shut = self.slot(target).as_mut().is_some_and(|endpoint| {
+                    endpoint.peer_shutdown(header.flags);
+                    endpoint.peer_fully_shut()
+                });
+                if fully_shut {
                     self.abort(target, header.src_port);
                 }
             }
             VSOCK_OP_RW => {
                 let len = usize::try_from(header.len).map_err(|_| DeviceFault::Protocol)?;
-                let mut payload = vec![0u8; len];
                 let skip = u64::try_from(VSOCK_HDR_LEN).map_err(|_| DeviceFault::Protocol)?;
-                if read_readable(mem, chain, skip, &mut payload)? != len {
+                self.tx_scratch.resize(len, 0);
+                if read_readable(mem, chain, skip, &mut self.tx_scratch[..len])? != len {
                     return Err(DeviceFault::Protocol);
                 }
-                if endpoint.push_from_guest(&payload).is_err() {
+                let pushed = match target {
+                    Target::Control => self
+                        .endpoint
+                        .as_mut()
+                        .is_none_or(|ep| ep.push_from_guest(&self.tx_scratch[..len]).is_ok()),
+                    Target::Stream(index) => self.streams[index]
+                        .endpoint
+                        .as_mut()
+                        .is_none_or(|ep| ep.push_from_guest(&self.tx_scratch[..len]).is_ok()),
+                };
+                if !pushed {
                     self.abort(target, header.src_port);
-                    {
-                        self.reject();
-                        return Ok(());
-                    }
+                    self.reject();
+                    return Ok(());
                 }
             }
             VSOCK_OP_CREDIT_UPDATE => {}
@@ -192,10 +205,8 @@ impl VsockDevice {
             }
             VSOCK_OP_RESPONSE => {
                 self.abort(target, header.src_port);
-                {
-                    self.reject();
-                    return Ok(());
-                }
+                self.reject();
+                return Ok(());
             }
             _ => {
                 self.reject();

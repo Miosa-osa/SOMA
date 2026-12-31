@@ -9,7 +9,7 @@
 use crate::Error;
 
 use super::super::frame::Reader;
-use super::{FileRequest, MAX_CHUNK_BYTES, check_path};
+use super::{FileRequest, MAX_BULK_CHUNK_BYTES, MAX_CHUNK_BYTES, check_path};
 
 /// Discriminants, chosen once and never reused.
 const READ: u8 = 1;
@@ -23,6 +23,8 @@ const SET_MODE: u8 = 8;
 const STAT: u8 = 9;
 const RENAME: u8 = 10;
 const READ_DIRECTORY_DETAILED: u8 = 11;
+const BULK_READ: u8 = 12;
+const BULK_WRITE: u8 = 13;
 
 impl FileRequest {
     /// Encodes this request as one frame body.
@@ -105,7 +107,45 @@ impl FileRequest {
         out
     }
 
-    /// Decodes one exact request body.
+    /// Encodes this request as one frame body for a bulk-upgraded session (supports 512 KiB).
+    #[must_use]
+    pub(crate) fn encode_body_bulk(&self) -> Vec<u8> {
+        match self {
+            Self::Read {
+                path,
+                offset,
+                length,
+            } if usize::try_from(*length).is_ok_and(|len| len > MAX_CHUNK_BYTES) => {
+                let mut out = Vec::with_capacity(path.len() + 16);
+                out.push(BULK_READ);
+                put_field(&mut out, path);
+                out.extend_from_slice(&offset.to_be_bytes());
+                out.extend_from_slice(&length.to_be_bytes());
+                out
+            }
+            Self::Write {
+                path,
+                offset,
+                create,
+                shorten,
+                bytes,
+            } if bytes.len() > MAX_CHUNK_BYTES => {
+                let mut out = Vec::with_capacity(path.len() + bytes.len() + 20);
+                out.push(BULK_WRITE);
+                put_field(&mut out, path);
+                out.extend_from_slice(&offset.to_be_bytes());
+                out.push(u8::from(*create));
+                out.push(u8::from(*shorten));
+                let len = u32::try_from(bytes.len()).expect("a bounded bulk chunk");
+                out.extend_from_slice(&len.to_be_bytes());
+                out.extend_from_slice(bytes);
+                out
+            }
+            _ => self.encode_body(),
+        }
+    }
+
+    /// Decodes one exact request body (legacy 60 KiB limit).
     ///
     /// # Errors
     ///
@@ -113,6 +153,15 @@ impl FileRequest {
     /// trailing byte, an inadmissible path, an oversized payload, and a boolean that is neither
     /// zero nor one.
     pub fn decode_body(body: &[u8]) -> Result<Self, Error> {
+        Self::decode_with_bulk(body, false)
+    }
+
+    /// Decodes one exact request body on a bulk-upgraded session (accepts 512 KiB chunks).
+    pub(crate) fn decode_body_bulk(body: &[u8]) -> Result<Self, Error> {
+        Self::decode_with_bulk(body, true)
+    }
+
+    fn decode_with_bulk(body: &[u8], allow_bulk: bool) -> Result<Self, Error> {
         let mut reader = Reader::new(body);
         let request = match reader.u8()? {
             READ => {
@@ -128,12 +177,39 @@ impl FileRequest {
                     length,
                 }
             }
+            BULK_READ if allow_bulk => {
+                let path = super::read_path(&mut reader)?.into();
+                let offset = reader.u64()?;
+                let length = reader.u32()?;
+                if usize::try_from(length).is_ok_and(|length| length > MAX_BULK_CHUNK_BYTES) {
+                    return Err(Error::ApplicationMessageRejected);
+                }
+                Self::Read {
+                    path,
+                    offset,
+                    length,
+                }
+            }
             WRITE => {
                 let path = super::read_path(&mut reader)?.into();
                 let offset = reader.u64()?;
                 let create = flag(&mut reader)?;
                 let shorten = flag(&mut reader)?;
                 let bytes = reader.field(MAX_CHUNK_BYTES)?.into();
+                Self::Write {
+                    path,
+                    offset,
+                    create,
+                    shorten,
+                    bytes,
+                }
+            }
+            BULK_WRITE if allow_bulk => {
+                let path = super::read_path(&mut reader)?.into();
+                let offset = reader.u64()?;
+                let create = flag(&mut reader)?;
+                let shorten = flag(&mut reader)?;
+                let bytes = reader.bulk_field(MAX_BULK_CHUNK_BYTES)?.into();
                 Self::Write {
                     path,
                     offset,

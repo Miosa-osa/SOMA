@@ -9,6 +9,11 @@ mod egress;
 mod error;
 mod extra_volume;
 mod file_store;
+#[cfg_attr(
+    not(all(target_os = "linux", target_arch = "x86_64")),
+    allow(dead_code)
+)]
+mod file_wire;
 pub mod interrupt;
 mod pause;
 mod prepared_catalog;

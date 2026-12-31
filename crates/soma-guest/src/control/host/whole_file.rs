@@ -12,13 +12,13 @@ pub use outcome::{WholeFileRead, WholeFileWrite};
 
 use std::time::Instant;
 
-use crate::{FileOutcome, FileRequest, MAX_CHUNK_BYTES};
+use crate::{FileOutcome, FileRequest, MAX_BULK_CHUNK_BYTES, MAX_CHUNK_BYTES};
 
 use super::super::{
     deadline,
     error::{ControlError, ControlFailureClass, ControlStage},
 };
-use super::{HostControlIo, RepairedHostControl};
+use super::{HostControlIo, RangeWrite, RepairedHostControl};
 
 impl<I: HostControlIo> RepairedHostControl<I> {
     /// Reads a whole file, refusing to hold more than `maximum` bytes of it.
@@ -47,10 +47,15 @@ impl<I: HostControlIo> RepairedHostControl<I> {
         maximum: usize,
         deadline: Instant,
     ) -> Result<(Self, WholeFileRead), ControlError> {
+        let chunk_limit = if self.channel.is_bulk() {
+            MAX_BULK_CHUNK_BYTES
+        } else {
+            MAX_CHUNK_BYTES
+        };
         let mut collected: Vec<u8> = Vec::new();
         let mut offset: u64 = 0;
         loop {
-            let wanted = (maximum - collected.len()).min(MAX_CHUNK_BYTES);
+            let wanted = (maximum - collected.len()).min(chunk_limit);
             if wanted == 0 {
                 // The guest has not reported the end of the file and the caller's bound admits
                 // no further byte, so the file is larger than the caller agreed to hold.
@@ -111,50 +116,22 @@ impl<I: HostControlIo> RepairedHostControl<I> {
 
     /// [`Self::write_whole_file`] with one deadline for all of its records.
     pub(super) fn write_whole_file_until(
-        mut self,
+        self,
         path: &[u8],
         bytes: &[u8],
         maximum: usize,
         deadline: Instant,
     ) -> Result<(Self, WholeFileWrite), ControlError> {
-        if bytes.len() > maximum {
-            return Ok((self, WholeFileWrite::TooLarge));
-        }
-        let mut offset: u64 = 0;
-        let mut remaining = bytes;
-        loop {
-            let (chunk, rest) = remaining.split_at(remaining.len().min(MAX_CHUNK_BYTES));
-            let last = rest.is_empty();
-            let request = FileRequest::Write {
-                path: path.into(),
-                offset,
-                // Only the first record may create the file, and only the last one fixes its
-                // length, so a shorter new file cannot keep a tail of the old one.
-                create: offset == 0,
-                shorten: last,
-                bytes: chunk.into(),
-            };
-            let expected = u64::try_from(chunk.len()).unwrap_or(u64::MAX);
-            let (session, outcome) = self.file_until(request, deadline)?;
-            self = session;
-            match outcome {
-                // A short write would leave this loop deriving its next offset from the guest's
-                // own accounting; the protocol writes the bytes a record carries or it fails.
-                FileOutcome::Written { bytes: written } if written == expected => {}
-                FileOutcome::Failed(failure) => {
-                    return Ok((self, WholeFileWrite::Failed(failure)));
-                }
-                _ => {
-                    return Err(self
-                        .channel
-                        .fail(ControlStage::File, ControlFailureClass::Protocol));
-                }
-            }
-            if last {
-                return Ok((self, WholeFileWrite::Written));
-            }
-            offset = offset.saturating_add(expected);
-            remaining = rest;
-        }
+        self.write_range_until(
+            RangeWrite {
+                path,
+                offset: 0,
+                create: true,
+                shorten: true,
+                bytes,
+            },
+            maximum,
+            deadline,
+        )
     }
 }

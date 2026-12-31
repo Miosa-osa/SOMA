@@ -95,6 +95,8 @@ mod upload_dropped_tests;
 #[cfg(test)]
 mod upload_link_tests;
 mod waiting_read;
+#[cfg(test)]
+mod zstd_transfer_tests;
 
 use std::{sync::Arc, time::Instant};
 

@@ -8,6 +8,10 @@
 //! A kernel built without memory hotplug has no such file, which is the ordinary case for an
 //! older Generation, and is not an error.
 
+mod rescale;
+
+pub use rescale::rescale_if_memory_changed;
+
 use std::fs;
 use std::io;
 use std::path::Path;

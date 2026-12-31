@@ -10,7 +10,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
-use soma_guest::{FileFailure, FileOutcome, MAX_CHUNK_BYTES};
+use soma_guest::{FileFailure, FileOutcome};
 
 use super::failure;
 
@@ -76,7 +76,7 @@ fn store_cached(entry: CachedFile) {
 /// reports a page and holds a line, one in `/proc` reports nothing and holds any amount, and a
 /// workload can shorten a file between the two calls; in each case a size-derived flag either
 /// cut the file short or promised bytes that never came, which the host treats as a broken peer.
-pub(super) fn read(path: &Path, offset: u64, length: u32) -> FileOutcome {
+pub(super) fn read(path: &Path, offset: u64, length: u32, max_chunk: usize) -> FileOutcome {
     let (mut file, mut size, cursor, from_cache) = if offset > 0
         && let Some(cached) = take_cached(path, Access::Read)
     {
@@ -93,9 +93,7 @@ pub(super) fn read(path: &Path, offset: u64, length: u32) -> FileOutcome {
     {
         return failure::failed(&error);
     }
-    let wanted = usize::try_from(length)
-        .unwrap_or(usize::MAX)
-        .min(MAX_CHUNK_BYTES);
+    let wanted = usize::try_from(length).unwrap_or(usize::MAX).min(max_chunk);
     let mut bytes = vec![0_u8; wanted];
     let filled = match fill(&mut file, &mut bytes) {
         Ok(filled) => filled,

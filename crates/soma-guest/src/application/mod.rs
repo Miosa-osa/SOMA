@@ -17,7 +17,7 @@ pub use command::{
 pub(crate) use filesystem::check_path;
 pub use filesystem::{
     DetailedEntry, DirectoryEntry, EntryKind, FileFailure, FileOutcome, FileRequest,
-    MAX_CHUNK_BYTES, MAX_ENTRIES, MAX_FILE_MODE, MAX_PATH_BYTES,
+    MAX_BULK_CHUNK_BYTES, MAX_CHUNK_BYTES, MAX_ENTRIES, MAX_FILE_MODE, MAX_PATH_BYTES,
 };
 pub use guest::GuestMessage;
 pub use hold::{FlushOutcome, HoldOutcome, HoldRequest, ProgramHold};
