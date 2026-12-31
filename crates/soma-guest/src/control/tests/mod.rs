@@ -1,3 +1,5 @@
+mod bounded_io;
+mod download_sizes;
 mod host_api_gating;
 mod host_bulk;
 mod host_extra_volume;

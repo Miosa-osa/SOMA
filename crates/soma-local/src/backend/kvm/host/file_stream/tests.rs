@@ -182,3 +182,74 @@ fn falls_back_to_legacy_json_call_against_older_machine_host() {
     });
     file_stream::evict(directory.path(), &id);
 }
+
+#[test]
+fn persistent_file_stream_reads_256k_1m_4m_and_16m_over_one_connection() {
+    const SIZES: [usize; 4] = [256 * 1024, 1024 * 1024, 4 * 1024 * 1024, 16 * 1024 * 1024];
+
+    let directory = tempfile::tempdir().expect("dir");
+    let id = instance('d');
+    let listener = UnixListener::bind(channel::socket_path(directory.path(), &id)).expect("bind");
+    let accepts = AtomicUsize::new(0);
+    let expected_chunks: usize = SIZES.iter().map(|size| size.div_ceil(MAX_FILE_BYTES)).sum();
+
+    let byte_at = |offset: u64, index: usize| -> u8 {
+        let pos = offset.wrapping_add(u64::try_from(index).expect("index"));
+        u8::try_from(pos.wrapping_mul(31).wrapping_add(17) & 0xff).expect("u8")
+    };
+
+    thread::scope(|scope| {
+        let accepts_ref = &accepts;
+        let server = scope.spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            accepts_ref.fetch_add(1, Ordering::SeqCst);
+            let call = channel::hear::<Call>(&stream, Duration::from_secs(5), MAX_LINE_BYTES);
+            assert!(matches!(call, Some(Call::FileStream { .. })));
+            channel::answer(&stream, &Answer::FileStreamed).expect("upgrade");
+            for _ in 0..expected_chunks {
+                let op = file_wire::read_operation(&mut stream).expect("read op");
+                let FileOperation::ReadRange { offset, length, .. } = op else {
+                    panic!("expected read_range");
+                };
+                let len = usize::try_from(length).expect("chunk len");
+                let bytes: Vec<u8> = (0..len).map(|i| byte_at(offset, i)).collect();
+                let reply =
+                    FileWireReply::<Refusal>::Answered(FileAnswer::Range { bytes, end: false });
+                file_wire::write_reply(&mut stream, &reply).expect("reply");
+            }
+            let _ignored = file_wire::write_yield(&mut stream);
+        });
+
+        for total in SIZES {
+            let mut offset = 0_usize;
+            while offset < total {
+                let want = (total - offset).min(MAX_FILE_BYTES);
+                let op = FileOperation::ReadRange {
+                    path: b"/tmp/download.bin".to_vec(),
+                    offset: u64::try_from(offset).expect("offset"),
+                    length: u32::try_from(want).expect("want"),
+                };
+                let answer =
+                    file_stream::call(directory.path(), &id, &op, None, Duration::from_secs(10))
+                        .expect("binary read");
+                let FileAnswer::Range { bytes, .. } = answer else {
+                    panic!("expected Range answer");
+                };
+                assert_eq!(bytes.len(), want);
+                let expected: Vec<u8> = (0..want)
+                    .map(|i| byte_at(u64::try_from(offset).expect("offset"), i))
+                    .collect();
+                assert_eq!(bytes, expected, "mismatch at total={total} offset={offset}");
+                offset += want;
+            }
+        }
+        server.join().expect("server");
+    });
+
+    assert_eq!(
+        accepts.load(Ordering::SeqCst),
+        1,
+        "all download sizes (256 KiB..16 MiB) reused one persistent stream"
+    );
+    file_stream::evict(directory.path(), &id);
+}

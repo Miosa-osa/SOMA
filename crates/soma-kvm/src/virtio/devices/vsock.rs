@@ -281,6 +281,8 @@ impl VirtioDevice for VsockDevice {
 }
 
 #[cfg(test)]
+mod credit_tests;
+#[cfg(test)]
 pub(crate) mod guest_driver;
 #[cfg(test)]
 mod hostile_tests;

@@ -130,6 +130,11 @@ impl ControlChannel {
             if endpoint.at_eof() {
                 return Err(ChannelError::Closed);
             }
+            // Before sleeping for more bytes, flush any sub-threshold consumed credit so a peer
+            // waiting on its TX window is never stranded.
+            if endpoint.flush_credit_if_unadvertised() {
+                self.kick();
+            }
             Ok(None)
         })
     }
@@ -149,6 +154,9 @@ impl ControlChannel {
             }
             if endpoint.at_eof() {
                 return Err(ChannelError::Closed);
+            }
+            if endpoint.flush_credit_if_unadvertised() {
+                self.kick();
             }
             Ok(None)
         });
