@@ -164,3 +164,66 @@ fn a_read_that_waits_runs_the_idle_work_and_still_takes_what_arrives_later() {
     assert!(IDLE_RUNS.load(std::sync::atomic::Ordering::Relaxed) >= 1);
     drop(writer.join().expect("writer"));
 }
+
+struct CountingStream {
+    inner: UnixStream,
+    read_timeout_calls: usize,
+    write_timeout_calls: usize,
+}
+
+impl Read for CountingStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.inner.read(buf)
+    }
+}
+
+impl Write for CountingStream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl super::DeadlineStream for CountingStream {
+    fn set_read_timeout(&mut self, timeout: Duration) -> std::io::Result<()> {
+        self.read_timeout_calls += 1;
+        self.inner.set_read_timeout(Some(timeout))
+    }
+
+    fn set_write_timeout(&mut self, timeout: Duration) -> std::io::Result<()> {
+        self.write_timeout_calls += 1;
+        self.inner.set_write_timeout(Some(timeout))
+    }
+
+    fn close(&mut self) {
+        let _ = self.inner.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+#[test]
+fn steady_reads_and_writes_cache_socket_timeouts_instead_of_setting_each_call() {
+    let (local, mut peer) = UnixStream::pair().expect("socket pair");
+    let counting = CountingStream {
+        inner: local,
+        read_timeout_calls: 0,
+        write_timeout_calls: 0,
+    };
+    let mut io = StreamIo::new(counting);
+    let deadline = Instant::now() + Duration::from_secs(10);
+
+    for _ in 0..32 {
+        io.write_all(b"abcd", deadline).expect("write");
+        let mut echo = [0_u8; 4];
+        peer.read_exact(&mut echo).expect("peer read");
+        peer.write_all(&echo).expect("peer write");
+        let mut back = [0_u8; 4];
+        io.read_exact(&mut back, deadline).expect("read");
+        assert_eq!(&back, b"abcd");
+    }
+
+    assert_eq!(io.stream.read_timeout_calls, 1);
+    assert_eq!(io.stream.write_timeout_calls, 1);
+}

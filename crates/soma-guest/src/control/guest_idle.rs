@@ -40,7 +40,7 @@ pub(super) fn accept<I: ControlIo>(
         HostMessage::Suspend { operation } => (ControlStage::Suspend, *operation),
         // Repair happened once, before this owner was ever idle, so asking for it again is a
         // host that lost track of the lifecycle rather than a request this state can serve.
-        HostMessage::Prepare { .. } => {
+        HostMessage::Prepare { .. } | HostMessage::BulkCipher { .. } => {
             return Err(channel.fail(ControlStage::Repair, ControlFailureClass::Lifecycle));
         }
     };
@@ -86,7 +86,9 @@ pub(super) fn accept<I: ControlIo>(
             GuestState::SuspendPending(operation),
             GuestRequest::Suspend { operation },
         ),
-        HostMessage::Prepare { .. } => unreachable!("repair was refused above"),
+        HostMessage::Prepare { .. } | HostMessage::BulkCipher { .. } => {
+            unreachable!("repair and bulk cipher were handled above")
+        }
     };
     Ok((
         GuestControl {

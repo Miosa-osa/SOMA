@@ -52,11 +52,11 @@ pub use application::{
     CommandContext, DetailedEntry, DirectoryEntry, EntryKind, EnvironmentPair, FIXED_BODY_SIZE,
     FileFailure, FileOutcome, FileRequest, FlushOutcome, GuestCommand, GuestMessage, HoldOutcome,
     HoldRequest, HostMessage, LEVEL_TWO_ARGUMENT_BYTES, MAX_ARGUMENT_BYTES, MAX_ARGUMENTS,
-    MAX_BODY_SIZE, MAX_CHUNK_BYTES, MAX_ENTRIES, MAX_ENVIRONMENT, MAX_FIELD_BYTES, MAX_FILE_MODE,
-    MAX_OUTPUT_CHUNK_BYTES, MAX_PATH_BYTES, MAX_PTY_CHUNK_BYTES, MAX_PTY_COLUMNS, MAX_PTY_ROWS,
-    MAX_PTY_WAIT_MILLIS, MAX_STDIN_BYTES, MAX_TIMEOUT_MILLIS, MAX_USER_BYTES, OperationId,
-    OutputChunk, ProgramHold, PtyFailure, PtyOutcome, PtyRequest, PtySize, TerminalReport,
-    TerminalStatus,
+    MAX_BODY_SIZE, MAX_BULK_CHUNK_BYTES, MAX_CHUNK_BYTES, MAX_ENTRIES, MAX_ENVIRONMENT,
+    MAX_FIELD_BYTES, MAX_FILE_MODE, MAX_OUTPUT_CHUNK_BYTES, MAX_PATH_BYTES, MAX_PTY_CHUNK_BYTES,
+    MAX_PTY_COLUMNS, MAX_PTY_ROWS, MAX_PTY_WAIT_MILLIS, MAX_STDIN_BYTES, MAX_TIMEOUT_MILLIS,
+    MAX_USER_BYTES, OperationId, OutputChunk, ProgramHold, PtyFailure, PtyOutcome, PtyRequest,
+    PtySize, TerminalReport, TerminalStatus,
 };
 pub use binding::SessionBinding;
 pub use capture_warm::{
@@ -107,8 +107,9 @@ pub const APPLICATION_PROTOCOL_VERSION: u16 = 1;
 /// Level 6 adds authenticated workspace mount transitions.
 /// Level 7 adds the hold of the workload's programs around a capture (ADR 0121).
 /// Level 8 adds authenticated extra data-volume mount transitions (`/mnt/volumes/0..3`).
+/// Level 9 adds negotiated AES-256-GCM bulk framing with 512 KiB file chunks.
 /// Two earlier development branches each used level 4 for one of these features.
-pub const GUEST_API_LEVEL: u8 = 8;
+pub const GUEST_API_LEVEL: u8 = 9;
 
 /// How long a guest keeps the programs of its workload held when nobody releases them.
 ///

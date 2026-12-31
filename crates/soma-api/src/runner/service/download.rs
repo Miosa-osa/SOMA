@@ -12,6 +12,11 @@
 //! A file that is replaced meanwhile, or rewritten from its start, ends the body short as well,
 //! as far as a second look at its first bytes shows it (see `files::guest::unchanged`): the look
 //! comes before the last bytes are sent, because a client that has them all takes them for whole.
+//!
+//! When the client sends `Accept-Encoding: zstd`, the body is streamed through a fast level-1 zstd
+//! encoder overlapped with guest reads, carrying `Content-Encoding: zstd` and `Vary: accept-encoding`.
+
+mod compressed;
 
 use std::sync::{
     Arc,
@@ -28,6 +33,7 @@ use crate::{
         files::{
             FileCall, OnFacade, Params, Stop,
             answer::attachment,
+            compression::accepts_zstd,
             error::FileError,
             guest::{beginning, file_size, read_range, still_begins_with},
             path::GuestPath,
@@ -35,7 +41,7 @@ use crate::{
         },
         ids::SandboxId,
         sandboxes::Sandboxes,
-        unread::{OWN_STREAM_BYTES, Stream},
+        unread::{OWN_STREAM_BYTES, Room, Stream},
     },
 };
 
@@ -87,6 +93,7 @@ impl Runner {
             Ok((Err(stop), _)) => return stopped(FileCall::Download, stop),
             Err(_busy) => return RunnerResponse::runtime_busy(),
         };
+        let use_zstd = accepts_zstd(request.accept_encoding.as_deref());
         let (sender, stream) = tokio::sync::mpsc::channel(READ_AHEAD);
         let complete = Arc::new(AtomicBool::new(false));
         let reader = Reader {
@@ -104,14 +111,24 @@ impl Runner {
         };
         let done = Arc::clone(&complete);
         tokio::spawn(async move {
-            if reader.send(&sender).await {
+            let ok = if use_zstd {
+                reader.send_zstd(&sender).await
+            } else {
+                reader.send(&sender).await
+            };
+            if ok {
                 done.store(true, Ordering::Release);
             }
         });
         let mut response = RunnerResponse::new(200, Vec::new())
             .header("content-type", "application/octet-stream".to_owned())
             .header("content-disposition", attachment(path.file_name()))
-            .header("content-length", size.to_string());
+            .header("vary", "accept-encoding".to_owned());
+        if use_zstd {
+            response = response.header("content-encoding", "zstd".to_owned());
+        } else {
+            response = response.header("content-length", size.to_string());
+        }
         response.stream = Some(stream);
         response.complete = Some(complete);
         response
@@ -131,6 +148,46 @@ struct Reader {
 }
 
 impl Reader {
+    /// Reads one transfer starting at `offset` and verifies file identity at the end.
+    async fn read_chunk(&self, offset: u64, first: &mut Vec<u8>) -> Option<(Vec<u8>, Room)> {
+        let wanted =
+            usize::try_from(self.size - offset).map_or(TRANSFER, |left| left.min(TRANSFER));
+        // A reader that takes nothing gives back nothing, so this wait is one for the reader.
+        let (length, room) = self.unread.waiting(self.unread.next(wanted)).await?;
+        let (instance_id, path) = (self.instance_id.clone(), self.path.clone());
+        let size = self.size;
+        let mut head = std::mem::take(first);
+        let read = self
+            .backend
+            .call(move |facade| {
+                let guest = &mut OnFacade {
+                    facade,
+                    instance_id: &instance_id,
+                    caller: None,
+                    patience: None,
+                    room: None,
+                };
+                let (bytes, _end) = read_range(guest, &path, offset, length)?;
+                if offset == 0 {
+                    head = beginning(&bytes).to_vec();
+                }
+                if offset.saturating_add(bytes.len() as u64) >= size && size > head.len() as u64 {
+                    still_begins_with(guest, &path, 0, &head)?;
+                }
+                Ok::<_, Stop>((bytes, head))
+            })
+            .await;
+        let Ok((Ok((bytes, kept)), _)) = read else {
+            return None;
+        };
+        *first = kept;
+        // A read that returned nothing before the stated length means the file shrank.
+        if bytes.is_empty() {
+            return None;
+        }
+        Some((bytes, room))
+    }
+
     /// Sends the file's bytes; `true` only when every one of them was sent.
     async fn send(&self, sender: &tokio::sync::mpsc::Sender<Bytes>) -> bool {
         // Held for the whole body, so the sandbox is not reaped for being idle under a reader
@@ -141,48 +198,9 @@ impl Reader {
         let mut offset = 0_u64;
         let mut first = Vec::new();
         while offset < self.size {
-            let wanted =
-                usize::try_from(self.size - offset).map_or(TRANSFER, |left| left.min(TRANSFER));
-            // A reader that takes nothing gives back nothing, so this wait is one for the reader.
-            let next = self.unread.waiting(self.unread.next(wanted));
-            let Some((length, room)) = next.await else {
+            let Some((bytes, room)) = self.read_chunk(offset, &mut first).await else {
                 return false;
             };
-            let (instance_id, path) = (self.instance_id.clone(), self.path.clone());
-            let size = self.size;
-            let read = self
-                .backend
-                .call(move |facade| {
-                    let guest = &mut OnFacade {
-                        facade,
-                        instance_id: &instance_id,
-                        caller: None,
-                        patience: None,
-                        room: None,
-                    };
-                    let (bytes, _end) = read_range(guest, &path, offset, length)?;
-                    if offset == 0 {
-                        first = beginning(&bytes).to_vec();
-                    }
-                    if offset.saturating_add(bytes.len() as u64) >= size
-                        && size > first.len() as u64
-                    {
-                        still_begins_with(guest, &path, 0, &first)?;
-                    }
-                    Ok::<_, Stop>((bytes, first))
-                })
-                .await;
-            let bytes = match read {
-                Ok((Ok((bytes, kept)), _)) => {
-                    first = kept;
-                    bytes
-                }
-                _ => return false,
-            };
-            // A read that returned nothing before the stated length means the file shrank.
-            if bytes.is_empty() {
-                return false;
-            }
             offset = offset.saturating_add(bytes.len() as u64);
             // A reader that stopped taking bytes is gone as far as the sandbox is concerned:
             // waiting on it for ever would hold the sandbox for ever.

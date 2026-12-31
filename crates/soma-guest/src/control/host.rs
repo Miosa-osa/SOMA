@@ -15,6 +15,7 @@ use super::{
 };
 
 mod admission;
+mod bulk;
 mod end;
 mod file;
 mod hold;
@@ -242,6 +243,7 @@ impl<I: HostControlIo> RepairedHostControl<I> {
                 | GuestMessage::WorkspaceOutcome { .. }
                 | GuestMessage::HoldOutcome { .. }
                 | GuestMessage::ExtraVolumeOutcome { .. }
+                | GuestMessage::BulkCipherAck { .. }
                 | GuestMessage::PtyOutcome { .. } => {
                     return Err(self
                         .channel
@@ -262,6 +264,7 @@ fn message_operation(message: &GuestMessage) -> OperationId {
         | GuestMessage::WorkspaceOutcome { operation, .. }
         | GuestMessage::HoldOutcome { operation, .. }
         | GuestMessage::ExtraVolumeOutcome { operation, .. }
+        | GuestMessage::BulkCipherAck { operation }
         | GuestMessage::PtyOutcome { operation, .. }
         | GuestMessage::ShutdownAck { operation }
         | GuestMessage::SuspendAck { operation } => *operation,

@@ -54,6 +54,28 @@ pub fn bind(source: &str, target: &str) -> Result<(), Errno> {
     mount(source, target, "none", libc::MS_BIND, "")
 }
 
+/// Remounts an existing mount at `target` with updated flags and mount option string.
+///
+/// # Errors
+///
+/// Returns the kernel errno, or `EINVAL` for an argument containing NUL.
+pub fn remount(target: &str, flags: libc::c_ulong, data: &str) -> Result<(), Errno> {
+    let target = c_string(target)?;
+    let data = c_string(data)?;
+    // SAFETY: `target` and `data` are valid NUL-terminated strings; `MS_REMOUNT` ignores null
+    // source and filesystem type pointers.
+    let result = unsafe {
+        libc::mount(
+            std::ptr::null(),
+            target.as_ptr(),
+            std::ptr::null(),
+            libc::MS_REMOUNT | flags,
+            data.as_ptr().cast(),
+        )
+    };
+    check(result)
+}
+
 /// Unmounts a real mount, refusing busy mounts and final-component symlinks.
 ///
 /// # Errors

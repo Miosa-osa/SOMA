@@ -5,8 +5,8 @@
 use super::connection::HostEndpoint;
 use super::credit::HOST_BUF_ALLOC;
 use super::packet::{
-    HOST_CID, SOMA_CONTROL_PORT, VSOCK_OP_CREDIT_UPDATE, VSOCK_OP_RW, VSOCK_OP_SHUTDOWN,
-    VSOCK_SHUTDOWN_RCV, VSOCK_SHUTDOWN_SEND, VSOCK_TYPE_STREAM, VsockHeader,
+    HOST_CID, SOMA_CONTROL_PORT, VSOCK_HDR_LEN, VSOCK_OP_CREDIT_UPDATE, VSOCK_OP_RW,
+    VSOCK_OP_SHUTDOWN, VSOCK_SHUTDOWN_RCV, VSOCK_SHUTDOWN_SEND, VSOCK_TYPE_STREAM, VsockHeader,
 };
 use super::{EVENT_LIMITS, MAX_OUTBOUND_PACKETS, PACKET_LIMITS, VSOCK_EVENT_QUEUE, VsockDevice};
 use crate::virtio::queue::chain::ChainLimits;
@@ -47,53 +47,79 @@ impl VsockDevice {
         }
     }
 
-    /// Builds the next packet for the guest with at most `cap` payload bytes.
+    /// Serializes the next packet for the guest (with at most `cap` payload bytes) directly into
+    /// `self.rx_scratch`, avoiding per-packet heap allocations.
     ///
     /// Queued control packets go first, then the control connection, then the streams in
     /// rotation, so a busy stream can never delay a command and no stream starves another.
-    pub(super) fn next_outbound(&mut self, cap: usize) -> Option<(VsockHeader, Vec<u8>)> {
+    pub(super) fn fill_next_outbound(&mut self, cap: usize) -> Option<&[u8]> {
         if let Some(control) = self.outbound.pop_front() {
-            let credit = self.credit_of(control.src_port);
+            let credit = self.credit_and_advertise(control.src_port);
             let mut header = self.blank_header(control.src_port, credit);
             header.op = control.op;
             header.dst_port = control.dst_port;
             header.flags = control.flags;
-            return Some((header, Vec::new()));
+            self.rx_scratch.clear();
+            self.rx_scratch.extend_from_slice(&header.to_bytes());
+            self.count_rx_packet();
+            return Some(&self.rx_scratch);
         }
-        if let Some(endpoint) = self.endpoint.as_mut()
-            && let Some(packet) = packet_for(endpoint, cap)
-        {
-            return Some(self.finish(SOMA_CONTROL_PORT, packet));
+        if let Some(endpoint) = self.endpoint.as_mut() {
+            let guest_cid = self.guest_cid;
+            if fill_for_endpoint(
+                endpoint,
+                guest_cid,
+                SOMA_CONTROL_PORT,
+                cap,
+                &mut self.rx_scratch,
+            ) {
+                self.count_rx_packet();
+                return Some(&self.rx_scratch);
+            }
         }
         let count = self.streams.len();
+        let guest_cid = self.guest_cid;
         for step in 0..count {
             let index = (self.next_stream + step) % count;
             let host_port = self.streams[index].host_port;
             let Some(endpoint) = self.streams[index].endpoint.as_mut() else {
                 continue;
             };
-            if let Some(packet) = packet_for(endpoint, cap) {
+            if fill_for_endpoint(endpoint, guest_cid, host_port, cap, &mut self.rx_scratch) {
                 self.next_stream = (index + 1) % count;
-                return Some(self.finish(host_port, packet));
+                self.count_rx_packet();
+                return Some(&self.rx_scratch);
             }
         }
         None
     }
 
-    /// The credit fields of the connection a queued packet belongs to, or the empty window.
-    fn credit_of(&self, src_port: u32) -> (u32, u32) {
-        let endpoint = if src_port == SOMA_CONTROL_PORT {
-            self.endpoint.as_ref()
-        } else {
-            self.streams
-                .iter()
-                .find(|stream| stream.host_port == src_port)
-                .and_then(|stream| stream.endpoint.as_ref())
-        };
-        endpoint.map_or((HOST_BUF_ALLOC, 0), HostEndpoint::local_credit)
+    /// Serializes the next queued transport event into `self.rx_scratch`.
+    pub(super) fn fill_next_event(&mut self) -> Option<&[u8]> {
+        let event = self.events.pop_front()?;
+        self.rx_scratch.clear();
+        self.rx_scratch.extend_from_slice(&event.to_le_bytes());
+        Some(&self.rx_scratch)
     }
 
-    fn blank_header(&self, src_port: u32, credit: (u32, u32)) -> VsockHeader {
+    /// The credit fields of the connection a queued packet belongs to, marking them advertised.
+    fn credit_and_advertise(&mut self, src_port: u32) -> (u32, u32) {
+        let endpoint = if src_port == SOMA_CONTROL_PORT {
+            self.endpoint.as_mut()
+        } else {
+            self.streams
+                .iter_mut()
+                .find(|stream| stream.host_port == src_port)
+                .and_then(|stream| stream.endpoint.as_mut())
+        };
+        endpoint.map_or((HOST_BUF_ALLOC, 0), |ep| {
+            let credit = ep.local_credit();
+            ep.mark_credit_advertised();
+            credit
+        })
+    }
+
+    const fn blank_header(&self, src_port: u32, credit: (u32, u32)) -> VsockHeader {
         VsockHeader {
             src_cid: HOST_CID,
             dst_cid: self.guest_cid,
@@ -108,25 +134,12 @@ impl VsockDevice {
         }
     }
 
-    fn finish(&self, src_port: u32, packet: Packet) -> (VsockHeader, Vec<u8>) {
-        let mut header = self.blank_header(src_port, packet.credit);
-        header.dst_port = packet.dst_port;
-        header.op = packet.op;
-        header.flags = packet.flags;
-        header.len = u32::try_from(packet.payload.len()).unwrap_or(u32::MAX);
-        (header, packet.payload)
-    }
-
     pub(super) const fn chain_limits_for(queue: u16) -> ChainLimits {
         if queue == VSOCK_EVENT_QUEUE {
             EVENT_LIMITS
         } else {
             PACKET_LIMITS
         }
-    }
-
-    pub(super) fn pop_event(&mut self) -> Option<u32> {
-        self.events.pop_front()
     }
 
     pub(super) const fn count_rx_dropped(&mut self) {
@@ -138,48 +151,60 @@ impl VsockDevice {
     }
 }
 
-/// One packet an endpoint wants to send, before the device stamps the addresses on it.
-struct Packet {
-    op: u16,
-    dst_port: u32,
-    flags: u32,
-    credit: (u32, u32),
-    payload: Vec<u8>,
-}
-
-/// The next packet one endpoint has for the guest: shutdown, then credit-bounded data, then a
-/// coalesced credit update.
-fn packet_for(endpoint: &mut HostEndpoint, cap: usize) -> Option<Packet> {
+/// Writes the next packet for one endpoint directly into `out`: shutdown, then credit-bounded
+/// data, then a coalesced credit update.
+fn fill_for_endpoint(
+    endpoint: &mut HostEndpoint,
+    guest_cid: u64,
+    src_port: u32,
+    cap: usize,
+    out: &mut Vec<u8>,
+) -> bool {
     let dst_port = endpoint.peer_port();
+    let mut header = VsockHeader {
+        src_cid: HOST_CID,
+        dst_cid: guest_cid,
+        src_port,
+        dst_port,
+        len: 0,
+        ty: VSOCK_TYPE_STREAM,
+        op: 0,
+        flags: 0,
+        buf_alloc: 0,
+        fwd_cnt: 0,
+    };
     if endpoint.shutdown_ready() {
         endpoint.mark_shutdown_sent();
-        return Some(Packet {
-            op: VSOCK_OP_SHUTDOWN,
-            dst_port,
-            flags: VSOCK_SHUTDOWN_RCV | VSOCK_SHUTDOWN_SEND,
-            credit: endpoint.local_credit(),
-            payload: Vec::new(),
-        });
+        let credit = endpoint.local_credit();
+        header.op = VSOCK_OP_SHUTDOWN;
+        header.flags = VSOCK_SHUTDOWN_RCV | VSOCK_SHUTDOWN_SEND;
+        header.buf_alloc = credit.0;
+        header.fwd_cnt = credit.1;
+        out.clear();
+        out.extend_from_slice(&header.to_bytes());
+        return true;
     }
     if endpoint.can_send_data() && cap > 0 {
-        let payload = endpoint.take_to_guest(cap);
-        return Some(Packet {
-            op: VSOCK_OP_RW,
-            dst_port,
-            flags: 0,
-            credit: endpoint.local_credit(),
-            payload,
-        });
+        out.clear();
+        out.resize(VSOCK_HDR_LEN, 0);
+        let written = endpoint.take_to_guest_into(cap, out);
+        let credit = endpoint.local_credit();
+        header.op = VSOCK_OP_RW;
+        header.len = u32::try_from(written).unwrap_or(u32::MAX);
+        header.buf_alloc = credit.0;
+        header.fwd_cnt = credit.1;
+        out[..VSOCK_HDR_LEN].copy_from_slice(&header.to_bytes());
+        return true;
     }
     if endpoint.is_open() && endpoint.credit_update_due() {
-        endpoint.clear_credit_update();
-        return Some(Packet {
-            op: VSOCK_OP_CREDIT_UPDATE,
-            dst_port,
-            flags: 0,
-            credit: endpoint.local_credit(),
-            payload: Vec::new(),
-        });
+        endpoint.mark_credit_advertised();
+        let credit = endpoint.local_credit();
+        header.op = VSOCK_OP_CREDIT_UPDATE;
+        header.buf_alloc = credit.0;
+        header.fwd_cnt = credit.1;
+        out.clear();
+        out.extend_from_slice(&header.to_bytes());
+        return true;
     }
-    None
+    false
 }

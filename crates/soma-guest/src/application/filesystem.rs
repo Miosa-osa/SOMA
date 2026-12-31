@@ -44,6 +44,8 @@ pub const MAX_CHUNK_BYTES: usize = {
         remaining
     }
 };
+/// Largest chunk carried in one Guest API level 9+ bulk AES-256-GCM record (512 KiB).
+pub const MAX_BULK_CHUNK_BYTES: usize = 512 * 1024;
 /// Largest number of directory entries one listing will return.
 pub const MAX_ENTRIES: usize = 1024;
 /// Largest permission value this protocol will carry.

@@ -118,7 +118,8 @@ async fn planned(
     timing: &mut Timing,
 ) -> RunnerResponse {
     // Reading and decoding a whole file is too long to keep a worker's other requests waiting.
-    let plan = if request.body.len() > PLANNED_IN_PLACE_BYTES {
+    let plan = if request.body.len() > PLANNED_IN_PLACE_BYTES || request.content_encoding.is_some()
+    {
         let request = request.clone();
         // It keeps the call's places to its end, also when the client goes away first.
         let planned = tokio::task::spawn_blocking(move || (plan(call, &request), held));
@@ -176,11 +177,25 @@ async fn planned(
 
 /// The call's checked arguments, from its query string and body.
 fn plan(call: FileCall, request: &RunnerRequest) -> Result<Plan, FileError> {
-    let params =
-        Params::read(request.query.as_deref(), &request.body).map_err(|refused| match refused {
-            ParamsRefused::Query => FileError::invalid_query(),
-            ParamsRefused::Body => FileError::invalid_body("the body is not one JSON object"),
-        })?;
+    let compressed = if call == FileCall::Write {
+        files::compression::is_zstd_request(request.content_encoding.as_deref())?
+    } else {
+        false
+    };
+    let decoded;
+    let body: &[u8] = if compressed {
+        decoded = files::compression::decompress_bounded(
+            &request.body,
+            files::MAX_JSON_WRITE_BODY_BYTES,
+        )?;
+        &decoded
+    } else {
+        &request.body
+    };
+    let params = Params::read(request.query.as_deref(), body).map_err(|refused| match refused {
+        ParamsRefused::Query => FileError::invalid_query(),
+        ParamsRefused::Body => FileError::invalid_body("the body is not one JSON object"),
+    })?;
     Plan::of(call, &params)
 }
 

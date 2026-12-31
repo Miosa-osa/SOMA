@@ -1,3 +1,5 @@
+pub(crate) mod bulk;
+
 use core::fmt;
 
 use snow::TransportState;
@@ -29,6 +31,8 @@ pub(crate) struct AuthenticatedSession {
     next_send: u64,
     next_receive: u64,
     poisoned: bool,
+    send_scratch: Zeroizing<Vec<u8>>,
+    recv_scratch: Zeroizing<Vec<u8>>,
 }
 
 impl AuthenticatedSession {
@@ -45,12 +49,19 @@ impl AuthenticatedSession {
             next_send: 0,
             next_receive: 0,
             poisoned: false,
+            send_scratch: Zeroizing::new(Vec::new()),
+            recv_scratch: Zeroizing::new(Vec::new()),
         }
     }
 
     /// Returns the final Noise handshake hash both authenticated peers computed.
     pub(crate) const fn transcript(&self) -> &[u8; 32] {
         &self.transcript
+    }
+
+    /// Whether this side initiated the Noise handshake (host = true, guest = false).
+    pub(crate) const fn is_initiator(&self) -> bool {
+        matches!(self.role, Role::Initiator)
     }
 
     /// Encrypts one caller payload into an exact length-prefixed record.
@@ -71,20 +82,21 @@ impl AuthenticatedSession {
             .checked_add(1)
             .ok_or(Error::SessionExhausted)?;
         let payload_length = u16::try_from(payload.len()).map_err(|_| Error::RecordTooLarge)?;
-        let mut plaintext = Zeroizing::new(Vec::with_capacity(INNER_HEADER + payload.len()));
-        plaintext.extend_from_slice(&self.next_send.to_be_bytes());
-        plaintext.extend_from_slice(&payload_length.to_be_bytes());
-        plaintext.extend_from_slice(payload);
-        let mut ciphertext = vec![0_u8; plaintext.len() + AEAD_TAG];
+        self.send_scratch.clear();
+        self.send_scratch.reserve(INNER_HEADER + payload.len());
+        self.send_scratch
+            .extend_from_slice(&self.next_send.to_be_bytes());
+        self.send_scratch
+            .extend_from_slice(&payload_length.to_be_bytes());
+        self.send_scratch.extend_from_slice(payload);
+        let mut framed = vec![0_u8; OUTER_HEADER + self.send_scratch.len() + AEAD_TAG];
         let written = self
             .transport
-            .write_message(&plaintext, &mut ciphertext)
+            .write_message(&self.send_scratch, &mut framed[OUTER_HEADER..])
             .map_err(|_| Error::SessionExhausted)?;
-        ciphertext.truncate(written);
         let length = u16::try_from(written).map_err(|_| Error::RecordTooLarge)?;
-        let mut framed = Vec::with_capacity(OUTER_HEADER + written);
-        framed.extend_from_slice(&length.to_be_bytes());
-        framed.extend_from_slice(&ciphertext);
+        framed[..OUTER_HEADER].copy_from_slice(&length.to_be_bytes());
+        framed.truncate(OUTER_HEADER + written);
         self.next_send = following;
         Ok(framed)
     }
@@ -112,13 +124,13 @@ impl AuthenticatedSession {
     fn open_once(&mut self, framed: &[u8]) -> Result<Vec<u8>, ()> {
         let ciphertext = exact_ciphertext(framed)?;
         let length = ciphertext.len();
-        let mut plaintext = Zeroizing::new(vec![0_u8; length - AEAD_TAG]);
+        self.recv_scratch.resize(length - AEAD_TAG, 0);
         let read = self
             .transport
-            .read_message(ciphertext, &mut plaintext)
+            .read_message(ciphertext, &mut self.recv_scratch)
             .map_err(|_| ())?;
-        plaintext.truncate(read);
-        let payload = exact_plaintext(self.next_receive, &plaintext)?;
+        self.recv_scratch.truncate(read);
+        let payload = exact_plaintext(self.next_receive, &self.recv_scratch)?;
         self.next_receive = self.next_receive.checked_add(1).ok_or(())?;
         Ok(payload.to_vec())
     }

@@ -95,6 +95,28 @@ impl<I: ControlIo> OwnedIo<I> {
         Ok(frame)
     }
 
+    pub(crate) fn read_frame_u32(
+        &mut self,
+        maximum: usize,
+        minimum: usize,
+        deadline: Instant,
+    ) -> Result<Vec<u8>, FrameReadError> {
+        let mut header = [0_u8; 4];
+        self.inner
+            .read_exact(&mut header, deadline)
+            .map_err(|_| FrameReadError::Io)?;
+        let length =
+            usize::try_from(u32::from_be_bytes(header)).map_err(|_| FrameReadError::Length)?;
+        if length < minimum || length > maximum {
+            return Err(FrameReadError::Length);
+        }
+        let mut body = vec![0_u8; length];
+        self.inner
+            .read_exact(&mut body, deadline)
+            .map_err(|_| FrameReadError::Io)?;
+        Ok(body)
+    }
+
     pub(crate) fn write_all(&mut self, bytes: &[u8], deadline: Instant) -> Result<(), ()> {
         self.inner.write_all(bytes, deadline).map_err(|_| ())
     }

@@ -75,6 +75,8 @@ pub(super) async fn upload(
             forwarded: false,
             upgrade: false,
             content_type: Some(content_type.to_owned()),
+            content_encoding: None,
+            accept_encoding: None,
             streamed: Some(streamed),
         })
         .await;

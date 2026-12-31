@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use soma_guest::{
     ControlFailureClass, ControlIo, ExtraVolumeRequest, FileRequest, GuestControl, HoldRequest,
-    PtyRequest, WorkspaceAction,
+    MAX_BULK_CHUNK_BYTES, MAX_CHUNK_BYTES, PtyRequest, WorkspaceAction,
 };
 
 use crate::filesystem;
@@ -31,7 +31,12 @@ pub(super) fn file<I: ControlIo>(
     control: GuestControl<I>,
     request: &FileRequest,
 ) -> Result<GuestControl<I>, Fault> {
-    let outcome = filesystem::perform(request);
+    let max_chunk = if control.is_bulk_cipher() {
+        MAX_BULK_CHUNK_BYTES
+    } else {
+        MAX_CHUNK_BYTES
+    };
+    let outcome = filesystem::perform_with_limit(request, max_chunk);
     control
         .file_outcome(&outcome, Instant::now() + OUTCOME_BUDGET)
         .map_err(|_| Fault::Control)

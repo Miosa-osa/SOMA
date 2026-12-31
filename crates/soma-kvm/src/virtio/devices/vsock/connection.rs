@@ -5,12 +5,19 @@
 use std::collections::VecDeque;
 use std::io::Read as _;
 
-use super::credit::{Credit, CreditError};
+use super::credit::{Credit, CreditError, HOST_BUF_ALLOC};
 use super::packet::{VSOCK_SHUTDOWN_RCV, VSOCK_SHUTDOWN_SEND};
 
-/// Largest number of host-written bytes waiting to be sent to the guest (1 MiB so pipelined
-/// file writes can queue multiple 60 KiB records without blocking).
-pub const HOST_TX_BUFFER: usize = 1 << 20;
+/// Largest number of host-written bytes waiting to be sent to the guest (2 MiB so pipelined
+/// file writes can queue multiple chunks without blocking).
+pub const HOST_TX_BUFFER: usize = 2 << 20;
+
+/// Unadvertised consumed bytes required before emitting a standalone `VSOCK_OP_CREDIT_UPDATE`.
+///
+/// Coalescing credit updates at a quarter of [`HOST_BUF_ALLOC`] (512 KiB) keeps the peer window
+/// at least 75% open while eliminating per-read KVM kicks and guest interrupts. Any outgoing
+/// `RW`, `SHUTDOWN`, or `CREDIT_REQUEST` reply advertises the latest `fwd_cnt` immediately.
+pub const CREDIT_UPDATE_THRESHOLD: u32 = HOST_BUF_ALLOC / 4;
 
 /// Progress of a host-initiated orderly shutdown.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -26,6 +33,7 @@ pub struct HostEndpoint {
     peer_port: u32,
     generation: u32,
     credit: Credit,
+    last_advertised_fwd_cnt: u32,
     from_guest: VecDeque<u8>,
     to_guest: VecDeque<u8>,
     open: bool,
@@ -46,6 +54,7 @@ impl HostEndpoint {
             peer_port,
             generation,
             credit: Credit::new(buf_alloc, fwd_cnt)?,
+            last_advertised_fwd_cnt: 0,
             from_guest: VecDeque::new(),
             to_guest: VecDeque::new(),
             open: true,
@@ -62,7 +71,10 @@ impl HostEndpoint {
         if count > 0 {
             self.credit
                 .consumed(u32::try_from(count).unwrap_or(u32::MAX));
-            self.credit_update_due = true;
+            let (_, fwd_cnt) = self.credit.local_fields();
+            if fwd_cnt.wrapping_sub(self.last_advertised_fwd_cnt) >= CREDIT_UPDATE_THRESHOLD {
+                self.credit_update_due = true;
+            }
         }
         count
     }
@@ -115,6 +127,12 @@ impl HostEndpoint {
         self.to_guest.len()
     }
 
+    /// Whether a standalone credit update packet is due for delivery to the guest.
+    #[must_use]
+    pub const fn credit_update_due(&self) -> bool {
+        self.credit_update_due
+    }
+
     #[must_use]
     pub const fn peer_port(&self) -> u32 {
         self.peer_port
@@ -142,22 +160,21 @@ impl HostEndpoint {
         Ok(())
     }
 
-    /// Takes up to `max` bytes to send, bounded by peer credit.
-    pub(super) fn take_to_guest(&mut self, max: usize) -> Vec<u8> {
+    /// Appends up to `max` bytes to send into `out`, bounded by peer credit, and returns the count.
+    pub(super) fn take_to_guest_into(&mut self, max: usize, out: &mut Vec<u8>) -> usize {
         let free = usize::try_from(self.credit.peer_free()).unwrap_or(usize::MAX);
         let take = max.min(free).min(self.to_guest.len());
-        let mut bytes = Vec::with_capacity(take);
         let (first, second) = self.to_guest.as_slices();
         let from_first = take.min(first.len());
-        bytes.extend_from_slice(&first[..from_first]);
+        out.extend_from_slice(&first[..from_first]);
         let from_second = take - from_first;
         if from_second > 0 {
-            bytes.extend_from_slice(&second[..from_second]);
+            out.extend_from_slice(&second[..from_second]);
         }
         self.to_guest.drain(..take);
         self.credit.sent(u32::try_from(take).unwrap_or(u32::MAX));
-        self.credit_update_due = false;
-        bytes
+        self.mark_credit_advertised();
+        take
     }
 
     pub(super) fn can_send_data(&self) -> bool {
@@ -168,11 +185,8 @@ impl HostEndpoint {
         self.credit.local_fields()
     }
 
-    pub(super) const fn credit_update_due(&self) -> bool {
-        self.credit_update_due
-    }
-
-    pub(super) const fn clear_credit_update(&mut self) {
+    pub(super) const fn mark_credit_advertised(&mut self) {
+        self.last_advertised_fwd_cnt = self.credit.local_fields().1;
         self.credit_update_due = false;
     }
 
@@ -192,6 +206,7 @@ impl HostEndpoint {
 
     pub(super) const fn mark_shutdown_sent(&mut self) {
         self.host_shutdown = HostShutdown::Sent;
+        self.mark_credit_advertised();
     }
 
     pub(super) fn close(&mut self) {

@@ -40,7 +40,13 @@ pub(super) fn perform<'a>(
         if !level.has_ranged_files() {
             return Ok((repaired, FileAnswer::Refused(FileRefusal::Unsupported)));
         }
-        repaired
+        if level.has_bulk_files() && !repaired.is_bulk_cipher() {
+            repaired
+                .enable_bulk_cipher()
+                .map_err(|_| SessionError::File)?
+        } else {
+            repaired
+        }
     } else {
         repaired
     };

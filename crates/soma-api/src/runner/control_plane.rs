@@ -10,7 +10,7 @@ use tokio_rustls::TlsConnector;
 
 use crate::runner::{
     config::{ControlPlaneConfig, control_plane_authority},
-    limits::{PEER_CONNECTION_WINDOW_BYTES, PEER_STREAM_WINDOW_BYTES},
+    limits::{HTTP2_MAX_FRAME_BYTES, PEER_CONNECTION_WINDOW_BYTES, PEER_STREAM_WINDOW_BYTES},
     tls::CertificateStore,
 };
 
@@ -173,13 +173,23 @@ impl Client {
     ///
     /// Returns the connect, TLS, or HTTP/2 handshake failure.
     pub async fn connect_h2(&self) -> io::Result<http2::SendRequest<Full<Bytes>>> {
+        self.connect_h2_with_windows(PEER_STREAM_WINDOW_BYTES, PEER_CONNECTION_WINDOW_BYTES)
+            .await
+    }
+
+    pub(in crate::runner) async fn connect_h2_with_windows(
+        &self,
+        stream_window: u32,
+        connection_window: u32,
+    ) -> io::Result<http2::SendRequest<Full<Bytes>>> {
         let tls = self.tls().await?;
         let (sender, connection) = http2::Builder::new(TokioExecutor::new())
             .timer(TokioTimer::new())
             .keep_alive_interval(Some(PEER_KEEPALIVE))
             .keep_alive_timeout(PEER_KEEPALIVE)
-            .initial_stream_window_size(PEER_STREAM_WINDOW_BYTES)
-            .initial_connection_window_size(PEER_CONNECTION_WINDOW_BYTES)
+            .initial_stream_window_size(stream_window)
+            .initial_connection_window_size(connection_window)
+            .max_frame_size(HTTP2_MAX_FRAME_BYTES)
             .handshake(TokioIo::new(tls))
             .await
             .map_err(io::Error::other)?;

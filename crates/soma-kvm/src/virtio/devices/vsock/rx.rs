@@ -28,15 +28,11 @@ pub fn deliver_rx<M: GuestMemory + ?Sized>(
         let hdr = u64::try_from(VSOCK_HDR_LEN).unwrap_or(u64::MAX);
         if chain.readable_len() != 0 || chain.writable_len() < hdr {
             device.count_rx_dropped();
-            return Some(Vec::new());
+            return Some(&[][..]);
         }
         let cap = (chain.writable_len() - hdr).min(u64::from(MAX_PAYLOAD_LEN));
         let cap = usize::try_from(cap).unwrap_or(usize::MAX);
-        let (header, payload) = device.next_outbound(cap)?;
-        let mut bytes = header.to_bytes().to_vec();
-        bytes.extend_from_slice(&payload);
-        device.count_rx_packet();
-        Some(bytes)
+        device.fill_next_outbound(cap)
     })
 }
 
@@ -51,9 +47,9 @@ pub fn deliver_events<M: GuestMemory + ?Sized>(
     deliver(transport, mem, 64, VSOCK_EVENT_QUEUE, |device, chain| {
         if chain.readable_len() != 0 || chain.writable_len() < 4 {
             device.count_rx_dropped();
-            return Some(Vec::new());
+            return Some(&[][..]);
         }
-        Some(device.pop_event()?.to_le_bytes().to_vec())
+        device.fill_next_event()
     })
 }
 
@@ -64,7 +60,7 @@ fn deliver<M: GuestMemory + ?Sized>(
     mem: &M,
     budget: u32,
     queue: u16,
-    mut build: impl FnMut(&mut VsockDevice, &DescriptorChain) -> Option<Vec<u8>>,
+    mut build: impl for<'a> FnMut(&'a mut VsockDevice, &DescriptorChain) -> Option<&'a [u8]>,
 ) -> Result<ServiceReport, ServiceError> {
     if !transport.is_active() {
         return Err(ServiceError::Transport(
@@ -108,14 +104,21 @@ fn deliver<M: GuestMemory + ?Sized>(
                 return Err(ServiceError::Queue(violation));
             }
         };
-        let Some(bytes) = build(device, &chain) else {
-            // Nothing fit this chain; return it empty so the driver reclaims it.
+        let write_result = if let Some(bytes) = build(device, &chain) {
+            Some(write_writable(mem, &chain, 0, bytes).map(|written| (written, bytes.len())))
+        } else {
             device.count_rx_dropped();
+            None
+        };
+        let Some(write_result) = write_result else {
+            // Nothing fit this chain; return it empty so the driver reclaims it.
             complete(transport, mem, queue, &chain, 0, &mut report)?;
             continue;
         };
-        let used = match write_writable(mem, &chain, 0, &bytes) {
-            Ok(written) if written == bytes.len() => u32::try_from(written).unwrap_or(u32::MAX),
+        let used = match write_result {
+            Ok((written, expected)) if written == expected => {
+                u32::try_from(written).unwrap_or(u32::MAX)
+            }
             _ => {
                 transport.set_needs_reset();
                 return Err(ServiceError::Fault(DeviceFault::Protocol));

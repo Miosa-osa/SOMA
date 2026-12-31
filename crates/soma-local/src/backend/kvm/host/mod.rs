@@ -18,6 +18,8 @@ pub(super) mod channel;
 mod client_launch;
 mod command;
 mod control;
+mod deadline_io;
+mod file_stream;
 pub(in crate::backend::kvm) mod jail_record;
 mod live_cgroup;
 mod reaper;
@@ -57,7 +59,7 @@ pub(in crate::backend::kvm) use serve::worker_is_running;
 pub(crate) use sterile::{
     PrewarmPlan, TargetPlan, install_sets, prewarm as prewarm_machine_hosts, snapshot,
 };
-use transport::{ask, ask_for, await_close, open, read_answer};
+use transport::{ask, await_close, open, read_answer};
 pub(crate) use tunnel::open_tunnel;
 use wire::{Answer, Call};
 pub(in crate::backend::kvm) use wire::{HeadSpanWire, Launched};
@@ -129,6 +131,7 @@ pub(super) fn gone(
     }
     channel::forget_abandoned(&window::door_path(&socket));
     channel::forget_abandoned(&socket);
+    file_stream::evict(directory, instance);
     true
 }
 
@@ -153,16 +156,8 @@ pub(super) fn file(
     operation: &FileOperation,
     caller: Option<&FileCaller>,
 ) -> Result<FileAnswer, HostFailure> {
-    let call = Call::File {
-        instance_id: instance.clone(),
-        operation: operation.clone(),
-    };
     let ceiling = FILE_CEILING + soma_vmm::control::file_work(operation);
-    match ask_for(caller, directory, instance, &call, TURN_CEILING, ceiling)? {
-        Answer::FileAnswered { answer } => Ok(answer),
-        Answer::Refused(refusal) => Err(HostFailure::Refused(refusal.into())),
-        _ => Err(HostFailure::Refused(BackendFailureKind::GuestFailure)),
-    }
+    file_stream::call(directory, instance, operation, caller, ceiling)
 }
 
 /// Asks the host holding this Instance for one bounded terminal operation.
@@ -234,6 +229,7 @@ pub(super) fn suspend(
         staging,
         knows_no_room: true,
     };
+    file_stream::evict(directory, instance);
     let (turn, within) = (TURN_CEILING, SUSPEND_CEILING);
     match transport::ask_once(begin, directory, instance, &call, turn, within)? {
         Answer::Suspended => Ok(true),
@@ -257,6 +253,7 @@ pub(super) fn cleanup(
     instance: &InstanceId,
     forced: bool,
 ) -> Result<CleanupEvidence, HostFailure> {
+    file_stream::evict(directory, instance);
     let call = Call::Cleanup {
         instance_id: instance.clone(),
         forced,

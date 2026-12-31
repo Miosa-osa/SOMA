@@ -26,10 +26,10 @@ use crate::runner::{limits::BODY_READ_TIMEOUT, quic_stream::RecvStream, service:
 
 /// Chunks buffered between the transport and the reader, while uploads have room for them.
 ///
-/// With HTTP/2 16 KiB to 256 KiB frames, 64 slots keep the transport draining smoothly while
-/// the upload task gathers and flushes 4 MiB guest transfers. One for which there is no room goes on
-/// alone, when the reader has taken every chunk before it (see [`forward`]).
-const CHUNKS_IN_FLIGHT: usize = 64;
+/// With HTTP/2 16 KiB to 256 KiB frames, 256 slots buffer at least a full 4 MiB transfer even
+/// for default 16 KiB DATA frames so the transport never stalls while guest writes run. One for
+/// which there is no room goes on alone, when the reader has taken every chunk before it.
+const CHUNKS_IN_FLIGHT: usize = 256;
 
 /// Why a streamed body ended before its last byte.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

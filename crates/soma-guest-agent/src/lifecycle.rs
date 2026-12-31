@@ -12,6 +12,7 @@ use soma_guest::{
 
 use crate::executor::{self, ExecutorFault, OutputSink, SinkFault};
 use crate::filesystem;
+use crate::hotplug;
 use crate::pid1;
 use crate::pty::Terminal;
 use crate::repair::{Controller, Fault, Poisoned, Ready, Suspending};
@@ -132,10 +133,12 @@ pub(crate) fn prepare_before<I: ControlIo>(
     if !matches!(request, GuestRequest::Prepare { .. }) {
         return Err(Fault::Control);
     }
-    timings::measure(Step::RepairReport, || {
+    let ready = timings::measure(Step::RepairReport, || {
         control.repair_complete(Instant::now() + REPORT_BUDGET)
     })
-    .map_err(|_| Fault::Control)
+    .map_err(|_| Fault::Control)?;
+    hotplug::rescale_if_memory_changed();
+    Ok(ready)
 }
 
 /// How a served session ended, when it did not power the machine off.
@@ -186,6 +189,7 @@ pub fn serve<I: ControlIo>(
         // faster than that wait ever times out. A request that itself waits, a command or a
         // terminal read, reaps inside its own wait, since this runs only once per request.
         pid1::reap_due();
+        hotplug::rescale_if_memory_changed();
         let (next, request) = match control.next_request(Instant::now() + REQUEST_WAIT) {
             Ok(request) => request,
             Err(error) if error.class() == ControlFailureClass::Io => {

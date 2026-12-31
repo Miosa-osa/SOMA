@@ -172,7 +172,7 @@ impl Hold {
                 let Some(file) = writing.as_mut() else {
                     return Ok(());
                 };
-                file.append(&bytes, &self.backend, &self.instance_id).await
+                file.append(&bytes).await
             }
         }
     }
@@ -180,15 +180,20 @@ impl Hold {
     /// Begins the file. A destination that is refused at once is refused before more of the body is
     /// read; one that waits for the sandbox's turn goes on beside the body.
     async fn begin(&self, file: Destination, target: GuestPath) -> Result<Writing, Failed> {
-        let mut writing = Writing::new(
+        let mut writing = self.begin_pipelined(file, target);
+        writing.settle_within(BEGINS_AT_ONCE).await?;
+        Ok(writing)
+    }
+
+    /// Begins the file in the background without waiting before reading the HTTP body.
+    fn begin_pipelined(&self, file: Destination, target: GuestPath) -> Writing {
+        Writing::new(
             file,
             &self.backend,
             &self.instance_id,
             target,
             self.uploads.another(),
-        );
-        writing.settle_within(BEGINS_AT_ONCE).await?;
-        Ok(writing)
+        )
     }
 
     /// Publishes an upload whose body was `received`, or discards what it left in the guest.
@@ -196,7 +201,7 @@ impl Hold {
         let ended = match received {
             Ok(()) => {
                 file.body_arrived();
-                self.publish(&mut file).await
+                Self::publish(&mut file).await
             }
             Err(failed) => Err(failed),
         };
@@ -216,14 +221,8 @@ impl Hold {
     }
 
     /// Writes what is left, publishes the sibling, and builds the `201` body.
-    async fn publish(&self, file: &mut Writing) -> Result<Vec<u8>, Failed> {
-        let mut staged = file.flush_tail(&self.backend, &self.instance_id).await?;
-        let size_bytes = self
-            .on_guest(move |guest| {
-                staged.make(guest)?;
-                staged.publish(guest)
-            })
-            .await?;
+    async fn publish(file: &mut Writing) -> Result<Vec<u8>, Failed> {
+        let size_bytes = file.publish().await?;
         let destination = &file.destination;
         Ok(encode(&WrittenFile {
             file: WrittenFields {

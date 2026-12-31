@@ -1,11 +1,8 @@
 //! virtio-vsock (device id 19): the guest-control transport and its data streams.
 //!
-//! Receive, transmit, and event queues, no device-specific features, and a
-//! host endpoint that accepts exactly one stream connection at a time on the
-//! fixed SOMA control port. Beside it, the host can arm a small number of
-//! stream ports, each accepting one guest-initiated connection (see
-//! [`streams`]). Connection, credit, and buffered bytes live only in this
-//! model and never enter the snapshot record.
+//! Receive, transmit, and event queues with a host control endpoint on `SOMA_CONTROL_PORT`
+//! beside armed guest-initiated stream ports ([`streams`]). Connection state never enters
+//! snapshots.
 
 pub mod connection;
 pub mod credit;
@@ -94,11 +91,11 @@ pub struct VsockDevice {
     events: VecDeque<u32>,
     activated: bool,
     counters: VsockCounters,
+    tx_scratch: Vec<u8>,
+    rx_scratch: Vec<u8>,
 }
 
 impl VsockDevice {
-    /// A device for the assigned guest CID with no connection.
-    ///
     /// # Errors
     /// Rejects a reserved CID.
     pub fn new(guest_cid: u64) -> Result<Self, VsockConfigError> {
@@ -113,6 +110,8 @@ impl VsockDevice {
             events: VecDeque::new(),
             activated: false,
             counters: VsockCounters::default(),
+            tx_scratch: Vec::new(),
+            rx_scratch: Vec::new(),
         })
     }
 
@@ -134,8 +133,6 @@ impl VsockDevice {
         self.guest_cid
     }
 
-    /// Assigns a fresh CID; the caller signals the configuration change.
-    ///
     /// # Errors
     /// Rejects a reserved CID.
     pub fn set_guest_cid(&mut self, cid: u64) -> Result<(), VsockConfigError> {
@@ -180,8 +177,7 @@ impl VsockDevice {
         self.events.len()
     }
 
-    /// Whether the model holds no connection, packet, or event: the only
-    /// state in which capture is permitted.
+    /// Returns whether the model holds no connection, packet, or event.
     #[must_use]
     pub fn is_quiescent(&self) -> bool {
         self.endpoint.is_none()
@@ -190,13 +186,11 @@ impl VsockDevice {
             && self.events.is_empty()
     }
 
-    /// Drops what is left of the connection a suspended guest acknowledged on (ADR 0034); a
-    /// restore resets the transport anyway.
+    /// Drops what is left of a suspended guest's connection (ADR 0034).
     pub fn retire_for_suspension(&mut self) {
         self.clear_transient();
     }
 
-    /// Clears every transient state and bumps the generation.
     fn clear_transient(&mut self) {
         self.endpoint = None;
         self.streams.clear();
@@ -205,7 +199,6 @@ impl VsockDevice {
         self.generation = self.generation.wrapping_add(1);
     }
 
-    /// Called by the state record after a validated restore.
     pub(super) fn after_restore(&mut self) {
         self.clear_transient();
         self.events.push_back(VSOCK_EVENT_TRANSPORT_RESET);

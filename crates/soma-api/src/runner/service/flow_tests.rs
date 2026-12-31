@@ -207,6 +207,8 @@ pub(super) async fn call_as(
             forwarded: false,
             upgrade: false,
             content_type: None,
+            content_encoding: None,
+            accept_encoding: None,
             streamed: None,
         })
         .await

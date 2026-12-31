@@ -2,7 +2,7 @@
 
 use std::{collections::VecDeque, time::Instant};
 
-use crate::OperationId;
+use crate::{MAX_BULK_CHUNK_BYTES, OperationId};
 
 use super::super::super::deadline;
 use super::{
@@ -10,12 +10,16 @@ use super::{
     MAX_CHUNK_BYTES, RangeRead, RepairedHostControl,
 };
 
-/// Maximum concurrent in-flight chunk reads pipelined over the authenticated stream.
+/// Maximum concurrent in-flight 60 KiB chunk reads pipelined over the legacy Noise stream.
 ///
-/// Each request is ~60 bytes host-to-guest and each reply is at most ~61.5 KiB guest-to-host,
-/// so 8 replies (~492 KiB) stay well within the host's 1 MiB vsock receive window without
-/// deadlocking while eliminating per-chunk VM wake latency.
-const READ_PIPELINE_DEPTH: usize = 8;
+/// Each reply is at most ~61.5 KiB, so 16 replies (~984 KiB) fit well inside the host's 2 MiB
+/// vsock receive window without deadlocking while eliminating per-chunk VM wake latency.
+const READ_PIPELINE_DEPTH: usize = 16;
+
+/// Maximum concurrent in-flight 512 KiB chunk reads pipelined over an AES-256-GCM bulk stream.
+///
+/// Three 512 KiB replies (~1.5 MiB) fit cleanly within the host's 2 MiB vsock receive window.
+const BULK_READ_PIPELINE_DEPTH: usize = 3;
 
 /// Pre-allocation cap for `collected` so large caller bounds do not reserve gigabytes up front.
 const MAX_PREALLOC_BYTES: usize = 4 * 1024 * 1024;
@@ -58,15 +62,19 @@ impl<I: HostControlIo> RepairedHostControl<I> {
                 },
             ));
         }
+        let (chunk_limit, mut depth) = if self.channel.is_bulk() {
+            (MAX_BULK_CHUNK_BYTES, BULK_READ_PIPELINE_DEPTH)
+        } else {
+            (MAX_CHUNK_BYTES, READ_PIPELINE_DEPTH)
+        };
         let mut collected = Vec::with_capacity(length.min(MAX_PREALLOC_BYTES));
         let mut next_offset = offset;
         let mut scheduled = 0_usize;
-        let mut depth = READ_PIPELINE_DEPTH;
         let mut in_flight: VecDeque<(OperationId, u64, usize)> = VecDeque::with_capacity(depth);
         loop {
             let deadline = deadline::file().min(whole);
             while in_flight.len() < depth && scheduled < length {
-                let wanted = (length - scheduled).min(MAX_CHUNK_BYTES);
+                let wanted = (length - scheduled).min(chunk_limit);
                 let operation = self.send_file_request(
                     FileRequest::Read {
                         path: path.into(),

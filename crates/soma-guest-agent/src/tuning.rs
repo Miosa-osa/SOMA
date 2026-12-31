@@ -24,6 +24,9 @@ mod zram;
 
 pub use hardening::clear_boot_log;
 pub use writeback::write_back_soon;
+pub(crate) use writeback::{
+    apply_caps as apply_hotplug_caps, restore_defaults as restore_hotplug_defaults,
+};
 pub use zram::Zram;
 
 /// The guest RAM above which the writeback byte cap applies (every 1 GiB+ shape).

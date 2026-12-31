@@ -43,7 +43,7 @@ pub(super) const LAST_WRITES: Force = Force::AfterLastWrites(LAST_WRITES_WITHIN)
 const TICK: Duration = Duration::from_secs(15);
 
 /// Notes that the machine is in use now.
-pub(super) fn stamp(activity: &AtomicU64, started: Instant) {
+pub(in crate::backend::kvm::host) fn stamp(activity: &AtomicU64, started: Instant) {
     activity.store(started.elapsed().as_secs(), Ordering::Relaxed);
 }
 

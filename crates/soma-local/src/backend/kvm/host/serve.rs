@@ -15,7 +15,7 @@
 
 mod accept;
 mod guest_end;
-mod idle;
+pub(super) mod idle;
 mod named;
 mod owed;
 mod requests;
@@ -157,16 +157,15 @@ fn launch(
         .map_err(|failure| failure.kind())
 }
 
-fn answer_until_released(
+fn start_watchers(
     listener: &UnixListener,
     socket: &Path,
     backend: &mut KvmBackend,
-    (request, restart): (&LaunchWire, restart::Restart<'_>),
-) -> i32 {
-    let instance = &request.instance_id;
+    request: &LaunchWire,
+) -> (Arc<AtomicU64>, Instant, Arc<named::Worker>, window::Watch) {
+    let id = &request.instance_id;
     let activity = Arc::new(AtomicU64::new(0));
     let started = Instant::now();
-    // A machine asked to stay is its caller's to end, so nothing here watches it for idleness.
     let _watched = idle::watch(
         request.keep_alive,
         socket.to_path_buf(),
@@ -180,26 +179,32 @@ fn answer_until_released(
         listener.try_clone().ok(),
         Arc::clone(&worker),
     );
-    worker.now(backend.worker_pid(instance));
+    worker.now(backend.worker_pid(id));
     guest_end::watch(socket.to_path_buf(), Arc::clone(&worker));
-    // What shuts this machine's egress window without waiting for this loop.
-    let watch = window::Watch::start(socket, instance, backend.egress_denier(instance));
+    let watch = window::Watch::start(socket, id, backend.egress_denier(id));
+    (activity, started, worker, watch)
+}
+
+fn answer_until_released(
+    listener: &UnixListener,
+    socket: &Path,
+    backend: &mut KvmBackend,
+    (request, restart): (&LaunchWire, restart::Restart<'_>),
+) -> i32 {
+    let instance = &request.instance_id;
+    let (activity, started, worker, watch) = start_watchers(listener, socket, backend, request);
     let tunnels = super::tunnel::Relays::default();
     for mut stream in accept::connections(listener) {
         let Some(call) = requests::receive(&stream) else {
             continue;
         };
         let ended = match call {
-            // It may have waited behind a request that used the machine after it was sent.
             Call::Shutdown
                 if idle::ends(request.keep_alive, idle::idle_secs(&activity, started)) =>
             {
                 break;
             }
             Call::Shutdown => continue,
-            // Believed only of a machine this host sees ended: the watcher of a host whose name
-            // was taken reaches the host that took it. The end of a machine asked to stay ends
-            // its host as well, because nothing is left to keep.
             Call::WorkerEnded => match guest_end::noted(worker.pid(), socket) {
                 None => continue,
                 end => end,
@@ -230,11 +235,20 @@ fn answer_until_released(
             continue;
         }
         if let Call::Tunnel { instance_id, port } = &call {
-            // The caller's connection becomes the tunnel, so it is handed over and the loop
-            // moves on to the next request.
             let dial = || backend.connect_resident(instance_id, *port);
             tunnels.serve(stream, dial, &activity, started);
             idle::stamp(&activity, started);
+            continue;
+        }
+        if let Call::FileStream { instance_id } = &call {
+            super::file_stream::serve(
+                backend,
+                &mut stream,
+                (instance_id, instance),
+                listener,
+                &watch,
+                (&activity, started),
+            );
             continue;
         }
         if matches!(call, Call::ExecuteStreaming { .. }) {
@@ -247,10 +261,9 @@ fn answer_until_released(
             forced,
         } = &call
         {
-            // A command that shut the guest down is followed by this rather than by the watcher.
             let _ended = guest_end::noted(worker.pid(), socket);
-            let force = requests::force_for(*forced);
-            let answer = requests::release(backend, instance_id, force, socket);
+            let answer =
+                requests::release(backend, instance_id, requests::force_for(*forced), socket);
             let released = matches!(answer, Answer::Cleaned { .. });
             let _ignored = channel::answer(&stream, &answer);
             if released {
@@ -260,25 +273,17 @@ fn answer_until_released(
         }
         let is_inspect = matches!(call, Call::Inspect { .. });
         let answer = requests::perform(backend, call);
-        if is_inspect && matches!(answer, Answer::Refused(_)) {
-            // The machine is gone, so the name goes before the caller hears the refusal, which it
-            // reads from its connection closing, and its next look finds no host. A restart is
-            // left to the watcher, which says so until this loop has heard it. A worker that
-            // reports a failed operation has ended its machine and leaves right after, so one
-            // that runs gave no answer: its guest may still serve. A read does not end it; the
-            // refusal is answered, and a stop or a destroy ends it.
-            let end = guest_end::noted(worker.pid(), socket);
-            if end != Some(End::Guest(GuestEnd::Reboot)) && !backend.worker_alive(instance) {
-                let _ignored = jail_record::release(backend, instance, Force::Immediately, socket);
-                return owed::leave(listener, socket, (backend, instance), watch, Some(stream));
-            }
+        if is_inspect
+            && matches!(answer, Answer::Refused(_))
+            && guest_end::noted(worker.pid(), socket) != Some(End::Guest(GuestEnd::Reboot))
+            && !backend.worker_alive(instance)
+        {
+            let _ignored = jail_record::release(backend, instance, Force::Immediately, socket);
+            return owed::leave(listener, socket, (backend, instance), watch, Some(stream));
         }
         let _ignored = channel::answer(&stream, &answer);
         idle::stamp_use(used, &activity, started);
     }
-    // Nothing more is coming, so this host releases what it still holds rather than keeping a
-    // machine alive that no process can reach. Nobody chose this moment, so the guest is asked to
-    // write what it holds to its disks first.
     let _ignored = jail_record::release(backend, instance, idle::LAST_WRITES, socket);
     owed::leave(listener, socket, (backend, instance), watch, None)
 }

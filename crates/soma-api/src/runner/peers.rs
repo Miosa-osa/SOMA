@@ -52,14 +52,16 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// A forwarded body is relayed in chunks through a buffer this deep.
 const RELAY_BUFFER: usize = 16;
 /// The response headers a forwarded answer keeps.
-const RELAYED_HEADERS: [&str; 7] = [
-    // A download's name and length, so a relayed file arrives as the owner sent it.
+const RELAYED_HEADERS: [&str; 9] = [
+    // A download's name, encoding, and length, so a relayed file arrives as the owner sent it.
     "content-disposition",
+    "content-encoding",
     "content-length",
     "content-type",
     "retry-after",
     "server-timing",
     "soma-runner-url",
+    "vary",
     "x-miosa-soma-server-tti-us",
 ];
 
@@ -76,9 +78,11 @@ pub enum Forwarded {
 
 /// The other runners of the region, by host tag.
 pub struct Peers {
-    peers: HashMap<char, Peer>,
+    hosts: HashMap<char, Peer>,
     /// How long an answer waits for its reader over each piece it takes.
     stall: Duration,
+    #[cfg(test)]
+    window_override: Option<(u32, u32)>,
 }
 
 struct Peer {
@@ -115,8 +119,10 @@ impl Peers {
             );
         }
         Ok(Self {
-            peers,
+            hosts: peers,
             stall: STREAM_STALL_TIMEOUT,
+            #[cfg(test)]
+            window_override: None,
         })
     }
 
@@ -129,13 +135,13 @@ impl Peers {
         request: &RunnerRequest,
         unread: Stream,
     ) -> Forwarded {
-        let Some(peer) = self.peers.get(&tag) else {
+        let Some(peer) = self.hosts.get(&tag) else {
             return Forwarded::NotSent;
         };
         let Ok(place) = Arc::clone(&peer.places).acquire_owned().await else {
             return Forwarded::NotSent;
         };
-        let Some(mut link) = peer.link().await else {
+        let Some(mut link) = peer.link(self.windows()).await else {
             return Forwarded::NotSent;
         };
         // The query is part of the request: a file read names its path there.
@@ -149,6 +155,12 @@ impl Peers {
             .header(http::header::CONTENT_TYPE, "application/json");
         if let Some(authorization) = &request.authorization {
             outgoing = outgoing.header(http::header::AUTHORIZATION, authorization);
+        }
+        if let Some(encoding) = &request.content_encoding {
+            outgoing = outgoing.header(http::header::CONTENT_ENCODING, encoding);
+        }
+        if let Some(accept) = &request.accept_encoding {
+            outgoing = outgoing.header(http::header::ACCEPT_ENCODING, accept);
         }
         let Ok(outgoing) = outgoing.body(Full::new(request.body.clone())) else {
             return Forwarded::NotSent;
@@ -193,15 +205,32 @@ impl Peers {
             complete: Some(complete),
         }))
     }
+    fn windows(&self) -> Option<(u32, u32)> {
+        #[cfg(test)]
+        {
+            self.window_override
+        }
+        #[cfg(not(test))]
+        {
+            let _ = self;
+            None
+        }
+    }
 }
 
 impl Peer {
     /// A live link that carries no call: an idle one, or a new one.
-    async fn link(&self) -> Option<Link> {
+    async fn link(&self, windows: Option<(u32, u32)>) -> Option<Link> {
         if let Some(link) = self.idle.take() {
             return Some(link);
         }
-        tokio::time::timeout(CONNECT_TIMEOUT, self.client.connect_h2())
+        let connect = async {
+            match windows {
+                Some((stream, conn)) => self.client.connect_h2_with_windows(stream, conn).await,
+                None => self.client.connect_h2().await,
+            }
+        };
+        tokio::time::timeout(CONNECT_TIMEOUT, connect)
             .await
             .ok()?
             .ok()

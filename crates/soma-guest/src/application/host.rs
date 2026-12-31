@@ -66,6 +66,13 @@ pub enum HostMessage {
         /// Identity of this exact Suspend operation.
         operation: OperationId,
     },
+    /// Upgrades the session record layer to hardware AES-256-GCM 512 KiB framing (level 9+).
+    BulkCipher {
+        /// Identity of this exact upgrade operation.
+        operation: OperationId,
+        /// Fresh 32-byte OS-random key sent inside the Noise session.
+        key: [u8; 32],
+    },
 }
 
 impl HostMessage {
@@ -111,34 +118,62 @@ impl HostMessage {
         Self::Suspend { operation }
     }
 
+    /// Creates a `BulkCipher` upgrade message.
+    #[must_use]
+    pub const fn bulk_cipher(operation: OperationId, key: [u8; 32]) -> Self {
+        Self::BulkCipher { operation, key }
+    }
+
     /// Encodes this message as exactly one authenticated-record payload.
     ///
     /// # Errors
     ///
     /// Returns an error if the message cannot fit one record.
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
+        self.encode_with(false)
+    }
+
+    /// Encodes this message for a bulk-upgraded AES-256-GCM session (supports 512 KiB chunks).
+    pub(crate) fn encode_bulk(&self) -> Result<Vec<u8>, Error> {
+        self.encode_with(true)
+    }
+
+    fn encode_with(&self, bulk: bool) -> Result<Vec<u8>, Error> {
+        let pack = |kind, operation, body: &[u8]| {
+            if bulk {
+                frame::encode_bulk(kind, operation, body)
+            } else {
+                frame::encode(kind, operation, body)
+            }
+        };
         match self {
-            Self::Prepare { operation } => frame::encode(frame::Kind::Prepare, *operation, &[]),
+            Self::Prepare { operation } => pack(frame::Kind::Prepare, *operation, &[]),
             Self::Execute { operation, command } => {
-                frame::encode(frame::Kind::Execute, *operation, &command.encode_body())
+                pack(frame::Kind::Execute, *operation, &command.encode_body())
             }
             Self::File { operation, request } => {
-                frame::encode(frame::Kind::File, *operation, &request.encode_body())
+                let body = if bulk {
+                    request.encode_body_bulk()
+                } else {
+                    request.encode_body()
+                };
+                pack(frame::Kind::File, *operation, &body)
             }
             Self::Pty { operation, request } => {
-                frame::encode(frame::Kind::Pty, *operation, &request.encode_body())
+                pack(frame::Kind::Pty, *operation, &request.encode_body())
             }
             Self::Workspace { operation, action } => {
-                frame::encode(frame::Kind::Workspace, *operation, &[*action as u8])
+                pack(frame::Kind::Workspace, *operation, &[*action as u8])
             }
             Self::Hold { operation, request } => {
-                frame::encode(frame::Kind::Hold, *operation, &request.encode_body())
+                pack(frame::Kind::Hold, *operation, &request.encode_body())
             }
             Self::ExtraVolume { operation, request } => {
-                frame::encode(frame::Kind::ExtraVolume, *operation, &request.encode_body())
+                pack(frame::Kind::ExtraVolume, *operation, &request.encode_body())
             }
-            Self::Shutdown { operation } => frame::encode(frame::Kind::Shutdown, *operation, &[]),
-            Self::Suspend { operation } => frame::encode(frame::Kind::Suspend, *operation, &[]),
+            Self::Shutdown { operation } => pack(frame::Kind::Shutdown, *operation, &[]),
+            Self::Suspend { operation } => pack(frame::Kind::Suspend, *operation, &[]),
+            Self::BulkCipher { operation, key } => pack(frame::Kind::BulkCipher, *operation, key),
         }
     }
 
@@ -148,17 +183,29 @@ impl HostMessage {
     ///
     /// Returns [`Error::ApplicationMessageRejected`] for every malformed message.
     pub fn decode(encoded: &[u8]) -> Result<Self, Error> {
-        let decoded = frame::decode(encoded)?;
+        Self::decode_frame(frame::decode(encoded)?, false)
+    }
+
+    /// Decodes one host message from a bulk-upgraded record payload.
+    pub(crate) fn decode_bulk(encoded: &[u8]) -> Result<Self, Error> {
+        Self::decode_frame(frame::decode_bulk(encoded)?, true)
+    }
+
+    fn decode_frame(decoded: frame::DecodedFrame<'_>, allow_bulk: bool) -> Result<Self, Error> {
         match decoded.kind {
             frame::Kind::Prepare if decoded.body.is_empty() => Ok(Self::prepare(decoded.operation)),
             frame::Kind::Execute => Ok(Self::execute(
                 decoded.operation,
                 GuestCommand::decode_body(decoded.body)?,
             )),
-            frame::Kind::File => Ok(Self::file(
-                decoded.operation,
-                FileRequest::decode_body(decoded.body)?,
-            )),
+            frame::Kind::File => {
+                let request = if allow_bulk {
+                    FileRequest::decode_body_bulk(decoded.body)?
+                } else {
+                    FileRequest::decode_body(decoded.body)?
+                };
+                Ok(Self::file(decoded.operation, request))
+            }
             frame::Kind::Pty => Ok(Self::pty(
                 decoded.operation,
                 PtyRequest::decode_body(decoded.body)?,
@@ -179,6 +226,13 @@ impl HostMessage {
                 Ok(Self::shutdown(decoded.operation))
             }
             frame::Kind::Suspend if decoded.body.is_empty() => Ok(Self::suspend(decoded.operation)),
+            frame::Kind::BulkCipher => {
+                let key: [u8; 32] = decoded
+                    .body
+                    .try_into()
+                    .map_err(|_| Error::ApplicationMessageRejected)?;
+                Ok(Self::bulk_cipher(decoded.operation, key))
+            }
             frame::Kind::Prepare
             | frame::Kind::Shutdown
             | frame::Kind::Suspend
@@ -192,6 +246,7 @@ impl HostMessage {
             | frame::Kind::WorkspaceOutcome
             | frame::Kind::HoldOutcome
             | frame::Kind::ExtraVolumeOutcome
+            | frame::Kind::BulkCipherAck
             | frame::Kind::PtyOutcome => Err(Error::ApplicationMessageRejected),
         }
     }
