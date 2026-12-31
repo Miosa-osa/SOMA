@@ -230,6 +230,7 @@ pub(crate) fn limits() -> CgroupLimits {
         },
         cpu_max_burst_us: Some(100_000),
         cpu_weight: Some(100),
+        cpuset_cpus: None,
         pids_max: PIDS_MAX,
         io_max: None,
     }

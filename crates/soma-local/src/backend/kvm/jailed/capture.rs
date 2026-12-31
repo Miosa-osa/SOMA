@@ -18,8 +18,8 @@ use soma_vmm::control::{Outcome, Request};
 use soma_vmm::sandbox::{CAPTURE_DEADLINE, SourceDisks, SourceOutputs};
 
 use super::build::{
-    MACHINE_FD_BUDGET, MIB, PIDS_MAX, VCPU_FD_BUDGET, WORKER_IDENTITY, cgroup_limits,
-    extra_volume_fd_budget,
+    MACHINE_FD_BUDGET, MIB, VCPU_FD_BUDGET, WORKER_IDENTITY, cgroup_limits_for,
+    extra_volume_fd_budget, pids_max_for_vcpus,
 };
 use super::control::Control;
 use super::{ATTESTATION_CEILING, Anchors, RECONCILE_CEILING, fresh16, outcome};
@@ -122,17 +122,18 @@ fn spec(generation: &Generation, label: &str) -> Result<JailSpec, String> {
         .map_err(|error| error.to_string())?;
     let slots = u32::try_from(manifest.roles().len()).map_err(|error| error.to_string())?;
     let share = crate::backend::kvm::resize::burst::plan(vcpus, vcpus, soma::CpuTier::Shared);
+    let pids_max = pids_max_for_vcpus(vcpus);
     Ok(JailSpec {
         identity: WORKER_IDENTITY,
         leaf: LeafName::new(label).map_err(|error| error.to_string())?,
-        limits: cgroup_limits(memory.div_ceil(MIB), share),
+        limits: cgroup_limits_for(memory.div_ceil(MIB), share, vcpus, None),
         rlimits: Rlimits {
             nofile: slots
                 + CAPTURE_FDS
                 + MACHINE_FD_BUDGET
                 + extra_volume_fd_budget(devices.extra_volumes(), vcpus)
                 + u32::from(vcpus) * VCPU_FD_BUDGET,
-            nproc: PIDS_MAX,
+            nproc: pids_max,
             fsize_bytes: memory
                 .max(machine.writable_disk().get())
                 .max(volume.unwrap_or(0))

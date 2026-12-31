@@ -10,6 +10,7 @@ const LIMITS: CgroupLimits = CgroupLimits {
     },
     cpu_max_burst_us: Some(150_000),
     cpu_weight: Some(200),
+    cpuset_cpus: None,
     pids_max: 64,
     io_max: None,
 };
@@ -73,9 +74,26 @@ fn a_memory_limit_held_in_whole_pages_is_the_limit_asked_for() {
     let asked = |memory_max_bytes| {
         leaf.verify(&CgroupLimits {
             memory_max_bytes,
-            ..LIMITS
+            ..LIMITS.clone()
         })
     };
     assert!(asked(8 * PAGE + 1).is_ok());
     assert!(asked(9 * PAGE).is_err());
+}
+
+#[test]
+fn cpuset_is_verified_when_present_and_skipped_cleanly_when_undelegated() {
+    let (root, leaf) = leaf();
+    let pinned = CgroupLimits {
+        cpuset_cpus: Some("0-7,16-23".to_owned()),
+        ..LIMITS.clone()
+    };
+    // Without cpuset delegated (no `cpuset.cpus` file), launch never fails and reports skipped.
+    assert_eq!(leaf.write_limits(&pinned), Ok(vec!["cpuset.cpus"]));
+
+    // With cpuset delegated, `cpuset.cpus` is written and verified on readback.
+    let cpuset_path = root.path().join("leaf/cpuset.cpus");
+    fs::write(&cpuset_path, "").expect("cpuset file");
+    assert_eq!(leaf.write_limits(&pinned), Ok(Vec::new()));
+    assert_eq!(fs::read_to_string(&cpuset_path).expect("read"), "0-7,16-23");
 }

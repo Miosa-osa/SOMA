@@ -82,7 +82,7 @@ pub struct IoMax {
 ///
 /// `memory.swap.max` is always `0` and `memory.oom.group` is always `1`; they are not
 /// configurable because the profile fixes them.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CgroupLimits {
     pub memory_max_bytes: u64,
     pub cpu_max: CpuMax,
@@ -90,8 +90,35 @@ pub struct CgroupLimits {
     pub cpu_max_burst_us: Option<u64>,
     /// Optional `cpu.weight` in `1..=10000` for proportional fair-share scheduling under contention.
     pub cpu_weight: Option<u32>,
+    /// Optional `cpuset.cpus` affinity list (e.g. `"0-7,16-23"`), skipped cleanly if `cpuset` is
+    /// not delegated to the cgroup root.
+    pub cpuset_cpus: Option<String>,
     pub pids_max: u32,
     pub io_max: Option<IoMax>,
+}
+
+/// Whether `value` is a syntactically valid Linux `cpuset.cpus` list (e.g. `"0-7,16-23"`).
+#[must_use]
+pub fn is_valid_cpuset_list(value: &str) -> bool {
+    if value.is_empty() || value.len() > 128 {
+        return false;
+    }
+    value.split(',').all(|part| {
+        if part.is_empty() {
+            return false;
+        }
+        match part.split_once('-') {
+            Some((start, end)) => {
+                let (Ok(a), Ok(b)) = (start.parse::<u16>(), end.parse::<u16>()) else {
+                    return false;
+                };
+                start.bytes().all(|byte| byte.is_ascii_digit())
+                    && end.bytes().all(|byte| byte.is_ascii_digit())
+                    && a <= b
+            }
+            None => part.bytes().all(|byte| byte.is_ascii_digit()) && part.parse::<u16>().is_ok(),
+        }
+    })
 }
 
 /// Resource limits applied in the child before descriptors are sealed.
@@ -126,6 +153,7 @@ pub enum SpecError {
     MemoryMaxZero,
     CpuMaxInvalid,
     CpuWeightInvalid,
+    CpusetInvalid,
     PidsMaxZero,
     IoMaxInvalid,
     /// `nofile` must cover the standard streams, every manifest slot, and the executable slot.
@@ -151,6 +179,10 @@ impl fmt::Display for SpecError {
             Self::CpuWeightInvalid => write!(
                 formatter,
                 "cpu.weight must be within {CPU_WEIGHT_MIN}..={CPU_WEIGHT_MAX}"
+            ),
+            Self::CpusetInvalid => write!(
+                formatter,
+                "cpuset.cpus must be a non-empty CPU list such as 0-7,16-23"
             ),
             Self::PidsMaxZero => write!(formatter, "pids.max must be nonzero"),
             Self::IoMaxInvalid => write!(formatter, "io.max must bound at least one dimension"),
@@ -191,6 +223,14 @@ impl JailSpec {
             .is_some_and(|weight| !(CPU_WEIGHT_MIN..=CPU_WEIGHT_MAX).contains(&weight))
         {
             return Err(SpecError::CpuWeightInvalid);
+        }
+        if self
+            .limits
+            .cpuset_cpus
+            .as_deref()
+            .is_some_and(|cpus| !is_valid_cpuset_list(cpus))
+        {
+            return Err(SpecError::CpusetInvalid);
         }
         if self.limits.pids_max == 0 {
             return Err(SpecError::PidsMaxZero);

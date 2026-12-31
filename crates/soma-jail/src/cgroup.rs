@@ -1,13 +1,7 @@
 //! One cgroup v2 leaf per jail: creation, limits, membership, kill, and removal.
-//!
-//! Every failure is typed; an unavailable or undelegated controller is an error, never a skip.
-//!
-//! A created leaf holds an exclusive advisory lock on its own directory for as long as its
-//! owner lives, in whichever process that is, and the kernel drops the lock when the owner
-//! dies.
-//! Interface files are reached through that directory descriptor and the leaf is removed only
-//! while its name still resolves to that directory, so a stale owner can never kill or remove
-//! a successor that reused the name.
+//! Every failure is typed; an unavailable or undelegated required controller is an error.
+//! Each leaf holds an exclusive advisory lock on its directory fd so stale owners cannot touch
+//! a successor reusing the name.
 
 mod error;
 mod files;
@@ -41,6 +35,7 @@ pub struct CgroupReadback {
     pub cpu_max: CpuMax,
     pub cpu_max_burst_us: Option<u64>,
     pub cpu_weight: Option<u32>,
+    pub cpuset_cpus: Option<String>,
     pub pids_max: u32,
     pub io_max: Option<String>,
 }
@@ -159,6 +154,10 @@ impl CgroupLeaf {
         }
         if let Some(weight) = limits.cpu_weight {
             self.write_optional("cpu.weight", &weight.to_string())?;
+        }
+        if let Some(cpus) = limits.cpuset_cpus.as_deref() {
+            // Optional: hosts without `cpuset` delegated have no `cpuset.cpus` (ENOENT).
+            self.write_optional("cpuset.cpus", cpus)?;
         }
         self.write("pids.max", &limits.pids_max.to_string())?;
         if let Some(io) = limits.io_max {

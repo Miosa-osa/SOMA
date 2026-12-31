@@ -95,7 +95,7 @@ fn root_is_empty_read_only_without_procfs_or_sysfs() {
 fn cgroup_limits_read_back_and_contain_the_child() {
     let live = harness::require();
     let limits = harness::limits();
-    let mut jail = live.launch("cgroup", &ROLES, limits);
+    let mut jail = live.launch("cgroup", &ROLES, limits.clone());
     let _ = jail.report();
     let readback = jail
         .handle

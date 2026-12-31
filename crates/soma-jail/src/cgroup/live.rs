@@ -155,6 +155,32 @@ impl CgroupLeaf {
             found: text,
         })
     }
+
+    /// Sets `cpuset.cpus` when the `cpuset` controller is delegated to this leaf, returning the
+    /// readback value or `None` when `cpuset.cpus` is absent (`ENOENT`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CgroupError::Readback`] for an invalid CPU list, or a write/read failure when
+    /// `cpuset.cpus` exists and rejects the update.
+    pub fn set_cpuset_cpus(&self, cpus: &str) -> Result<Option<String>, CgroupError> {
+        if !crate::spec::is_valid_cpuset_list(cpus) {
+            return Err(CgroupError::Readback {
+                file: "cpuset.cpus",
+                expected: "valid CPU list such as 0-7,16-23".to_owned(),
+                found: cpus.to_owned(),
+            });
+        }
+        if !self.path.join("cpuset.cpus").exists() {
+            return Ok(None);
+        }
+        self.write_optional("cpuset.cpus", cpus)?;
+        match self.read("cpuset.cpus") {
+            Ok(actual) => Ok(Some(actual)),
+            Err(CgroupError::Read { errno, .. }) if errno == libc::ENOENT => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 impl CgroupLeaf {
