@@ -75,8 +75,8 @@ pub use shard::{DEFAULT_HEAD_SHARDS, create_in_head_root, create_shards, open_sh
 
 #[cfg(target_os = "linux")]
 pub use clone::{
-    CloneError, ClonePhases, ClonedHead, Durability, clone_head, clone_head_timed,
-    clone_unnamed_head, create_unnamed,
+    CloneError, ClonePhases, ClonedHead, Durability, ReflinkOutcome, clone_head, clone_head_timed,
+    clone_unnamed_head, create_unnamed, reflink_file,
 };
 #[cfg(target_os = "linux")]
 pub use fiemap::ExtentSummary;

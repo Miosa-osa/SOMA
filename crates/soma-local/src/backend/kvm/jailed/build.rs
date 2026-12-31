@@ -15,9 +15,14 @@ use soma_jail::{
     JailSpec, LeafName, Phase, Resources, Rlimits,
 };
 
-use super::{Launching, anchors::Anchors};
-use crate::backend::kvm::boot::private_head_from;
-use crate::backend::kvm::{checkpoint::RestoreArtifacts, claim};
+use super::{
+    Launching,
+    anchors::Anchors,
+    restore_inputs::{OpenedState, open_recovery},
+};
+use crate::backend::kvm::{
+    boot::private_head_from, checkpoint::RestoreArtifacts, claim, jailed_volume::VolumeOrigin,
+};
 
 /// Bytes in one mebibyte.
 pub(super) const MIB: u64 = 1024 * 1024;
@@ -103,7 +108,7 @@ pub(super) fn open(
     anchors: &Anchors,
     launching: &Launching<'_>,
     checkpoint: Option<RestoreArtifacts>,
-    volume: Option<File>,
+    (volume, volume_origin): (Option<File>, Option<VolumeOrigin>),
     tap: Option<File>,
 ) -> Result<Opened, BackendFailureKind> {
     fn unavailable<E>(_: E) -> BackendFailureKind {
@@ -120,24 +125,18 @@ pub(super) fn open(
     let root = prepared
         .open_artifact(&prepared.manifest.root.descriptor)
         .map_err(unavailable)?;
-    let (memory, state, head, recovery) = if let Some(checkpoint) = checkpoint {
-        if checkpoint.overlay.is_some() != overlay {
-            return Err(BackendFailureKind::WorkloadRejected);
-        }
-        let head = Recovery::clone_head(&checkpoint)?;
-        let root = prepared.attestation(&prepared.manifest.root.descriptor);
-        let private = crate::backend::kvm::boot::head_root_is_private();
-        let attestations = Recovery::attestations(&checkpoint, head.as_ref(), root, private);
-        (
-            checkpoint.memory,
-            checkpoint.state,
-            head,
-            Some(Recovery {
-                digest: checkpoint.digest,
-                overlay: checkpoint.overlay,
-                attestations,
-            }),
-        )
+    let OpenedState {
+        memory,
+        state,
+        head,
+        recovery,
+    } = if let Some(checkpoint) = checkpoint {
+        open_recovery(
+            checkpoint,
+            launching,
+            overlay,
+            volume.as_ref().zip(volume_origin.as_ref()),
+        )?
     } else {
         let (memory_descriptor, overlay_descriptor, state_descriptor) =
             claim::snapshot(prepared).ok_or(BackendFailureKind::Unavailable)?;
@@ -158,7 +157,12 @@ pub(super) fn open(
                 private_head_from(template)
             })
             .transpose()?;
-        (memory, state, head, None)
+        OpenedState {
+            memory,
+            state,
+            head,
+            recovery: None,
+        }
     };
     // The worker's end is created here rather than by the worker, which is the whole point
     // of the split: a jailed process may not create, bind, or accept a socket, and this one

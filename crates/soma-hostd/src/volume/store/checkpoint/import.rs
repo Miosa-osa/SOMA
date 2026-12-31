@@ -46,8 +46,11 @@ impl DirectoryVolumes {
             return Ok(existing);
         }
         drop(state);
-        let pending =
-            self.stage_copy(archive()?, target.size_class_gib, request.digest.as_bytes())?;
+        let pending = self.stage_copy(
+            &archive()?,
+            target.size_class_gib,
+            request.digest.as_bytes(),
+        )?;
         pending.write(ORIGIN, &intent)?;
 
         let mut state = self.turn(&[target.volume], &[target.instance])?;

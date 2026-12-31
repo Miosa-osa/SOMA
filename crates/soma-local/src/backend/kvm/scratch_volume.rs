@@ -12,8 +12,9 @@
 //! machine runs on it. The file of a machine that was lost with its host is removed at the next
 //! start of the service ([`orphans`]).
 
-use std::fs::OpenOptions;
-use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+use std::fs::{DirBuilder, OpenOptions};
+use std::os::fd::AsFd as _;
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
 use soma::{BackendFailureKind, InstanceId, OperationId, VolumeAttachment};
@@ -101,7 +102,7 @@ fn create_empty(path: &Path, size_class_gib: u32, reserve: u64) -> Result<(), Ba
 /// `bytes` free.
 fn require_room(path: &Path, bytes: u64) -> Result<(), BackendFailureKind> {
     let directory = path.parent().ok_or(BackendFailureKind::Unavailable)?;
-    soma_storage::create_in_head_root(directory).map_err(unwritten)?;
+    create_private_dir(directory)?;
     let disk = rustix::fs::statvfs(directory).map_err(unavailable)?;
     if disk.f_bavail.saturating_mul(disk.f_frsize) < bytes {
         return Err(BackendFailureKind::CapacityExhausted);
@@ -116,7 +117,7 @@ pub(super) fn current(instance: &InstanceId) -> Result<VolumeAttachment, Backend
 }
 
 /// Materializes an ephemeral scratch disk for `destination` from a published checkpoint's
-/// saved `volume.raw`, preserving sparse holes so unused gigabytes cost neither I/O nor blocks.
+/// saved `volume.raw`, using `FICLONE` when available and falling back to sparse extent copy.
 pub(super) fn clone_from_checkpoint(
     destination: &InstanceId,
     source: &InstanceId,
@@ -132,7 +133,9 @@ pub(super) fn clone_from_checkpoint(
     let dest_path = path(destination);
     let written = disk.blocks().saturating_mul(512);
     require_room(&dest_path, HEAD_ROOT_RESERVE.saturating_add(written))?;
-    if let Err(refused) = copy_to(&mut saved, &dest_path) {
+    // Always create a fresh inode so a restored scratch volume can never alias a prior run.
+    let _absent = std::fs::remove_file(&dest_path);
+    if let Err(refused) = clone_or_copy_to(&mut saved, &dest_path, expected) {
         let _ = std::fs::remove_file(&dest_path);
         return Err(refused);
     }
@@ -140,13 +143,36 @@ pub(super) fn clone_from_checkpoint(
     Ok(VolumeAttachment::new(id, dest_path))
 }
 
-fn copy_to(saved: &mut std::fs::File, path: &Path) -> Result<(), BackendFailureKind> {
+fn clone_or_copy_to(
+    saved: &mut std::fs::File,
+    dest_path: &Path,
+    expected: u64,
+) -> Result<(), BackendFailureKind> {
     let mut dest = OpenOptions::new()
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .read(true)
         .write(true)
         .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(dest_path)
+        .map_err(unwritten)?;
+    let cloned = match soma_storage::reflink_file(saved.as_fd(), dest.as_fd()) {
+        Ok(soma_storage::ReflinkOutcome::Cloned) => {
+            dest.metadata().map_err(unavailable)?.len() == expected
+        }
+        Ok(soma_storage::ReflinkOutcome::Unsupported) => false,
+        Err(error) => return Err(unwritten(error)),
+    };
+    if !cloned {
+        super::boot::head::copy_template(saved, &mut dest).map_err(unwritten)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn copy_to(saved: &mut std::fs::File, path: &Path) -> Result<(), BackendFailureKind> {
+    let mut dest = OpenOptions::new()
+        .write(true)
         .custom_flags(libc::O_NOFOLLOW)
         .open(path)
         .map_err(unwritten)?;
@@ -164,6 +190,39 @@ fn unwritten(error: std::io::Error) -> BackendFailureKind {
     match error.kind() {
         ErrorKind::StorageFull | ErrorKind::QuotaExceeded => BackendFailureKind::CapacityExhausted,
         _ => BackendFailureKind::Unavailable,
+    }
+}
+
+/// Whether both the head root and its `scratch-volumes` directory are private to this broker.
+pub(super) fn scratch_root_is_private() -> bool {
+    if !super::boot::head::head_root_is_private() {
+        return false;
+    }
+    let dir = head_root().join("scratch-volumes");
+    std::fs::symlink_metadata(dir).is_ok_and(|metadata| {
+        let shared = metadata.mode() & 0o077 != 0;
+        metadata.is_dir() && !shared && metadata.uid() == rustix::process::geteuid().as_raw()
+    })
+}
+
+fn create_private_dir(directory: &Path) -> Result<(), BackendFailureKind> {
+    if directory.exists() {
+        return Ok(());
+    }
+    if let Some(root) = directory.parent() {
+        if let Some(parent) = root.parent() {
+            std::fs::create_dir_all(parent).map_err(unwritten)?;
+        }
+        match DirBuilder::new().mode(0o700).create(root) {
+            Ok(()) => {}
+            Err(_) if root.is_dir() => {}
+            Err(error) => return Err(unwritten(error)),
+        }
+    }
+    match DirBuilder::new().mode(0o700).create(directory) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(unwritten(error)),
     }
 }
 
@@ -185,116 +244,4 @@ fn directory() -> PathBuf {
 }
 
 #[cfg(test)]
-mod tests {
-    use soma::InstanceId;
-
-    use super::{
-        Guard, LaunchExtras, copy_to, create_empty, current, exists, path, remove, resolve,
-    };
-    use crate::backend::kvm::lifecycle::LaunchTuning;
-
-    /// A launch keeps the scratch disk it names, which is how a restart names its own, and no
-    /// other launch finds one a stopped host left.
-    #[test]
-    fn only_the_launch_that_names_the_scratch_disk_keeps_what_is_on_it() {
-        let id = InstanceId::new("d4".repeat(16)).expect("id");
-        let file = path(&id);
-        std::fs::create_dir_all(file.parent().expect("parent")).expect("dir");
-        let binding = |enabled| soma_generation::generation_manifest::PersistenceBinding {
-            enabled,
-            size_class_gib: 1,
-            ..Default::default()
-        };
-        let launch = |volume| LaunchExtras {
-            volume,
-            windowed: false,
-            checkpoint: None,
-            resume: None,
-            tuning: LaunchTuning::default(),
-        };
-
-        std::fs::write(&file, b"saved").expect("scratch disk");
-        let own = current(&id).expect("name");
-        let (volume, guard) =
-            resolve(&launch(Some(own.clone())), &id, &binding(true)).expect("its own disk");
-        assert_eq!(volume, Some(own));
-        assert_eq!(std::fs::read(&file).expect("kept"), b"saved");
-        drop(guard);
-        assert!(!exists(&id), "a launch that failed leaves none");
-
-        let durable = soma::VolumeAttachment::new([7; 16], "/volumes/seven");
-        for (named, enabled) in [(Some(durable), true), (None, false)] {
-            std::fs::write(&file, b"stale").expect("stale disk");
-            let (volume, _guard) =
-                resolve(&launch(named.clone()), &id, &binding(enabled)).expect("resolved");
-            assert_eq!(volume, named);
-            assert!(!exists(&id), "the machine does not stand on it");
-        }
-    }
-
-    /// It was answered as a host that can never serve the restore, which is not retried.
-    #[test]
-    fn a_copy_that_runs_out_of_room_says_that_the_host_is_full() {
-        let mut saved = tempfile::tempfile().expect("a saved disk");
-        std::io::Write::write_all(&mut saved, &[7; 4096]).expect("written");
-        assert_eq!(
-            copy_to(&mut saved, std::path::Path::new("/dev/full")),
-            Err(soma::BackendFailureKind::CapacityExhausted)
-        );
-        assert_eq!(
-            copy_to(&mut saved, std::path::Path::new("/dev/null/disk")),
-            Err(soma::BackendFailureKind::Unavailable)
-        );
-    }
-
-    /// Every launch was given a disk of its whole size class, however little was left to write to.
-    #[test]
-    fn a_root_below_its_reserve_gives_no_scratch_disk() {
-        let root = tempfile::tempdir().expect("root");
-        let disk = root.path().join("scratch-volumes").join("one.img");
-        create_empty(&disk, 1, 0).expect("a root with room");
-        assert_eq!(std::fs::metadata(&disk).expect("made").len(), 1 << 30);
-        assert_eq!(
-            create_empty(&disk, 1, u64::MAX),
-            Err(soma::BackendFailureKind::CapacityExhausted)
-        );
-        assert!(!disk.exists(), "nothing is left on the full root");
-    }
-
-    #[test]
-    fn guard_removes_scratch_disk_on_failed_launch_and_keeps_it_when_disarmed() {
-        let id = InstanceId::new("a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6").expect("id");
-        let file = path(&id);
-        if let Some(parent) = file.parent() {
-            std::fs::create_dir_all(parent).expect("dir");
-        }
-        assert!(!exists(&id));
-        std::fs::write(&file, b"scratch").expect("create");
-        assert!(exists(&id));
-        {
-            let _guard = Guard {
-                instance: &id,
-                armed: true,
-            };
-        }
-        assert!(
-            !exists(&id),
-            "dropping an armed guard must remove the scratch disk"
-        );
-
-        std::fs::write(&file, b"scratch").expect("recreate");
-        {
-            let mut guard = Guard {
-                instance: &id,
-                armed: true,
-            };
-            guard.disarm();
-        }
-        assert!(
-            exists(&id),
-            "a disarmed guard hands ownership to the live machine"
-        );
-        remove(&id);
-        assert!(!exists(&id));
-    }
-}
+mod tests;

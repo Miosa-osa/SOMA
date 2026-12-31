@@ -30,6 +30,14 @@ impl Pace {
         self.retry_at.filter(|at| *at > now)
     }
 
+    /// Whether this shape has unforgotten failures, so only one worker probes it at a time.
+    pub(super) fn is_failing(&self, now: Instant) -> bool {
+        self.failures > 0
+            && self
+                .built_at
+                .is_none_or(|built| now.saturating_duration_since(built) < SETTLED)
+    }
+
     pub(super) fn built(&mut self, now: Instant) {
         self.built_at = Some(now);
     }

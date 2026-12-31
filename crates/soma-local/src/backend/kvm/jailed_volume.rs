@@ -37,6 +37,14 @@ pub(super) fn open(
     Ok((Some(file), Some(capacity)))
 }
 
+/// How the recovered checkpoint volume was materialized for this restore.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum VolumeOrigin {
+    /// Fresh ephemeral scratch disk cloned directly by this broker under `scratch-volumes`.
+    Scratch,
+    /// Durable workspace volume staged or cloned by `soma-hostd` in this private directory.
+    Staged(PathBuf),
+}
 pub(super) struct RecoveryWorkspace {
     pub(super) attachment: soma::VolumeAttachment,
     staged: Option<(PathBuf, WorkspaceRestoreRequest)>,
@@ -45,6 +53,18 @@ pub(super) struct RecoveryWorkspace {
 }
 
 impl RecoveryWorkspace {
+    /// How this volume was materialized, for broker attestation checks before worker launch.
+    pub(super) fn origin(&self) -> Option<VolumeOrigin> {
+        if self.scratch_cleanup.is_some() {
+            Some(VolumeOrigin::Scratch)
+        } else {
+            self.attachment
+                .path
+                .parent()
+                .map(|dir| VolumeOrigin::Staged(dir.to_path_buf()))
+        }
+    }
+
     pub(super) fn publish(&mut self) -> Result<(), BackendFailureKind> {
         let Some((socket, restore)) = &self.staged else {
             self.scratch_cleanup = None;

@@ -4,7 +4,10 @@ use std::{fs::File, os::unix::fs::MetadataExt as _};
 
 use super::super::{Sections, SnapshotError, attested};
 use crate::{
-    snapshot::{ArtifactAttestation, device_state::DeviceSpecific},
+    snapshot::{
+        ArtifactAttestation,
+        device_state::{BlockState, DeviceSpecific},
+    },
     virtio::Slot,
     x86_64::snapshot::Artifact,
 };
@@ -37,8 +40,8 @@ pub(super) fn verify_head(
     }
 }
 
-/// Checks one disk against its captured block record. The durable volume passes `None` and is
-/// always hashed; the root and a freshly cloned head may carry the broker's attestation.
+/// Checks one disk against its captured block record. Any input without a broker attestation
+/// matching its current stamp, size, and expected digest is hashed in full.
 pub(super) fn verify_disk(
     (slot, artifact, attestation): (Slot, Artifact, Option<ArtifactAttestation>),
     file: &mut File,
@@ -51,6 +54,17 @@ pub(super) fn verify_disk(
     else {
         return Err(SnapshotError::DeviceStateNotCanonical(slot));
     };
+    verify_block(slot, artifact, block, file, attestation, sparse_blocks)
+}
+
+pub(super) fn verify_block(
+    slot: Slot,
+    artifact: Artifact,
+    block: BlockState,
+    file: &mut File,
+    attestation: Option<ArtifactAttestation>,
+    sparse_blocks: bool,
+) -> Result<(), SnapshotError> {
     let info = metadata(artifact, file)?;
     if block.capacity_sectors.checked_mul(512) != Some(info.len()) {
         return Err(SnapshotError::DeviceStateNotCanonical(slot));
@@ -68,6 +82,10 @@ pub(super) fn verify_disk(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "verify_tests.rs"]
+mod tests;
 
 pub(super) fn metadata(
     artifact: Artifact,

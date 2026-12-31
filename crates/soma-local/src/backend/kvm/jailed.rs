@@ -125,15 +125,7 @@ pub(super) struct NetworkLaunch<'a> {
 
 impl Jailed {
     /// Builds the jail, hands it the machine's descriptors, and returns once it is Ready.
-    ///
-    /// Every failure reconciles the jail, which kills and reaps the worker and removes its
-    /// cgroup leaf and its empty root, and the private head goes with the worker because nothing
-    /// on the filesystem ever named it. A reconciliation that could not prove that leaves the
-    /// leaf's name for the machine host's record ([`take_left`]).
-    ///
-    /// # Errors
-    ///
-    /// Returns the typed refusal of the launch.
+    /// Every failure reconciles the jail and records unproven leaves via [`take_left`].
     pub(super) fn launch(
         anchors: &Anchors,
         launching: &Launching<'_>,
@@ -184,8 +176,11 @@ impl Jailed {
             launching,
             recovery_volume.as_ref().map(|volume| &volume.attachment),
         )?;
+        let volume_origin = recovery_volume
+            .as_ref()
+            .and_then(super::jailed_volume::RecoveryWorkspace::origin);
         let spec = build::spec(launching, volume_bytes, tap.is_some())?;
-        let opened = build::open(anchors, launching, checkpoint, volume, tap)?;
+        let opened = build::open(anchors, launching, checkpoint, (volume, volume_origin), tap)?;
         let handle =
             soma_jail::launch(&spec, &anchors.host, opened.resources).map_err(|error| {
                 anchors.record(
