@@ -7,12 +7,17 @@
 //!
 //! `/tmp` remount safety rule (empirically verified on 16 GiB / 0-swap `G40-v12` boxes):
 //! NEVER remount `/tmp` to `tmpfs size=50%` on `>= 8 GiB` guests without swap, because
-//! un-evictable `tmpfs` pages + zero swap OOM-kill parallel compilers (`tsgo`). Only remount
-//! `/tmp` when `/tmp` is already `tmpfs` AND either swap is present (`size=50%`) OR `MemTotal`
-//! is below `8 GiB` (`size=min(MemTotal/2, 2 GiB)`). When `/tmp` is on `overlay`, skip remount.
+//! un-evictable `tmpfs` pages + zero swap OOM-kill parallel compilers (`tsgo`). Instead, when a
+//! `>= 8 GiB` swapless guest still has an empty `tmpfs` on `/tmp`, unmount it (failing safe on
+//! `EBUSY` if any open file or cwd holds it) and set `01777` on the exposed overlay `/tmp` so
+//! large builds get disk-backed capacity and reclaimable page cache. Only remount `/tmp` when
+//! `/tmp` is already `tmpfs` AND either swap is present (`size=50%`) OR `MemTotal` is below
+//! `8 GiB` (`size=min(MemTotal/2, 2 GiB)`). When `/tmp` is already on `overlay`, skip.
 
 use std::{
     fs,
+    os::unix::fs::PermissionsExt as _,
+    path::Path,
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -21,6 +26,8 @@ use crate::{mounts, tuning};
 
 const MEMINFO_PATH: &str = "/proc/meminfo";
 const MOUNTINFO_PATH: &str = "/proc/self/mountinfo";
+const TMP_DIR: &str = "/tmp";
+const TMP_MODE: u32 = 0o1777;
 const CHECK_INTERVAL: Duration = Duration::from_millis(250);
 const DELTA_THRESHOLD_BYTES: u64 = 64 * 1024 * 1024;
 const NO_SWAP_TMPFS_CEILING_BYTES: u64 = 8 * 1024 * 1024 * 1024;
@@ -43,6 +50,7 @@ enum WritebackAction {
 enum TmpAction {
     Skip,
     Remount(String),
+    UnmountToOverlay,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -85,11 +93,12 @@ pub fn rescale_if_memory_changed() {
 
     let tmp_is_tmpfs =
         fs::read_to_string(MOUNTINFO_PATH).is_ok_and(|text| is_tmp_mounted_tmpfs(&text));
-    let plan = plan_rescale(snapshot, tmp_is_tmpfs);
+    let tmp_is_empty = tmp_is_tmpfs && is_dir_empty(Path::new(TMP_DIR));
+    let plan = plan_rescale(snapshot, tmp_is_tmpfs, tmp_is_empty);
     apply_plan(&plan);
 }
 
-fn plan_rescale(snapshot: MemorySnapshot, tmp_is_tmpfs: bool) -> RescalePlan {
+fn plan_rescale(snapshot: MemorySnapshot, tmp_is_tmpfs: bool, tmp_is_empty: bool) -> RescalePlan {
     let writeback = if tuning::writeback_applies(snapshot.mem_total) {
         let nominal = tuning::nominal_ram_bytes(snapshot.mem_total);
         WritebackAction::SetCaps(tuning::dirty_cap(nominal))
@@ -103,6 +112,8 @@ fn plan_rescale(snapshot: MemorySnapshot, tmp_is_tmpfs: bool) -> RescalePlan {
     } else if snapshot.mem_total < NO_SWAP_TMPFS_CEILING_BYTES {
         let half_mib = (snapshot.mem_total / 2 / MIB).clamp(64, NO_SWAP_TMPFS_MAX_MIB);
         TmpAction::Remount(format!("size={half_mib}m,mode=1777"))
+    } else if tmp_is_empty {
+        TmpAction::UnmountToOverlay
     } else {
         TmpAction::Skip
     };
@@ -118,8 +129,34 @@ fn apply_plan(plan: &RescalePlan) {
             let _ = tuning::restore_hotplug_defaults();
         }
     }
-    if let TmpAction::Remount(options) = &plan.tmp {
-        let _ = mounts::remount("/tmp", libc::MS_NOSUID | libc::MS_NODEV, options);
+    match &plan.tmp {
+        TmpAction::Skip => {}
+        TmpAction::Remount(options) => {
+            let _ = mounts::remount(TMP_DIR, libc::MS_NOSUID | libc::MS_NODEV, options);
+        }
+        TmpAction::UnmountToOverlay => {
+            unmount_tmp_to_overlay(Path::new(TMP_DIR), mounts::unmount);
+        }
+    }
+}
+
+/// Returns `true` only when `path` can be read as a directory containing zero entries.
+fn is_dir_empty(path: &Path) -> bool {
+    fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none())
+}
+
+/// Unmounts an empty `/tmp` tmpfs back to the underlying overlay and ensures `01777` permissions.
+///
+/// Fails safe without touching permissions when `path` is non-empty or `umount2` returns `EBUSY`.
+fn unmount_tmp_to_overlay(path: &Path, unmount: impl FnOnce(&str) -> Result<(), mounts::Errno>) {
+    let Some(target) = path.to_str() else {
+        return;
+    };
+    if !is_dir_empty(path) {
+        return;
+    }
+    if unmount(target).is_ok() {
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(TMP_MODE));
     }
 }
 
