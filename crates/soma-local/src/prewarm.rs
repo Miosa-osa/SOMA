@@ -86,7 +86,7 @@ pub struct PrewarmStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub persisted_error: Option<String>,
     pub budget_mib: u64,
-    /// Memory the desired set asks for: the sum of `count * memory_mib`.
+    /// Memory the desired set commits against the prewarm budget, in MiB.
     pub committed_mib: u64,
     pub unprimed_target: usize,
     pub unprimed_prepared: usize,

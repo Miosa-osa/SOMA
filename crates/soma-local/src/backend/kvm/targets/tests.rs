@@ -68,18 +68,21 @@ fn a_malformed_set_is_refused_before_any_reference_is_looked_up() {
 }
 
 #[test]
-fn the_budget_counts_count_times_memory_and_refuses_over_it() {
-    assert_eq!(check_budget(&[(10, 4096), (5, 8192)], 100_000), Ok(81_920));
-    assert_eq!(check_budget(&[], 0), Ok(0));
+fn the_budget_counts_count_times_primed_footprint_and_refuses_over_it() {
     assert_eq!(
-        check_budget(&[(10, 4096), (5, 8192)], 81_919),
+        check_budget(&[(10, 4096), (5, 8192)], 100_000, u64::MAX),
+        Ok(81_920)
+    );
+    assert_eq!(check_budget(&[], 0, 64), Ok(0));
+    assert_eq!(
+        check_budget(&[(10, 4096), (5, 8192)], 81_919, u64::MAX),
         Err(PrewarmError::BudgetExceeded {
             budget_mib: 81_919,
             requested_mib: 81_920,
         })
     );
     // A count that would overflow is still a refusal, never a wrap to a small number.
-    assert!(check_budget(&[(usize::MAX, u64::MAX)], u64::MAX - 1).is_err());
+    assert!(check_budget(&[(usize::MAX, u64::MAX)], u64::MAX - 1, u64::MAX).is_err());
 }
 
 #[test]
