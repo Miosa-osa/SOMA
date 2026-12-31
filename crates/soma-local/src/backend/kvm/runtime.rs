@@ -16,7 +16,7 @@ mod ready;
 
 use std::{
     ffi::{OsStr, OsString},
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 
 pub(crate) use ready::await_host_runtime;
@@ -46,11 +46,14 @@ pub(super) enum Ownership {
     /// No Host Runtime is configured, so this process owns its Instance for as long as it
     /// runs and no longer, which is the development lifecycle unchanged.
     InProcess,
-    /// The Host Runtime behind this connection owns every Instance this Backend launches, so
+    /// The Host Runtime behind this socket owns every Instance this Backend launches, so
     /// a later process addresses the same Instance by identity.
-    /// The connection this process opened, and the socket it was opened on, for a call that has
-    /// to be made again after the Host restarted (SOMA#241).
-    HostRuntime(HostClient, PathBuf),
+    ///
+    /// Each call opens a short-lived `HostClient` and closes it on return instead of holding an
+    /// idle socket for the lifetime of a facade worker or primed machine host. That keeps idle
+    /// `soma-hostd` connections at zero under large worker and prewarm pools and ensures calls
+    /// naturally reach a restarted Host (SOMA#241).
+    HostRuntime(PathBuf),
 }
 
 impl Ownership {
@@ -65,8 +68,13 @@ impl Ownership {
     pub(super) fn resolve(locator: Option<&OsStr>) -> Result<Self, ClientError> {
         match locator {
             None => Ok(Self::InProcess),
-            Some(path) => HostClient::connect(Path::new(path))
-                .map(|client| Self::HostRuntime(client, PathBuf::from(path))),
+            Some(path) => {
+                let socket = PathBuf::from(path);
+                // Probe once so an absent daemon still fails closed at open time, then drop the
+                // connection immediately rather than holding a daemon slot idle.
+                let _probe = HostClient::connect(&socket)?;
+                Ok(Self::HostRuntime(socket))
+            }
         }
     }
 
@@ -83,11 +91,11 @@ impl Ownership {
         instance: &InstanceId,
         launch: LaunchIdentity,
     ) -> Result<(), BackendFailureKind> {
-        let Self::HostRuntime(client, socket) = self else {
+        let Self::HostRuntime(socket) = self else {
             return Ok(());
         };
         let frame = frame::launch_frame(instance, launch.operation, launch.guest_cid)?;
-        match again_if_unsent(client, socket, |host| host.launch(&frame)) {
+        match HostClient::connect(socket).and_then(|host| host.launch(&frame)) {
             Ok(Registration::Live { .. }) => Ok(()),
             // The Host holds a worker for this claim whose launch page it cannot repeat.
             Ok(Registration::Replayed { .. }) => Err(BackendFailureKind::ResourceConflict),
@@ -102,10 +110,10 @@ impl Ownership {
     /// Host owning an Instance no process is serving, which reconciliation would later have to
     /// discover.
     pub(super) fn withdraw(&self, instance: &InstanceId) {
-        if let Self::HostRuntime(client, socket) = self
+        if let Self::HostRuntime(socket) = self
             && let Ok(instance) = frame::host_instance(instance)
         {
-            let _ignored = again_if_restarted(client, socket, |host| host.destroy(instance));
+            let _ignored = HostClient::connect(socket).and_then(|host| host.destroy(instance));
         }
     }
 
@@ -120,11 +128,11 @@ impl Ownership {
     /// Returns [`BackendFailureKind::CleanupFailure`] when the Host refused the terminal
     /// operation, because a Machine record that no client has ended is a leak.
     pub(super) fn release(&self, instance: &InstanceId) -> Result<bool, BackendFailureKind> {
-        let Self::HostRuntime(client, socket) = self else {
+        let Self::HostRuntime(socket) = self else {
             return Ok(true);
         };
         let identity = frame::host_instance(instance)?;
-        match again_if_restarted(client, socket, |host| host.destroy(identity)) {
+        match HostClient::connect(socket).and_then(|host| host.destroy(identity)) {
             Ok(receipt) => Ok(receipt.complete),
             // An Instance no durable record carries was never owned, so there is nothing left
             // to end; every other refusal leaves ownership unresolved and is reported.
@@ -135,11 +143,13 @@ impl Ownership {
 
     /// Whether the Host Runtime still reports this Instance as live.
     pub(super) fn is_live(&self, instance: &InstanceId) -> bool {
-        let Self::HostRuntime(client, socket) = self else {
+        let Self::HostRuntime(socket) = self else {
             return false;
         };
         frame::host_instance(instance).is_ok_and(|identity| {
-            again_if_restarted(client, socket, |host| host.get(identity)).is_ok()
+            HostClient::connect(socket)
+                .and_then(|host| host.get(identity))
+                .is_ok()
         })
     }
 }
@@ -169,43 +179,6 @@ pub(super) const fn launch_refusal(error: ClientError) -> BackendFailureKind {
             BackendFailureKind::CapacityExhausted
         }
         _ => BackendFailureKind::Unavailable,
-    }
-}
-
-/// Makes one call to the Host, and once more on a fresh connection when the first one was never
-/// sent.
-///
-/// A primed machine host connects long before its launch, so a Host that restarted meanwhile has
-/// closed that connection and the registration fails to send. The Host never saw it, so any call
-/// may be made again; one that was sent and not answered may have been carried out, and is not.
-fn again_if_unsent<T>(
-    client: &HostClient,
-    socket: &Path,
-    call: impl Fn(&HostClient) -> Result<T, ClientError>,
-) -> Result<T, ClientError> {
-    match call(client) {
-        Err(ClientError::Send(_)) => HostClient::connect(socket).and_then(|fresh| call(&fresh)),
-        answered => answered,
-    }
-}
-
-/// Makes one idempotent call to the Host, and once more on a fresh connection when the first
-/// one failed in transport.
-///
-/// A machine host keeps the connection it opened at start for its machine's life, and a Host that
-/// restarts closes it. A destroy sent on it then failed in transport for good, so a delete after a
-/// hostd restart answered 500 for as long as the machine lived (SOMA#241). Only calls the Host
-/// answers the same way twice (destroy, get) come through here.
-fn again_if_restarted<T>(
-    client: &HostClient,
-    socket: &Path,
-    call: impl Fn(&HostClient) -> Result<T, ClientError>,
-) -> Result<T, ClientError> {
-    match call(client) {
-        Err(ClientError::Send(_) | ClientError::Receive(_)) => {
-            HostClient::connect(socket).and_then(|fresh| call(&fresh))
-        }
-        answered => answered,
     }
 }
 

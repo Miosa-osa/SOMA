@@ -77,10 +77,16 @@ impl std::error::Error for DaemonError {}
 
 /// The most connections this daemon serves at once.
 ///
-/// A client holds its connection for as long as it lives and a Host holds one client per machine
-/// it owns, so the ceiling has to clear a whole machine-host set rather than the handful a
-/// request-and-reply client would need.
-const MAXIMUM_CONNECTIONS: usize = 1024;
+/// Short-lived clients close their connection after each exchange, while burst fanout and older
+/// persistent clients can hold many sockets concurrently, so the ceiling leaves wide headroom
+/// without costing idle threads or memory.
+const MAXIMUM_CONNECTIONS: usize = 4096;
+
+/// Listen queue depth for incoming `SOCK_SEQPACKET` connections.
+///
+/// Sized for concurrent launch and fork bursts rather than single-digit serial clients so
+/// simultaneous `connect` calls do not spill out of the accept queue with `EAGAIN`.
+const LISTEN_BACKLOG: libc::c_int = 1024;
 
 /// Serves `runtime` on `socket` until the listener fails.
 ///
@@ -276,7 +282,7 @@ fn listen(path: &Path) -> Result<Listener, DaemonError> {
         return Err(DaemonError::Bind(errno()));
     }
     // SAFETY: `listen` only reads the descriptor and backlog.
-    if unsafe { libc::listen(listener.as_raw_fd(), 16) } != 0 {
+    if unsafe { libc::listen(listener.as_raw_fd(), LISTEN_BACKLOG) } != 0 {
         return Err(DaemonError::Listen(errno()));
     }
     Ok(Listener {

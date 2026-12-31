@@ -11,12 +11,16 @@ pub(in crate::backend::kvm) struct Host {
 
 impl Host {
     pub(in crate::backend::kvm) fn serve() -> Self {
+        Self::serve_with_limits(limits())
+    }
+
+    pub(super) fn serve_with_limits(limits: Limits) -> Self {
         let directory = tempfile::tempdir().expect("directory");
         let socket = directory.path().join("hostd.sock");
         let pool = Arc::new(
             Pool::open(
                 key(),
-                limits(),
+                limits,
                 InProcessLauncher::new(ProcessTable::new()),
                 InProcessBroker::new(),
                 PoolAdmission::new(

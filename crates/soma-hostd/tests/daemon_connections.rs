@@ -9,9 +9,13 @@
 
 mod support;
 
-use std::{sync::mpsc, thread, time::Duration};
+use std::{
+    sync::{Arc, Barrier, mpsc},
+    thread,
+    time::Duration,
+};
 
-use soma_hostd::{Request, daemon, daemon::DaemonError};
+use soma_hostd::{Request, client::HostClient, daemon, daemon::DaemonError};
 
 use support::{client, harness, limits};
 
@@ -115,4 +119,31 @@ fn a_daemon_still_starting_on_a_path_keeps_it() {
     drop(starting);
     client::daemon_on(&harness.runtime, &harness.volumes, &socket);
     assert!(client::connect(&socket).call(&Request::Reconcile).is_ok());
+}
+
+#[test]
+fn a_burst_of_concurrent_clients_above_the_old_backlog_is_all_answered() {
+    let harness = harness(limits(2, 6));
+    let directory = tempfile::tempdir().expect("a scratch directory");
+    let socket = directory.path().join("allocator.sock");
+    client::daemon_on(&harness.runtime, &harness.volumes, &socket);
+
+    let burst = 64;
+    let barrier = Arc::new(Barrier::new(burst));
+    let mut joins = Vec::with_capacity(burst);
+    for index in 0..burst {
+        let barrier = Arc::clone(&barrier);
+        let path = socket.clone();
+        joins.push(thread::spawn(move || {
+            barrier.wait();
+            let client = HostClient::connect(&path)
+                .unwrap_or_else(|error| panic!("burst client {index} connect failed: {error}"));
+            client
+                .call(&Request::Reconcile)
+                .unwrap_or_else(|error| panic!("burst client {index} call failed: {error}"));
+        }));
+    }
+    for join in joins {
+        join.join().expect("burst client completed");
+    }
 }

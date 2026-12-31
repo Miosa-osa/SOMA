@@ -20,6 +20,7 @@ use std::{
         unix::ffi::OsStrExt,
     },
     path::Path,
+    thread,
     time::{Duration, Instant},
 };
 
@@ -28,6 +29,10 @@ use crate::MAX_FRAME;
 
 /// The longest Unix socket path the kernel accepts, including its terminator.
 const SUN_PATH_LIMIT: usize = 108;
+/// Pause between retries when a Unix `SOCK_SEQPACKET` accept queue is momentarily full.
+const CONNECT_BACKOFF: Duration = Duration::from_millis(1);
+/// Longest an unbounded connect waits out a transiently full accept queue before giving up.
+const UNBOUNDED_CONNECT_WAIT: Duration = Duration::from_secs(2);
 
 /// One connected client socket.
 pub(super) struct Connection {
@@ -64,24 +69,7 @@ impl Connection {
             *slot = *byte as libc::c_char;
         }
         bound(&socket, deadline).map_err(ClientError::Socket)?;
-        // SAFETY: `address` is fully initialised and its exact size is passed.
-        let connected = unsafe {
-            libc::connect(
-                socket.as_raw_fd(),
-                (&raw const address).cast(),
-                std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t,
-            )
-        };
-        if connected != 0 {
-            let errno = errno();
-            // A bounded connect that ran out of time met a listener whose queue is full. That
-            // is a daemon that does not answer, not the absence of one, so it is not reported
-            // as the failure a caller may read as permission to own the lifecycle itself.
-            if deadline.is_some() && errno == libc::EAGAIN {
-                return Err(ClientError::Receive(libc::ETIMEDOUT));
-            }
-            return Err(ClientError::Connect(errno));
-        }
+        connect_socket(&socket, &address, deadline)?;
         Ok(Self { socket, deadline })
     }
 
@@ -122,6 +110,67 @@ impl Connection {
             }));
         }
         Ok(frame[..received as usize].to_vec())
+    }
+}
+
+/// Connects `socket` to `address`, retrying `EINTR` and transient `EAGAIN` queue pressure while
+/// honouring `deadline` when set.
+fn connect_socket(
+    socket: &OwnedFd,
+    address: &libc::sockaddr_un,
+    deadline: Option<Instant>,
+) -> Result<(), ClientError> {
+    let mut unbounded_until = None;
+    loop {
+        // SAFETY: `address` is fully initialised and its exact size is passed.
+        let connected = unsafe {
+            libc::connect(
+                socket.as_raw_fd(),
+                std::ptr::from_ref(address).cast(),
+                std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t,
+            )
+        };
+        if connected == 0 {
+            return Ok(());
+        }
+        let code = errno();
+        match code {
+            libc::EINTR => {
+                if let Err(err) = bound(socket, deadline) {
+                    return Err(if err == libc::ETIMEDOUT {
+                        ClientError::Receive(libc::ETIMEDOUT)
+                    } else {
+                        ClientError::Socket(err)
+                    });
+                }
+            }
+            libc::EAGAIN => {
+                if let Some(limit) = deadline {
+                    let left = limit.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        // A bounded connect that ran out of time met a listener whose queue is
+                        // full: a daemon that does not answer, not the absence of one.
+                        return Err(ClientError::Receive(libc::ETIMEDOUT));
+                    }
+                    thread::sleep(CONNECT_BACKOFF.min(left));
+                    if let Err(err) = bound(socket, deadline) {
+                        return Err(if err == libc::ETIMEDOUT {
+                            ClientError::Receive(libc::ETIMEDOUT)
+                        } else {
+                            ClientError::Socket(err)
+                        });
+                    }
+                } else {
+                    let retry_until = *unbounded_until
+                        .get_or_insert_with(|| Instant::now() + UNBOUNDED_CONNECT_WAIT);
+                    if Instant::now() >= retry_until {
+                        return Err(ClientError::Connect(libc::EAGAIN));
+                    }
+                    thread::sleep(CONNECT_BACKOFF);
+                }
+            }
+            _ => return Err(ClientError::Connect(code)),
+        }
     }
 }
 
