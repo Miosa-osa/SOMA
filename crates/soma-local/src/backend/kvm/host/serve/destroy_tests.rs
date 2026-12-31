@@ -38,7 +38,10 @@ fn immediate_destroy_with_hostd(forced: bool, pre_serve_delay: Duration) {
     let (registered_tx, registered_rx) = channel();
 
     let serve_thread = thread::spawn(move || {
-        let (supervisor, _far) = ControlSocket::pair().expect("pair");
+        // Drop the peer end immediately so graceful stop (`forced = false`) sees EOF instead of
+        // waiting out the full 535s `STOP_CEILING` against an unresponding mock socket.
+        let (supervisor, far) = ControlSocket::pair().expect("pair");
+        drop(far);
         let mut backend = KvmBackend::owned_as(
             Role::MachineHost,
             Some(daemon_socket.into_os_string()),
@@ -86,6 +89,7 @@ fn immediate_destroy_with_hostd(forced: bool, pre_serve_delay: Duration) {
         !observer.is_live(&instance),
         "soma-hostd ownership must be released"
     );
+    let _killed = worker.kill();
     let _reaped = worker.wait();
     drop(facade_pool);
 }

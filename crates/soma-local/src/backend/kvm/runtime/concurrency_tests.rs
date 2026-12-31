@@ -22,9 +22,9 @@ fn numbered_instance(index: usize) -> InstanceId {
 fn burst_limits() -> Limits {
     Limits {
         min: 4,
-        target: 16,
+        target: 32,
         max: 64,
-        replenish_concurrency: 4,
+        replenish_concurrency: 32,
         claim_deadline: Duration::from_secs(5),
         construction_deadline: Duration::from_secs(5),
         exhausted: ExhaustedBehavior::ConstructInline,
