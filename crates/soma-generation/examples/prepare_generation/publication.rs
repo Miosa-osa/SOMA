@@ -37,8 +37,10 @@ impl Publication {
         }
 
         let sequence = NEXT_STAGING.fetch_add(1, Ordering::Relaxed);
+        // Every reader of the root passes over a name that starts this way, so a build that was cut
+        // short does not claim the reference beside the entry a later build publishes.
         let staging_path = parent.join(format!(
-            ".{}.prepare-{}-{sequence}",
+            ".incoming-{}-{}-{sequence}",
             name.to_string_lossy(),
             std::process::id()
         ));
@@ -156,6 +158,11 @@ mod tests {
             staging
         };
 
+        let name = staging.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(
+            name.starts_with(".incoming"),
+            "{name} would be read as an entry"
+        );
         assert!(!staging.exists());
         assert!(!entry.exists());
         fs::remove_dir_all(root).ok();
