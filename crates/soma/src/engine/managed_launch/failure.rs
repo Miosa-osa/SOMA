@@ -261,17 +261,20 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
     /// Releases what a machine whose host is gone left behind, before a launch reuses its
     /// identity. Only the backend's own liveness answer leads here, so a machine it reports live
     /// keeps its record, and a cleanup that cannot finish keeps it too.
+    ///
+    /// The cleanup is timed on the clock of the launch it ends, which this process may start only
+    /// now. Its times therefore have their own timeline and are not placed on that of the launch
+    /// that takes the identity over.
     pub(super) fn release_lost_machine(
         &mut self,
         launch: &crate::OperationId,
         instance_id: &crate::InstanceId,
-        milestones: &mut Vec<Milestone>,
     ) -> Result<(), ManagedFailure> {
         let cleanup = self.perform_cleanup(
             launch,
             instance_id,
             CleanupReason::ForcedDestroy,
-            milestones,
+            &mut Vec::new(),
         );
         if cleanup.complete {
             Ok(())

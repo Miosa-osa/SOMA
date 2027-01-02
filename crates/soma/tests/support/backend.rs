@@ -282,11 +282,18 @@ impl Backend for TestBackend {
         } else {
             CleanupEvidence::complete_owned_machine()
         };
+        // The machine was launched by a process that is gone, so the clock of its launch starts
+        // with this call.
+        let times = if self.mode == Mode::Crashed {
+            CleanupTimes::new(0, 10)
+        } else {
+            CleanupTimes::new(70, 80)
+        };
         Ok(CleanupObservation::new(
             request.operation_id().clone(),
             request.instance_id().clone(),
             evidence.with_method(method),
-            CleanupTimes::new(70, 80),
+            times,
         ))
     }
 }

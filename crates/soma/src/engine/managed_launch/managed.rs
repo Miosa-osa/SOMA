@@ -137,7 +137,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                         resolved_at,
                         &mut milestones,
                     )?,
-                    _ => self.admit_launch(request, &intent, resolved_at, &mut milestones)?,
+                    _ => self.admit_launch(request, &intent, &mut milestones)?,
                 };
                 (Some(turn), admission)
             }

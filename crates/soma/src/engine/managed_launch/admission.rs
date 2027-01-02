@@ -24,7 +24,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         milestones: &mut Vec<Milestone>,
     ) -> Result<LaunchAdmission, ManagedFailure> {
         let Some(stored) = self.load_machine(&request.instance_id)? else {
-            return self.admit_launch(request, intent, resolved_at, milestones);
+            return self.admit_launch(request, intent, milestones);
         };
         match stored.machine.phase {
             DurablePhase::Terminal {
@@ -48,7 +48,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                 prior_stop: Some(_),
                 ..
             } => self.admit_restore(request, intent, None, resolved_at, milestones),
-            _ => self.admit_launch(request, intent, resolved_at, milestones),
+            _ => self.admit_launch(request, intent, milestones),
         }
     }
 
@@ -143,7 +143,6 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
         &mut self,
         request: &LaunchMachineRequest,
         intent: &LaunchIntent,
-        resolved_at: u64,
         milestones: &mut Vec<Milestone>,
     ) -> Result<LaunchAdmission, ManagedFailure> {
         let pending = DurableMachine::launching(request.instance_id.clone(), intent.clone());
@@ -217,11 +216,7 @@ impl<B: Backend, S: StateStore> Engine<B, S> {
                     && self.backend.liveness(&request.instance_id) == SandboxLiveness::Absent =>
             {
                 let launch = active.launch_receipt.operation_id().clone();
-                self.release_lost_machine(&launch, &request.instance_id, milestones)?;
-                *milestones = vec![
-                    Milestone::new(MilestoneKind::Accepted, 0),
-                    Milestone::new(MilestoneKind::WorkloadResolved, resolved_at),
-                ];
+                self.release_lost_machine(&launch, &request.instance_id)?;
                 self.replace_pending(stored, &pending, relaunched)
             }
             DurablePhase::Active { .. } => Err(ManagedFailure::State(
